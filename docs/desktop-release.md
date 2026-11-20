@@ -42,6 +42,8 @@ The release workflow also checks providers from the **packaged** payload under h
 
 `npm run desktop:dist` is the local **signed macOS** path using the `LH_NOTARY` keychain profile and Xcode `DEVELOPER_DIR`. It clears `dist` and `.next/standalone`, builds, checks the fresh provider trace, curates, runs the server smoke under **host Node**, and packages. It does not itself run the Electron-Node/post-package gates or the tag-upload workflow.
 
+- `npm run desktop:dist:win` is the one-command local Windows path: build **on Windows**, and it produces the unsigned `dist/LearnHarness-<version>-x64-setup.exe` (a SmartScreen/unknown-publisher warning is expected). See the [platform table](#platforms-and-prerequisites) above for the Windows target and signing policy.
+
 For Windows/Linux, perform steps 1–6 on that OS, then:
 
 ```sh

@@ -94,6 +94,9 @@ declare global {
 			/** Explicit manual check also downloads and stages available updates. */
 			checkForUpdates?: () => Promise<void>;
 			installUpdate?: () => void;
+			/** Native OS login item — the single source of truth (no settings.json key). */
+			getOpenAtLogin?: () => Promise<boolean>;
+			setOpenAtLogin?: (on: boolean) => Promise<boolean>;
 			onOpenSettings?: (cb: (section: string) => void) => () => void;
 		};
 	}

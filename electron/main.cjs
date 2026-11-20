@@ -788,6 +788,22 @@ async function main() {
 
 	installMenu();
 
+	// Open at login (T05a): the OS login item is the single source of truth
+	// (Task Manager can change it behind our back), so there is no mirror in
+	// settings.json. Never touch it at boot — that is the user's OS choice.
+	ipcMain.handle("lh:login-item:get", (event) => {
+		if (!trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, new URL(url).origin, BrowserWindow)) throw new Error("Untrusted desktop request.");
+		return process.platform === "linux" ? false : app.getLoginItemSettings().openAtLogin;
+	});
+	ipcMain.handle("lh:login-item:set", (event, enabled) => {
+		if (!trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, new URL(url).origin, BrowserWindow)) throw new Error("Untrusted desktop request.");
+		if (typeof enabled !== "boolean") throw new Error("Invalid login-item setting.");
+		if (process.platform === "linux") return false;
+		app.setLoginItemSettings({ openAtLogin: enabled });
+		log(`login item: ${enabled ? "on" : "off"}`);
+		return app.getLoginItemSettings().openAtLogin;
+	});
+
 	// Auto-update (Wave C): wire the updater before the window so the
 	// banner channel is live from first paint; the first check and the 24h
 	// interval fire after it below. setupAutoUpdater's contract: failures

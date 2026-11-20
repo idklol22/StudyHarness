@@ -99,6 +99,8 @@ contextBridge.exposeInMainWorld("lh", {
 	installUpdate: () => ipcRenderer.send("lh:update-install"),
 	getUpdateState: () => ipcRenderer.invoke("lh:update:get"),
 	checkForUpdates: () => ipcRenderer.invoke("lh:update:check"),
+	getOpenAtLogin: () => ipcRenderer.invoke("lh:login-item:get"),
+	setOpenAtLogin: (on) => ipcRenderer.invoke("lh:login-item:set", on),
 	onOpenSettings: (cb) => {
 		openSettingsListener = cb;
 		if (pendingOpenSettings !== null) {
