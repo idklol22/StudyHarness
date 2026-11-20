@@ -10,6 +10,7 @@ import {
 	wheelDeltaToScale,
 	ZOOM_STEPS,
 	zoomAnchorOffset,
+	zoomKeyAction,
 	zoomPercent,
 } from "../lib/reader-zoom.ts";
 
@@ -62,11 +63,39 @@ describe("reader wheel zoom", () => {
 	it("clamps continuous zoom to the preset range", () => {
 		assert.equal(wheelDeltaToScale(0.25, 500), 0.25);
 		assert.equal(wheelDeltaToScale(5, -500), 5);
+		assert.equal(wheelDeltaToScale(0.25, 10_000), 0.25);
+		assert.equal(wheelDeltaToScale(5, -10_000), 5);
+		assert.equal(wheelDeltaToScale(1, 0), 1);
+		assert.equal(clampScale(nextZoomStep(MAX_SCALE)), MAX_SCALE);
+		assert.equal(clampScale(previousZoomStep(MIN_SCALE)), MIN_SCALE);
 	});
 
 	it("normalises line and page deltas to pixels", () => {
 		assert.ok(Math.abs(wheelDeltaToScale(1, -3, 1) - wheelDeltaToScale(1, -48)) < 1e-9);
 		assert.ok(wheelDeltaToScale(1, -1, 2) > wheelDeltaToScale(1, -1));
+	});
+});
+
+describe("reader keyboard zoom", () => {
+	it("maps +/= to one step up and -/_ to one step down", () => {
+		assert.deepEqual(zoomKeyAction("+", 1), { kind: "step", scale: 1.1 });
+		assert.deepEqual(zoomKeyAction("=", 1), { kind: "step", scale: 1.1 });
+		assert.deepEqual(zoomKeyAction("-", 1), { kind: "step", scale: 0.9 });
+		assert.deepEqual(zoomKeyAction("_", 1), { kind: "step", scale: 0.9 });
+	});
+
+	it("maps 0 to fit width and ignores unknown keys", () => {
+		assert.deepEqual(zoomKeyAction("0", 2.5), { kind: "fitWidth" });
+		assert.equal(zoomKeyAction("f", 1), null);
+		assert.equal(zoomKeyAction("Escape", 1), null);
+		assert.equal(zoomKeyAction("", 1), null);
+	});
+
+	it("clamps keyboard steps at 25% and 500%", () => {
+		assert.deepEqual(zoomKeyAction("+", MAX_SCALE), { kind: "step", scale: MAX_SCALE });
+		assert.deepEqual(zoomKeyAction("+", 9), { kind: "step", scale: MAX_SCALE });
+		assert.deepEqual(zoomKeyAction("-", MIN_SCALE), { kind: "step", scale: MIN_SCALE });
+		assert.deepEqual(zoomKeyAction("-", 0.1), { kind: "step", scale: MIN_SCALE });
 	});
 });
 

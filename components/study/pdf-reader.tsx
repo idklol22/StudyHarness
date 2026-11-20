@@ -6,6 +6,7 @@
  * the same shell and show their stored page text instead.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { flushSync } from "react-dom";
 import Link from "next/link";
 import { ArrowLeftIcon, MinusIcon, PanelLeftIcon, PlusIcon, ScissorsIcon, SearchIcon } from "lucide-react";
 import type { ImageContent } from "@earendil-works/pi-ai";
@@ -14,7 +15,19 @@ import { ScreenCropOverlay } from "@/components/screen-crop";
 import { TopBar } from "@/components/top-bar";
 import { readerSnipReference, type ReaderSnip } from "@/lib/reader-snip";
 import { shouldRenderMarkdown } from "@/lib/reader-markdown";
-import { clampScale, nextZoomStep, previousZoomStep, wheelDeltaToScale, zoomAnchorOffset, zoomPercent, ZOOM_STEPS } from "@/lib/reader-zoom";
+import {
+	clampScale,
+	cssScaleFactor,
+	needsImmediateRender,
+	nextZoomStep,
+	pageZoomScrollDelta,
+	previousZoomStep,
+	wheelDeltaToScale,
+	zoomAnchorOffset,
+	zoomKeyAction,
+	zoomPercent,
+	ZOOM_STEPS,
+} from "@/lib/reader-zoom";
 import type { Library } from "@/src/core";
 import type { PDFDocumentProxy, PDFPageProxy, RenderTask, TextLayer } from "pdfjs-dist";
 
@@ -84,16 +97,25 @@ function Thumbnail({ doc, page, width, height, root }: { doc: PDFDocumentProxy; 
  * re-render at the new scale × devicePixelRatio then keeps them sharp and
  * aligned.
  */
-function PdfPage({ lib, doc, page, size, scale, active }: { lib: PdfLib; doc: PDFDocumentProxy; page: number; size: Size; scale: number; active: boolean }) {
+function PdfPage({ lib, doc, page, size, scale, active, dpr }: { lib: PdfLib; doc: PDFDocumentProxy; page: number; size: Size; scale: number; active: boolean; dpr: number }) {
 	const canvas = useRef<HTMLCanvasElement>(null);
 	const textLayer = useRef<HTMLDivElement>(null);
+	// `renderScale` is what is currently painted (canvas + text layer together);
+	// `renderTarget` is the scale an offscreen render is in flight for. Keeping
+	// them apart means the user sees one committed scale until both surfaces are
+	// ready, so there is no one-frame old/new mix or gray/shrunk flash.
 	const [renderScale, setRenderScale] = useState(scale);
+	const [renderTarget, setRenderTarget] = useState(scale);
 
 	useEffect(() => {
-		if (renderScale === scale) return;
-		const id = window.setTimeout(() => setRenderScale(scale), 150);
+		if (renderTarget === scale) return;
+		if (needsImmediateRender(scale, renderScale, dpr)) {
+			setRenderTarget(scale);
+			return;
+		}
+		const id = window.setTimeout(() => setRenderTarget(scale), 150);
 		return () => window.clearTimeout(id);
-	}, [scale, renderScale]);
+	}, [dpr, renderScale, renderTarget, scale]);
 
 	useEffect(() => {
 		if (!active) return;
@@ -102,37 +124,57 @@ function PdfPage({ lib, doc, page, size, scale, active }: { lib: PdfLib; doc: PD
 		let layer: TextLayer | undefined;
 		void (async () => {
 			const pdfPage: PDFPageProxy = await doc.getPage(page);
-			if (cancelled || !canvas.current || !textLayer.current) return;
-			const viewport = pdfPage.getViewport({ scale: renderScale });
-			const dpr = window.devicePixelRatio || 1;
-			const el = canvas.current;
-			el.width = Math.max(1, Math.floor(viewport.width * dpr));
-			el.height = Math.max(1, Math.floor(viewport.height * dpr));
-			el.style.width = `${viewport.width}px`;
-			el.style.height = `${viewport.height}px`;
-			const ctx = el.getContext("2d");
+			if (cancelled) return;
+			const viewport = pdfPage.getViewport({ scale: renderTarget });
+			const ratio = dpr || window.devicePixelRatio || 1;
+			// Render offscreen so the visible canvas keeps its committed bitmap
+			// until the text layer is ready too. Backing pixels use ceil so the
+			// canvas is never smaller than its CSS box × devicePixelRatio.
+			const offscreen = document.createElement("canvas");
+			offscreen.width = Math.max(1, Math.ceil(viewport.width * ratio));
+			offscreen.height = Math.max(1, Math.ceil(viewport.height * ratio));
+			const ctx = offscreen.getContext("2d");
 			if (!ctx) return;
-			renderTask = pdfPage.render({ canvas: el, canvasContext: ctx, viewport, transform: [dpr, 0, 0, dpr, 0, 0], background: "#ffffff" });
+			renderTask = pdfPage.render({ canvas: offscreen, canvasContext: ctx, viewport, transform: [ratio, 0, 0, ratio, 0, 0], background: "#ffffff" });
 			await renderTask.promise;
-			if (cancelled || !textLayer.current) return;
+			if (cancelled) return;
 			const content = await pdfPage.getTextContent();
-			if (cancelled || !textLayer.current) return;
-			textLayer.current.replaceChildren();
-			layer = new lib.TextLayer({ textContentSource: content, container: textLayer.current, viewport });
+			if (cancelled) return;
+			const staging = document.createElement("div");
+			staging.className = "textLayer";
+			staging.style.setProperty("--total-scale-factor", String(renderTarget));
+			layer = new lib.TextLayer({ textContentSource: content, container: staging, viewport });
 			await layer.render();
+			if (cancelled) return;
+			// One task: commit the scale React renders, then copy the bitmap and
+			// the fully rendered text spans before the browser can paint.
+			flushSync(() => setRenderScale(renderTarget));
+			const el = canvas.current;
+			if (el) {
+				el.width = offscreen.width;
+				el.height = offscreen.height;
+				el.getContext("2d")?.drawImage(offscreen, 0, 0);
+			}
+			const host = textLayer.current;
+			if (host) {
+				host.replaceChildren(...Array.from(staging.childNodes));
+				host.style.setProperty("--total-scale-factor", String(renderTarget));
+				const minFont = staging.style.getPropertyValue("--min-font-size");
+				if (minFont) host.style.setProperty("--min-font-size", minFont);
+			}
 		})().catch(() => { /* the canvas stays visible even when text extraction fails */ });
 		return () => {
 			cancelled = true;
 			try { renderTask?.cancel(); } catch { /* already finished */ }
 			try { layer?.cancel(); } catch { /* already finished */ }
 		};
-	}, [active, doc, lib, page, renderScale]);
+	}, [active, dpr, doc, lib, page, renderTarget]);
 
-	const factor = scale / renderScale;
+	const factor = cssScaleFactor(scale, renderScale);
 	return (
 		<div className="lh-pdf-page relative overflow-hidden bg-white" style={{ width: size.width * scale, height: size.height * scale }}>
 			<div className="absolute left-0 top-0 origin-top-left" style={{ width: size.width * renderScale, height: size.height * renderScale, transform: `scale(${factor})` }}>
-				<canvas ref={canvas} className="absolute inset-0 block bg-white" aria-label={`Page ${page}`} />
+				<canvas ref={canvas} className="absolute left-0 top-0 block bg-white" style={{ width: size.width * renderScale, height: size.height * renderScale }} aria-label={`Page ${page}`} />
 				<div ref={textLayer} className="textLayer" style={{ "--total-scale-factor": renderScale } as CSSProperties} />
 			</div>
 		</div>
@@ -186,6 +228,7 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 	const [pdfTotal, setPdfTotal] = useState(0);
 	const [sizes, setSizes] = useState<Size[]>([]);
 	const [scale, setScale] = useState(1);
+	const [dpr, setDpr] = useState(1);
 	const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
 	const [railOpen, setRailOpen] = useState(!compact);
 	const [rendered, setRendered] = useState<Set<number>>(() => new Set([startPage && startPage > 0 ? Math.floor(startPage) : rememberedPage(materialId)]));
@@ -212,7 +255,11 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 	const zoomMenuRef = useRef<HTMLDivElement>(null);
 	const scaleRef = useRef(scale);
 	const pendingZoomScroll = useRef<{ left: number; top: number } | null>(null);
-	scaleRef.current = scale;
+	const pendingPageAnchor = useRef<{ page: number; clientX: number; clientY: number; fractionX: number; fractionY: number } | null>(null);
+	const wheelFrame = useRef<number | null>(null);
+	const wheelAnchor = useRef<{ x: number; y: number; from: number } | null>(null);
+	// A pending rAF owns the intended scale until its final zoom is committed.
+	if (wheelFrame.current === null) scaleRef.current = scale;
 
 	const material = library?.materials.find((m) => m.id === materialId);
 	const isText = material?.kind === "text";
@@ -228,6 +275,22 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 			.then((d) => { if (!cancelled) setLibrary(d.library); })
 			.catch((reason: unknown) => { if (!cancelled) setError(reason instanceof Error ? reason.message : "Could not load this page."); });
 		return () => { cancelled = true; };
+	}, []);
+
+	// A display with a different devicePixelRatio makes committed bitmaps soft.
+	// Re-arm the query after each change so it fires again on the next display.
+	useEffect(() => {
+		const update = () => setDpr(window.devicePixelRatio || 1);
+		update();
+		let query: MediaQueryList | null = null;
+		const onChange = () => { update(); listen(); };
+		const listen = () => {
+			query?.removeEventListener("change", onChange);
+			query = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+			query.addEventListener("change", onChange);
+		};
+		listen();
+		return () => query?.removeEventListener("change", onChange);
 	}, []);
 
 	useEffect(() => {
@@ -274,6 +337,9 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 		currentRef.current = current;
 		setPageInput(String(current));
 		setRendered((prev) => prev.has(current) ? prev : new Set(prev).add(current));
+		// A zoom anchored before this page change must not scroll the new page.
+		pendingZoomScroll.current = null;
+		pendingPageAnchor.current = null;
 	}, [current]);
 
 	// Refs for the current DOM, refreshed whenever the page set changes (the nodes themselves stay stable).
@@ -409,18 +475,64 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 		if (Number.isInteger(n) && n > 0) goToPage(n);
 		else setPageInput(String(current));
 	};
+
+	// Every zoom (wheel, pinch, presets, keyboard, fit) commits through here so
+	// scroll anchoring is identical on each surface. The anchor is a fraction of
+	// the page under the cursor — or of the current page for presets — which keeps
+	// fixed inter-page gaps from breaking the 2px contract on large jumps.
+	const zoomTo = useCallback((next: number, point?: { x: number; y: number; page?: number }, from?: number) => {
+		if (!ready || isText) return;
+		const target = clampScale(next);
+		const source = from ?? scaleRef.current;
+		if (target === source) return;
+		const box = scrollBox.current;
+		if (!box) { scaleRef.current = target; setScale(target); return; }
+		const boxRect = box.getBoundingClientRect();
+		const x = point?.x ?? boxRect.left + boxRect.width / 2;
+		const y = point?.y ?? boxRect.top + boxRect.height / 2;
+		let pageEl = point?.page ? pageEls.current.get(point.page) ?? box.querySelector<HTMLElement>(`[data-page="${point.page}"]`) ?? null : null;
+		if (!pageEl) {
+			const hit = document.elementFromPoint(x, y) as HTMLElement | null;
+			pageEl = hit?.closest<HTMLElement>("[data-page]") ?? null;
+		}
+		if (!pageEl) pageEl = pageEls.current.get(currentRef.current) ?? box.querySelector<HTMLElement>(`[data-page="${currentRef.current}"]`) ?? null;
+		if (pageEl) {
+			const rect = pageEl.getBoundingClientRect();
+			if (rect.width > 0 && rect.height > 0) {
+				const ax = Math.max(rect.left, Math.min(boxRect.right, x));
+				const ay = Math.max(rect.top, Math.min(boxRect.bottom, y));
+				pendingPageAnchor.current = {
+					page: Number(pageEl.dataset.page) || currentRef.current,
+					clientX: ax,
+					clientY: ay,
+					fractionX: (ax - rect.left) / rect.width,
+					fractionY: (ay - rect.top) / rect.height,
+				};
+				pendingZoomScroll.current = null;
+			}
+		}
+		if (!pendingPageAnchor.current) {
+			pendingZoomScroll.current = {
+				left: zoomAnchorOffset(box.scrollLeft, x - boxRect.left, source, target),
+				top: zoomAnchorOffset(box.scrollTop, y - boxRect.top, source, target),
+			};
+		}
+		scaleRef.current = target;
+		setScale(target);
+	}, [isText, ready]);
+
 	const fitWidth = useCallback(() => {
 		const box = scrollBox.current;
 		const size = sizes[current - 1];
 		if (!box || !size) return;
-		setScale(clampScale((box.clientWidth - 64) / size.width));
-	}, [current, sizes]);
+		zoomTo(clampScale((box.clientWidth - 64) / size.width));
+	}, [current, sizes, zoomTo]);
 	const fitPage = useCallback(() => {
 		const box = scrollBox.current;
 		const size = sizes[current - 1];
 		if (!box || !size) return;
-		setScale(clampScale(Math.min((box.clientWidth - 64) / size.width, (box.clientHeight - 64) / size.height)));
-	}, [current, sizes]);
+		zoomTo(clampScale(Math.min((box.clientWidth - 64) / size.width, (box.clientHeight - 64) / size.height)));
+	}, [current, sizes, zoomTo]);
 
 	// Capture the live page canvas (never the screen), freezing both the frame
 	// and its page number so a re-open/resize underneath the overlay cannot
@@ -440,64 +552,90 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 
 	useEffect(() => {
 		const onKey = (event: KeyboardEvent) => {
-			const mod = event.ctrlKey || event.metaKey;
+			// Escape closes only the zoom menu; the search stays open.
 			if (event.key === "Escape" && zoomMenuOpen) {
 				event.preventDefault();
 				event.stopPropagation();
 				setZoomMenuOpen(false);
 				return;
 			}
-			if (mod && event.key.toLowerCase() === "f") { event.preventDefault(); searchBox.current?.focus(); return; }
-			if (mod && ["=", "+", "-", "_", "0"].includes(event.key)) {
-				event.preventDefault();
-				if (event.key === "0") fitWidth();
-				else {
-					const out = event.key === "-" || event.key === "_";
-					setScale((s) => out ? previousZoomStep(s) : nextZoomStep(s));
-				}
-				return;
-			}
 			const target = event.target as HTMLElement | null;
 			if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+			const mod = event.ctrlKey || event.metaKey;
+			if (mod && event.key.toLowerCase() === "f") { event.preventDefault(); searchBox.current?.focus(); return; }
+			if (mod && ready && !isText) {
+				const action = zoomKeyAction(event.key, scaleRef.current);
+				if (action) {
+					event.preventDefault();
+					if (action.kind === "fitWidth") fitWidth();
+					else zoomTo(action.scale);
+					return;
+				}
+			}
 			if (event.key === "ArrowRight" || event.key === "PageDown") { event.preventDefault(); goToPage(currentRef.current + 1); }
 			else if (event.key === "ArrowLeft" || event.key === "PageUp") { event.preventDefault(); goToPage(currentRef.current - 1); }
 		};
 		const host: HTMLElement | Window | null = compact ? rootEl.current : window;
 		host?.addEventListener("keydown", onKey as EventListener);
 		return () => host?.removeEventListener("keydown", onKey as EventListener);
-	}, [compact, fitWidth, goToPage, zoomMenuOpen]);
+	}, [compact, fitWidth, goToPage, isText, ready, zoomMenuOpen, zoomTo]);
 
 	// Ctrl/Cmd+wheel and trackpad pinch (a wheel event with ctrlKey) zoom toward
-	// the cursor. The listener must be non-passive to suppress browser zoom.
+	// the cursor. The listener must be non-passive to suppress browser zoom;
+	// ordinary scrolling is untouched. Rapid deltas collapse to the final scale
+	// in one rAF so a pinch produces one re-render and no intermediate jump.
 	useEffect(() => {
 		const el = rootEl.current;
-		if (!el || !ready) return;
+		if (!el || !ready || isText) return;
 		const onWheel = (event: WheelEvent) => {
 			if (!event.ctrlKey && !event.metaKey) return;
 			event.preventDefault();
-			const box = scrollBox.current;
-			if (!box) return;
-			const rect = box.getBoundingClientRect();
 			const before = scaleRef.current;
 			const next = wheelDeltaToScale(before, event.deltaY, event.deltaMode);
 			if (next === before) return;
-			pendingZoomScroll.current = {
-				left: zoomAnchorOffset(box.scrollLeft, event.clientX - rect.left, before, next),
-				top: zoomAnchorOffset(box.scrollTop, event.clientY - rect.top, before, next),
-			};
 			scaleRef.current = next;
-			setScale(next);
+			wheelAnchor.current ??= { x: event.clientX, y: event.clientY, from: before };
+			if (wheelFrame.current !== null) return;
+			wheelFrame.current = requestAnimationFrame(() => {
+				wheelFrame.current = null;
+				const anchor = wheelAnchor.current;
+				wheelAnchor.current = null;
+				if (!anchor) return;
+				zoomTo(scaleRef.current, { x: anchor.x, y: anchor.y }, anchor.from);
+			});
 		};
 		el.addEventListener("wheel", onWheel, { passive: false });
-		return () => el.removeEventListener("wheel", onWheel);
-	}, [ready]);
+		return () => {
+			el.removeEventListener("wheel", onWheel);
+			if (wheelFrame.current !== null) cancelAnimationFrame(wheelFrame.current);
+			wheelFrame.current = null;
+			wheelAnchor.current = null;
+		};
+	}, [isText, ready, zoomTo]);
 
 	useBrowserLayoutEffect(() => {
-		const pending = pendingZoomScroll.current;
-		if (!pending) return;
-		pendingZoomScroll.current = null;
 		const box = scrollBox.current;
 		if (!box) return;
+		const anchor = pendingPageAnchor.current;
+		pendingPageAnchor.current = null;
+		if (anchor) {
+			const el = pageEls.current.get(anchor.page) ?? box.querySelector<HTMLElement>(`[data-page="${anchor.page}"]`);
+			if (el) {
+				const rect = el.getBoundingClientRect();
+				const delta = pageZoomScrollDelta(
+					{ left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+					anchor.clientX, anchor.clientY, anchor.fractionX, anchor.fractionY,
+				);
+				if (delta.left || delta.top) {
+					box.scrollLeft = Math.max(0, box.scrollLeft + delta.left);
+					box.scrollTop = Math.max(0, box.scrollTop + delta.top);
+					return;
+				}
+			}
+		}
+		const pending = pendingZoomScroll.current;
+		pendingZoomScroll.current = null;
+		if (!pending) return;
 		box.scrollLeft = Math.max(0, pending.left);
 		box.scrollTop = Math.max(0, pending.top);
 	}, [scale]);
@@ -538,10 +676,10 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 							/>
 							<span className="text-muted-foreground">/ {total || "—"}</span>
 						</label>
-						{!isText && (
+						{ready && !isText && (
 							<>
-								<button type="button" aria-label="Zoom out" data-testid="reader-zoom-out" onClick={() => setScale((s) => previousZoomStep(s))} className="rounded border border-border p-1 text-muted-foreground hover:bg-accent hover:text-foreground"><MinusIcon className="size-3.5" /></button>
-								<button type="button" aria-label="Zoom in" data-testid="reader-zoom-in" onClick={() => setScale((s) => nextZoomStep(s))} className="rounded border border-border p-1 text-muted-foreground hover:bg-accent hover:text-foreground"><PlusIcon className="size-3.5" /></button>
+								<button type="button" aria-label="Zoom out" data-testid="reader-zoom-out" onClick={() => zoomTo(previousZoomStep(scaleRef.current))} className="rounded border border-border p-1 text-muted-foreground hover:bg-accent hover:text-foreground"><MinusIcon className="size-3.5" /></button>
+								<button type="button" aria-label="Zoom in" data-testid="reader-zoom-in" onClick={() => zoomTo(nextZoomStep(scaleRef.current))} className="rounded border border-border p-1 text-muted-foreground hover:bg-accent hover:text-foreground"><PlusIcon className="size-3.5" /></button>
 								<div ref={zoomMenuRef} className="relative shrink-0">
 									<button
 										type="button"
@@ -565,7 +703,7 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 													type="button"
 													role="menuitem"
 													data-testid={`reader-zoom-${zoomPercent(step)}`}
-													onClick={() => { setScale(step); setZoomMenuOpen(false); }}
+													onClick={() => { zoomTo(step); setZoomMenuOpen(false); }}
 													className={`block w-full rounded px-2 py-1 text-left tabular-nums hover:bg-accent ${step === scale ? "text-primary" : ""}`}
 												>
 													{zoomPercent(step)}%
@@ -660,7 +798,7 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 										) : (
 											<div className="w-fit max-w-none overflow-hidden rounded-sm border border-border bg-card shadow-sm">
 												{shown && lib && doc && size
-													? <PdfPage lib={lib} doc={doc} page={n} size={size} scale={scale} active />
+													? <PdfPage lib={lib} doc={doc} page={n} size={size} scale={scale} dpr={dpr} active />
 													: <div style={{ width: size ? Math.max(1, size.width * scale) : 320, height: size ? Math.max(1, size.height * scale) : 440 }} className="flex items-center justify-center bg-white text-xs text-muted-foreground">{n}</div>}
 											</div>
 										)}
