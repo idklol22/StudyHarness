@@ -172,20 +172,27 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 	const lastFittedSize = useRef({ w: 0, h: 0 });
 	const resizeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const fitKey = useRef("");
+	// The scope key `map` was actually fetched for. A subject/compact switch re-renders
+	// with the new props *before* its refetch replaces `map`/`graphData`; this keeps the
+	// fit guard from being consumed against the previous subject's stale graph.
+	const loadedKey = useRef("");
 	const draggedAt = useRef(0);
 	const lastBackgroundClick = useRef({ t: 0, x: 0, y: 0 });
 	const wheelAnimation = useRef<number | null>(null);
-	const fitRef = useRef<(animated?: boolean) => void>(() => {});
+	const fitRef = useRef<(animated?: boolean) => boolean>(() => false);
 
 	const load = useCallback(async () => {
 		try {
 			const res = await fetch("/api/study/map", { cache: "no-store" });
 			if (!res.ok) throw new Error("bad");
 			const full = ((await res.json()) as { map: StudyMap }).map;
+			// Record which scope this `map` belongs to before publishing it, so the fit
+			// effect can tell fresh data from a stale intermediate render on a switch.
+			loadedKey.current = `${subjectId ?? ""}\u0000${compact}`;
 			setMap(subjectId ? { subjects: full.subjects.filter((s) => s.id === subjectId), links: [] } : full);
 			setFailed(false);
 		} catch { setFailed(true); }
-	}, [subjectId]);
+	}, [subjectId, compact]);
 	useEffect(() => { void load(); }, [load]);
 	useServerEvent("sources-changed", () => { void load(); });
 	useServerEvent("chats-changed", () => { void load(); });
@@ -439,8 +446,13 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 		if (d3.current) applyForces(g, d3.current, reducedRef.current);
 		redraw();
 
-		// A new subject/map size is a new fit scope; ordinary reloads are not.
+		// Only fit data that actually belongs to the current subject/compact scope. On a
+		// switch this render still carries the previous `map`/`graphData`; fitting it
+		// would consume the one-shot guard against a stale graph (and, if the refetch is
+		// slow, leave the new subject unfitted forever).
 		const key = `${subjectId ?? ""}\u0000${compact}`;
+		if (loadedKey.current !== key) return;
+		// A new subject/map size is a new fit scope; ordinary (same-key) reloads are not.
 		if (fitKey.current !== key) {
 			fitKey.current = key;
 			fitted.current = false;
@@ -450,15 +462,36 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 
 		// force-graph's own auto-zoom runs on `onFinishUpdate`, which can land after a
 		// one-RAF fit and override it. Fit once the simulation settles instead, with a
-		// fallback for a hidden tab where the tick loop never runs. `fit()` itself only
-		// consumes the one-shot guard when the bbox and size are actually ready.
+		// fallback for a hidden tab where the tick loop never runs. `applyForces` cools
+		// over ~4 s (240 ticks / alphaMin), so a plain 2 s timer would always fire
+		// mid-simulation. Re-arm it on every tick instead: it can only fire after 2 s
+		// with zero ticks. `fit()` consumes the guard only when bbox/size are ready.
 		let fallback: ReturnType<typeof setTimeout> | null = null;
-		const tryFit = () => { if (!fitted.current) fitRef.current(false); };
-		g.onEngineStop(tryFit);
-		fallback = setTimeout(tryFit, 2000);
-		return () => {
+		const clearFallback = () => {
+			if (fallback !== null) { clearTimeout(fallback); fallback = null; }
+		};
+		const unsetHandlers = () => {
 			g.onEngineStop(() => {});
-			if (fallback !== null) clearTimeout(fallback);
+			g.onEngineTick(() => {});
+		};
+		const tryFit = () => {
+			if (fitted.current) return;
+			// A false result means bbox/size are not ready: keep the guard and the
+			// fallback so a later tick/stop can retry instead of losing the fit.
+			if (!fitRef.current(false)) return;
+			clearFallback();
+			unsetHandlers();
+		};
+		const armFallback = () => {
+			clearFallback();
+			fallback = setTimeout(() => { fallback = null; tryFit(); }, 2000);
+		};
+		g.onEngineStop(tryFit);
+		g.onEngineTick(armFallback);
+		armFallback();
+		return () => {
+			clearFallback();
+			unsetHandlers();
 		};
 	}, [ready, graphData, redraw, subjectId, compact]);
 
