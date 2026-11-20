@@ -29,15 +29,18 @@ function deferred<T>() {
 }
 
 function bridge({
-	initial = false, platform = "win32", rejectSet = false, snapshot,
-}: { initial?: boolean; platform?: string; rejectSet?: boolean; snapshot?: Promise<boolean> } = {}) {
+	initial = false, platform = "win32", rejectSet = false, rejectGet = false, snapshot,
+}: { initial?: boolean; platform?: string; rejectSet?: boolean; rejectGet?: boolean; snapshot?: Promise<boolean> } = {}) {
 	const calls = { get: 0, set: [] as boolean[] };
 	const result = snapshot ?? Promise.resolve(initial);
 	let reject = rejectSet;
 	window.lh = {
 		expandWindow() {},
 		platform,
-		getOpenAtLogin: () => { calls.get++; return result; },
+		getOpenAtLogin: () => {
+			calls.get++;
+			return rejectGet ? Promise.reject(new Error("sensitive raw diagnostic")) : result;
+		},
 		setOpenAtLogin: (on: boolean) => {
 			calls.set.push(on);
 			return reject ? Promise.reject(new Error("sensitive raw diagnostic")) : Promise.resolve(on);
@@ -134,6 +137,21 @@ describe("Open at login settings row", () => {
 		b.succeed(); await click(q(host, "toggle-open-at-login"));
 		assert.equal(host.querySelector("[role='status']"), null);
 		assert.equal(q(host, "toggle-open-at-login")!.getAttribute("aria-checked"), "true");
+	});
+
+	it("a rejected initial read falls back to off, stays usable, and a later set clears the error", async () => {
+		const b = bridge({ rejectGet: true }); const host = await mount();
+		const toggle = q(host, "toggle-open-at-login") as HTMLButtonElement;
+		assert.equal(toggle.disabled, false, "a failed read must not strand the toggle disabled");
+		assert.equal(toggle.getAttribute("aria-checked"), "false");
+		const status = host.querySelector<HTMLElement>("[role='status']");
+		assert.ok(status);
+		assert.equal(status!.textContent, ERROR);
+		assert.ok(!host.textContent!.includes("sensitive"));
+		await click(toggle);
+		assert.deepEqual(b.calls.set, [true]);
+		assert.equal(q(host, "toggle-open-at-login")!.getAttribute("aria-checked"), "true");
+		assert.equal(host.querySelector("[role='status']"), null, "the error clears on the next success");
 	});
 
 	it("ignores a mid-flight double click", async () => {

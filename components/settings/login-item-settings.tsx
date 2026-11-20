@@ -24,7 +24,10 @@ export function LoginItemSettings() {
 		void bridge.getOpenAtLogin().then((value) => {
 			if (live) setOpenAtLogin(value === true);
 		}).catch(() => {
-			if (live) setFailed(true);
+			// A failed native read must not strand the toggle disabled: fall
+			// back to the documented default (false) while surfacing the
+			// error, so a later successful set can resolve and clear it.
+			if (live) { setOpenAtLogin(false); setFailed(true); }
 		});
 		return () => { live = false; };
 	}, []);
