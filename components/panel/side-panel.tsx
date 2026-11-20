@@ -9,6 +9,7 @@ import Link from "next/link";
 import { ExternalLinkIcon, FileTextIcon, ImageIcon, FolderIcon, XIcon } from "lucide-react";
 import { PdfReaderView } from "@/components/study/pdf-reader";
 import { useImageSnapshot } from "@/components/artifacts/use-image-snapshot";
+import type { ReaderSnip } from "@/lib/reader-snip";
 import type { Library, Material } from "@/src/core";
 import type { CitationMaterial } from "./citations";
 import { clampPanelFraction, emptyPanel, itemKey, loadPanel, PANEL_WIDTH_KEY, panelReducer, savePanel, type PanelItem } from "./panel-store";
@@ -19,6 +20,8 @@ export interface SidePanelApi {
 	activeKey: string | null;
 	materials: PanelMaterial[];
 	subjectId?: string;
+	/** Supplied by the chat host: attaches a reader snip to the composer. */
+	attachSnip?: (snip: ReaderSnip) => void;
 	open: (item: PanelItem) => void;
 	/** Opens a library file (PDF reader, or the text reader for notes) at a page. */
 	openMaterial: (materialId: string, page?: number) => void;
@@ -32,7 +35,7 @@ export const useSidePanel = () => useContext(SidePanelContext);
 
 const toPanelMaterial = (m: Material): PanelMaterial => ({ id: m.id, fileName: m.fileName, pageCount: m.pageCount, title: m.meta?.title, subjectId: m.scope.subjectId, text: m.kind === "text" });
 
-export function SidePanelProvider({ chatId, subjectId, children }: { chatId: string; subjectId?: string; children: ReactNode }) {
+export function SidePanelProvider({ chatId, subjectId, onSnip, children }: { chatId: string; subjectId?: string; onSnip?: (snip: ReaderSnip) => void; children: ReactNode }) {
 	const [state, dispatch] = useReducer(panelReducer, emptyPanel);
 	const [materials, setMaterials] = useState<PanelMaterial[]>([]);
 	const loaded = useRef(false);
@@ -68,13 +71,14 @@ export function SidePanelProvider({ chatId, subjectId, children }: { chatId: str
 		activeKey: state.activeKey,
 		materials,
 		subjectId,
+		attachSnip: onSnip,
 		open,
 		openMaterial,
 		openFiles: () => open({ kind: "files", id: "files", title: "Files", subjectId }),
 		close: (key) => dispatch({ type: "close", key }),
 		focus: (key) => dispatch({ type: "focus", key }),
 		clear: () => dispatch({ type: "clear" }),
-	}), [state, materials, subjectId, open, openMaterial]);
+	}), [state, materials, subjectId, onSnip, open, openMaterial]);
 	return <SidePanelContext.Provider value={api}>{children}</SidePanelContext.Provider>;
 }
 
@@ -203,9 +207,10 @@ export function SidePanel() {
 }
 
 function PanelBody({ item }: { item: PanelItem }) {
+	const panel = useSidePanel();
 	if (item.kind === "files") return <FilesPicker />;
 	if (item.kind === "figure") return <FigureView item={item} />;
-	return <PdfReaderView materialId={item.id} page={item.page} jumpKey={item.nonce} compact />;
+	return <PdfReaderView materialId={item.id} page={item.page} jumpKey={item.nonce} compact onSnip={panel?.attachSnip} />;
 }
 
 function FilesPicker() {

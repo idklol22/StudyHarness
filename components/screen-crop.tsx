@@ -6,10 +6,19 @@ import { cropImageContent, type CropRect } from "./chat-image-input";
 
 /** Drag a rectangle over the captured frame; Enter confirms, Escape cancels.
  *  The overlay owns Escape completely so the side window never closes under it. */
-export function ScreenCropOverlay({ src, onConfirm, onCancel }: {
+export function ScreenCropOverlay({ src, onConfirm, onCancel,
+	title = "Select screenshot region",
+	imageAlt = "Captured screen",
+	hint = "Drag to select a region — Enter to attach, Esc to cancel.",
+	confirmLabel = "Attach selection",
+}: {
 	src: string;
 	onConfirm: (image: ImageContent) => void;
 	onCancel: () => void;
+	title?: string;
+	imageAlt?: string;
+	hint?: string;
+	confirmLabel?: string;
 }) {
 	const imageRef = useRef<HTMLImageElement>(null);
 	const overlayRef = useRef<HTMLDivElement>(null);
@@ -32,7 +41,7 @@ export function ScreenCropOverlay({ src, onConfirm, onCancel }: {
 		try { onConfirm(await cropImageContent(src, rect)); }
 		catch { setError("Could not crop that selection."); setBusy(false); }
 	};
-	return <div ref={overlayRef} tabIndex={-1} role="dialog" aria-label="Select screenshot region"
+	return <div ref={overlayRef} tabIndex={-1} role="dialog" aria-label={title}
 		data-testid="screen-crop-overlay"
 		className="fixed inset-0 z-[100] flex flex-col items-center justify-center gap-3 bg-black/85 p-4 text-white outline-none"
 		onKeyDown={(event) => {
@@ -40,10 +49,10 @@ export function ScreenCropOverlay({ src, onConfirm, onCancel }: {
 			if (event.key === "Escape") { event.preventDefault(); onCancel(); }
 			else if (event.key === "Enter") { event.preventDefault(); void confirm(); }
 		}}>
-		<p className="font-ui text-sm">Drag to select a region — Enter to attach, Esc to cancel.</p>
+		<p className="font-ui text-sm">{hint}</p>
 		<div className="relative max-h-[80vh] max-w-full overflow-hidden">
 			{/* eslint-disable-next-line @next/next/no-img-element */}
-			<img ref={imageRef} src={src} alt="Captured screen" draggable={false} className="block max-h-[80vh] max-w-full select-none"
+			<img ref={imageRef} src={src} alt={imageAlt} draggable={false} className="block max-h-[80vh] max-w-full select-none"
 				onPointerDown={(event) => {
 					if (busy) return;
 					const at = point(event);
@@ -70,7 +79,7 @@ export function ScreenCropOverlay({ src, onConfirm, onCancel }: {
 		{error && <p role="alert" className="text-sm text-destructive">{error}</p>}
 		<div className="flex gap-2">
 			<button type="button" data-testid="crop-cancel" onClick={onCancel} className="rounded-md border border-white/30 px-3 py-1.5 font-ui text-xs hover:bg-white/10">Cancel</button>
-			<button type="button" data-testid="crop-confirm" disabled={!rect || busy} onClick={() => void confirm()} className="rounded-md bg-primary px-3 py-1.5 font-ui text-xs text-primary-foreground disabled:opacity-40">Attach selection</button>
+			<button type="button" data-testid="crop-confirm" disabled={!rect || busy} onClick={() => void confirm()} className="rounded-md bg-primary px-3 py-1.5 font-ui text-xs text-primary-foreground disabled:opacity-40">{confirmLabel}</button>
 		</div>
 	</div>;
 }

@@ -7,9 +7,12 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import Link from "next/link";
-import { ArrowLeftIcon, MinusIcon, PanelLeftIcon, PlusIcon, SearchIcon } from "lucide-react";
+import { ArrowLeftIcon, MinusIcon, PanelLeftIcon, PlusIcon, ScissorsIcon, SearchIcon } from "lucide-react";
+import type { ImageContent } from "@earendil-works/pi-ai";
 import { HostMarkdown } from "@/components/host-markdown";
+import { ScreenCropOverlay } from "@/components/screen-crop";
 import { TopBar } from "@/components/top-bar";
+import { readerSnipReference, type ReaderSnip } from "@/lib/reader-snip";
 import { shouldRenderMarkdown } from "@/lib/reader-markdown";
 import { clampScale, nextZoomStep, previousZoomStep, wheelDeltaToScale, zoomAnchorOffset, zoomPercent, ZOOM_STEPS } from "@/lib/reader-zoom";
 import type { Library } from "@/src/core";
@@ -175,7 +178,7 @@ export function PdfReader({ subjectId, materialId, startPage }: { subjectId: str
  * The reader core, embeddable. `compact` (the chat side panel): a thinner toolbar, thumbnails collapsed, keys
  * scoped to the view instead of the window. `jumpKey` re-scrolls to `page` when the host re-opens the same file.
  */
-export function PdfReaderView({ materialId, page: startPage, compact = false, backHref, jumpKey }: { materialId: string; page?: number; compact?: boolean; backHref?: string; jumpKey?: number }) {
+export function PdfReaderView({ materialId, page: startPage, compact = false, backHref, jumpKey, onSnip }: { materialId: string; page?: number; compact?: boolean; backHref?: string; jumpKey?: number; onSnip?: (snip: ReaderSnip) => void }) {
 	const [library, setLibrary] = useState<Library | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [lib, setLib] = useState<PdfLib | null>(null);
@@ -193,6 +196,8 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 	const [searchIndex, setSearchIndex] = useState(0);
 	const [searched, setSearched] = useState(false);
 	const [searching, setSearching] = useState(false);
+	const [snipSource, setSnipSource] = useState<{ src: string; page: number } | null>(null);
+	const [snipError, setSnipError] = useState("");
 
 	const rootEl = useRef<HTMLDivElement>(null);
 	const scrollBox = useRef<HTMLDivElement>(null);
@@ -417,6 +422,22 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 		setScale(clampScale(Math.min((box.clientWidth - 64) / size.width, (box.clientHeight - 64) / size.height)));
 	}, [current, sizes]);
 
+	// Capture the live page canvas (never the screen), freezing both the frame
+	// and its page number so a re-open/resize underneath the overlay cannot
+	// change what gets attached.
+	const startSnip = useCallback(() => {
+		setSnipError("");
+		const canvas = scrollBox.current?.querySelector<HTMLCanvasElement>(`[data-page="${current}"] canvas`);
+		if (!canvas || canvas.width === 0) { setSnipError("Page is still rendering."); return; }
+		setSnipSource({ src: canvas.toDataURL("image/png"), page: Math.min(total, Math.max(1, current)) });
+	}, [current, total]);
+	const confirmSnip = useCallback((image: ImageContent) => {
+		const source = snipSource;
+		if (!source) return;
+		onSnip?.({ image, materialId, page: source.page, reference: readerSnipReference(material?.fileName ?? "", source.page) });
+		setSnipSource(null);
+	}, [material?.fileName, materialId, onSnip, snipSource]);
+
 	useEffect(() => {
 		const onKey = (event: KeyboardEvent) => {
 			const mod = event.ctrlKey || event.metaKey;
@@ -492,6 +513,7 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 
 	const back = backHref ?? "/";
 	const shownError = error ?? (library && !material ? "That file no longer exists." : null);
+	const showSnip = Boolean(compact && onSnip && !isText && !shownError && ready && total > 0);
 	const thumbWidth = 130;
 
 	const toolbar = (
@@ -554,6 +576,15 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 								</div>
 								<button type="button" data-testid="reader-fit-width" onClick={fitWidth} className="rounded border border-border px-2 py-1 text-muted-foreground hover:bg-accent hover:text-foreground">Fit width</button>
 								<button type="button" data-testid="reader-fit-page" onClick={fitPage} className="rounded border border-border px-2 py-1 text-muted-foreground hover:bg-accent hover:text-foreground">Fit page</button>
+								{showSnip && (
+									<>
+										<button type="button" aria-label="Snip page into chat" title="Snip into chat" data-testid="reader-snip" onClick={startSnip}
+											className="h-7 rounded border border-border p-1 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+											<ScissorsIcon className="size-3.5" aria-hidden />
+										</button>
+										{snipError && <span role="alert" className="text-xs text-muted-foreground">{snipError}</span>}
+									</>
+								)}
 							</>
 						)}
 						<label className="flex items-center gap-1 rounded border border-border px-2">
@@ -641,6 +672,15 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 					</div>
 				</div>
 			)}
+			{snipSource && <ScreenCropOverlay
+				src={snipSource.src}
+				title="Select a region to ask about"
+				imageAlt="Selected PDF page"
+				hint="Drag to select a region — Enter to attach, Esc to cancel."
+				confirmLabel="Attach to chat"
+				onCancel={() => setSnipSource(null)}
+				onConfirm={confirmSnip}
+			/>}
 		</div>
 	);
 }
