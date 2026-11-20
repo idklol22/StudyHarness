@@ -23,6 +23,7 @@ import {
 	shortLabel,
 	type LabelCandidate,
 } from "./subject-map-graph";
+import { fitView } from "./subject-map-fit";
 
 type D3Force = typeof import("d3-force");
 type GraphInstance = ForceGraph<GraphNode, GraphLink>;
@@ -168,10 +169,13 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 	const zoom = useRef(1);
 	const reducedRef = useRef(false);
 	const fitted = useRef(false);
+	const lastFittedSize = useRef({ w: 0, h: 0 });
+	const resizeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const fitKey = useRef("");
 	const draggedAt = useRef(0);
 	const lastBackgroundClick = useRef({ t: 0, x: 0, y: 0 });
 	const wheelAnimation = useRef<number | null>(null);
-	const fitRef = useRef<() => void>(() => {});
+	const fitRef = useRef<(animated?: boolean) => void>(() => {});
 
 	const load = useCallback(async () => {
 		try {
@@ -195,35 +199,58 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 		if (g) g.zoom(g.zoom()); // force-graph redraws on a (no-op) zoom setter; hover/selection live in refs
 	}, []);
 
-	const fit = useCallback((animated = true) => {
+	const fit = useCallback((animated = true): boolean => {
 		const g = graph.current;
-		if (!g) return;
-		const bbox = g.getGraphBbox();
+		if (!g) return false;
 		const { w, h } = size.current;
-		if (!bbox || !w || !h) return;
-		const pad = compact ? 18 : 28;
-		const dx = Math.max(1, bbox.x[1] - bbox.x[0]);
-		const dy = Math.max(1, bbox.y[1] - bbox.y[0]);
-		const k = Math.max(0.02, Math.min((w - 2 * pad) / dx, (h - 2 * pad) / dy, 1.5));
-		minZoom.current = k;
-		g.minZoom(k).maxZoom(ZOOM_MAX);
+		// getGraphBbox() is the POST-warmup box: layoutStudyMap normalises nodes into
+		// the positive quadrant, but applyForces re-centres them on (0,0).
+		const view = fitView(g.getGraphBbox(), w, h, compact ? 18 : 28);
+		if (!view) return false; // bbox/size not ready — the caller keeps its one-shot guard
+		minZoom.current = view.zoom;
+		g.minZoom(view.zoom).maxZoom(ZOOM_MAX);
 		const ms = animated && !reducedRef.current ? 320 : 0;
-		g.centerAt((bbox.x[0] + bbox.x[1]) / 2, (bbox.y[0] + bbox.y[1]) / 2, ms);
-		g.zoom(k, ms);
+		g.centerAt(view.centerX, view.centerY, ms);
+		g.zoom(view.zoom, ms);
+		// Consume the guards only AFTER a fit that actually happened (graph-canvas.ts:668).
+		fitted.current = true;
+		lastFittedSize.current = { w, h };
+		return true;
 	}, [compact]);
 	fitRef.current = fit;
 
 	useEffect(() => {
 		const el = box.current;
 		if (!el) return;
-		const measure = () => {
-			size.current = { w: el.clientWidth, h: el.clientHeight };
-			graph.current?.width(Math.max(1, size.current.w)).height(Math.max(1, size.current.h));
+		const measure = (fromObserver = false) => {
+			const prev = size.current;
+			const w = el.clientWidth, h = el.clientHeight;
+			size.current = { w, h };
+			graph.current?.width(Math.max(1, w)).height(Math.max(1, h));
+			// The observer's first callback just reports the size measured above — size-only,
+			// not a genuine resize. Debounce 80ms after the last real size change.
+			if (!fromObserver || (w === prev.w && h === prev.h)) return;
+			if (w <= 0 || h <= 0) return;
+			if (w === lastFittedSize.current.w && h === lastFittedSize.current.h) return;
+			if (resizeTimer.current !== null) clearTimeout(resizeTimer.current);
+			resizeTimer.current = setTimeout(() => {
+				resizeTimer.current = null;
+				const now = size.current;
+				if (now.w <= 0 || now.h <= 0) return;
+				if (now.w === lastFittedSize.current.w && now.h === lastFittedSize.current.h) return;
+				fitRef.current(false); // instant — the graph is already settling
+			}, 80);
 		};
 		measure();
-		const ro = new ResizeObserver(measure);
+		const ro = new ResizeObserver(() => measure(true));
 		ro.observe(el);
-		return () => ro.disconnect();
+		return () => {
+			ro.disconnect();
+			if (resizeTimer.current !== null) {
+				clearTimeout(resizeTimer.current);
+				resizeTimer.current = null;
+			}
+		};
 	}, []);
 
 	useEffect(() => {
@@ -396,11 +423,13 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 			cancelled = true;
 			instance?._destructor();
 			graph.current = null;
+			fitted.current = false; // a remount (incl. React dev double-mount) must re-fit
 			setReady(false);
 		};
 	}, [redraw]);
 
-	// Data changes keep the learner's own pan/zoom; only the first load is fitted.
+	// Data changes keep the learner's own pan/zoom; only the first settle after
+	// the initial load or a subject/compact switch (and genuine resizes) re-fit.
 	useEffect(() => {
 		if (!ready || !graphData) return;
 		const g = graph.current;
@@ -408,15 +437,30 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 		adjacency.current = buildAdjacency(graphData.links);
 		g.graphData(graphData);
 		if (d3.current) applyForces(g, d3.current, reducedRef.current);
-		if (!fitted.current && graphData.nodes.length) {
-			const raf = requestAnimationFrame(() => {
-				fitted.current = true;
-				fit(false);
-			});
-			return () => cancelAnimationFrame(raf);
-		}
 		redraw();
-	}, [ready, graphData, fit, redraw]);
+
+		// A new subject/map size is a new fit scope; ordinary reloads are not.
+		const key = `${subjectId ?? ""}\u0000${compact}`;
+		if (fitKey.current !== key) {
+			fitKey.current = key;
+			fitted.current = false;
+			lastFittedSize.current = { w: 0, h: 0 };
+		}
+		if (fitted.current || !graphData.nodes.length) return;
+
+		// force-graph's own auto-zoom runs on `onFinishUpdate`, which can land after a
+		// one-RAF fit and override it. Fit once the simulation settles instead, with a
+		// fallback for a hidden tab where the tick loop never runs. `fit()` itself only
+		// consumes the one-shot guard when the bbox and size are actually ready.
+		let fallback: ReturnType<typeof setTimeout> | null = null;
+		const tryFit = () => { if (!fitted.current) fitRef.current(false); };
+		g.onEngineStop(tryFit);
+		fallback = setTimeout(tryFit, 2000);
+		return () => {
+			g.onEngineStop(() => {});
+			if (fallback !== null) clearTimeout(fallback);
+		};
+	}, [ready, graphData, redraw, subjectId, compact]);
 
 	// Wheel: captured with passive:false so the page can never scroll under the graph.
 	useEffect(() => {
