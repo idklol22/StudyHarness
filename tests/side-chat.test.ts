@@ -102,6 +102,15 @@ describe("side ask input", () => {
 		assert.equal(retry.text, "");
 	});
 
+	it("accepts a nested first turn and rejects bad parents", () => {
+		const nested = parseSideAskInput({ threadId: "side_child", parentThreadId: "side_parent", text: "more", quotes: [] });
+		assert.equal(nested.threadId, "side_child");
+		assert.equal(nested.parentThreadId, "side_parent");
+		assert.throws(() => parseSideAskInput({ threadId: "side_x", parentThreadId: "side_x", text: "q", quotes: [] }), SideChatInputError);
+		assert.throws(() => parseSideAskInput({ threadId: "side_x", parentThreadId: "bad id!", text: "q", quotes: [] }), SideChatInputError);
+		assert.throws(() => parseSideAskInput({ anchor, parentThreadId: "side_parent", text: "q", quotes: [] }), SideChatInputError);
+	});
+
 	it("refuses bad shapes", () => {
 		for (const bad of [
 			null,
@@ -494,5 +503,57 @@ describe("side chat service", () => {
 		const lines = await readAll(res2);
 		assert.equal(lines.at(-1)!.type, "error");
 		assert.equal(chatStore.getChat(other.chatId), null);
+	});
+
+	it("creates a nested thread with the client id and the parent context once", async () => {
+		const { service, chatId, anchor, answer, contexts } = setup();
+		answer("parent answer");
+		const parent = (await readAll(await service.ask(chatId, { anchor, text: "parent question", quotes: [] }))).at(-1)!.thread!;
+
+		answer("nested answer");
+		const nestedId = "side_nested_1";
+		const lines = await readAll(await service.ask(chatId, { threadId: nestedId, parentThreadId: parent.id, text: "nested question", quotes: ["Plain passage"] }));
+		const nested = lines.at(-1)!.thread!;
+		assert.equal(nested.id, nestedId, "the client's generated id is adopted verbatim");
+		const threads = chatStore.getChat(chatId)!.sideChats!;
+		assert.equal(threads.length, 2);
+		assert.equal(threads[1]!.parentThreadId, parent.id);
+		assert.deepEqual(threads[1]!.anchor, parent.anchor);
+		const context = JSON.stringify(contexts.at(-1)!.messages);
+		assert.equal((context.match(/<lesson>/g) ?? []).length, 1);
+		assert.equal((context.match(/<passage>/g) ?? []).length, 1);
+		assert.match(context, /parent question/);
+		assert.match(context, /parent answer/);
+		assert.match(context, /nested question/);
+		assert.match(context, /Plain passage/);
+
+		// A later turn in the nested thread sends only its threadId; the parent
+		// is already stored and still supplies the lesson/passage once.
+		answer("nested again");
+		await readAll(await service.ask(chatId, { threadId: nestedId, text: "second nested", quotes: [] }));
+		const later = JSON.stringify(contexts.at(-1)!.messages);
+		assert.equal((later.match(/<lesson>/g) ?? []).length, 1);
+		assert.match(later, /parent question/);
+		assert.match(later, /second nested/);
+	});
+
+	it("bridges a parent that still awaits its answer, rejects depth four and unknown parents", async () => {
+		const { service, chatId, anchor, answer, faux, contexts } = setup();
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => (release = resolve));
+		faux.appendResponses([async () => (await gate, fauxAssistantMessage("late parent"))]);
+		const parentRes = await service.ask(chatId, { anchor, text: "parent?", quotes: [] });
+		const rootId = chatStore.getChat(chatId)!.sideChats![0]!.id;
+		answer("child answer");
+		const child = (await readAll(await service.ask(chatId, { threadId: "side_n2", parentThreadId: rootId, text: "child?", quotes: [] }))).at(-1)!.thread!;
+		answer("grandchild answer");
+		const grandchild = (await readAll(await service.ask(chatId, { threadId: "side_n3", parentThreadId: child.id, text: "grandchild?", quotes: [] }))).at(-1)!.thread!;
+		assert.equal(chatStore.getChat(chatId)!.sideChats!.length, 3);
+		assert.equal((await service.ask(chatId, { threadId: "side_n4", parentThreadId: grandchild.id, text: "too deep", quotes: [] })).status, 409);
+		assert.equal((await service.ask(chatId, { threadId: "side_orphan", parentThreadId: "side_missing", text: "x", quotes: [] })).status, 404);
+		assert.equal(chatStore.getChat(chatId)!.sideChats!.length, 3, "refusals save nothing");
+		release();
+		await parentRes.text();
+		assert.match(JSON.stringify(contexts[0]!.messages), /The parent follow-up has no answer yet\./);
 	});
 });

@@ -62,6 +62,7 @@ import {
 	promptEntriesOf,
 	sideEntryPoints,
 	sideSegmentId,
+	threadPillTitle,
 	textPartMessageId,
 	kbdEventForAction as kbdEventForChat,
 	type ChatPlacement,
@@ -96,7 +97,7 @@ import { revealCitationSource } from "@/components/citation-source";
 import { createSideQuestionActions, SideThreadBody, SideThreadPanel, SideThreadPopover } from "@/components/side-thread";
 import { FilesButton, SavedNoteLink, SidePanel, SidePanelProvider } from "@/components/panel/side-panel";
 import { CitedText } from "@/components/panel/cited-text";
-import { useSideThread, type SideThreadOpenArgs } from "@/components/use-side-thread";
+import { useSideThread, type SidePassage, type SideThreadAnchor, type SideThreadOpenArgs } from "@/components/use-side-thread";
 import { useRouter } from "next/navigation";
 import { PracticeDock } from "@/components/practice-dock";
 import { PluginProblemDock, type PluginProblemDockProps } from "./plugin-problem-dock";
@@ -516,7 +517,7 @@ export function Chat({
 				problem: activeProblemRef.current !== null,
 				busy: busyRef.current,
 			});
-			if (target === "side-thread") closeSideThreadRef.current();
+			if (target === "side-thread") collapseFocusedRef.current();
 			else if (target === "question") { pluginAbortTarget.current = pluginQuestion; setAbortAsk("question"); }
 			else if (target === "problem") setAbortAsk("problem");
 			else if (target === "turn") setAbortAsk("turn");
@@ -1058,6 +1059,29 @@ export function Chat({
 			});
 		} else sideThread.open(args);
 	}, [nativeMessages, recording.active, recording.destinationId, recording.finishFor, sideThread.open, sideThread.state]);
+	// A nested follow-up gets a generated id + parent and steals focus.
+	const openNested = useCallback((parentThreadId: string, passage: SidePassage, anchor: SideThreadAnchor) => {
+		sideThread.openNested(parentThreadId, passage, anchor);
+	}, [sideThread.openNested]);
+	const closeSideWindow = useCallback((id: string) => {
+		const navigation = ++sideNavigation.current;
+		void recording.finishFor(`side:${id}`).then(() => {
+			if (navigation === sideNavigation.current) sideThread.closeWindow(id);
+		});
+	}, [recording.finishFor, sideThread.closeWindow]);
+	const sideWindowList = Object.values(sideThread.windows);
+	// Depth comes from the parent chain; an unsaved nested window's parent is
+	// in the manager even before its durable thread exists.
+	const sideDepthOf = (id: string): number => {
+		const parents = new Map<string, string | undefined>([
+			...sideThread.threads.map((thread) => [thread.id, thread.parentThreadId] as const),
+			...sideWindowList.map((window) => [window.threadId, window.parentThreadId] as const),
+		]);
+		let depth = 1; const seen = new Set([id]); let parent = parents.get(id);
+		while (parent && !seen.has(parent)) { seen.add(parent); depth++; parent = parents.get(parent); }
+		return depth;
+	};
+	const dockedSideState = sideThread.state;
 	const goToCurrentSideStep = sideThread.state && sideThread.currentSegmentId && sideThread.state.segmentId !== sideThread.currentSegmentId
 		? () => openSideThread({ sourceMessageId: sideThread.currentSegmentId!, anchor: sideThread.state!.anchor }) : undefined;
 	const sideDictationFor = (id: string) => {
@@ -1085,6 +1109,8 @@ export function Chat({
 	sideThreadOpenRef.current = sideThread.state !== null;
 	const closeSideThreadRef = useRef(closeSideThread);
 	closeSideThreadRef.current = closeSideThread;
+	const collapseFocusedRef = useRef(sideThread.collapseFocused);
+	collapseFocusedRef.current = sideThread.collapseFocused;
 	const toggleQuestionThread = useCallback(() => {
 		if (!isInteractionScopeEligible(sessionFindScopeRef.current, controller)) return;
 		if (sideThreadOpenRef.current) closeSideThreadRef.current();
@@ -2249,47 +2275,76 @@ export function Chat({
 					}}
 				/>
 				</Conversation>
-				{sideThread.state?.mode === "panel" && (
+				{dockedSideState && sideThread.manager.mode === "panel" && (
 					<SideThreadPanel>
 						<SideThreadBody
-							key={sideThread.state.threadId}
-							state={sideThread.state}
+							key={dockedSideState.threadId}
+							state={dockedSideState}
 							chatId={chatId}
-							draft={sideThread.draftFor(sideThread.state.threadId)}
-							readDraft={sideThread.draftFor.bind(null, sideThread.state.threadId)}
-							dictation={sideDictationFor(sideThread.state.threadId)}
-							onDraftChange={sideThread.saveDraft.bind(null, sideThread.state.threadId)}
-							onAsk={(text, retry) => sideThread.ask(text, retry, sideThread.state!.threadId)}
-							onStop={sideThread.stop}
+							draft={sideThread.draftFor(dockedSideState.threadId)}
+							readDraft={() => sideThread.draftFor(dockedSideState.threadId)}
+							dictation={sideDictationFor(dockedSideState.threadId)}
+							onDraftChange={(text) => sideThread.saveDraft(dockedSideState.threadId, text)}
+							onAsk={(text, retry) => sideThread.ask(text, retry, dockedSideState.threadId)}
+							onStop={() => sideThread.stop(dockedSideState.threadId)}
 							onExpand={sideThread.expand}
 							onFloat={sideThread.float}
-							onClose={closeSideThread}
+							onClose={() => closeSideWindow(dockedSideState.threadId)}
 							onCurrentStep={goToCurrentSideStep}
-							onModelChange={sideThread.setModel}
+							onModelChange={(model) => sideThread.setModel(model, dockedSideState.threadId)}
+							depth={sideDepthOf(dockedSideState.threadId)}
+							openNested={openNested}
 						/>
 					</SideThreadPanel>
 				)}
 
 				<PluginSessionPanels sessionId={chatId} sessionKind={kind === "practice" ? "practice" : "teaching"} />
 
-				{sideThread.state?.mode === "popover" && (
-					<SideThreadPopover
-						state={sideThread.state}
+				{sideThread.manager.mode === "popover" && sideWindowList.filter((window) => !sideThread.collapsed[window.threadId]).map((window) => {
+					const id = window.threadId;
+					return <SideThreadPopover
+						key={id}
+						state={window}
 						chatId={chatId}
-						draft={sideThread.draftFor(sideThread.state.threadId)}
-						readDraft={sideThread.draftFor.bind(null, sideThread.state.threadId)}
-						dictation={sideDictationFor(sideThread.state.threadId)}
-						onDraftChange={sideThread.saveDraft.bind(null, sideThread.state.threadId)}
+						frame={sideThread.frames[id] ?? null}
+						onFrame={(frame) => sideThread.setFrame(id, frame)}
+						focused={sideThread.manager.focusedThreadId === id}
+						arranged={sideThread.arranged}
+						depth={sideDepthOf(id)}
+						openNested={openNested}
+						onCollapse={() => sideThread.collapse(id)}
+						onArrange={sideThread.toggleArrange}
+						onFocus={() => sideThread.focus(id)}
+						draft={sideThread.draftFor(id)}
+						readDraft={() => sideThread.draftFor(id)}
+						dictation={sideDictationFor(id)}
+						onDraftChange={(text) => sideThread.saveDraft(id, text)}
 						composer={() => composerInputRef.current}
-						onAsk={(text, retry) => sideThread.ask(text, retry, sideThread.state!.threadId)}
-						onStop={sideThread.stop}
+						onAsk={(text, retry, images) => sideThread.ask(text, retry, id, images)}
+						onStop={() => sideThread.stop(id)}
 						onExpand={sideThread.expand}
 						onFloat={sideThread.float}
-						onClose={closeSideThread}
+						onClose={() => closeSideWindow(id)}
 						onCurrentStep={goToCurrentSideStep}
-						onModelChange={sideThread.setModel}
-					/>
-				)}
+						onModelChange={(model) => sideThread.setModel(model, id)}
+					/>;
+				})}
+
+				{/* Collapsed windows stay as a bottom-left pill stack, including
+				    while the focused thread is docked. */}
+				{sideWindowList.filter((window) => sideThread.collapsed[window.threadId]).map((window, index) => {
+					const id = window.threadId;
+					const focused = sideThread.manager.focusedThreadId === id;
+					const title = threadPillTitle(window.messages.find((message) => message.role === "user")?.text ?? "Follow-up");
+					return <button key={id} type="button" data-testid="side-pill" data-thread-id={id}
+						aria-label={`Restore follow-up: ${title}`}
+						onClick={() => { sideThread.uncollapse(id); sideThread.focus(id); }}
+						style={{ position: "fixed", left: 16, bottom: 16 + index * 36, maxWidth: "min(240px, calc(100vw - 32px))", height: 28 }}
+						className={`flex items-center gap-1 overflow-hidden rounded-full border bg-card px-3 font-ui text-xs text-muted-foreground shadow-sm ${focused ? "z-[61] border-[color:var(--lh-border-strong)] text-foreground" : "z-[60] border-border"}`}>
+						{window.answering && <span aria-hidden="true" className="text-muted-foreground">•••</span>}
+						<span className="truncate">{title}</span>
+					</button>;
+				})}
 
 				{/* The session-scoped focuses (chrome-melt wave, 2026-09-19): mounted
 				    INSIDE the session area — absolute inset-0 siblings of the scroller,

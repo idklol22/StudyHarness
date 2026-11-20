@@ -18,6 +18,9 @@ export interface SelectionAction {
 	label: string;
 	ariaLabel: string;
 	icon: LucideIcon;
+	/** Optional test hook for actions owned by another surface (e.g. a
+	 *  follow-up window's nested question button). */
+	testId?: string;
 	/** A reason the action can't run for this selection (e.g. "Shorten
 	 *  selection"): shown instead of the label, button disabled. */
 	disabledLabel?: (capture: CapturedSelection) => string | null;
@@ -47,6 +50,7 @@ export function SelectionToolbarButtons({ capture, actions, onDone }: {
 						type="button"
 						size="xs"
 						variant="outline"
+						data-testid={action.testId}
 						disabled={disabled !== null}
 						aria-label={disabled ?? action.ariaLabel}
 						className="bg-popover shadow-md dark:bg-popover dark:hover:bg-accent"

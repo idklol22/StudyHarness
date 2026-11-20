@@ -12,7 +12,7 @@ export type SideThreadViewport = {
 
 /** 26rem, the popover's width beside a passage. */
 export const SIDE_THREAD_WIDTH = 416;
-const EDGE = 8;
+export const EDGE = 8;
 const GAP = 8;
 const CAP_VH = 0.6;
 
@@ -97,6 +97,33 @@ export type SideThreadResizeEdge = "n" | "ne" | "e" | "se" | "s" | "sw" | "w" | 
 export function fitResizableSideThreadFrame(frame: SideThreadFrame, viewport: SideThreadViewport): SideThreadFrame {
 	const width = Math.min(Math.max(0, viewport.width - 2 * EDGE), Math.max(SIDE_THREAD_WIDTH, frame.width));
 	return { ...fitSideThreadFrame(frame, width, viewport), width };
+}
+
+/** Each new follow-up cascades from the last focused window. The step shrinks
+ *  on narrow screens; the result is always clamped back into the viewport. */
+export function cascadeFrame(from: SideThreadFrame, viewport: SideThreadViewport, step?: number): SideThreadFrame {
+	const distance = step ?? (viewport.width < 640 ? 16 : 32);
+	return fitResizableSideThreadFrame({ ...from, x: from.x + distance, y: from.y + distance }, viewport);
+}
+
+/** Tile the open windows in the right-hand 60% band. Equal cells, 8px margins
+ *  and gaps; one column on narrow screens. Input order (and therefore z-order)
+ *  is preserved — only geometry changes. */
+export function arrangeFrames(frames: readonly SideThreadFrame[], viewport: SideThreadViewport): SideThreadFrame[] {
+	const count = frames.length;
+	if (!count) return [];
+	const bandLeft = Math.round(viewport.width * 0.4);
+	const cols = viewport.width < 640 ? 1 : Math.min(count, 3);
+	const rows = Math.ceil(count / cols);
+	const cellWidth = Math.max(0, (viewport.width - bandLeft - (cols + 1) * EDGE) / cols);
+	const cellHeight = Math.max(0, (viewport.height - (rows + 1) * EDGE) / rows);
+	return frames.map((frame, index) => ({
+		...frame,
+		x: bandLeft + EDGE + (index % cols) * (cellWidth + EDGE),
+		y: EDGE + Math.floor(index / cols) * (cellHeight + EDGE),
+		width: cellWidth,
+		height: cellHeight,
+	}));
 }
 
 /** Each handle keeps its opposite edge fixed, except when window/native
