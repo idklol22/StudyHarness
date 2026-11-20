@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef } from "react";
 import { useStickToBottomContext, type StickToBottomContext } from "use-stick-to-bottom";
-import { messageAnchorId, messageIdFromHash } from "@/src/core";
+import { messageAnchorId, messageIdFromHash, namespacedId } from "@/src/core";
 
 export type SessionScrollContext = Pick<StickToBottomContext, "scrollRef" | "stopScroll">;
 
@@ -31,7 +31,7 @@ export function scrollSessionTarget(target: Range | HTMLElement, scope: HTMLElem
  * frame-chained rAF proved cancellable mid-flight in dev (the owner's
  * every-link-lands-at-bottom report, 2026-10-13) — a synchronous tick that
  * retries until both elements exist has no cancellation window. */
-export function SessionMessageNavigation() {
+export function SessionMessageNavigation({ idPrefix }: { idPrefix?: string } = {}) {
 	const context = useStickToBottomContext();
 	// ABSORB IDENTITY CHURN (the 2026-10-13 heisenbug): use-stick-to-bottom
 	// re-creates stopScroll (and thus this context) while its initial scroll
@@ -58,7 +58,7 @@ export function SessionMessageNavigation() {
 		const hash = window.location.hash;
 		const messageId = messageIdFromHash(hash);
 		const main = scrollRef.current;
-		const target = messageId ? document.getElementById(messageAnchorId(messageId)) : null;
+		const target = messageId ? document.getElementById(namespacedId(idPrefix ?? "", messageAnchorId(messageId))) : null;
 		if (!main || !target || !main.contains(target)) return false;
 		if (lastJump.current?.hash === hash && lastJump.current.target === target) return true;
 		stopScroll();
@@ -68,7 +68,7 @@ export function SessionMessageNavigation() {
 		flash.current = { target, timer: window.setTimeout(clearFlash, 2_000) };
 		lastJump.current = { hash, target };
 		return true;
-	}, [clearFlash]);
+	}, [clearFlash, idPrefix]);
 
 	// Arrival on mount (a graph link opened this session, or a full load
 	// carried the hash): retry on a short interval until the scroller and the

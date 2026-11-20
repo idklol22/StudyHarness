@@ -872,6 +872,23 @@ function SessionsSidebar() {
 						>
 							Export as Markdown…
 						</button>
+						{/* Tiled chats (T17): open this session beside the others.
+						    On /tiles the live board owns its ids, so it takes the add
+						    through an event (a push would only re-render the server
+						    payload); everywhere else navigate to a fresh one-tile board. */}
+						<button
+							type="button"
+							data-testid="ctx-open-tile"
+							onClick={() => {
+								const id = ctxChatId;
+								setCtxChatId(null);
+								if (pathname === "/tiles") window.dispatchEvent(new CustomEvent("lh:tiles-add", { detail: { id } }));
+								else router.push(`/tiles?ids=${encodeURIComponent(id)}`);
+							}}
+							className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-accent"
+						>
+							Open in tile
+						</button>
 						<button
 							type="button"
 							data-testid="ctx-delete"
