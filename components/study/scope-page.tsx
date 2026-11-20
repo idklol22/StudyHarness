@@ -25,8 +25,10 @@ import { useServerEvent } from "@/components/server-events";
 import { NotesPanel } from "./notes-view";
 import { CardsPanel } from "./cards-panel";
 import { SubjectOverview } from "./subject-overview";
+import { SubjectBoard } from "./subject-board";
 
 const SUBJECT_TABS = [
+	{ id: "board", label: "Board" },
 	{ id: "overview", label: "Overview" },
 	{ id: "topics", label: "Topics" },
 	{ id: "files", label: "Files" },
@@ -213,6 +215,8 @@ export function ScopePage({ subjectId, topicId }: { subjectId: string; topicId?:
 					<ScopeTabs tabs={tabs} active={active} onChange={setActiveTab} />
 
 					<div className="mt-2" data-testid="scope-content">
+						{active === "board" && !topic && <SubjectBoard subjectId={subjectId} library={library} chats={chats} />}
+
 						{active === "overview" && (
 							<SubjectOverview
 								subjectId={subjectId}

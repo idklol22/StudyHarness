@@ -118,6 +118,7 @@ export * from "./study/colors.ts";
 export * from "./study/deadlines.ts";
 export * from "./study/inbox.ts";
 export * from "./study/overview.ts";
+export * from "./study/board.ts";
 export * from "./study/lecture-meta.ts";
 export * from "./study/notes.ts";
 export * from "./study/cards.ts";
