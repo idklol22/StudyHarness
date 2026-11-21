@@ -17,7 +17,7 @@ import { useRouter } from "next/navigation";
 import { FolderIcon, GripVertical, LayoutGridIcon, XIcon } from "lucide-react";
 import { threadPillTitle, type ChatPlacement, type ChatSettings, type LhMessage } from "@/src/core";
 import {
-	activeTabForSlot, axisLock, bindingForAction, columnAtPoint, createWheelRouterState, DEFAULT_COLUMN_WIDTH, dragDecisionFor, emptyWorkspaceLayout, eventBinding, focusTab, isDoubleTap, kbdEventForAction, KEYBOARD_ACTIONS, KEYMAP_CHANGED_EVENT, layoutFromSideWindows, MIN_COLUMN_WIDTH, MIN_WINDOW_WIDTH, nextTabId, normalizeWheelDelta, openNestedFollowup, overviewDropAction, parseWorkspaceLayout, pickHorizontalIndex, previewRect, resetSizes, routeHorizontalWheel, rowPageScroll, serializeWorkspaceLayout, sideWindowsStorageKey, sizeWindow, SNAP_MARGIN, snapEdge, stackTargetForFocus, workspaceFocusOrder, workspaceReducer, workspaceStorageKey,
+	activeTabForSlot, axisLock, bindingForAction, columnAtPoint, createWheelRouterState, DEFAULT_COLUMN_WIDTH, dragDecisionFor, emptyWorkspaceLayout, eventBinding, focusTab, isDoubleTap, kbdEventForAction, KEYBOARD_ACTIONS, KEYMAP_CHANGED_EVENT, layoutFromSideWindows, MIN_COLUMN_WIDTH, MIN_WINDOW_WIDTH, newWindowAction, nextTabId, normalizeWheelDelta, openNestedFollowup, overviewDropAction, parseWorkspaceLayout, pickHorizontalIndex, previewRect, resetSizes, routeHorizontalWheel, rowPageScroll, serializeWorkspaceLayout, sideWindowsStorageKey, sizeWindow, SNAP_MARGIN, snapEdge, stackTargetForFocus, workspaceFocusOrder, workspaceReducer, workspaceStorageKey,
 	type Frame, type KeyAction, type OverviewDropTarget, type PreviewRect, type ScrollableRect, type SnapEdge, type WheelRouterState, type WorkspaceAction,
 	type WorkspaceColumn, type WorkspaceLayout, type WorkspaceWindow,
 } from "@/src/core";
@@ -177,7 +177,12 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 		}
 		for (const item of panel?.items ?? []) {
 			const refId = itemKey(item);
-			map[`reader:${refId}`] = { id: `reader:${refId}`, kind: "reader", refId, title: item.title || "Reader" };
+			// T41: subject files share one tabs stack. Citation instances
+			// (`pdf:m1#1`) are panel items too, so they join it as well; figures
+			// and the `files:files` picker stay unstacked.
+			const stackKey = item.kind === "pdf" || item.kind === "note" ? "files" : undefined;
+			map[`reader:${refId}`] = { id: `reader:${refId}`, kind: "reader", refId, title: item.title || "Reader",
+				...(stackKey ? { stackKey } : {}) };
 		}
 		if (workspaceChats) {
 			for (const [id, payload] of Object.entries(workspaceChats)) {
@@ -255,7 +260,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 						next = workspaceReducer(next, { type: "undock", id, frame });
 						if (next.focusedId === null) next = workspaceReducer(next, { type: "focus", id });
 					}
-				} else next = workspaceReducer(next, { type: "dock", id, edge: "right" });
+				} else next = workspaceReducer(next, newWindowAction(next, window));
 			}
 			return next;
 		});

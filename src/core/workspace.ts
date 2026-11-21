@@ -27,7 +27,16 @@ import { parseSideWindowState } from "./side-thread-windows.ts";
 export type WorkspaceKind = "chat" | "reader" | "followup";
 export type SnapEdge = "left" | "right" | "top" | "bottom";
 
-export interface WorkspaceWindow { id: string; kind: WorkspaceKind; refId: string; title: string }
+export interface WorkspaceWindow {
+	id: string;
+	kind: WorkspaceKind;
+	refId: string;
+	title: string;
+	/** T41: a shared tab stack this window joins when newly discovered. Only
+	 *  subject files (`pdf`/`note` readers) carry `"files"`; figures, the files
+	 *  picker, chats and follow-ups are unstacked. Not persisted in the layout. */
+	stackKey?: string;
+}
 
 /** `windows` is kept as a mirror of `slots.map(slot => slot[0]!)` so records
  *  written before stacks existed still load. When `slots` is absent, `windows`
@@ -189,6 +198,49 @@ export function activeTabForSlot(layout: WorkspaceLayout, slot: readonly string[
 	const anchor = slot[0] ?? "";
 	const active = layout.activeTab?.[anchor];
 	return active && slot.includes(active) ? active : anchor;
+}
+
+/** A window id's shared-stack membership, derived from the id because the
+ *  layout stores ids only (and T41 deliberately persists no `stackKey`).
+ *  `reader:pdf:*` and `reader:note:*` — including citation instances like
+ *  `reader:pdf:m1#1` — are subject files in the `"files"` stack. Figures, the
+ *  `reader:files:files` picker, chats and follow-ups belong to no stack. */
+function stackKeyForWindowId(id: string): string | undefined {
+	return /^reader:(?:pdf|note):/.test(id) ? "files" : undefined;
+}
+
+/**
+ * T41 — the single reducer action for a window first seen in the registry
+ * reconcile effect. A window carrying `stackKey` joins the matching live stack:
+ * scan columns left→right / slots top→bottom for the first slot holding a
+ * member of that stack, then stack onto that slot's ACTIVE tab (never a stored
+ * id that may since have been removed). With no key, or no live member, dock a
+ * fresh column on `edge` of `width`.
+ *
+ * Pure and total: `layout` is only read; an empty/unknown input still yields a
+ * valid dock action.
+ */
+export function newWindowAction(
+	layout: WorkspaceLayout,
+	win: WorkspaceWindow,
+	width?: number,
+	edge?: SnapEdge,
+): WorkspaceAction {
+	const dock: WorkspaceAction = {
+		type: "dock",
+		id: win?.id ?? "",
+		edge: edge ?? "right",
+		width: width ?? DEFAULT_COLUMN_WIDTH,
+	};
+	if (!win?.stackKey || !layout?.columns?.length) return dock;
+	for (const column of layout.columns) {
+		for (const slot of slotsOf(column)) {
+			if (slot.some((id) => stackKeyForWindowId(id) === win.stackKey)) {
+				return { type: "stack", id: win.id, ontoId: activeTabForSlot(layout, slot) };
+			}
+		}
+	}
+	return dock;
 }
 
 /** Rebuild the anchor-keyed active-tab record after any slot change. Entries
@@ -742,7 +794,10 @@ export function workspaceReducer(layout: WorkspaceLayout, action: WorkspaceActio
 		}
 		case "stack": {
 			if (action.id === action.ontoId) return layout;
-			if (!firstPlacement(layout, action.id)) return layout;
+			// T41: a newly discovered file is stacked before it has any
+			// placement, so — like `dock`/`undock` — `stack` may introduce an
+			// absent id. `removeIdImpl` still repairs an id that IS present, and
+			// the target check below rejects a missing `ontoId`.
 			const exists = layout.columns.some((column) => slotsOf(column).some((slot) => slot.includes(action.ontoId)));
 			if (!exists) return layout;
 			next = insertStack(removeIdImpl(layout, action.id, "preserve"), action);
