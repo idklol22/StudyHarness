@@ -17,7 +17,7 @@ import { useRouter } from "next/navigation";
 import { FolderIcon, GripVertical, LayoutGridIcon, XIcon } from "lucide-react";
 import { isTypingElement, resolveSettings, sanitizeUserSettings, threadPillTitle, type ChatPlacement, type ChatSettings, type LhMessage } from "@/src/core";
 import {
-	activeTabForSlot, axisLock, bindingForAction, columnAtPoint, createWheelRouterState, DEFAULT_COLUMN_WIDTH, dragDecisionFor, emptyWorkspaceLayout, eventBinding, focusTab, isDoubleTap, kbdEventForAction, KEYBOARD_ACTIONS, KEYMAP_CHANGED_EVENT, layoutFromSideWindows, MIN_COLUMN_WIDTH, MIN_WINDOW_WIDTH, newWindowAction, nextTabId, normalizeWheelDelta, openNestedFollowup, overviewDropAction, parseWorkspaceLayout, pickHorizontalIndex, previewRect, resetSizes, routeHorizontalWheel, rowPageScroll, serializeWorkspaceLayout, sideWindowsStorageKey, sizeWindow, SNAP_MARGIN, snapEdge, stackTargetForFocus, workspaceFocusOrder, workspaceReducer, workspaceStorageKey,
+	activeTabForSlot, axisLock, bindingForAction, columnAtPoint, createWheelRouterState, DEFAULT_COLUMN_WIDTH, dragDecisionFor, emptyWorkspaceLayout, eventBinding, focusTab, isDoubleTap, kbdEventForAction, KEYBOARD_ACTIONS, KEYMAP_CHANGED_EVENT, layoutFromSideWindows, MIN_COLUMN_WIDTH, MIN_WINDOW_WIDTH, newWindowAction, nextTabId, normalizeWheelDelta, openNestedFollowup, overviewDropAction, parseWorkspaceLayout, pickHorizontalIndex, previewRect, resetSizes, routeHorizontalWheel, rowPageScroll, serializeWorkspaceLayout, sideWindowsStorageKey, sizeWindow, SNAP_MARGIN, snapEdge, stackTargetForFocus, windowFocusClass, workspaceFocusOrder, workspaceReducer, workspaceStorageKey,
 	type Frame, type KeyAction, type OverviewDropTarget, type PreviewRect, type ScrollableRect, type SnapEdge, type WheelRouterState, type WorkspaceAction,
 	type WorkspaceColumn, type WorkspaceLayout, type WorkspaceWindow,
 } from "@/src/core";
@@ -1154,9 +1154,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 				style={height !== undefined ? { height } : undefined}
 				className={cn("flex min-h-[120px] min-w-[200px] flex-col rounded-lg border border-border bg-card",
 					height === undefined ? "flex-1" : "shrink-0",
-					focused
-						? "outline outline-1 -outline-offset-1 outline-[var(--lh-accent)]"
-						: "opacity-30 transition-opacity hover:opacity-100 focus-within:opacity-100")}>
+					windowFocusClass(focused))}>
 				{chrome(id, window, focused, chatIndexById[id] ?? 0, { slot, columnId: column.id, slotIndex: at }, true)}
 			</div>
 		</Fragment>;

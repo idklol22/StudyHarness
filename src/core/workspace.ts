@@ -87,6 +87,13 @@ export const FLOAT_SNAP_MARGIN = 24;
 export const DEFAULT_COLUMN_WIDTH = 480;
 export const WORKSPACE_STORAGE_PREFIX = "lh:workspace:";
 
+/** T44: the accent ring is the ONLY focus treatment on a window. Windows are
+ *  fully opaque in every focus state; never reintroduce focus-driven dimming. */
+export const FOCUS_RING_CLASS = "outline outline-2 -outline-offset-2 outline-[var(--lh-focus)]";
+export function windowFocusClass(focused: boolean): string {
+	return focused ? FOCUS_RING_CLASS : "";
+}
+
 /** localStorage keys are namespaced per chat: `<prefix><chatId>`. */
 export function workspaceStorageKey(chatId: string): string {
 	return `${WORKSPACE_STORAGE_PREFIX}${chatId}`;
