@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-	CHAT_IMAGE_LIMITS, downscaleDimensions, isImageFile, learnerModelContent,
+	canAttachContentImage, CHAT_IMAGE_LIMITS, downscaleDimensions, isImageFile, learnerModelContent,
 	outputImageMimeType, validateImageAttachments,
 } from "../src/core/chat-images.ts";
 import { imageDimensions } from "../src/core/image-dimensions.ts";
@@ -50,6 +50,10 @@ test("existing attachments count toward the ceiling and the boundary file is acc
 	const second = validateImageAttachments([candidates[0]!], 6);
 	assert.equal(second.accepted.length, 0);
 	assert.match(second.rejected[0]!.reason, /At most 6 images/);
+});
+
+test("the content-image count guard mirrors the six-image ceiling", () => {
+	assert.deepEqual([canAttachContentImage(5), canAttachContentImage(CHAT_IMAGE_LIMITS.maxCount)], [true, false]);
 });
 
 test("MIME type, extension fallback and output encoding follow the screenshot rule", () => {

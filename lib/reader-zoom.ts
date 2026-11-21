@@ -57,3 +57,53 @@ export function zoomAnchorOffset(scrollOffset: number, anchor: number, oldScale:
 export function zoomPercent(scale: number): number {
 	return Math.round(scale * 100);
 }
+
+/** CSS stretch applied to the committed render while a new scale settles. Pure. */
+export function cssScaleFactor(scale: number, renderScale: number): number {
+	return scale / renderScale;
+}
+
+/** Total text-layer scale: the committed render scale times its CSS stretch. Pure. */
+export function combinedTextScale(renderScale: number, factor: number): number {
+	return renderScale * factor;
+}
+
+/** Backing pixels per displayed CSS pixel at a target scale. Pure. */
+export function effectiveBackingScale(scale: number, renderScale: number, dpr: number): number {
+	return dpr * renderScale / scale;
+}
+
+/** A jump whose committed canvas would drop below 1 backing pixel per CSS pixel must render now, not after the debounce. Pure. */
+export function needsImmediateRender(scale: number, renderScale: number, dpr: number): boolean {
+	return effectiveBackingScale(scale, renderScale, dpr) < 1;
+}
+
+/** The keyboard zoom commands the reader understands (modifier keys stay in the component). Pure. */
+export type ZoomKeyAction = { kind: "step"; scale: number } | { kind: "fitWidth" } | null;
+
+export function zoomKeyAction(key: string, scale: number): ZoomKeyAction {
+	if (key === "+" || key === "=") return { kind: "step", scale: nextZoomStep(scale) };
+	if (key === "-" || key === "_") return { kind: "step", scale: previousZoomStep(scale) };
+	if (key === "0") return { kind: "fitWidth" };
+	return null;
+}
+
+/**
+ * Scroll adjustment that keeps a point at (`clientX`, `clientY`) over the same
+ * fraction of a page when that page's rect changes size. Using the page under
+ * the cursor instead of the whole scroll box keeps gaps/padding between pages
+ * from breaking the anchor on large jumps. Pure — the DOM clamps the result.
+ */
+export function pageZoomScrollDelta(
+	rect: { left: number; top: number; width: number; height: number },
+	clientX: number,
+	clientY: number,
+	fractionX: number,
+	fractionY: number,
+): { left: number; top: number } {
+	if (!(rect.width > 0) || !(rect.height > 0)) return { left: 0, top: 0 };
+	return {
+		left: rect.left - (clientX - fractionX * rect.width),
+		top: rect.top - (clientY - fractionY * rect.height),
+	};
+}

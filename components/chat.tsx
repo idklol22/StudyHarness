@@ -95,6 +95,7 @@ import { CitationCommentPopover } from "@/components/citation-comment-popover";
 import { revealCitationSource } from "@/components/citation-source";
 import { createSideQuestionActions, SideThreadBody, SideThreadPanel, SideThreadPopover } from "@/components/side-thread";
 import { FilesButton, SavedNoteLink, SidePanel, SidePanelProvider } from "@/components/panel/side-panel";
+import { readerSnipDraft, type ReaderSnip } from "@/lib/reader-snip";
 import { CitedText } from "@/components/panel/cited-text";
 import { useSideThread, type SideThreadOpenArgs } from "@/components/use-side-thread";
 import { useRouter } from "next/navigation";
@@ -1635,8 +1636,17 @@ export function Chat({
 
 	usePluginShortcutPage(`/chat/${encodeURIComponent(chatId)}`, captureActionContext);
 
+	// A reader snip is a draft edit only: attach the crop, append its citation
+	// to the composer text, and hand focus back. Never sends a turn.
+	const { addContent: addSnipImage } = imageState;
+	const onSnip = useCallback((snip: ReaderSnip) => {
+		if (!addSnipImage(snip.image)) return; // over the ceiling: keep the draft as-is
+		applyText(readerSnipDraft(textRef.current, snip.reference));
+		composerInputRef.current?.focus();
+	}, [addSnipImage, applyText]);
+
 	return (
-		<SidePanelProvider chatId={chatId} subjectId={placement?.subjectId}>
+		<SidePanelProvider chatId={chatId} subjectId={placement?.subjectId} onSnip={onSnip}>
 		<ChatActionsContext.Provider
 			value={{
 				chatId,

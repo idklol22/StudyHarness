@@ -3,7 +3,7 @@
 import { useCallback, useRef, useState } from "react";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { XIcon } from "lucide-react";
-import { imageDataUrl } from "@/src/core/chat-images";
+import { canAttachContentImage, CHAT_IMAGE_LIMITS, imageDataUrl } from "@/src/core/chat-images";
 import { prepareImageFiles } from "./chat-image-input";
 
 /** Thumbnails live directly above the input and are removed one at a time. */
@@ -35,7 +35,9 @@ export interface ImageAttachmentState {
 	imagesRef: { readonly current: ImageContent[] };
 	error: string;
 	add: (files: readonly File[]) => Promise<void>;
-	addContent: (image: ImageContent) => void;
+	/** Attaches a ready image block; returns false (with the standard error)
+	 *  when the six-image ceiling is already reached. */
+	addContent: (image: ImageContent) => boolean;
 	remove: (index: number) => void;
 	clear: () => void;
 }
@@ -61,8 +63,13 @@ export function useImageAttachments(onChange?: (images: ImageContent[]) => void)
 		setError(prepared.errors[0] ?? "");
 	}, [commit]);
 	const addContent = useCallback((image: ImageContent) => {
+		if (!canAttachContentImage(current.current.length)) {
+			setError(`At most ${CHAT_IMAGE_LIMITS.maxCount} images can be attached.`);
+			return false;
+		}
 		commit([...current.current, image]);
 		setError("");
+		return true;
 	}, [commit]);
 	const remove = useCallback((index: number) => {
 		commit(current.current.filter((_, i) => i !== index));

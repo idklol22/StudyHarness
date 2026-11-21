@@ -105,6 +105,13 @@ export function imageDataUrl(image: Readonly<ImageContent>): string {
 	return `data:${image.mimeType};base64,${image.data}`;
 }
 
+/** Count-only guard for attachments added as finished content (a snip crop or
+ *  a pasted image): no candidate file to validate, but the six-image ceiling
+ *  still applies exactly as it does to dropped/picked files. */
+export function canAttachContentImage(existingCount: number, limit: number = CHAT_IMAGE_LIMITS.maxCount): boolean {
+	return Math.max(0, existingCount) < limit;
+}
+
 /** The one text+images → native model-content conversion, used by plain chat
  *  messages and by follow-up turns. Text-only input keeps its historic string
  *  shape; image-bearing input becomes explicit native content blocks. */
