@@ -3,7 +3,7 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { ArrowRight, Camera, Columns3, CornerDownLeft, GripVertical, MessageCircleQuestion, Mic, Minus, Paperclip, Pin, PinOff, Square, X } from "lucide-react";
-import { actionForBinding, collectCitations, eventBinding, fallbackProviderLabel, SIDE_QUOTE_MAX_CHARS, SIDE_QUESTION_MAX_CHARS, type ChatSettings, type TextSelector, type TutorCitation } from "@/src/core";
+import { actionForBinding, clampFrame, collectCitations, eventBinding, fallbackProviderLabel, initialFollowUpFrame, SIDE_QUOTE_MAX_CHARS, SIDE_QUESTION_MAX_CHARS, type ChatSettings, type TextSelector, type TutorCitation } from "@/src/core";
 import { prettyModel } from "@/components/usage-format";
 import { cn } from "@/lib/utils";
 import { rmsToMeter, type DictationPhase } from "./dictation";
@@ -17,7 +17,7 @@ import { isImageFile } from "@/src/core/chat-images";
 import { BrailleSpinner } from "./braille-spinner";
 import { Button } from "./ui/button";
 import { Textarea } from "./ui/textarea";
-import { fitResizableSideThreadFrame, placeSideThread, resizeSideThread, type SideThreadFrame, type SideThreadResizeEdge, type SideThreadPlacement, type SideThreadViewport } from "./side-thread-float";
+import { fitResizableSideThreadFrame, resizeSideThread, type SideThreadFrame, type SideThreadResizeEdge, type SideThreadViewport } from "./side-thread-float";
 import { SelectionToolbar, type SelectionAction } from "./selection-toolbar";
 import type { SidePassage, SideThreadAnchor, SideThreadOpenArgs, SideThreadState } from "./use-side-thread";
 import { useOptionalInteractionLayers } from "./interaction-layers";
@@ -103,7 +103,7 @@ function SideInputMeter({ levelRef }: { levelRef?: { current: number } }) {
 /** #451's companion body, rendering the durable raw messages supplied by
  * #487's service. There is no sharing toggle, generated note, or deletion. */
 export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onDraftChange, onAsk, onStop, onExpand, onFloat, onClose, onCurrentStep, onModelChange, onDragStart,
-	onCollapse, onArrange, arranged, depth, openNested }: {
+	onCollapse, onArrange, arranged, depth, openNested, showSource }: {
 	state: SideThreadState; chatId?: string; onDragStart?: (event: React.PointerEvent<HTMLElement>) => void;
 	/** Window-only controls; absent in the docked panel. */
 	onCollapse?: () => void;
@@ -111,8 +111,11 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 	arranged?: boolean;
 	depth?: number;
 	openNested?: (parentThreadId: string, passage: SidePassage, anchor: SideThreadAnchor) => void;
+	/** T29: the floating window's title bar gets a "↥ source" shortcut. */
+	showSource?: boolean;
 } & SideThreadHandlers) {
 	const controller = useOptionalInteractionLayers();
+	const actions = useContext(CitationActionsContext);
 	const [question, setQuestion] = useState(draft || state.failedQuestion || "");
 	const draftRef = useRef(question);
 	const draftWriter = useRef(onDraftChange); draftWriter.current = onDraftChange;
@@ -161,6 +164,14 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 		catch (error) { setCaptureError(error instanceof Error ? error.message : "Could not capture the screen."); }
 	};
 	const last = state.messages.at(-1);
+	const openSource = actions?.openSource;
+	// A nested follow-up quotes a helper answer, not a message in the chat, so
+	// it has no native source to scroll to (same rule as `Passage` above).
+	const sourceMessageId = state.pendingPassage?.sourceMessageId ?? state.segmentId;
+	const sourceCitation: TutorCitation | undefined = showSource && openSource && chatId && sourceMessageId && !state.pendingPassage?.parentThreadId
+		? { version: 1, chatId, messageId: sourceMessageId, text: state.pendingPassage?.text ?? "",
+			start: 0, end: state.pendingPassage?.text.length ?? 0, prefix: "", suffix: "" }
+		: undefined;
 	return (
 		<div className="flex min-h-0 flex-1 flex-col gap-3" data-testid="side-thread" onKeyDown={(event) => {
 				if (!isInteractionScopeEligible(event.currentTarget, controller)) return;
@@ -177,6 +188,9 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 				{onDragStart && <GripVertical aria-hidden="true" className="-ml-1 size-3.5 text-muted-foreground" />}
 				<MessageCircleQuestion aria-hidden="true" className="size-3.5 text-muted-foreground" />
 				<span className="flex-1 font-ui text-xs text-muted-foreground">Follow-up</span>
+				{sourceCitation && <button type="button" data-testid="side-show-source" aria-label="Scroll to source message" title="Show source in chat"
+					className="rounded px-1 font-ui text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+					onClick={(event) => openSource!(sourceCitation, event.currentTarget)}>↥ source</button>}
 				<SideThreadModelPicker model={state.model} onPick={(next) => onModelChange?.(next)} disabled={state.answering} />
 				{onCollapse && <Button type="button" size="icon-xs" variant="ghost" data-testid="side-collapse" aria-label="Collapse follow-up" title="Collapse follow-up"
 					className="h-[22px] text-muted-foreground hover:bg-accent hover:text-foreground" onClick={onCollapse}><Minus aria-hidden="true" /></Button>}
@@ -356,10 +370,11 @@ export function FloatWindowShell({ boxRef, frame, focused, dim, testId, zIndex, 
 	</div>;
 }
 
-/** Retains #451's anchored placement and draggable header; all eight
- * borders/corners resize the floating window without changing the dock.
- * Render as native session content, not a body portal: whole-session surfaces
- * must cover/inactivate this companion without closing it or losing its draft. */
+/** Opens once from #451's anchor, then owns its frame: all eight borders/
+ * corners resize the floating window without changing the dock, and chat
+ * scrolling never moves it (T29). Render as native session content, not a
+ * body portal: whole-session surfaces must cover/inactivate this companion
+ * without closing it or losing its draft. */
 export function SideThreadPopover({ state, chatId, composer, frame: externalFrame, onFrame, focused, arranged, depth, openNested, onCollapse, onArrange, onFocus, onDragStart: externalDrag, ...handlers }: {
 	state: SideThreadState; chatId: string; composer: () => HTMLElement | null;
 	/** Managed by the multi-window hook: cascaded, dragged or arranged. Absent
@@ -378,7 +393,6 @@ export function SideThreadPopover({ state, chatId, composer, frame: externalFram
 } & SideThreadHandlers) {
 	const controller = useOptionalInteractionLayers();
 	const boxRef = useRef<HTMLDivElement>(null);
-	const [placement, setPlacement] = useState<SideThreadPlacement | null>(null);
 	const [activeFrame, setActiveFrame] = useState<SideThreadFrame | null>(externalFrame ?? null);
 	const frameRef = useRef(activeFrame); frameRef.current = activeFrame;
 	const stateRef = useRef(state); stateRef.current = state;
@@ -388,43 +402,28 @@ export function SideThreadPopover({ state, chatId, composer, frame: externalFram
 		if (externalFrame && (externalFrame.x !== frameRef.current?.x || externalFrame.y !== frameRef.current?.y ||
 			externalFrame.width !== frameRef.current?.width || externalFrame.height !== frameRef.current?.height)) setActiveFrame(externalFrame);
 	}, [externalFrame?.x, externalFrame?.y, externalFrame?.width, externalFrame?.height]);
+	// T29: measure the anchor ONCE, when the window opens. Its rect is never
+	// consulted again — no scroll listener, no anchor tracking — so scrolling
+	// the main chat cannot drag an open follow-up away. A frame supplied by
+	// the multi-window hook (T27) is already owned and needs no anchoring.
 	useLayoutEffect(() => {
-		let raf = 0;
-		const place = () => {
-			const box = boxRef.current;
-			if (!box) return;
-			const viewport = sideThreadViewport();
-			const active = frameRef.current;
-			if (active) {
-				const next = fitResizableSideThreadFrame(active, viewport);
-				if (next.x !== active.x || next.y !== active.y || next.width !== active.width || next.height !== active.height) report(next);
-				return;
-			}
-			const current = stateRef.current;
-			const rect = anchorRect(current.anchor, composer);
-			const content = box.firstElementChild as HTMLElement | null;
-			const scroller = box.querySelector<HTMLElement>("[data-side-scroll]");
-			const natural = (content?.scrollHeight ?? 0) + (scroller ? scroller.scrollHeight - scroller.clientHeight : 0);
-			setPlacement(placeSideThread({ kind: current.anchor.kind === "composer" ? "composer" : "rect", rect,
-				viewport, contentHeight: natural + 26 }));
-		};
-		const rePlace = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(place); };
-		place();
-		const observer = new MutationObserver(rePlace);
-		if (boxRef.current) observer.observe(boxRef.current, { childList: true, subtree: true, characterData: true });
-		const chromeObserver = new MutationObserver(rePlace);
-		chromeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class", "data-lh-platform"] });
-		window.addEventListener("scroll", rePlace, true); window.addEventListener("resize", rePlace);
-		return () => { cancelAnimationFrame(raf); observer.disconnect(); chromeObserver.disconnect(); window.removeEventListener("scroll", rePlace, true); window.removeEventListener("resize", rePlace); };
+		if (frameRef.current || !boxRef.current) return;
+		const rect = anchorRect(stateRef.current.anchor, composer);
+		report(initialFollowUpFrame(rect, sideThreadViewport()));
 	}, [composer, report]);
-	// Anchored placement is also a frame: report it so the next window can
-	// cascade from it and an arrange can include it.
-	useLayoutEffect(() => {
-		if (!placement || frameRef.current || !boxRef.current) return;
-		const rect = boxRef.current.getBoundingClientRect();
-		if (rect.width && rect.height) report({ x: rect.left, y: rect.top, width: rect.width, height: rect.height });
-	}, [placement, report]);
-	const placed = placement !== null || activeFrame !== null;
+	// A window resize only re-clamps the frame inside the viewport; it never
+	// re-places it against the anchor.
+	useEffect(() => {
+		const onResize = () => {
+			const frame = frameRef.current;
+			if (!frame) return;
+			const next = clampFrame(frame, sideThreadViewport());
+			if (next.x !== frame.x || next.y !== frame.y || next.width !== frame.width || next.height !== frame.height) report(next);
+		};
+		window.addEventListener("resize", onResize);
+		return () => window.removeEventListener("resize", onResize);
+	}, [report]);
+	const placed = activeFrame !== null;
 	useEffect(() => {
 		if (placed && isInteractionScopeEligible(boxRef.current, controller)) boxRef.current?.querySelector<HTMLElement>('[data-testid="side-thread-input"]')?.focus({ preventScroll: true });
 	}, [placed, controller]);
@@ -445,13 +444,13 @@ export function SideThreadPopover({ state, chatId, composer, frame: externalFram
 		event.preventDefault(); const start = currentFrame(); const origin = { x: event.clientX, y: event.clientY }; report(start);
 		track(event, (move) => report(resizeSideThread(start, edge, { x: move.clientX - origin.x, y: move.clientY - origin.y }, sideThreadViewport())));
 	};
-	// An anchored (not yet framed) window still needs the shell's fixed box;
-	// its measured placement is passed through as a style override.
-	const style: React.CSSProperties = activeFrame ? {} : placement ? { ...placement.style, maxHeight: placement.maxHeight } : { left: 0, top: 0, visibility: "hidden" };
+	// The window is hidden only for the instant before its one-time frame is
+	// measured; after that its pixel frame is the single source of truth.
+	const style: React.CSSProperties = activeFrame ? {} : { left: 0, top: 0, visibility: "hidden" };
 	return <FloatWindowShell boxRef={boxRef} frame={activeFrame} focused={focused} testId="side-thread-popover"
 		ariaLabel="Follow-up" style={style} onFocus={onFocus} onResize={startResize}>
 		<SideThreadBody key={state.threadId} state={state} chatId={chatId} {...handlers} onDragStart={externalDrag ?? startDrag}
-			onCollapse={onCollapse} onArrange={onArrange} arranged={arranged} depth={depth} openNested={openNested} />
+			onCollapse={onCollapse} onArrange={onArrange} arranged={arranged} depth={depth} openNested={openNested} showSource />
 	</FloatWindowShell>;
 }
 export function SideThreadPanel({ children }: { children: ReactNode }) {

@@ -115,6 +115,8 @@ export * from "./side-chat.ts";
 // side-thread-windows.ts (floating follow-up layout): pure localStorage
 // shape/key and defensive parse/serialize. Browser-safe.
 export * from "./side-thread-windows.ts";
+// T29: pure, scroll-independent follow-up window geometry. Browser-safe.
+export * from "./follow-up-frame.ts";
 export * from "./plugins.ts";
 export * from "./plugin-questions.ts";
 export * from "./plugin-problems.ts";
