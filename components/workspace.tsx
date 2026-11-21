@@ -18,9 +18,9 @@ import { FolderIcon, GripVertical, XIcon } from "lucide-react";
 import { threadPillTitle, type ChatPlacement, type ChatSettings, type LhMessage } from "@/src/core";
 import {
 	DEFAULT_COLUMN_WIDTH, MIN_COLUMN_WIDTH, SNAP_MARGIN,
-	columnAtPoint, dockWindow, emptyWorkspaceLayout, layoutFromSideWindows,
-	moveWindow, parseWorkspaceLayout, previewRect, resizeColumns, serializeWorkspaceLayout,
-	sideWindowsStorageKey, snapEdge, undockWindow, workspaceStorageKey,
+	columnAtPoint, emptyWorkspaceLayout, layoutFromSideWindows,
+	parseWorkspaceLayout, previewRect, serializeWorkspaceLayout,
+	sideWindowsStorageKey, snapEdge, workspaceReducer, workspaceStorageKey,
 	type Frame, type WorkspaceLayout, type WorkspaceWindow,
 } from "@/src/core";
 import { cn } from "@/lib/utils";
@@ -177,18 +177,18 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			const valid = new Set(Object.keys(registryRef.current));
 			let next = parseWorkspaceLayout(serializeWorkspaceLayout(previous), [...valid]) ?? emptyWorkspaceLayout();
 			const present = new Set<string>([
-				...next.columns.flatMap((column) => column.windows),
+				...next.columns.flatMap((column) => (column.slots ?? column.windows.map((window) => [window])).flat()),
 				...Object.keys(next.floating),
 			]);
 			for (const id of valid) {
 				if (present.has(id)) continue;
 				const window = registryRef.current[id]!;
 				if (window.kind === "followup") {
-					const frame = followupByThreadRef.current[window.refId]?.frame;
-					next = { ...next,
-						floating: { ...next.floating, [id]: frame ? { ...frame } : { x: 80, y: 80, width: 416, height: 400 } },
-						focusedId: next.focusedId ?? id };
-				} else next = dockWindow(next, id, "right");
+					const source = followupByThreadRef.current[window.refId]?.frame;
+					const frame: Frame = source ? { ...source } : { x: 80, y: 80, width: 416, height: 400 };
+					next = workspaceReducer(next, { type: "undock", id, frame });
+					if (next.focusedId === null) next = workspaceReducer(next, { type: "focus", id });
+				} else next = workspaceReducer(next, { type: "dock", id, edge: "right" });
 			}
 			return next;
 		});
@@ -215,7 +215,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	}, []);
 
 	const focusWindow = useCallback((id: string) => {
-		setLayout((previous) => previous.focusedId === id ? previous : { ...previous, focusedId: id });
+		setLayout((previous) => workspaceReducer(previous, { type: "focus", id }));
 		followupByThreadRef.current[windowIdToThread(id)]?.onFocus?.();
 	}, []);
 
@@ -224,21 +224,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	}
 
 	const removeFromLayout = useCallback((id: string) => {
-		setLayout((previous) => {
-			const floating = { ...previous.floating };
-			delete floating[id];
-			const collapsed = { ...previous.collapsed };
-			delete collapsed[id];
-			return {
-				...previous,
-				columns: previous.columns
-					.map((column) => ({ ...column, windows: column.windows.filter((window) => window !== id) }))
-					.filter((column) => column.windows.length > 0),
-				floating,
-				collapsed,
-				focusedId: previous.focusedId === id ? null : previous.focusedId,
-			};
-		});
+		setLayout((previous) => workspaceReducer(previous, { type: "close", id }));
 	}, []);
 
 	const closeWindow = useCallback((id: string) => {
@@ -256,7 +242,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	}, [panel, removeFromLayout, router]);
 
 	const setFrame = useCallback((id: string, next: Frame) => {
-		setLayout((previous) => ({ ...previous, floating: { ...previous.floating, [id]: next } }));
+		setLayout((previous) => workspaceReducer(previous, { type: "setFrame", id, frame: next }));
 		const followup = followupByThreadRef.current[windowIdToThread(id)];
 		followup?.onFrame?.(next);
 	}, []);
@@ -302,11 +288,10 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	const startColumnResize = useCallback((index: number) => (event: ReactPointerEvent<HTMLDivElement>) => {
 		event.preventDefault();
 		event.stopPropagation();
-		const original = layoutRef.current.columns;
 		const handle = event.currentTarget;
 		handle.setPointerCapture(event.pointerId);
 		const startX = event.clientX;
-		const move = (e: PointerEvent) => setLayout((previous) => ({ ...previous, columns: resizeColumns(original, index, e.clientX - startX) }));
+		const move = (e: PointerEvent) => setLayout((previous) => workspaceReducer(previous, { type: "resizeColumn", index, dx: e.clientX - startX }));
 		const up = () => {
 			handle.removeEventListener("pointermove", move);
 			handle.removeEventListener("pointerup", up);
@@ -388,9 +373,9 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			handle.removeEventListener("pointercancel", end);
 			setDrag(null);
 			const finalDrop: Drop = drop;
-			if (finalDrop.kind === "dock") setLayout((previous) => dockWindow(previous, id, finalDrop.edge, finalDrop.width, finalDrop.columnId));
-			else if (finalDrop.kind === "move") setLayout((previous) => ({ ...previous, columns: moveWindow(previous.columns, id, finalDrop.columnId, finalDrop.index), focusedId: id }));
-			else setLayout((previous) => undockWindow(previous, id, finalDrop.frame));
+			if (finalDrop.kind === "dock") setLayout((previous) => workspaceReducer(previous, { type: "dock", id, edge: finalDrop.edge, width: finalDrop.width, columnId: finalDrop.columnId }));
+			else if (finalDrop.kind === "move") setLayout((previous) => workspaceReducer(previous, { type: "move", id, columnId: finalDrop.columnId, index: finalDrop.index }));
+			else setLayout((previous) => workspaceReducer(previous, { type: "undock", id, frame: finalDrop.frame }));
 		};
 		handle.addEventListener("pointermove", move);
 		handle.addEventListener("pointerup", end);
@@ -404,9 +389,9 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 		handle.setPointerCapture(event.pointerId);
 		const start = layoutRef.current.floating[id] ?? { x: 0, y: 0, width: DEFAULT_COLUMN_WIDTH, height: 320 };
 		const origin = { x: event.clientX, y: event.clientY };
-		const move = (e: PointerEvent) => setLayout((previous) => ({
-			...previous,
-			floating: { ...previous.floating, [id]: resizeSideThread(start, edge, { x: e.clientX - origin.x, y: e.clientY - origin.y }, floatViewport()) },
+		const move = (e: PointerEvent) => setLayout((previous) => workspaceReducer(previous, {
+			type: "setFrame", id,
+			frame: resizeSideThread(start, edge, { x: e.clientX - origin.x, y: e.clientY - origin.y }, floatViewport()),
 		}));
 		const up = () => {
 			handle.removeEventListener("pointermove", move);

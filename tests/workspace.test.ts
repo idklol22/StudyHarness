@@ -10,7 +10,7 @@ import {
 
 const area = { left: 100, top: 50, width: 1000, height: 600 };
 const win = (id: string, kind: WorkspaceWindow["kind"] = "chat"): WorkspaceWindow => ({ id, kind, refId: id, title: id });
-const column = (id: string, windows: string[], width = DEFAULT_COLUMN_WIDTH): WorkspaceColumn => ({ id, width, windows });
+const column = (id: string, windows: string[], width = DEFAULT_COLUMN_WIDTH): WorkspaceColumn => ({ id, width, windows, slots: windows.map((window) => [window]) });
 const layout = (columns: WorkspaceColumn[], floating: Record<string, Frame> = {}, focusedId: string | null = null): WorkspaceLayout => ({ columns, floating, focusedId, collapsed: {} });
 const frame = (x = 10, y = 20, width = 400, height = 300): Frame => ({ x, y, width, height });
 
@@ -95,7 +95,7 @@ describe("dockWindow", () => {
 	it("unshifts left, pushes right and removes the floating frame", () => {
 		const start = layout([], { "chat:x": frame() }, "chat:x");
 		const left = dockWindow(start, "chat:x", "left");
-		assert.deepEqual(left.columns, [{ id: slug("chat:x"), width: DEFAULT_COLUMN_WIDTH, windows: ["chat:x"] }]);
+		assert.deepEqual(left.columns, [{ id: slug("chat:x"), width: DEFAULT_COLUMN_WIDTH, windows: ["chat:x"], slots: [["chat:x"]] }]);
 		assert.deepEqual(left.floating, {});
 		assert.equal(left.focusedId, "chat:x");
 
@@ -198,8 +198,8 @@ describe("parseWorkspaceLayout / serializeWorkspaceLayout", () => {
 		};
 		const parsed = parseWorkspaceLayout(raw)!;
 		assert.deepEqual(parsed.columns, [
-			{ id: "a", width: MIN_COLUMN_WIDTH, windows: ["chat:ok", "followup:x"] },
-			{ id: "b", width: MIN_COLUMN_WIDTH, windows: ["reader:pdf:1"] },
+			{ id: "a", width: MIN_COLUMN_WIDTH, windows: ["chat:ok", "followup:x"], slots: [["chat:ok"], ["followup:x"]] },
+			{ id: "b", width: MIN_COLUMN_WIDTH, windows: ["reader:pdf:1"], slots: [["reader:pdf:1"]] },
 		]);
 		assert.deepEqual(parsed.floating, {});
 		assert.deepEqual(parsed.collapsed, { "chat:ok": true });
@@ -209,7 +209,7 @@ describe("parseWorkspaceLayout / serializeWorkspaceLayout", () => {
 	it("filters unknown ids when a known-id set is supplied", () => {
 		const start = layout([column("a", ["chat:a", "chat:b"])], { "chat:c": frame() }, "chat:b");
 		const parsed = parseWorkspaceLayout(serializeWorkspaceLayout(start), ["chat:b"])!;
-		assert.deepEqual(parsed.columns, [{ id: "a", width: DEFAULT_COLUMN_WIDTH, windows: ["chat:b"] }]);
+		assert.deepEqual(parsed.columns, [{ id: "a", width: DEFAULT_COLUMN_WIDTH, windows: ["chat:b"], slots: [["chat:b"]] }]);
 		assert.deepEqual(parsed.floating, {});
 		assert.equal(parsed.focusedId, "chat:b");
 	});

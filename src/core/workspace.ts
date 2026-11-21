@@ -6,9 +6,14 @@
  *
  * `ChatRecord.sideChats`, the panel store and the tiles payload stay the source
  * of truth for WHAT can be shown. This record is only view state: which of
- * those windows are docked in which columns, which float, which is focused and
- * which are collapsed. Anything unrecognised is dropped on read, so a stale
+ * those windows are docked in which column slot, which float, which is focused
+ * and which are collapsed. Anything unrecognised is dropped on read, so a stale
  * layout from another chat or version is harmless.
+ *
+ * T38: every placement change goes through `workspaceReducer`, which removes
+ * the id from every slot/floating/auxiliary record before inserting it exactly
+ * once. `assertWorkspaceInvariant` (dev/tests + after every parse) guarantees
+ * an id is never present twice.
  */
 
 import { parseSideWindowState } from "./side-thread-windows.ts";
@@ -17,14 +22,41 @@ export type WorkspaceKind = "chat" | "reader" | "followup";
 export type SnapEdge = "left" | "right" | "top" | "bottom";
 
 export interface WorkspaceWindow { id: string; kind: WorkspaceKind; refId: string; title: string }
-export interface WorkspaceColumn { id: string; width: number; windows: string[] } // px, top→bottom
+
+/** `windows` is kept as a mirror of `slots.map(slot => slot[0]!)` so records
+ *  written before stacks existed still load. When `slots` is absent, `windows`
+ *  is read as one-member slots. */
+export interface WorkspaceColumn {
+	id: string;
+	width: number;
+	windows: string[];   // px-wide column, mirror of each slot's top window
+	slots?: string[][];  // one vertical stack per inner array, top→bottom
+}
 export interface Frame { x: number; y: number; width: number; height: number }
+export interface WindowSize { width?: number; height?: number }
 export interface WorkspaceLayout {
 	columns: WorkspaceColumn[];          // left→right
 	floating: Record<string, Frame>;     // keyed by window id
 	focusedId: string | null;
 	collapsed: Record<string, boolean>;
+	sizes?: Record<string, WindowSize>;  // per-window override (04)
+	zOrder?: string[];                   // oldest→newest floating raise (05)
 }
+
+/** Every workspace mutation is one of these. Later tasks extend this union;
+ *  no caller bypasses it with a direct spread of `columns` or `floating`. */
+export type WorkspaceAction =
+	| { type: "dock"; id: string; edge: SnapEdge; width?: number; columnId?: string | null }
+	| { type: "move"; id: string; columnId: string; index: number }
+	| { type: "undock"; id: string; frame: Frame }
+	| { type: "stack"; id: string; ontoId: string }
+	| { type: "split"; id: string; columnId?: string; index?: number }
+	| { type: "reorderTab"; id: string; toColumnId: string; toSlot: number; toIndex: number }
+	| { type: "focus"; id: string }
+	| { type: "close"; id: string }
+	| { type: "setFrame"; id: string; frame: Frame }
+	| { type: "resizeColumn"; index: number; dx: number }
+	| { type: "bringToFront"; id: string };
 
 export const MIN_COLUMN_WIDTH = 280;
 export const SNAP_MARGIN = 48;
@@ -65,6 +97,10 @@ function finite(value: unknown): value is number {
 	return typeof value === "number" && Number.isFinite(value);
 }
 
+function clampIndex(index: number, length: number): number {
+	return Math.max(0, Math.min(length, finite(index) ? Math.trunc(index) : 0));
+}
+
 function parseFrame(raw: unknown): Frame | null {
 	if (!isRecord(raw)) return null;
 	const { x, y, width, height } = raw;
@@ -93,8 +129,31 @@ function slug(id: string): string {
 	return `col-${id.replace(/[^A-Za-z0-9_-]/g, "_")}`;
 }
 
+/** Read a column's stacks, falling back to legacy one-member slots. */
+function slotsOf(column: WorkspaceColumn): string[][] {
+	const raw = column.slots;
+	const source: unknown[] = Array.isArray(raw) && raw.length
+		? raw
+		: Array.isArray(column.windows) ? column.windows.map((id) => [id]) : [];
+	const slots: string[][] = [];
+	for (const candidate of source) {
+		if (!Array.isArray(candidate)) continue;
+		const slot = candidate.filter((id): id is string => typeof id === "string" && id.length > 0);
+		if (slot.length) slots.push(slot);
+	}
+	return slots;
+}
+
+/** Write both representations: `windows` mirrors each slot's top window. */
+function withSlots(column: WorkspaceColumn, slots: string[][]): WorkspaceColumn {
+	return { ...column, slots, windows: slots.map((slot) => slot[0]!) };
+}
+
 function copyColumns(columns: readonly WorkspaceColumn[]): WorkspaceColumn[] {
-	return columns.map((column) => ({ ...column, windows: [...column.windows] }));
+	return columns.map((column) => {
+		const slots = slotsOf(column);
+		return { ...column, slots: slots.map((slot) => [...slot]), windows: slots.map((slot) => slot[0]!) };
+	});
 }
 
 export function emptyWorkspaceLayout(): WorkspaceLayout {
@@ -152,6 +211,317 @@ export function columnAtPoint(columns: readonly WorkspaceColumn[], x: number, ar
 	return columns[columns.length - 1]!.id;
 }
 
+/** Ids present more than once across all slots + floating, in first-seen
+ *  order. A duplicate inside one stack counts too. */
+export function duplicateWorkspaceIds(layout: WorkspaceLayout): string[] {
+	const counts = new Map<string, number>();
+	const bump = (id: string) => counts.set(id, (counts.get(id) ?? 0) + 1);
+	for (const column of layout.columns) {
+		for (const slot of slotsOf(column)) for (const id of slot) bump(id);
+	}
+	for (const id of Object.keys(layout.floating)) bump(id);
+	return [...counts].filter(([, count]) => count > 1).map(([id]) => id);
+}
+
+/** Throws with the offending ids when a window is placed twice. */
+export function assertWorkspaceInvariant(layout: WorkspaceLayout): void {
+	const duplicates = duplicateWorkspaceIds(layout);
+	if (duplicates.length) throw new Error(`Duplicate workspace ids: ${duplicates.join(", ")}`);
+}
+
+function checkInvariant(layout: WorkspaceLayout): void {
+	if (typeof process !== "undefined" && process.env.NODE_ENV === "production") return;
+	assertWorkspaceInvariant(layout);
+}
+
+/** The atomic first half of every reducer action: remove `id` from all slots,
+ *  floating, collapsed, sizes and zOrder; prune empty slots/columns. Returns
+ *  the same reference when `id` was nowhere to be found. */
+export function removeId(layout: WorkspaceLayout, id: string): WorkspaceLayout {
+	let changed = false;
+	const columns: WorkspaceColumn[] = [];
+	for (const column of layout.columns) {
+		const slots = slotsOf(column);
+		let touched = false;
+		const kept: string[][] = [];
+		for (const slot of slots) {
+			if (!slot.includes(id)) { kept.push(slot); continue; }
+			touched = true;
+			// The removed id may have been the stack's anchor: keep every other
+			// member as its own slot so `windows` still mirrors (and renders) it.
+			for (const window of slot) if (window !== id) kept.push([window]);
+		}
+		if (!touched) { columns.push(column); continue; }
+		changed = true;
+		if (kept.length) columns.push(withSlots(column, kept));
+	}
+	const floating = { ...layout.floating };
+	if (id in floating) { delete floating[id]; changed = true; }
+	const collapsed = { ...layout.collapsed };
+	if (id in collapsed) { delete collapsed[id]; changed = true; }
+	let sizes = layout.sizes;
+	if (sizes && id in sizes) { sizes = { ...sizes }; delete sizes[id]; changed = true; }
+	let zOrder = layout.zOrder;
+	if (zOrder && zOrder.includes(id)) { zOrder = zOrder.filter((entry) => entry !== id); changed = true; }
+	const focusedId = layout.focusedId === id ? null : layout.focusedId;
+	if (focusedId !== layout.focusedId) changed = true;
+	if (!changed) return layout;
+	return {
+		...layout, columns, floating, collapsed, focusedId,
+		...(sizes ? { sizes } : {}),
+		...(zOrder ? { zOrder } : {}),
+	};
+}
+
+type Placement =
+	| { kind: "slot"; column: WorkspaceColumn; columnIndex: number; slotIndex: number; index: number }
+	| { kind: "float"; frame: Frame };
+
+/** First placement of `id`: columns left→right, slots top→bottom, then
+ *  floating. Used to keep a non-moving action (focus/bringToFront) in place
+ *  while still repairing duplicates. */
+function firstPlacement(layout: WorkspaceLayout, id: string): Placement | null {
+	for (let columnIndex = 0; columnIndex < layout.columns.length; columnIndex++) {
+		const column = layout.columns[columnIndex]!;
+		const slots = slotsOf(column);
+		for (let slotIndex = 0; slotIndex < slots.length; slotIndex++) {
+			const index = slots[slotIndex]!.indexOf(id);
+			if (index >= 0) return { kind: "slot", column, columnIndex, slotIndex, index };
+		}
+	}
+	const frame = layout.floating[id];
+	return frame ? { kind: "float", frame: { ...frame } } : null;
+}
+
+function restorePlacement(layout: WorkspaceLayout, id: string, placement: Placement): WorkspaceLayout {
+	if (placement.kind === "float") {
+		return { ...layout, floating: { ...layout.floating, [id]: placement.frame } };
+	}
+	let column = layout.columns.find((candidate) => candidate.id === placement.column.id);
+	if (!column) {
+		// removeId pruned a column whose only member was this id — bring it back
+		// with the original width and position, but with a single copy of `id`.
+		const slots = slotsOf(placement.column).map((slot) => slot.filter((window) => window !== id)).filter((slot) => slot.length);
+		const at = clampIndex(placement.slotIndex, slots.length);
+		const target = slots[at] ?? [];
+		target.splice(clampIndex(placement.index, target.length), 0, id);
+		if (!slots[at]) slots.push(target);
+		const columns = [...layout.columns];
+		columns.splice(Math.min(placement.columnIndex, columns.length), 0, withSlots(placement.column, slots));
+		return { ...layout, columns };
+	}
+	const slots = slotsOf(column).map((slot) => [...slot]);
+	const at = clampIndex(placement.slotIndex, slots.length);
+	const target = slots[at] ?? [];
+	target.splice(clampIndex(placement.index, target.length), 0, id);
+	if (!slots[at]) slots.push(target);
+	return { ...layout, columns: layout.columns.map((candidate) => candidate.id === column!.id ? withSlots(candidate, slots) : candidate) };
+}
+
+function withFocus(layout: WorkspaceLayout, id: string): WorkspaceLayout {
+	return layout.focusedId === id ? layout : { ...layout, focusedId: id };
+}
+
+function moveFloatingLast(floating: Record<string, Frame>, id: string): Record<string, Frame> {
+	if (!(id in floating)) return floating;
+	const next: Record<string, Frame> = {};
+	for (const [key, frame] of Object.entries(floating)) if (key !== id) next[key] = frame;
+	next[id] = floating[id]!;
+	return next;
+}
+
+function insertDock(base: WorkspaceLayout, action: Extract<WorkspaceAction, { type: "dock" }>): WorkspaceLayout {
+	const { id, edge } = action;
+	const target = action.columnId ? base.columns.find((column) => column.id === action.columnId) : undefined;
+	let columns = copyColumns(base.columns).filter((column) => slotsOf(column).length > 0);
+	const fresh: WorkspaceColumn = {
+		id: uniqueColumnId(columns, slug(id)),
+		width: Math.max(MIN_COLUMN_WIDTH, finite(action.width) ? action.width : DEFAULT_COLUMN_WIDTH),
+		slots: [[id]],
+		windows: [id],
+	};
+	if (edge === "left") columns.unshift(fresh);
+	else if (edge === "right") columns.push(fresh);
+	else {
+		const hostId = target?.id ?? (edge === "top" ? columns[0]?.id : columns[columns.length - 1]?.id);
+		if (!hostId) columns.push(fresh);
+		else columns = columns.map((column) => {
+			if (column.id !== hostId) return column;
+			const slots = slotsOf(column);
+			return withSlots(column, edge === "top" ? [[id], ...slots] : [...slots, [id]]);
+		});
+	}
+	return { ...base, columns, focusedId: id, collapsed: { ...base.collapsed, [id]: false } };
+}
+
+function insertMove(base: WorkspaceLayout, action: Extract<WorkspaceAction, { type: "move" }>, target: WorkspaceColumn, targetIndex: number): WorkspaceLayout {
+	// Rebuild from the ORIGINAL column so slot indices survive the atomic
+	// removal, then overwrite (or restore at its original position) in base.
+	const slots = slotsOf(target).map((slot) => slot.filter((window) => window !== action.id));
+	slots.splice(clampIndex(action.index, slots.length), 0, [action.id]);
+	const columns = [...base.columns];
+	const at = columns.findIndex((column) => column.id === target.id);
+	const rebuilt = withSlots(target, slots.filter((slot) => slot.length > 0));
+	if (at >= 0) columns[at] = rebuilt;
+	else columns.splice(Math.min(targetIndex, columns.length), 0, rebuilt);
+	return withFocus({ ...base, columns }, action.id);
+}
+
+function insertStack(base: WorkspaceLayout, action: Extract<WorkspaceAction, { type: "stack" }>): WorkspaceLayout {
+	let inserted = false;
+	const columns = base.columns.map((column) => {
+		if (inserted) return column;
+		const slots = slotsOf(column);
+		const at = slots.findIndex((slot) => slot.includes(action.ontoId));
+		if (at < 0) return column;
+		const next = slots.map((slot) => [...slot]);
+		next[at] = [...next[at]!, action.id];
+		inserted = true;
+		return withSlots(column, next);
+	});
+	if (!inserted) return base;
+	return withFocus({ ...base, columns }, action.id);
+}
+
+function insertSplit(base: WorkspaceLayout, action: Extract<WorkspaceAction, { type: "split" }>, source: Placement): WorkspaceLayout {
+	let columns = copyColumns(base.columns);
+	let targetId = action.columnId;
+	let slotIndex = action.index;
+	if (source.kind === "slot") {
+		targetId ??= source.column.id;
+		if (slotIndex === undefined) slotIndex = source.slotIndex + 1;
+	}
+	let target = targetId ? columns.find((column) => column.id === targetId) : undefined;
+	if (!target) {
+		// No host (floating source or an emptied/pruned source column): give the
+		// tab its own column on the right instead of dropping it.
+		columns.push({
+			id: uniqueColumnId(columns, slug(action.id)),
+			width: DEFAULT_COLUMN_WIDTH,
+			slots: [[action.id]],
+			windows: [action.id],
+		});
+		return withFocus({ ...base, columns }, action.id);
+	}
+	const slots = slotsOf(target).map((slot) => [...slot]);
+	slots.splice(clampIndex(slotIndex ?? slots.length, slots.length), 0, [action.id]);
+	const targetColumnId = target.id;
+	columns = columns.map((column) => column.id === targetColumnId ? withSlots(column, slots) : column);
+	return withFocus({ ...base, columns }, action.id);
+}
+
+function insertReorderTab(base: WorkspaceLayout, action: Extract<WorkspaceAction, { type: "reorderTab" }>, original: WorkspaceColumn, targetIndex: number): WorkspaceLayout {
+	const slots = slotsOf(original).map((slot) => slot.filter((window) => window !== action.id));
+	if (action.toSlot < 0 || action.toSlot >= slots.length) return base;
+	const target = slots.map((slot) => [...slot]);
+	const slot = target[action.toSlot]!;
+	slot.splice(clampIndex(action.toIndex, slot.length), 0, action.id);
+	const columns = [...base.columns];
+	const at = columns.findIndex((column) => column.id === original.id);
+	const rebuilt = withSlots(original, target.filter((entry) => entry.length > 0));
+	if (at >= 0) columns[at] = rebuilt;
+	else columns.splice(Math.min(targetIndex, columns.length), 0, rebuilt);
+	return withFocus({ ...base, columns }, action.id);
+}
+
+/** The single mutation entry point. Invalid inputs (non-finite geometry,
+ *  unknown column, missing target) return the input unchanged. */
+export function workspaceReducer(layout: WorkspaceLayout, action: WorkspaceAction): WorkspaceLayout {
+	let next: WorkspaceLayout;
+	switch (action.type) {
+		case "focus": {
+			const placement = firstPlacement(layout, action.id);
+			if (!placement) return layout;
+			// Repair any duplicate copy while leaving the window where it was.
+			next = withFocus(restorePlacement(removeId(layout, action.id), action.id, placement), action.id);
+			break;
+		}
+		case "close": {
+			if (!firstPlacement(layout, action.id)) return layout;
+			next = removeId(layout, action.id);
+			break;
+		}
+		case "resizeColumn": {
+			if (!finite(action.dx) || action.index < 0 || action.index >= layout.columns.length - 1) return layout;
+			const columns = resizeColumns(layout.columns, action.index, action.dx);
+			if (columns.every((column, index) => column.width === layout.columns[index]!.width)) return layout;
+			next = { ...layout, columns };
+			break;
+		}
+		case "dock": {
+			if (action.width !== undefined && !finite(action.width)) return layout;
+			next = insertDock(removeId(layout, action.id), action);
+			break;
+		}
+		case "move": {
+			const targetIndex = layout.columns.findIndex((column) => column.id === action.columnId);
+			if (targetIndex < 0 || !firstPlacement(layout, action.id)) return layout;
+			next = insertMove(removeId(layout, action.id), action, layout.columns[targetIndex]!, targetIndex);
+			break;
+		}
+		case "undock": {
+			const frame = parseFrame(action.frame);
+			if (!frame || !firstPlacement(layout, action.id)) return layout;
+			const wasFocused = layout.focusedId === action.id;
+			const base = removeId(layout, action.id);
+			next = {
+				...base,
+				floating: { ...base.floating, [action.id]: frame },
+				...(wasFocused ? { focusedId: action.id } : {}),
+			};
+			break;
+		}
+		case "stack": {
+			if (action.id === action.ontoId) return layout;
+			if (!firstPlacement(layout, action.id)) return layout;
+			const exists = layout.columns.some((column) => slotsOf(column).some((slot) => slot.includes(action.ontoId)));
+			if (!exists) return layout;
+			next = insertStack(removeId(layout, action.id), action);
+			break;
+		}
+		case "split": {
+			const source = firstPlacement(layout, action.id);
+			if (!source) return layout;
+			next = insertSplit(removeId(layout, action.id), action, source);
+			break;
+		}
+		case "reorderTab": {
+			if (!firstPlacement(layout, action.id)) return layout;
+			const targetIndex = layout.columns.findIndex((column) => column.id === action.toColumnId);
+			const target = targetIndex >= 0 ? layout.columns[targetIndex]! : undefined;
+			if (!target || action.toSlot < 0 || action.toSlot >= slotsOf(target).length) return layout;
+			next = insertReorderTab(removeId(layout, action.id), action, target, targetIndex);
+			break;
+		}
+		case "setFrame": {
+			const frame = parseFrame(action.frame);
+			if (!frame || !firstPlacement(layout, action.id)) return layout;
+			const wasFocused = layout.focusedId === action.id;
+			const base = removeId(layout, action.id);
+			next = {
+				...base,
+				floating: { ...base.floating, [action.id]: frame },
+				...(wasFocused ? { focusedId: action.id } : {}),
+			};
+			break;
+		}
+		case "bringToFront": {
+			const placement = firstPlacement(layout, action.id);
+			if (!placement) return layout;
+			const base = restorePlacement(removeId(layout, action.id), action.id, placement);
+			next = withFocus({
+				...base,
+				zOrder: [...(base.zOrder ?? []).filter((entry) => entry !== action.id), action.id],
+				floating: moveFloatingLast(base.floating, action.id),
+			}, action.id);
+			break;
+		}
+	}
+	if (JSON.stringify(next) === JSON.stringify(layout)) return layout;
+	checkInvariant(next);
+	return next;
+}
+
 /** Dock a window. Left/right add a column; top/bottom insert at the edge of
  *  the target column (first/last when no target is supplied). Re-docking an
  *  already docked id moves it instead of duplicating it. */
@@ -162,43 +532,20 @@ export function dockWindow(
 	width: number = DEFAULT_COLUMN_WIDTH,
 	columnId?: string | null,
 ): WorkspaceLayout {
-	const hostId = columnId ?? null;
-	const target = hostId ? layout.columns.find((column) => column.id === hostId) : undefined;
-	let columns = copyColumns(layout.columns)
-		.map((column) => ({ ...column, windows: column.windows.filter((window) => window !== id) }))
-		.filter((column) => column.windows.length > 0);
-	const floating = { ...layout.floating };
-	delete floating[id];
-	const fresh: WorkspaceColumn = {
-		id: uniqueColumnId(columns, slug(id)),
-		width: Math.max(MIN_COLUMN_WIDTH, finite(width) ? width : DEFAULT_COLUMN_WIDTH),
-		windows: [id],
-	};
-	if (edge === "left") columns.unshift(fresh);
-	else if (edge === "right") columns.push(fresh);
-	else {
-		const host = target && columns.find((column) => column.id === target.id)
-			? target.id
-			: edge === "top" ? columns[0]?.id : columns[columns.length - 1]?.id;
-		if (!host) columns.push(fresh);
-		else columns = columns.map((column) => column.id === host
-			? { ...column, windows: edge === "top" ? [id, ...column.windows] : [...column.windows, id] }
-			: column);
-	}
-	return { ...layout, columns, floating, focusedId: id, collapsed: { ...layout.collapsed, [id]: false } };
+	return workspaceReducer(layout, {
+		type: "dock", id, edge,
+		width: finite(width) ? width : DEFAULT_COLUMN_WIDTH,
+		columnId: columnId ?? undefined,
+	});
 }
 
 /** Pull a window out of the columns into a fixed frame. Empty columns go away. */
 export function undockWindow(layout: WorkspaceLayout, id: string, frame: Frame): WorkspaceLayout {
 	const parsed = parseFrame(frame);
-	const columns = copyColumns(layout.columns)
-		.map((column) => ({ ...column, windows: column.windows.filter((window) => window !== id) }))
-		.filter((column) => column.windows.length > 0);
-	return {
-		...layout,
-		columns,
-		floating: { ...layout.floating, [id]: parsed ?? { x: 0, y: 0, width: DEFAULT_COLUMN_WIDTH, height: 320 } },
-	};
+	return workspaceReducer(layout, {
+		type: "undock", id,
+		frame: parsed ?? { x: 0, y: 0, width: DEFAULT_COLUMN_WIDTH, height: 320 },
+	});
 }
 
 /** Transfer pixels between the two columns a divider touches. The pair's sum
@@ -220,39 +567,47 @@ export function resizeColumns(columns: readonly WorkspaceColumn[], dividerIndex:
 export function moveWindow(columns: readonly WorkspaceColumn[], id: string, toColumnId: string, toIndex: number): WorkspaceColumn[] {
 	const next = copyColumns(columns);
 	if (!next.some((column) => column.id === toColumnId)) return next;
-	for (const column of next) column.windows = column.windows.filter((window) => window !== id);
+	for (const column of next) {
+		const slots = slotsOf(column).map((slot) => slot.filter((window) => window !== id)).filter((slot) => slot.length);
+		column.slots = slots;
+		column.windows = slots.map((slot) => slot[0]!);
+	}
 	const target = next.find((column) => column.id === toColumnId)!;
-	const index = Math.max(0, Math.min(target.windows.length, Number.isFinite(toIndex) ? toIndex : 0));
-	target.windows.splice(index, 0, id);
-	return next.filter((column) => column.windows.length > 0);
+	const slots = slotsOf(target).map((slot) => [...slot]);
+	slots.splice(clampIndex(toIndex, slots.length), 0, [id]);
+	target.slots = slots;
+	target.windows = slots.map((slot) => slot[0]!);
+	return next.filter((column) => slotsOf(column).length > 0);
 }
 
 /** T28 seam: put `childId` in a fresh column immediately right of the one
  *  holding `parentId`, with the child at its top. The parent is never moved. */
 export function dockBesideWindow(layout: WorkspaceLayout, childId: string, parentId: string): WorkspaceLayout {
-	const parent = layout.columns.find((column) => column.windows.includes(parentId));
-	let next: WorkspaceLayout = layout;
+	const parent = layout.columns.find((column) => slotsOf(column).some((slot) => slot.includes(parentId)));
 	if (!parent) return dockWindow(layout, childId, "right");
 	const parentColumnId = parent.id;
-	next = {
-		...layout,
-		columns: copyColumns(layout.columns).map((column) => ({ ...column, windows: column.windows.filter((window) => window !== childId) })),
-		floating: Object.fromEntries(Object.entries(layout.floating).filter(([id]) => id !== childId)),
-	};
-	const target = next.columns.find((column) => column.id === parentColumnId);
-	if (!target) return dockWindow(layout, childId, "right");
+	const next = removeId(layout, childId);
+	if (!next.columns.some((column) => column.id === parentColumnId)) return dockWindow(layout, childId, "right");
 	const child: WorkspaceColumn = {
 		id: uniqueColumnId(next.columns, slug(childId)),
 		width: DEFAULT_COLUMN_WIDTH,
+		slots: [[childId]],
 		windows: [childId],
 	};
-	next.columns.splice(next.columns.indexOf(target) + 1, 0, child);
-	return { ...next, columns: next.columns.filter((column) => column.windows.length > 0), focusedId: childId, collapsed: { ...next.collapsed, [childId]: false } };
+	const columns = copyColumns(next.columns);
+	columns.splice(columns.findIndex((column) => column.id === parentColumnId) + 1, 0, child);
+	return {
+		...next,
+		columns: columns.filter((column) => slotsOf(column).length > 0),
+		focusedId: childId,
+		collapsed: { ...next.collapsed, [childId]: false },
+	};
 }
 
 /** Read a stored layout from a string or an already-parsed value. Junk ids,
- *  bad frames, non-positive widths and dangling focus/collapse entries are
- *  dropped; a partial record still yields a valid (empty-ish) layout. */
+ *  bad frames, non-positive widths, later duplicate placements and dangling
+ *  focus/collapse/size entries are dropped; a partial record still yields a
+ *  valid (empty-ish) layout. Legacy `windows` become one-member `slots`. */
 export function parseWorkspaceLayout(raw: unknown, knownIds?: readonly string[]): WorkspaceLayout | null {
 	let value = raw;
 	if (typeof value === "string") {
@@ -267,17 +622,23 @@ export function parseWorkspaceLayout(raw: unknown, knownIds?: readonly string[])
 		for (const rawColumn of value.columns) {
 			if (!isRecord(rawColumn) || typeof rawColumn.id !== "string" || !COLUMN_ID_RE.test(rawColumn.id) || seenColumns.has(rawColumn.id)) continue;
 			const width = finite(rawColumn.width) && rawColumn.width >= MIN_COLUMN_WIDTH ? rawColumn.width : MIN_COLUMN_WIDTH;
-			const windows: string[] = [];
-			if (Array.isArray(rawColumn.windows)) {
-				for (const id of rawColumn.windows) {
+			const source: unknown[] = Array.isArray(rawColumn.slots) && rawColumn.slots.length
+				? rawColumn.slots
+				: Array.isArray(rawColumn.windows) ? rawColumn.windows.map((id) => [id]) : [];
+			const slots: string[][] = [];
+			for (const rawSlot of source) {
+				if (!Array.isArray(rawSlot)) continue;
+				const slot: string[] = [];
+				for (const id of rawSlot) {
 					if (typeof id !== "string" || !validWindowId(id, allowed) || seenWindows.has(id)) continue;
 					seenWindows.add(id);
-					windows.push(id);
+					slot.push(id);
 				}
+				if (slot.length) slots.push(slot);
 			}
-			if (!windows.length) continue;
+			if (!slots.length) continue;
 			seenColumns.add(rawColumn.id);
-			columns.push({ id: rawColumn.id, width, windows });
+			columns.push({ id: rawColumn.id, width, slots, windows: slots.map((slot) => slot[0]!) });
 		}
 	}
 	const floating: Record<string, Frame> = {};
@@ -296,9 +657,36 @@ export function parseWorkspaceLayout(raw: unknown, knownIds?: readonly string[])
 			if (flag === true && seenWindows.has(id)) collapsed[id] = true;
 		}
 	}
+	let sizes: Record<string, WindowSize> | undefined;
+	if (isRecord(value.sizes)) {
+		const parsed: Record<string, WindowSize> = {};
+		for (const [id, rawSize] of Object.entries(value.sizes)) {
+			if (!seenWindows.has(id) || !isRecord(rawSize)) continue;
+			const size: WindowSize = {};
+			if (finite(rawSize.width)) size.width = rawSize.width;
+			if (finite(rawSize.height)) size.height = rawSize.height;
+			if (Object.keys(size).length) parsed[id] = size;
+		}
+		if (Object.keys(parsed).length) sizes = parsed;
+	}
+	let zOrder: string[] | undefined;
+	if (Array.isArray(value.zOrder)) {
+		const order: string[] = [];
+		for (const id of value.zOrder) {
+			if (typeof id !== "string" || !seenWindows.has(id) || order.includes(id)) continue;
+			order.push(id);
+		}
+		if (order.length) zOrder = order;
+	}
 	const focus = value.focusedId;
 	const focusedId = typeof focus === "string" && seenWindows.has(focus) ? focus : null;
-	return { columns, floating, focusedId, collapsed };
+	const result: WorkspaceLayout = {
+		columns, floating, focusedId, collapsed,
+		...(sizes ? { sizes } : {}),
+		...(zOrder ? { zOrder } : {}),
+	};
+	assertWorkspaceInvariant(result);
+	return result;
 }
 
 export function serializeWorkspaceLayout(layout: WorkspaceLayout): string {
