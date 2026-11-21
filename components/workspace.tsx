@@ -17,11 +17,14 @@ import { useRouter } from "next/navigation";
 import { FolderIcon, GripVertical, XIcon } from "lucide-react";
 import { threadPillTitle, type ChatPlacement, type ChatSettings, type LhMessage } from "@/src/core";
 import {
-	DEFAULT_COLUMN_WIDTH, MIN_COLUMN_WIDTH, SNAP_MARGIN,
-	columnAtPoint, dockWindow, emptyWorkspaceLayout, layoutFromSideWindows,
-	moveWindow, openNestedFollowup, parseWorkspaceLayout, previewRect, resizeColumns, serializeWorkspaceLayout,
-	sideWindowsStorageKey, snapEdge, undockWindow, workspaceStorageKey,
-	type Frame, type WorkspaceLayout, type WorkspaceWindow,
+	DEFAULT_COLUMN_WIDTH, KEYBOARD_ACTIONS, MIN_COLUMN_WIDTH, SNAP_MARGIN,
+	axisLock, createWheelRouterState, kbdEventForAction, normalizeWheelDelta,
+	columnAtPoint, emptyWorkspaceLayout, layoutFromSideWindows, openNestedFollowup,
+	parseWorkspaceLayout, pickHorizontalIndex, previewRect, routeHorizontalWheel,
+	rowPageScroll, serializeWorkspaceLayout, sideWindowsStorageKey, snapEdge,
+	workspaceFocusOrder, workspaceReducer, workspaceStorageKey,
+	type Frame, type KeyAction, type ScrollableRect, type WheelRouterState,
+	type WorkspaceLayout, type WorkspaceWindow,
 } from "@/src/core";
 import { cn } from "@/lib/utils";
 import { FloatWindowShell, SideThreadBody, SideThreadPopover, type SideThreadHandlers } from "./side-thread";
@@ -100,11 +103,25 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	const layoutRef = useRef<WorkspaceLayout>(emptyWorkspaceLayout());
 	const [layout, setLayout] = useState<WorkspaceLayout>(emptyWorkspaceLayout());
 	layoutRef.current = layout;
+	// Pre-maximize layout, held only for the matching ws-restore. A restore
+	// with no snapshot floats the focused window centred instead.
+	const maximizeSnapshotRef = useRef<WorkspaceLayout | null>(null);
 	const [loaded, setLoaded] = useState(false);
 	const [narrowOpen, setNarrowOpen] = useState(true);
 	const [total, setTotal] = useState(1400);
 	const [fraction, setFraction] = useState(0.5);
 	const [drag, setDrag] = useState<DragState | null>(null);
+
+	// T33 — the one horizontal wheel router. Every piece of mutable gesture
+	// state is a ref so the single host listener never re-subscribes.
+	const wheelStateRef = useRef<WheelRouterState>(createWheelRouterState());
+	// Element identity, not `data-swipe-x` id: compact readers share
+	// "reader-pages", so an id lookup can scroll the wrong (bottom-most) one.
+	// `null` means the tiling row.
+	const wheelTargetRef = useRef<HTMLElement | null>(null);
+	const wheelPendingRef = useRef<{ element: HTMLElement | null; dx: number } | null>(null);
+	const wheelRafRef = useRef<number | null>(null);
+	const wheelIdleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
 	// The registry is derived from the durable sources; it is never itself
 	// persisted. A stale stored id is simply pruned on the next reconcile.
@@ -178,7 +195,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			const valid = new Set(Object.keys(registryRef.current));
 			let next = parseWorkspaceLayout(serializeWorkspaceLayout(previous), [...valid]) ?? emptyWorkspaceLayout();
 			const present = new Set<string>([
-				...next.columns.flatMap((column) => column.windows),
+				...next.columns.flatMap((column) => (column.slots ?? column.windows.map((window) => [window])).flat()),
 				...Object.keys(next.floating),
 			]);
 			for (const id of valid) {
@@ -186,14 +203,17 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 				const window = registryRef.current[id]!;
 				if (window.kind === "followup") {
 					const parentThreadId = followupByThreadRef.current[window.refId]?.state.parentThreadId;
-					if (parentThreadId) next = openNestedFollowup(next, id, "followup:" + parentThreadId);
-					else {
-						const frame = followupByThreadRef.current[window.refId]?.frame;
-						next = { ...next,
-							floating: { ...next.floating, [id]: frame ? { ...frame } : { x: 80, y: 80, width: 416, height: 400 } },
-							focusedId: next.focusedId ?? id };
+					if (parentThreadId) {
+						// Nested follow-ups open beside their parent (parent stays
+						// open), through the invariant-preserving core helper.
+						next = openNestedFollowup(next, id, "followup:" + parentThreadId);
+					} else {
+						const source = followupByThreadRef.current[window.refId]?.frame;
+						const frame: Frame = source ? { ...source } : { x: 80, y: 80, width: 416, height: 400 };
+						next = workspaceReducer(next, { type: "undock", id, frame });
+						if (next.focusedId === null) next = workspaceReducer(next, { type: "focus", id });
 					}
-				} else next = dockWindow(next, id, "right");
+				} else next = workspaceReducer(next, { type: "dock", id, edge: "right" });
 			}
 			return next;
 		});
@@ -220,7 +240,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	}, []);
 
 	const focusWindow = useCallback((id: string) => {
-		setLayout((previous) => previous.focusedId === id ? previous : { ...previous, focusedId: id });
+		setLayout((previous) => workspaceReducer(previous, { type: "focus", id }));
 		followupByThreadRef.current[windowIdToThread(id)]?.onFocus?.();
 	}, []);
 
@@ -229,21 +249,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	}
 
 	const removeFromLayout = useCallback((id: string) => {
-		setLayout((previous) => {
-			const floating = { ...previous.floating };
-			delete floating[id];
-			const collapsed = { ...previous.collapsed };
-			delete collapsed[id];
-			return {
-				...previous,
-				columns: previous.columns
-					.map((column) => ({ ...column, windows: column.windows.filter((window) => window !== id) }))
-					.filter((column) => column.windows.length > 0),
-				floating,
-				collapsed,
-				focusedId: previous.focusedId === id ? null : previous.focusedId,
-			};
-		});
+		setLayout((previous) => workspaceReducer(previous, { type: "close", id }));
 	}, []);
 
 	const closeWindow = useCallback((id: string) => {
@@ -261,7 +267,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	}, [panel, removeFromLayout, router]);
 
 	const setFrame = useCallback((id: string, next: Frame) => {
-		setLayout((previous) => ({ ...previous, floating: { ...previous.floating, [id]: next } }));
+		setLayout((previous) => workspaceReducer(previous, { type: "setFrame", id, frame: next }));
 		const followup = followupByThreadRef.current[windowIdToThread(id)];
 		followup?.onFrame?.(next);
 	}, []);
@@ -307,11 +313,17 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	const startColumnResize = useCallback((index: number) => (event: ReactPointerEvent<HTMLDivElement>) => {
 		event.preventDefault();
 		event.stopPropagation();
-		const original = layoutRef.current.columns;
 		const handle = event.currentTarget;
 		handle.setPointerCapture(event.pointerId);
-		const startX = event.clientX;
-		const move = (e: PointerEvent) => setLayout((previous) => ({ ...previous, columns: resizeColumns(original, index, e.clientX - startX) }));
+		// The reducer adds dx to the CURRENT column width, so feed it the
+		// per-move delta. Passing cumulative travel would add the whole drag
+		// distance on every pointermove and slam the column into its minimum.
+		let lastX = event.clientX;
+		const move = (e: PointerEvent) => {
+			const dx = e.clientX - lastX;
+			lastX = e.clientX;
+			setLayout((previous) => workspaceReducer(previous, { type: "resizeColumn", index, dx }));
+		};
 		const up = () => {
 			handle.removeEventListener("pointermove", move);
 			handle.removeEventListener("pointerup", up);
@@ -345,6 +357,218 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 		const column = previous.columns.find((candidate) => candidate.windows.includes(id));
 		return column?.width ?? previous.floating[id]?.width ?? DEFAULT_COLUMN_WIDTH;
 	}, []);
+
+	// ── T32 keyboard control. One window listener per workspace chord; the
+	// listener map is built once and delegates to a ref so every press sees
+	// the current layout/registry/callbacks without re-subscribing.
+	function centeredFrame(id: string): Frame {
+		const existing = layoutRef.current.floating[id];
+		const view = floatViewport();
+		const width = existing?.width ?? Math.min(DEFAULT_COLUMN_WIDTH, Math.max(200, Math.round(view.width * 0.6)));
+		const height = existing?.height ?? 320;
+		return {
+			x: Math.max(0, Math.round((view.width - width) / 2)),
+			y: Math.max(0, Math.round((view.height - height) / 2)),
+			width,
+			height,
+		};
+	}
+
+	const handleWorkspaceKey = (action: KeyAction) => {
+		// Row paging needs no focused tile: measure the first slot's width and
+		// move one window along the horizontal tiling row, clamped to its bounds.
+		if (action === "ws-scroll-prev" || action === "ws-scroll-next") {
+			const area = areaRef.current;
+			if (!area) return;
+			const slot = area.querySelector<HTMLElement>('[data-testid^="workspace-column-"]');
+			const windowWidth = slot?.getBoundingClientRect().width ?? area.clientWidth;
+			area.scrollLeft = rowPageScroll(area.scrollLeft, area.scrollWidth, area.clientWidth,
+				windowWidth, action === "ws-scroll-next" ? 1 : -1);
+			return;
+		}
+		const current = layoutRef.current;
+		const id = current.focusedId;
+		if (!id) return;
+		switch (action) {
+			case "ws-snap-left":
+			case "ws-snap-right": {
+				const edge = action === "ws-snap-left" ? "left" : "right";
+				setLayout((previous) => workspaceReducer(previous, { type: "dock", id, edge, width: widthOf(id, previous) }));
+				break;
+			}
+			case "ws-maximize": {
+				// The first press snapshots the live layout; a second press is a
+				// visual no-op and must NOT replace that snapshot with the already
+				// maximized record (otherwise restore appears to do nothing).
+				if (!maximizeSnapshotRef.current
+					&& !(current.columns.length === 1 && Object.keys(current.floating).length === 0))
+					maximizeSnapshotRef.current = current;
+				const hostWidth = Math.max(MIN_COLUMN_WIDTH, Math.round(areaRef.current?.clientWidth ?? total));
+				// Empty the auxiliary records too: the ids they name just lost
+				// their slot/float placements and would otherwise survive until
+				// the next parse prunes them.
+				const empty = {
+					...current, columns: [], floating: {}, focusedId: null,
+					collapsed: {}, sizes: {}, zOrder: [],
+				} satisfies WorkspaceLayout;
+				setLayout(workspaceReducer(empty, { type: "dock", id, edge: "left", width: hostWidth }));
+				break;
+			}
+			case "ws-restore": {
+				const snapshot = maximizeSnapshotRef.current;
+				maximizeSnapshotRef.current = null;
+				if (snapshot) setLayout(snapshot);
+				else setLayout((previous) => workspaceReducer(previous, { type: "undock", id, frame: centeredFrame(id) }));
+				break;
+			}
+			case "ws-col-prev":
+			case "ws-col-next": {
+				const at = current.columns.findIndex((column) =>
+					(column.slots ?? column.windows.map((window) => [window])).some((slot) => slot.includes(id)));
+				if (at < 0) return;
+				const target = at + (action === "ws-col-prev" ? -1 : 1);
+				const column = current.columns[target];
+				if (target < 0 || target >= current.columns.length || !column) return;
+				setLayout((previous) => workspaceReducer(previous, { type: "move", id, columnId: column.id, index: 0 }));
+				break;
+			}
+			case "ws-close":
+				closeWindow(id);
+				break;
+			case "ws-toggle-float":
+				if (id in current.floating)
+					setLayout((previous) => workspaceReducer(previous, { type: "dock", id, edge: "right", width: widthOf(id, previous) }));
+				else
+					setLayout((previous) => workspaceReducer(previous, { type: "undock", id, frame: centeredFrame(id) }));
+				break;
+			default: {
+				const focus = /^ws-focus-(\d)$/.exec(action);
+				if (!focus) return;
+				const target = workspaceFocusOrder(current)[Number(focus[1]) - 1];
+				if (!target) return;
+				// A slot renders only its top id (the `windows` mirror). Focusing
+				// a hidden stack member would leave no tile with the accent
+				// outline — resolve to the rendered top so the outline follows,
+				// while the stacked-tab UI keeps owning its active-tab state.
+				const top = current.columns
+					.flatMap((column) => column.slots ?? column.windows.map((window) => [window]))
+					.find((slot) => slot.includes(target))?.[0] ?? target;
+				focusWindow(top);
+				break;
+			}
+		}
+	};
+	const workspaceKeyRef = useRef(handleWorkspaceKey);
+	workspaceKeyRef.current = handleWorkspaceKey;
+
+	useEffect(() => {
+		const handlers = new Map<KeyAction, (event: Event) => void>();
+		for (const def of KEYBOARD_ACTIONS) {
+			if (def.scope !== "workspace" || def.displayOnly) continue;
+			const handler = (event: Event) => {
+				if (event.defaultPrevented) return;
+				if (!Object.keys(registryRef.current).length) return;
+				workspaceKeyRef.current(def.id);
+			};
+			handlers.set(def.id, handler);
+			window.addEventListener(kbdEventForAction(def.id), handler);
+		}
+		return () => {
+			for (const [action, handler] of handlers) window.removeEventListener(kbdEventForAction(action), handler);
+		};
+	}, []);
+
+	// ── T33 wheel router. ONE non-passive listener on the workspace host (not
+	// window): dialogs and the composer keep their own wheel handling, and the
+	// reader's ctrl/meta zoom listener runs first and leaves these events alone.
+	useEffect(() => {
+		const host = rootRef.current;
+		if (!host) return;
+		const onWheel = (event: WheelEvent) => {
+			if (event.ctrlKey || event.metaKey) return; // reader zoom / pinch
+			const area = areaRef.current;
+			if (!area) return;
+			const width = area.clientWidth;
+			const dx = normalizeWheelDelta(event.deltaX, event.deltaMode, width);
+			const dy = normalizeWheelDelta(event.deltaY, event.deltaMode, width);
+			if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+			if (dx === 0 && dy === 0) return;
+
+			// A modal/listbox stacked over the workspace owns the wheel.
+			const topmost = document.elementFromPoint(event.clientX, event.clientY);
+			if (topmost?.closest('[role="dialog"],[role="listbox"],[aria-modal="true"]')) return;
+
+			// Commit the axis first; a y-locked gesture is left to native scroll.
+			const axis = axisLock(dx, dy, wheelStateRef.current);
+			let state: WheelRouterState = { ...wheelStateRef.current, axis };
+			if (axis === "y") { wheelStateRef.current = state; return; }
+
+			// Gather [data-swipe-x] boxes under the pointer, topmost first. Keep a
+			// parallel element list so the chosen candidate is scrolled by
+			// identity, even when several readers share the same data attribute.
+			const pointer = { x: event.clientX, y: event.clientY };
+			const nodes: HTMLElement[] = [];
+			const candidates: ScrollableRect[] = [];
+			for (const node of document.elementsFromPoint(pointer.x, pointer.y)) {
+				if (!(node instanceof HTMLElement)) continue;
+				const id = node.getAttribute("data-swipe-x");
+				if (!id) continue;
+				const rect = node.getBoundingClientRect();
+				nodes.push(node);
+				candidates.push({
+					id,
+					rect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
+					scrollLeft: node.scrollLeft,
+					scrollWidth: node.scrollWidth,
+					clientWidth: node.clientWidth,
+				});
+			}
+
+			// Carry belongs to one target: a different target starts fresh, and a
+			// title bar/gap (no candidate) routes to the row the same way.
+			const chosen = pickHorizontalIndex(candidates, pointer, dx);
+			const targetEl = chosen < 0 ? null : nodes[chosen] ?? null;
+			if (targetEl !== wheelTargetRef.current) {
+				state = { ...state, carryX: 0 };
+				wheelTargetRef.current = targetEl;
+			}
+			const routed = routeHorizontalWheel(candidates, pointer, dx, state);
+			if (!routed) return;
+
+			event.preventDefault();
+			wheelStateRef.current = routed.state;
+			// One rAF applies the whole accumulated gesture; a later wheel event
+			// replaces the pending amount (carry already includes it).
+			wheelPendingRef.current = { element: targetEl, dx: routed.dx };
+			if (wheelRafRef.current === null) {
+				wheelRafRef.current = requestAnimationFrame(() => {
+					wheelRafRef.current = null;
+					const pending = wheelPendingRef.current;
+					wheelPendingRef.current = null;
+					if (pending) {
+						const el = pending.element ?? areaRef.current;
+						if (el) el.scrollLeft += pending.dx;
+					}
+					wheelStateRef.current = { ...wheelStateRef.current, carryX: 0, carryY: 0 };
+				});
+			}
+			if (wheelIdleRef.current !== null) clearTimeout(wheelIdleRef.current);
+			wheelIdleRef.current = setTimeout(() => {
+				wheelIdleRef.current = null;
+				// The 180 ms idle IS the gesture boundary: release the axis too,
+				// or a stale x/y latch hijacks every later scroll.
+				wheelStateRef.current = { axis: "none", carryX: 0, carryY: 0 };
+			}, 180);
+		};
+		host.addEventListener("wheel", onWheel, { passive: false });
+		return () => {
+			host.removeEventListener("wheel", onWheel);
+			if (wheelRafRef.current !== null) cancelAnimationFrame(wheelRafRef.current);
+			if (wheelIdleRef.current !== null) clearTimeout(wheelIdleRef.current);
+		};
+		// The host is conditionally mounted on narrow screens ("Done"/reopen),
+		// so follow it; there is still only ever one listener attached.
+	}, [narrow, narrowOpen]);
 
 	const startDrag = useCallback((id: string) => (event: ReactPointerEvent<HTMLElement>) => {
 		if (event.button !== 0 || (event.target as Element).closest("button")) return;
@@ -393,9 +617,9 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			handle.removeEventListener("pointercancel", end);
 			setDrag(null);
 			const finalDrop: Drop = drop;
-			if (finalDrop.kind === "dock") setLayout((previous) => dockWindow(previous, id, finalDrop.edge, finalDrop.width, finalDrop.columnId));
-			else if (finalDrop.kind === "move") setLayout((previous) => ({ ...previous, columns: moveWindow(previous.columns, id, finalDrop.columnId, finalDrop.index), focusedId: id }));
-			else setLayout((previous) => undockWindow(previous, id, finalDrop.frame));
+			if (finalDrop.kind === "dock") setLayout((previous) => workspaceReducer(previous, { type: "dock", id, edge: finalDrop.edge, width: finalDrop.width, columnId: finalDrop.columnId }));
+			else if (finalDrop.kind === "move") setLayout((previous) => workspaceReducer(previous, { type: "move", id, columnId: finalDrop.columnId, index: finalDrop.index }));
+			else setLayout((previous) => workspaceReducer(previous, { type: "undock", id, frame: finalDrop.frame }));
 		};
 		handle.addEventListener("pointermove", move);
 		handle.addEventListener("pointerup", end);
@@ -409,9 +633,9 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 		handle.setPointerCapture(event.pointerId);
 		const start = layoutRef.current.floating[id] ?? { x: 0, y: 0, width: DEFAULT_COLUMN_WIDTH, height: 320 };
 		const origin = { x: event.clientX, y: event.clientY };
-		const move = (e: PointerEvent) => setLayout((previous) => ({
-			...previous,
-			floating: { ...previous.floating, [id]: resizeSideThread(start, edge, { x: e.clientX - origin.x, y: e.clientY - origin.y }, floatViewport()) },
+		const move = (e: PointerEvent) => setLayout((previous) => workspaceReducer(previous, {
+			type: "setFrame", id,
+			frame: resizeSideThread(start, edge, { x: e.clientX - origin.x, y: e.clientY - origin.y }, floatViewport()),
 		}));
 		const up = () => {
 			handle.removeEventListener("pointermove", move);
@@ -535,7 +759,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			)}
 			{hasWindows ? (
 				<div ref={areaRef} data-testid="workspace"
-					className="relative flex h-full min-w-0 flex-1 gap-1.5 overflow-x-auto p-1.5">
+					className="relative flex h-full min-w-0 flex-1 gap-1.5 touch-pan-y overflow-x-auto overscroll-x-contain p-1.5">
 					{layout.columns.map((column, index) => <Fragment key={column.id}>
 						<div data-testid={`workspace-column-${column.id}`}
 							style={{ width: column.width, minWidth: MIN_COLUMN_WIDTH, flex: "0 0 auto" }}
