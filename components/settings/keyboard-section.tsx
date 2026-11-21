@@ -37,9 +37,9 @@ import { coreShortcutBindings, pluginShortcutScopeLabel, useKeymapRevision, useP
 
 /** Render order of the scope groups — Workspace sits right after Chat. The
  *  rows themselves come straight from KEYBOARD_ACTIONS (including T33's
- *  ws-scroll-prev/next row-paging chords, T34's five resize/reset rows and
- *  T35's two tab-cycle rows), so rebinding/reset and the lh:keymap overrides
- *  work here with no new storage key. */
+ *  ws-scroll-prev/next row-paging chords, T34's five resize/reset rows,
+ *  T35's two tab-cycle rows and T36's overview row), so rebinding/reset and
+ *  the lh:keymap overrides work here with no new storage key. */
 export const SCOPES: { scope: KeyScope; label: string }[] = [
 	{ scope: "global", label: "Global" },
 	{ scope: "chat", label: "Chat" },
