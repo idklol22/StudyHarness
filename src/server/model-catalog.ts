@@ -30,6 +30,14 @@ export async function refreshConnectionCatalog(provider?: string): Promise<void>
 		!provider || provider === "chatgpt" ? refreshChatGPTModels(piModels().getModels("openai").filter((m): m is Model<"openai-responses"> => m.api === "openai-responses")) : Promise.resolve(),
 		!provider || nativeSubscriptionId(provider) ? refreshSubscriptionModels() : Promise.resolve(),
 	]);
+	// CrowLLM's `:free` snapshot refreshes before the provider source re-syncs,
+	// so the picker sees the new rows on the same catalog read. No key → no
+	// discovery request at all (no key → no provider, no picker rows).
+	if ((!provider || provider === CROWLLM_PROVIDER.id) && !isCacheFresh(crowllmCacheFetchedAt(), Date.now())) {
+		const apiKey = keyValue(CROWLLM_PROVIDER.envVar);
+		if (apiKey !== undefined) await refreshCrowLLMModels(undefined, apiKey);
+	}
+	piModels();
 }
 function connectionModel(provider: string, id: string): Model<Api> | undefined {
 	if (provider === CLAUDE_CODE_PROVIDER && !claudeCodeAvailable()) return undefined;
@@ -49,7 +57,8 @@ import type {
 	SlotPins,
 } from "../core/contracts/models.ts";
 import type { EffectiveModelSpec, EffectiveSlot } from "../core/settings-resolution.ts";
-import { AUTH_PROVIDER_KEYS, CUSTOM_PROVIDER } from "../core/auth-keys.ts";
+import { AUTH_PROVIDER_KEYS, CUSTOM_PROVIDER, CROWLLM_PROVIDER } from "../core/auth-keys.ts";
+import { crowllmCacheFetchedAt, isCacheFresh, refreshCrowLLMModels } from "./crowllm-catalog.ts";
 import { claudeCodeAvailable } from "./claude-code-config.ts";
 import { CLAUDE_CODE_PROVIDER } from "../agent/claude-code/constants.ts";
 import {
@@ -155,6 +164,7 @@ export function catalogProviders(): CatalogProvider[] {
 	})).concat([
 		{ id: "chatgpt", envVar: "", keyPresent: chatGPTConnected() },
 		{ id: CLAUDE_CODE_PROVIDER, envVar: "", keyPresent: claudeCodeAvailable() },
+		{ id: CROWLLM_PROVIDER.id, envVar: CROWLLM_PROVIDER.envVar, keyPresent: keyValue(CROWLLM_PROVIDER.envVar) !== undefined },
 		...NATIVE_SUBSCRIPTIONS.map((p) => ({ id: p.logicalId, envVar: "", keyPresent: nativeSubscriptionConnected(p.providerId) })),
 		// The custom endpoint: a row only when usable (base URL set). keyPresent
 		// reflects usability, not key presence (keyless local servers are allowed).

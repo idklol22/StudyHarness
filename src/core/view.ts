@@ -77,6 +77,9 @@ export interface LhViewMessage {
 	/** Provider-qualified model ("provider:id") of the last native assistant
 	 *  step in this group; absent on legacy messages with no model stamp. */
 	model?: string;
+	/** Provider id that served this reply after a fallback (T25); last
+	 *  non-undefined assistant step wins, exactly like `model`. */
+	via?: string;
 }
 
 /** The provider-qualified model stamp of a native assistant message — or
@@ -89,6 +92,13 @@ export function assistantViewModel(message: LhMessage): string | undefined {
 	if (typeof assistant.provider !== "string" || !assistant.provider) return undefined;
 	if (typeof assistant.model !== "string" || !assistant.model) return undefined;
 	return `${assistant.provider}:${assistant.model}`;
+}
+
+/** The fallback provider id on one assistant step (T25). */
+export function assistantViewVia(message: LhMessage): string | undefined {
+	if (message.role !== "assistant") return undefined;
+	const via = (message as LhMessage).via;
+	return typeof via === "string" && via ? via : undefined;
 }
 
 /** A tool call's live execution outcome (from tool_execution_end). */
@@ -325,15 +335,18 @@ export function projectView(messages: readonly LhMessage[], live?: LiveTurnState
 			}
 			const group = lastAssistant();
 			const model = assistantViewModel(m);
+			const via = assistantViewVia(m);
 			if (group) {
 				// Same group: the step separator renders between the steps.
 				// Several native steps can share one view message; the last
-				// known model wins, and a legacy step never clears it.
+				// known model/via wins, and a legacy step never clears it.
 				group.parts.push({ type: "step-start", sourceMessageId: m.id }, ...parts);
 				const nextModel = model ?? group.model;
 				if (nextModel !== undefined) group.model = nextModel;
+				const nextVia = via ?? group.via;
+				if (nextVia !== undefined) group.via = nextVia;
 			} else {
-				out.push({ id: m.id, role: "assistant", parts: [{ type: "step-start", sourceMessageId: m.id }, ...parts], ...(model ? { model } : {}) });
+				out.push({ id: m.id, role: "assistant", parts: [{ type: "step-start", sourceMessageId: m.id }, ...parts], ...(model ? { model } : {}), ...(via ? { via } : {}) });
 			}
 			continue;
 		}

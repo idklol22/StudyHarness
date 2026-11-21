@@ -19,16 +19,21 @@ export function composeSmallTasks(agent: AgentSettings | undefined, patch: Parti
 	return { ...agent, smallTasks: { ...agent?.smallTasks, ...patch } };
 }
 
-export function SmallTasksGroup({ agent, catalog, onSectionChange }: {
+export function SmallTasksGroup({ agent, catalog, providers, onSectionChange }: {
 	agent: AgentSettings | undefined;
 	catalog: ModelCatalogEntry[] | undefined;
+	/** Catalog provider rows (key presence). When absent, model rows are the
+	 *  fallback signal — keeps direct renders/tests working. */
+	providers?: readonly { id: string; keyPresent: boolean }[];
 	onSectionChange: (next: AgentSettings) => boolean | Promise<boolean>;
 }) {
 	const [open, setOpen] = useState(false);
 	const small = agent?.smallTasks;
 	const followUp = small?.followUpModel ?? "cheap";
-	const openRouterModels = (catalog ?? []).filter((m) => m.provider === "openrouter");
-	const hasKey = openRouterModels.length > 0;
+	const freeModels = (catalog ?? []).filter((m) => m.provider === "openrouter" || m.provider === "crowllm");
+	const openRouterKey = providers?.find((p) => p.id === "openrouter")?.keyPresent ?? freeModels.some((m) => m.provider === "openrouter");
+	const crowLLMKey = providers?.find((p) => p.id === "crowllm")?.keyPresent ?? freeModels.some((m) => m.provider === "crowllm");
+	const hasKey = openRouterKey || crowLLMKey;
 	const picked = small?.openRouter?.model;
 	return (
 		<SettingsGroup label="Small tasks" testid="group-small-tasks">
@@ -48,15 +53,15 @@ export function SmallTasksGroup({ agent, catalog, onSectionChange }: {
 				</div>
 			</SettingsRow>
 			<SettingsRow
-				label="Use OpenRouter for small/background tasks"
-				hint={hasKey ? "Background helpers and follow-ups run on this OpenRouter model instead of the cheap slot" : "Add an OpenRouter key in Settings → Keys"}
+				label="Use a free provider for small/background tasks"
+				hint={hasKey ? "Background helpers and follow-ups run on this free model instead of the cheap slot" : "Add an OpenRouter or CrowLLM key in Settings → Keys"}
 				testid="small-tasks-openrouter-row"
 				dimmed={!hasKey}
 			>
 				<span className="relative flex items-center gap-2">
 					<SettingsMenuTrigger
 						value={picked ? prettyModel(picked.id) : "Pick a model"}
-						aria-label="OpenRouter small-task model"
+						aria-label="Free-provider small-task model"
 						aria-expanded={open}
 						data-testid="small-tasks-openrouter-model"
 						disabled={!hasKey}
@@ -64,7 +69,7 @@ export function SmallTasksGroup({ agent, catalog, onSectionChange }: {
 						className="min-w-24"
 					/>
 					<Toggle
-						label="Use OpenRouter for small/background tasks"
+						label="Use a free provider for small/background tasks"
 						checked={small?.openRouter?.enabled === true && hasKey}
 						disabled={!hasKey}
 						onChange={(enabled) => onSectionChange(composeSmallTasks(agent, { openRouter: { ...small?.openRouter, enabled } }))}
@@ -78,14 +83,14 @@ export function SmallTasksGroup({ agent, catalog, onSectionChange }: {
 							menuClass="flex w-[22rem] flex-col rounded-xl border border-border bg-card p-2 text-xs shadow-xl"
 						>
 							<ModelMenuList
-								models={openRouterModels}
+								models={freeModels}
 								effectiveId={picked?.id}
-								effectiveProvider="openrouter"
+								effectiveProvider={picked?.provider}
 								onPick={(entry) => {
 									setOpen(false);
-									void onSectionChange(composeSmallTasks(agent, { openRouter: { ...small?.openRouter, model: { provider: "openrouter", id: entry.id } } }));
+									void onSectionChange(composeSmallTasks(agent, { openRouter: { ...small?.openRouter, model: { provider: entry.provider as "openrouter" | "crowllm", id: entry.id } } }));
 								}}
-								footer="OpenRouter models only"
+								footer="OpenRouter and CrowLLM models only"
 							/>
 						</MenuShell>
 					)}

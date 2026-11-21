@@ -174,6 +174,28 @@ export const CUSTOM_PROVIDER = {
 	label: "Custom endpoint",
 } as const;
 
+/**
+ * CrowLLM: a fixed OpenAI-compatible endpoint (server/crowllm-catalog.ts).
+ * Deliberately NOT in AUTH_PROVIDER_KEYS — that table is test-pinned to pi-ai
+ * built-ins. It uses the same generic provider-key guard as the built-ins.
+ */
+export const CROWLLM_PROVIDER = {
+	id: "crowllm",
+	envVar: "CROWLLM_API_KEY",
+	label: "CrowLLM",
+} as const;
+
+/** The user-reorderable retry/fallback chain's allowlist (Settings → Agent). */
+export const FALLBACK_CHAIN_PROVIDERS = ["crowllm", "openrouter", "claude-code"] as const;
+export type FallbackChainProvider = typeof FALLBACK_CHAIN_PROVIDERS[number];
+
+/** Human label for a `via` provider id (no colour/icon — text only). */
+export function fallbackProviderLabel(provider: string): string {
+	if (provider === CROWLLM_PROVIDER.id) return CROWLLM_PROVIDER.label;
+	if (provider === "claude-code") return "Claude Code";
+	return AUTH_PROVIDER_KEYS.find((p) => p.id === provider)?.label ?? provider;
+}
+
 /** Every distinct env var a model-provider key rides in (the write side's
  *  writability check — see isProviderEnvVar below; also drives which
  *  PRESENT provider vars surface as status rows). */
@@ -181,7 +203,7 @@ export const AUTH_PROVIDER_ENV_VARS: ReadonlySet<string> = new Set(AUTH_PROVIDER
 
 /** Is this env-var name the key of SOME pi-ai model provider? */
 export function isProviderEnvVar(envVar: string): boolean {
-	return AUTH_PROVIDER_ENV_VARS.has(envVar);
+	return AUTH_PROVIDER_ENV_VARS.has(envVar) || envVar === CROWLLM_PROVIDER.envVar;
 }
 
 /** Shape-check result: ok, or a 400-ready message naming the expectation. */

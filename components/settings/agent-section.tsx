@@ -63,8 +63,10 @@ import { Hint } from "@/components/ui/hint";
 import type React from "react";
 import {
 	COMPACTION_THRESHOLD_FLOOR,
+	DEFAULT_FALLBACK_CHAIN,
 	MODEL_SLOTS,
 	SEARCH_ENGINES,
+	fallbackProviderLabel,
 	resolveSettings,
 	isFileAccessFolder,
 	type AgentSettings,
@@ -340,6 +342,59 @@ function MenuTrigger({
  * testid (the section's one-ref pattern), opening DOWN with the shell's
  * viewport cap and auto-flip. data-lh-menu rides the shell — the
  * outside-click contract's exemption mark. */
+
+/** Pure chain edits (T25) — one move at a time, no duplicates. */
+export function composeFallbackChain(agent: AgentSettings | undefined, chain: readonly string[]): AgentSettings {
+	return { ...agent, fallbackChain: [...chain] };
+}
+
+export function moveFallbackProvider(chain: readonly string[], index: number, delta: -1 | 1): string[] {
+	const next = [...chain];
+	const target = index + delta;
+	if (index < 0 || target < 0 || target >= next.length) return next;
+	[next[index], next[target]] = [next[target]!, next[index]!];
+	return next;
+}
+
+/** The interactive retry/fallback order. Providers without a key are dimmed
+ *  but remain reorderable — the human owns the order. Theme tokens only. */
+export function FallbackChainGroup({ agent, providers, onSectionChange }: {
+	agent: AgentSettings | undefined;
+	providers: readonly { id: string; keyPresent: boolean }[] | undefined;
+	onSectionChange: (next: AgentSettings) => boolean | Promise<boolean>;
+}) {
+	const chain = agent?.fallbackChain?.length ? agent.fallbackChain : [...DEFAULT_FALLBACK_CHAIN];
+	const move = (index: number, delta: -1 | 1) => void onSectionChange(composeFallbackChain(agent, moveFallbackProvider(chain, index, delta)));
+	return (
+		<SettingsGroup label="Fallback chain" testid="group-fallback-chain">
+			<SettingsRow
+				label="Provider order"
+				hint="Retried once, then the first provider below with a key serves the reply"
+				testid="fallback-chain-row"
+			>
+				<div className="flex flex-wrap items-center gap-1.5">
+					{chain.map((provider, index) => {
+						const hasKey = providers?.find((p) => p.id === provider)?.keyPresent ?? true;
+						return (
+							<span key={provider} data-testid={`fallback-chain-${provider}`}
+								className={cn("inline-flex h-7 items-center gap-1 rounded-md border border-border/60 bg-muted/30 px-2 text-xs", !hasKey && "text-muted-foreground")}>
+								<span className="tabular-nums text-muted-foreground">{index + 1}</span>
+								<span>{fallbackProviderLabel(provider)}</span>
+								<button type="button" aria-label={`Move ${provider} up`} title={`Move ${provider} up`}
+									disabled={index === 0} onClick={() => move(index, -1)}
+									className="px-0.5 text-muted-foreground hover:text-foreground disabled:opacity-30">↑</button>
+								<button type="button" aria-label={`Move ${provider} down`} title={`Move ${provider} down`}
+									disabled={index === chain.length - 1} onClick={() => move(index, 1)}
+									className="px-0.5 text-muted-foreground hover:text-foreground disabled:opacity-30">↓</button>
+								{index < chain.length - 1 && <span aria-hidden="true" className="text-muted-foreground/60">→</span>}
+							</span>
+						);
+					})}
+				</div>
+			</SettingsRow>
+		</SettingsGroup>
+	);
+}
 
 export function AgentSection({
 	agent,
@@ -1040,7 +1095,9 @@ export function AgentSection({
 				</SettingsRow>
 			</SettingsGroup>
 
-			<SmallTasksGroup agent={agent} catalog={catalog} onSectionChange={onSectionChange} />
+			<SmallTasksGroup agent={agent} catalog={catalog} providers={body?.providers} onSectionChange={onSectionChange} />
+
+			<FallbackChainGroup agent={agent} providers={body?.providers} onSectionChange={onSectionChange} />
 
 			<UsageGroup />
 

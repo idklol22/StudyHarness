@@ -16,6 +16,7 @@ import { COMPACTION_RESERVE_TOKENS } from "../core/compaction.ts";
 import { resolveFollowUpSpec } from "../core/settings-resolution.ts";
 import { modelsNotConfigured, providerKeyMissing as providerKeyMissingEnvelope } from "../core/settings.ts";
 import { piEngineForSpec, type PiEngine } from "../agent/models.ts";
+import { resilientEngine } from "../agent/fallback-engine.ts";
 import { prepareSubmissionImages } from "./submission-images.ts";
 import { saveSubmittedImageSnapshots } from "./chat-image-snapshots.ts";
 import "./usage.ts";
@@ -228,6 +229,7 @@ export function createSideChatService(deps: SideChatDeps): SideChatService {
 				const at = new Date().toISOString();
 				const answer: SideChatMessage = {
 					id: run.answerId, role: "assistant", text: result.text, at, model: run.model, requestId: input.requestId,
+					...(result.via ? { via: result.via } : {}),
 					...(result.outcome === "aborted" ? { stopped: true } : {}),
 					...(result.outcome === "error" ? { error: result.errorMessage ?? "The model call failed." } : {}),
 				};
@@ -291,14 +293,27 @@ export function createSideChatService(deps: SideChatDeps): SideChatService {
 }
 
 async function productionEngineFor(record: ChatRecord, model?: ChatSettings["model"]): Promise<SideEngine | Response> {
-	const spec = resolveFollowUpSpec(model, record.settings, stores.settingsStore.readSettings(), providerKeyPresent("openrouter"));
+	const spec = resolveFollowUpSpec(model, record.settings, stores.settingsStore.readSettings(), providerKeyPresent("openrouter"), providerKeyPresent("crowllm"));
 	if (!spec) return Response.json(modelsNotConfigured(["strong"]), { status: 503 });
 	if (isSubscriptionProvider(spec.provider)) await refreshConnectionCatalog(spec.provider);
 	if (!providerKeyPresent(spec.provider)) return Response.json(providerKeyMissingEnvelope(spec.provider, ["strong"]), { status: 503 });
 	try {
 		let denied = false;
-		const engine = piEngineForSpec(spec, false, { captured() {}, beforeDispatch() {}, noDispatch() { denied = true; } },
-			() => stores.settingsStore.readSettings()?.models?.strong?.cacheRetention, "follow-up");
+		const lifecycle = { captured() {}, beforeDispatch() {}, noDispatch() { denied = true; } };
+		const retention = () => stores.settingsStore.readSettings()?.models?.strong?.cacheRetention;
+		const buildEngine = (candidate: typeof spec) => {
+			try { return piEngineForSpec(candidate, false, lifecycle, retention, "follow-up"); }
+			catch { return undefined; } // catalog miss: skip this fallback candidate
+		};
+		const base = buildEngine(spec);
+		if (!base) return Response.json({ error: "The selected model is unavailable." }, { status: 503 });
+		const engine = resilientEngine({
+			base,
+			spec,
+			chain: effectiveSettings().agent.fallbackChain,
+			keyPresent: providerKeyPresent,
+			buildEngine,
+		});
 		return { ...engine, sideUsageAdmitted: () => !denied };
 	} catch { return Response.json({ error: "The selected model is unavailable." }, { status: 503 }); }
 }

@@ -14,6 +14,7 @@
 import path from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { isHexColor, type ChatSettings } from "../core";
+import { FALLBACK_CHAIN_PROVIDERS } from "../core/auth-keys.ts";
 import { COLOR_OVERRIDE_KEYS, isThemeId, type AppearanceColorOverrides, type ColorOverrideKey } from "../core/themes.ts";
 import type {
 	AgentSettings,
@@ -229,12 +230,28 @@ export function parseAgentSettingsBody(body: unknown): SettingsBodyResult<AgentS
 			if (!or) return { ok: false, error: "smallTasks.openRouter must be an object" };
 			if (or.enabled !== undefined && typeof or.enabled !== "boolean") return { ok: false, error: "smallTasks.openRouter.enabled must be a boolean" };
 			const m = or.model === undefined ? undefined : asRecord(or.model);
-			if (or.model !== undefined && (!m || m.provider !== "openrouter" || typeof m.id !== "string" || !m.id.trim())) {
-				return { ok: false, error: 'smallTasks.openRouter.model must be {provider:"openrouter", id}' };
+			if (or.model !== undefined && (!m || (m.provider !== "openrouter" && m.provider !== "crowllm") || typeof m.id !== "string" || !m.id.trim())) {
+				return { ok: false, error: 'smallTasks.openRouter.model must be {provider:"openrouter"|"crowllm", id}' };
 			}
 		}
 		const clean = sanitizeSmallTasks(raw.smallTasks);
 		if (clean) settings.smallTasks = clean;
+	}
+	if (raw.fallbackChain !== undefined) {
+		if (!Array.isArray(raw.fallbackChain)) return { ok: false, error: "fallbackChain must be an array" };
+		const chain = raw.fallbackChain;
+		if (chain.length < 1 || chain.length > FALLBACK_CHAIN_PROVIDERS.length) {
+			return { ok: false, error: `fallbackChain must have 1–${FALLBACK_CHAIN_PROVIDERS.length} entries` };
+		}
+		const seen = new Set<string>();
+		for (const entry of chain) {
+			if (typeof entry !== "string" || !(FALLBACK_CHAIN_PROVIDERS as readonly string[]).includes(entry)) {
+				return { ok: false, error: `fallbackChain entries must be ${FALLBACK_CHAIN_PROVIDERS.join(", ")}` };
+			}
+			if (seen.has(entry)) return { ok: false, error: "fallbackChain must not contain duplicates" };
+			seen.add(entry);
+		}
+		settings.fallbackChain = [...chain] as string[];
 	}
 	if (raw.fileAccess !== undefined) {
 		const parsed = parseFileAccessSettings(raw.fileAccess);

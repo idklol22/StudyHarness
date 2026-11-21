@@ -31,6 +31,7 @@ import {
 	FACTORY_SETTINGS,
 	MODEL_SLOTS,
 	ROLE_SLOT,
+	sanitizeFallbackChain,
 	type AgentSettings,
 	type BackgroundModelRole,
 	type FactorySettings,
@@ -88,6 +89,8 @@ export interface EffectiveSettings {
 		/** Prober graph tools (wave 7): passthrough delta as stored —
 		 * absent/undefined enabled = ON; consumers use graphToolsEnabled. */
 		graphTools: { enabled?: boolean };
+		/** Interactive retry/fallback order (T25), always concrete. */
+		fallbackChain: string[];
 	};
 	/** The resolved strong/cheap/vision slots: each tier's concrete model or
 	 *  NULL when the tier holds no model (no factory floor — BYOK all the
@@ -125,9 +128,11 @@ export function resolveConversationSpec(
 /** The OpenRouter small-task route (token diet, 2026-11-20): the picked
  *  OpenRouter model, only when the toggle is ON, a model is picked and the
  *  owner has an OpenRouter key. Pure — the caller reports key presence. */
-export function smallTaskOpenRouter(record: UserSettings | null, openRouterKeyPresent: boolean): EffectiveModelSpec | undefined {
+export function smallTaskOpenRouter(record: UserSettings | null, openRouterKeyPresent: boolean, crowLLMKeyPresent = false): EffectiveModelSpec | undefined {
 	const or = record?.agent?.smallTasks?.openRouter;
-	if (!or?.enabled || !or.model || !openRouterKeyPresent) return undefined;
+	if (!or?.enabled || !or.model) return undefined;
+	const present = or.model.provider === "crowllm" ? crowLLMKeyPresent : openRouterKeyPresent;
+	if (!present) return undefined;
 	return { provider: or.model.provider, id: or.model.id, thinkingLevel: "off" };
 }
 
@@ -135,12 +140,12 @@ export function smallTaskOpenRouter(record: UserSettings | null, openRouterKeyPr
  *  agent.models.sideQuestion override; else, unless the owner chose
  *  "strong", the small-task route (OpenRouter pick, else the CHEAP slot);
  *  else the chat's own conversation chain. */
-export function resolveSideQuestionSpec(chat: ChatSettings | undefined, record: UserSettings | null, openRouterKeyPresent = false): EffectiveModelSpec | null {
+export function resolveSideQuestionSpec(chat: ChatSettings | undefined, record: UserSettings | null, openRouterKeyPresent = false, crowLLMKeyPresent = false): EffectiveModelSpec | null {
 	const conversation = resolveConversationSpec(chat, resolveSlot(record?.models?.strong));
 	const override = record?.agent?.models?.sideQuestion;
 	if (override?.model) return { provider: override.model.provider, id: override.model.id, thinkingLevel: override.thinkingLevel ?? conversation?.thinkingLevel };
 	if ((record?.agent?.smallTasks?.followUpModel ?? "cheap") === "cheap") {
-		const routed = smallTaskOpenRouter(record, openRouterKeyPresent);
+		const routed = smallTaskOpenRouter(record, openRouterKeyPresent, crowLLMKeyPresent);
 		if (routed) return routed;
 		const cheap = resolveSlot(record?.models?.cheap);
 		if (cheap) return { provider: cheap.provider, id: cheap.id, thinkingLevel: override?.thinkingLevel ?? cheap.thinkingLevel };
@@ -159,18 +164,19 @@ export function resolveFollowUpSpec(
 	chat: ChatSettings | undefined,
 	record: UserSettings | null,
 	openRouterKeyPresent = false,
+	crowLLMKeyPresent = false,
 ): EffectiveModelSpec | null {
 	if (override && override.provider && override.id) return { provider: override.provider, id: override.id };
-	return resolveSideQuestionSpec(chat, record, openRouterKeyPresent);
+	return resolveSideQuestionSpec(chat, record, openRouterKeyPresent, crowLLMKeyPresent);
 }
 
 /** Roles whose slot is CHEAP route to the OpenRouter small-task model when
  *  it is on (no per-role override wins over it). */
-export function resolveRoleSpecRouted(role: ModelRole, record: UserSettings | null, openRouterKeyPresent: boolean): EffectiveModelSpec | undefined {
+export function resolveRoleSpecRouted(role: ModelRole, record: UserSettings | null, openRouterKeyPresent: boolean, crowLLMKeyPresent = false): EffectiveModelSpec | undefined {
 	const bg = BACKGROUND_MODEL_ROLES as readonly string[];
 	const override = bg.includes(role) ? record?.agent?.models?.[role as BackgroundModelRole] : undefined;
 	if (!override?.model && ROLE_SLOT[role] === "cheap") {
-		const routed = smallTaskOpenRouter(record, openRouterKeyPresent);
+		const routed = smallTaskOpenRouter(record, openRouterKeyPresent, crowLLMKeyPresent);
 		if (routed) return routed;
 	}
 	return resolveModelSpec(role, override, record?.models);
@@ -252,6 +258,7 @@ export function resolveSettings(record: UserSettings | null): EffectiveSettings 
 			prompts: agent.prompts ?? {},
 			search: agent.search ?? {},
 			graphTools: agent.graphTools ?? {},
+			fallbackChain: sanitizeFallbackChain(agent.fallbackChain) ?? [...FACTORY_SETTINGS.agent.fallbackChain],
 		},
 		models: {
 			strong: resolveSlot(modelsSection.strong),

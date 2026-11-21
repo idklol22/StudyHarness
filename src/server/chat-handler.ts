@@ -8,6 +8,7 @@ import {
 	type TeachingAgent,
 } from "../agent/teacher-agent.ts";
 import { capOutput, leanThinking, piEngineForSpec, type PiEngine } from "../agent/models.ts";
+import { resilientEngine } from "../agent/fallback-engine.ts";
 import "./usage.ts";
 import { withUsageTask } from "../agent/usage.ts";
 import { connectionBackgroundAllowed as subscriptionBackgroundAllowed, connectionScopeCurrent, isSubscriptionProvider } from "../agent/subscription-connections.ts";
@@ -174,7 +175,7 @@ setTurnRunner(async (chatId, input) => {
  *  FRESH so a settings PUT between dispatch and spawn lands. */
 export function resolveEngine(role: ModelRole): PiEngine | undefined {
 	const record = stores.settingsStore.readSettings();
-	const spec = resolveRoleSpecRouted(role, record, providerKeyPresent("openrouter"));
+	const spec = resolveRoleSpecRouted(role, record, providerKeyPresent("openrouter"), providerKeyPresent("crowllm"));
 	if (!spec) return undefined;
 	// Token diet: background helpers think little and answer briefly.
 	const lean = LEAN_ROLES.has(role);
@@ -369,7 +370,20 @@ async function handleChatInputInner(
 	let conversationEngine: PiEngine;
 	let compactionEngine: PiEngine;
 	try {
-		conversationEngine = piEngineForSpec(conversation, () => callPurpose.background, lifecycle, retentionForSlot("strong"), "chat");
+		const buildConversationEngine = (spec: typeof conversation) => {
+			try { return piEngineForSpec(spec, () => callPurpose.background, lifecycle, retentionForSlot("strong"), "chat"); }
+			catch { return undefined; } // catalog miss: skip this fallback candidate
+		};
+		const base = buildConversationEngine(conversation);
+		if (!base) throw new Error("The selected model is unavailable.");
+		// Interactive replies only: retry once, then walk the user's chain.
+		conversationEngine = resilientEngine({
+			base,
+			spec: conversation,
+			chain: effective.agent.fallbackChain,
+			keyPresent: providerKeyPresent,
+			buildEngine: buildConversationEngine,
+		});
 		compactionEngine = piEngineForSpec(conversation, true, undefined, retentionForSlot("strong"), "compaction");
 	}
 	catch { return Response.json({ error: conversation.provider === "chatgpt" ? chatGPTStreamError("model catalog") : isSubscriptionProvider(conversation.provider) ? nativeSubscriptionError(conversation.provider, "model catalog") : "The selected model is unavailable." }, { status: 503 }); }

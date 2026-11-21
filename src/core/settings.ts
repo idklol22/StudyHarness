@@ -30,7 +30,7 @@
 
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { CacheRetention } from "@earendil-works/pi-ai";
-import { AUTH_PROVIDER_KEYS } from "./auth-keys.ts";
+import { AUTH_PROVIDER_KEYS, CROWLLM_PROVIDER, FALLBACK_CHAIN_PROVIDERS } from "./auth-keys.ts";
 import { CLAUDE_CODE_PROVIDER } from "./contracts/claude-code.ts";
 import type { ModelRole } from "../../config.ts";
 import type { ChatSettings } from "./contracts/chat.ts";
@@ -347,12 +347,18 @@ export interface DictationSettings {
 	language?: DictationLanguage;
 }
 
+/** Either free provider may serve the small-task route (T25). */
+export type SmallTaskProvider = "openrouter" | "crowllm";
+
+/** Default retry/fallback order for interactive replies (T25). */
+export const DEFAULT_FALLBACK_CHAIN: readonly string[] = [...FALLBACK_CHAIN_PROVIDERS];
+
 /** Small/background task routing (token diet, 2026-11-20). */
 export interface SmallTasksSettings {
 	/** Which slot answers follow-up (side-thread) questions. Absent = "cheap". */
 	followUpModel?: "cheap" | "strong";
-	/** Route the cheap slot to an OpenRouter model for background tasks + follow-ups. */
-	openRouter?: { enabled?: boolean; model?: { provider: "openrouter"; id: string } };
+	/** Route the cheap slot to a free provider for background tasks + follow-ups. */
+	openRouter?: { enabled?: boolean; model?: { provider: SmallTaskProvider; id: string } };
 }
 
 /** Agent settings — everything about the non-conversation machinery. */
@@ -388,6 +394,8 @@ export interface AgentSettings {
 	prompts?: Record<string, boolean>;
 	/** Token diet (2026-11-20): follow-up window + background helpers. */
 	smallTasks?: SmallTasksSettings;
+	/** Interactive retry/fallback order (T25). Absent = factory default. */
+	fallbackChain?: string[];
 	/** Optional learner-source boundary, OFF when absent. ON with no folders
 	 *  refuses all learner-source reads. Paths are absolute or ~/ anchored;
 	 *  the current policy is read per new tool call/job start. Existing
@@ -534,7 +542,7 @@ export interface UserSettings {
  *  prompts default off — hence their absence here. */
 export interface FactorySettings {
 	version: number;
-	agent: Required<Pick<AgentSettings, "workerRequestConcurrency">>;
+	agent: Required<Pick<AgentSettings, "workerRequestConcurrency" | "fallbackChain">>;
 	general: Required<GeneralSettings>;
 	dictation: Required<DictationSettings>;
 	appearance: {
@@ -559,7 +567,7 @@ export interface FactorySettings {
 
 export const FACTORY_SETTINGS: FactorySettings = {
 	version: CURRENT_SETTINGS_VERSION,
-	agent: { workerRequestConcurrency: 8 },
+	agent: { workerRequestConcurrency: 8, fallbackChain: [...FALLBACK_CHAIN_PROVIDERS] },
 	general: { autoUpdate: true },
 	dictation: { language: "en" },
 	appearance: {
@@ -758,10 +766,26 @@ export function sanitizeSmallTasks(raw: unknown): SmallTasksSettings | undefined
 		const id = model && typeof model.id === "string" ? model.id.trim() : "";
 		out.openRouter = {
 			...(typeof o.enabled === "boolean" ? { enabled: o.enabled } : {}),
-			...(model && model.provider === "openrouter" && id ? { model: { provider: "openrouter" as const, id } } : {}),
+			...(model && (model.provider === "openrouter" || model.provider === CROWLLM_PROVIDER.id) && id
+				? { model: { provider: model.provider as SmallTaskProvider, id } } : {}),
 		};
 	}
 	return Object.keys(out).length ? out : undefined;
+}
+
+/** Lenient read side of agent.fallbackChain (T25): unknown ids drop, order is
+ *  preserved, duplicates drop, and an empty result resolves to the factory
+ *  default via settings-resolution. Strict write side lives in settings-body. */
+export function sanitizeFallbackChain(raw: unknown): string[] | undefined {
+	if (!Array.isArray(raw)) return undefined;
+	const out: string[] = [];
+	for (const entry of raw) {
+		if (typeof entry !== "string") continue;
+		const id = entry.trim();
+		if (!(FALLBACK_CHAIN_PROVIDERS as readonly string[]).includes(id)) continue;
+		if (!out.includes(id)) out.push(id);
+	}
+	return out.length ? out : undefined;
 }
 
 function sanitizeAgent(raw: Record<string, unknown>): AgentSettings {
@@ -801,6 +825,8 @@ function sanitizeAgent(raw: Record<string, unknown>): AgentSettings {
 	}
 	const smallTasks = sanitizeSmallTasks(raw.smallTasks);
 	if (smallTasks) out.smallTasks = smallTasks;
+	const fallbackChain = sanitizeFallbackChain(raw.fallbackChain);
+	if (fallbackChain) out.fallbackChain = fallbackChain;
 	// Never drop a malformed access policy into the unrestricted default.
 	// The strict store reader separately reports its configuration error;
 	// this safe view also preserves the boundary during unrelated UI writes.
