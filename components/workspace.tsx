@@ -17,7 +17,7 @@ import { useRouter } from "next/navigation";
 import { FolderIcon, GripVertical, LayoutGridIcon, XIcon } from "lucide-react";
 import { isTypingElement, resolveSettings, sanitizeUserSettings, threadPillTitle, type ChatPlacement, type ChatSettings, type LhMessage } from "@/src/core";
 import {
-	activeTabForSlot, axisLock, beginDragGesture, bindingForAction, columnAtPoint, createWheelRouterState, DEFAULT_COLUMN_WIDTH, dragDecisionFor, dragMoveState, emptyWorkspaceLayout, endDragGesture, eventBinding, focusTab, isDoubleTap, kbdEventForAction, KEYBOARD_ACTIONS, KEYMAP_CHANGED_EVENT, layoutFromSideWindows, MIN_COLUMN_WIDTH, MIN_WINDOW_WIDTH, newWindowAction, nextTabId, normalizeWheelDelta, openNestedFollowup, overviewDropAction, parseWorkspaceLayout, pickHorizontalIndex, previewRect, resetSizes, routeHorizontalWheel, rowPageScroll, serializeWorkspaceLayout, sideWindowsStorageKey, sizeWindow, SNAP_MARGIN, snapEdge, stackTargetForFocus, windowFocusClass, workspaceFocusOrder, workspaceReducer, workspaceStorageKey,
+	activeTabForSlot, axisLock, beginDragGesture, bindingForAction, columnAtPoint, createWheelRouterState, DEFAULT_COLUMN_WIDTH, dragDecisionFor, dragMoveState, emptyWorkspaceLayout, endDragGesture, eventBinding, focusTab, isDoubleTap, kbdEventForAction, KEYBOARD_ACTIONS, KEYMAP_CHANGED_EVENT, layoutFromSideWindows, MIN_COLUMN_WIDTH, MIN_WINDOW_WIDTH, newWindowAction, nextTabId, normalizeWheelDelta, openNestedFollowup, overviewDropAction, parseWorkspaceLayout, pickHorizontalIndex, previewRect, resetSizes, resizeMainColumn, resizeTargetId, routeHorizontalWheel, rowPageScroll, serializeWorkspaceLayout, sideWindowsStorageKey, sizeWindow, SNAP_MARGIN, snapEdge, stackTargetForFocus, windowFocusClass, workspaceFocusOrder, workspaceReducer, workspaceStorageKey,
 	type DragGesture, type Frame, type KeyAction, type OverviewDropTarget, type PreviewRect, type ScrollableRect, type SnapEdge, type WheelRouterState, type WorkspaceAction,
 	type WorkspaceColumn, type WorkspaceLayout, type WorkspaceWindow,
 } from "@/src/core";
@@ -142,6 +142,9 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	const [total, setTotal] = useState(1400);
 	const [fraction, setFraction] = useState(0.5);
 	const [drag, setDrag] = useState<DragState | null>(null);
+	// T46: which resize handle is being dragged. A theme-token background is
+	// held for the whole gesture (no opacity/brightness dimming, T44).
+	const [resizingHandle, setResizingHandle] = useState<string | null>(null);
 
 	// T36 — one boolean for the shortcut, the double-↑ gesture and the button.
 	// The ref mirrors it so the document Esc listener always sees the current
@@ -384,7 +387,16 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 		const handle = event.currentTarget;
 		handle.setPointerCapture(event.pointerId);
 		let last = fraction;
-		const move = (e: PointerEvent) => { last = clampPanelFraction((rect.right - e.clientX) / rect.width, rect.width); setFraction(last); };
+		let lastX = event.clientX;
+		const move = (e: PointerEvent) => {
+			const dx = e.clientX - lastX;
+			lastX = e.clientX;
+			last = clampPanelFraction((rect.right - e.clientX) / rect.width, rect.width);
+			setFraction(last);
+			// Dragging the chat↔workspace splitter left (dx < 0) grows the
+			// right-side main column; the stored fraction is persisted on up.
+			setLayout((previous) => resizeMainColumn(previous, -dx));
+		};
 		const up = () => {
 			handle.removeEventListener("pointermove", move);
 			handle.removeEventListener("pointerup", up);
@@ -396,11 +408,13 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 		handle.addEventListener("pointercancel", up);
 	}, [fraction]);
 
-	const startColumnResize = useCallback((index: number) => (event: ReactPointerEvent<HTMLDivElement>) => {
+	const startColumnResize = useCallback((index: number, trailing = false) => (event: ReactPointerEvent<HTMLDivElement>) => {
 		event.preventDefault();
 		event.stopPropagation();
 		const handle = event.currentTarget;
 		handle.setPointerCapture(event.pointerId);
+		const key = trailing ? "trailing" : `column-${index}`;
+		setResizingHandle(key);
 		// The reducer adds dx to the CURRENT column width, so feed it the
 		// per-move delta. Passing cumulative travel would add the whole drag
 		// distance on every pointermove and slam the column into its minimum.
@@ -414,6 +428,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			handle.removeEventListener("pointermove", move);
 			handle.removeEventListener("pointerup", up);
 			handle.removeEventListener("pointercancel", up);
+			setResizingHandle(null);
 		};
 		handle.addEventListener("pointermove", move);
 		handle.addEventListener("pointerup", up);
@@ -585,7 +600,16 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			return;
 		}
 		const current = layoutRef.current;
-		const id = current.focusedId;
+		// T46: the resize chords work before the user clicks a lone window —
+		// they target the focused DOCKED window, else the first docked one.
+		// Every other shortcut still requires an explicit focus.
+		if (action === "ws-reset-size") {
+			setLayout((previous) => resetSizes(previous, areaRef.current?.clientWidth ?? total));
+			return;
+		}
+		const isResizeAction = action === "ws-grow-width" || action === "ws-shrink-width"
+			|| action === "ws-grow-height" || action === "ws-shrink-height";
+		const id = isResizeAction ? resizeTargetId(current) : current.focusedId;
 		if (!id) return;
 		switch (action) {
 			case "ws-prev-tab":
@@ -661,9 +685,6 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 				break;
 			case "ws-shrink-height":
 				setLayout((previous) => sizeWindow(previous, id, 0, -40, measuredSlotHeight(id, previous)));
-				break;
-			case "ws-reset-size":
-				setLayout((previous) => resetSizes(previous, areaRef.current?.clientWidth ?? total));
 				break;
 			// T40 — stack the focused window as a tab onto its nearest distinct
 			// predecessor in focus order; split pulls the active tab back out
@@ -1281,10 +1302,20 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 							{index < layout.columns.length - 1 && (
 								<div role="separator" aria-orientation="vertical" aria-label="Resize workspace column"
 									data-testid={`workspace-divider-${index}`} onPointerDown={startColumnResize(index)}
-									className="w-1.5 shrink-0 cursor-col-resize bg-border hover:bg-[var(--lh-border-strong)]" />
+									className={cn("relative z-10 w-1.5 shrink-0 cursor-col-resize bg-border hover:bg-[var(--lh-border-strong)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lh-focus)]",
+										resizingHandle === `column-${index}` && "bg-[var(--lh-border-strong)]")} />
 							)}
 						</Fragment>;
 					})}
+					{/* T46: the trailing handle resizes the last column itself,
+					    including a lone one. No columns means no handle. */}
+					{layout.columns.length > 0 && (
+						<div role="separator" aria-label="Resize right column"
+							data-testid="workspace-trailing-divider"
+							onPointerDown={startColumnResize(layout.columns.length - 1, true)}
+							className={cn("relative z-10 w-1.5 shrink-0 cursor-col-resize bg-border hover:bg-[var(--lh-border-strong)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lh-focus)]",
+								resizingHandle === "trailing" && "bg-[var(--lh-border-strong)]")} />
+					)}
 					{drag?.preview && (
 						<div data-testid="workspace-snap-preview" aria-hidden="true"
 							style={{ left: drag.preview.left, top: drag.preview.top, width: drag.preview.width, height: drag.preview.height }}

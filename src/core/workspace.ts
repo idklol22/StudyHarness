@@ -77,6 +77,12 @@ export type WorkspaceAction =
 	| { type: "bringToFront"; id: string };
 
 export const MIN_COLUMN_WIDTH = 280;
+/** T46/T47: the trailing files strip has its own narrower floor; ordinary
+ *  columns keep the 280px divider floor above. */
+export const FILE_COLUMN_MIN_WIDTH = 200;
+/** T47: the files picker's id. Shared here so T46's resize helpers can
+ *  recognise a strip column before the strip itself exists. */
+export const FILES_WINDOW_ID = "reader:files:files";
 /** T34: the smallest any window (docked slot or floating frame) may become.
  *  Divider drags still stop at MIN_COLUMN_WIDTH; keyboard resize goes to 200. */
 export const MIN_WINDOW_WIDTH = 200;
@@ -176,6 +182,14 @@ function slotsOf(column: WorkspaceColumn): string[][] {
 		if (slot.length) slots.push(slot);
 	}
 	return slots;
+}
+
+/** T46/T47: a column is the files strip when any of its slot/window ids is
+ *  the files picker. Checked on both representations so a column written with
+ *  only `slots` (or only legacy `windows`) is recognised identically. */
+export function isFilesStripColumn(column: WorkspaceColumn): boolean {
+	return (Array.isArray(column.windows) && column.windows.includes(FILES_WINDOW_ID))
+		|| (Array.isArray(column.slots) && column.slots.some((slot) => Array.isArray(slot) && slot.includes(FILES_WINDOW_ID)));
 }
 
 /** Write both representations: `windows` mirrors each slot's top window. */
@@ -810,7 +824,14 @@ export function workspaceReducer(layout: WorkspaceLayout, action: WorkspaceActio
 			break;
 		}
 		case "resizeColumn": {
-			if (!finite(action.dx) || action.index < 0 || action.index >= layout.columns.length - 1) return layout;
+			if (!finite(action.dx) || action.index < 0 || action.index >= layout.columns.length) return layout;
+			// T46: the last divider has no left neighbour to grow — it resizes
+			// the last column itself (a lone column included). Earlier dividers
+			// keep the T34 left-neighbour rule below.
+			if (action.index === layout.columns.length - 1) {
+				next = resizeLastColumn(layout, action.dx);
+				break;
+			}
 			const target = layout.columns[action.index]!;
 			const anchor = target.windows[0] ?? target.slots?.[0]?.[0] ?? null;
 			const override = anchor ? layout.sizes?.[anchor] : undefined;
@@ -1061,6 +1082,59 @@ export function undockWindow(layout: WorkspaceLayout, id: string, frame: Frame):
 		type: "undock", id,
 		frame: parsed ?? { x: 0, y: 0, width: DEFAULT_COLUMN_WIDTH, height: 320 },
 	});
+}
+
+/**
+ * T46 — resize one column by id, from the edge the user actually sees.
+ * Rendered width is the slot-anchored size override when present, else the
+ * stored column width. Both are written together (the height of an override
+ * is preserved), so the trailing divider and the keyboard chords keep moving
+ * the same edge. Pure: unknown ids, non-finite dx and an unchanged width are
+ * no-ops and the input is never mutated.
+ */
+export function resizedColumnWidth(layout: WorkspaceLayout, columnId: string, dx: number): WorkspaceLayout {
+	if (!finite(dx)) return layout;
+	const index = layout.columns.findIndex((column) => column.id === columnId);
+	if (index < 0) return layout;
+	const column = layout.columns[index]!;
+	const anchor = column.windows[0] ?? column.slots?.[0]?.[0] ?? null;
+	const override = anchor ? layout.sizes?.[anchor] : undefined;
+	const overrideWidth = override?.width;
+	const floor = isFilesStripColumn(column) ? FILE_COLUMN_MIN_WIDTH : MIN_COLUMN_WIDTH;
+	const renderedWidth = finite(overrideWidth) ? overrideWidth
+		: finite(column.width) ? column.width : floor;
+	const width = Math.max(floor, renderedWidth + dx);
+	if (width === renderedWidth) return layout;
+	const columns = layout.columns.map((candidate, at) => at === index ? { ...candidate, width } : candidate);
+	const sizes = anchor ? { ...layout.sizes, [anchor]: { ...override, width } } : layout.sizes;
+	return { ...layout, columns, ...(sizes !== layout.sizes ? { sizes } : {}) };
+}
+
+/** T46: resize the rightmost column, including a lone one. */
+export function resizeLastColumn(layout: WorkspaceLayout, dx: number): WorkspaceLayout {
+	const last = layout.columns[layout.columns.length - 1];
+	return last ? resizedColumnWidth(layout, last.id, dx) : layout;
+}
+
+/** T46: the host splitter resizes the rightmost MAIN column (not a trailing
+ *  files strip). When every column is a strip, or there is only one column,
+ *  that column is the target. `dx > 0` grows it. */
+export function resizeMainColumn(layout: WorkspaceLayout, dx: number): WorkspaceLayout {
+	const main = layout.columns.filter((column) => !isFilesStripColumn(column));
+	const target = main[main.length - 1] ?? layout.columns[layout.columns.length - 1];
+	return target ? resizedColumnWidth(layout, target.id, dx) : layout;
+}
+
+/** T46: which window a resize chord targets. The focused window when it is
+ *  docked, else the first docked window. A floating focused id is never a
+ *  resize target, so the chords work before the user clicks a lone window. */
+export function resizeTargetId(layout: WorkspaceLayout): string | null {
+	const focused = layout.focusedId;
+	if (focused && slotContaining(layout, focused)) return focused;
+	for (const column of layout.columns) {
+		for (const slot of slotsOf(column)) if (slot[0]) return slot[0];
+	}
+	return null;
 }
 
 /** T34: a divider drag grows/shrinks ONLY the column on its left. There is no

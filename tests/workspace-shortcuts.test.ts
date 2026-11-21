@@ -425,18 +425,17 @@ describe("workspace chords — dispatched reducer actions", () => {
 		} finally { await f.dispose(); }
 	});
 
-	it("T34 resize chords are no-ops when no window is focused", async () => {
+	it("T46 resize chords fall back to the lone docked window when none is focused", async () => {
 		const original: WorkspaceLayout = {
 			columns: [column("a", [["chat:a"]])], floating: {}, focusedId: null, collapsed: {},
 		};
 		const f = await mountWorkspace(original);
 		try {
 			const cell = document.querySelector<HTMLElement>('[data-testid^="workspace-column-"]')!;
-			const before = cell.getAttribute("style");
 			f.fire("ws-grow-width");
-			f.fire("ws-shrink-height");
+			assert.ok(cell.getAttribute("style")!.includes("520px"), cell.getAttribute("style")!);
 			f.fire("ws-reset-size");
-			assert.equal(cell.getAttribute("style"), before);
+			assert.ok(cell.getAttribute("style")!.includes("1400px"), cell.getAttribute("style")!);
 		} finally { await f.dispose(); }
 	});
 
