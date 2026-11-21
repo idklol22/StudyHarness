@@ -319,10 +319,20 @@ export function snapEdge(pointer: WorkspacePoint, rect: WorkspaceRect, margin: n
 
 /** T37: snap band for an active drag. Holding Shift forces free placement, so
  *  no edge is reported (and the caller shows no preview). `snapEdge` keeps its
- *  48 px default for callers that are not dragging. */
-export function snapEdgeForDrag(pointer: WorkspacePoint, area: WorkspaceRect, shiftHeld: boolean, margin: number = FLOAT_SNAP_MARGIN): SnapEdge | null {
+ *  48 px default for callers that are not dragging.
+ *  T45: a FLOATING window only snaps onto the top bar. Left/right/bottom returns
+ *  null so the window keeps its exact free frame; docked drags (the default)
+ *  and keyboard snaps are unchanged. */
+export function snapEdgeForDrag(
+	pointer: WorkspacePoint,
+	area: WorkspaceRect,
+	shiftHeld: boolean,
+	margin: number = FLOAT_SNAP_MARGIN,
+	floating: boolean = false,
+): SnapEdge | null {
 	if (shiftHeld) return null;
-	return snapEdge(pointer, area, margin);
+	const edge = snapEdge(pointer, area, margin);
+	return floating && edge !== "top" ? null : edge;
 }
 
 /**
@@ -351,6 +361,10 @@ export interface DragDecisionInput {
 	width: number;
 	/** Suppress only top/bottom snap (phone-sized boards keep left/right). */
 	shortAxis?: boolean;
+	/** T45: true when the dragged window is floating. Only the top edge snaps,
+	 *  and a drop inside a column keeps the exact free frame instead of moving
+	 *  into that column. Docked drags leave this unset and behave as before. */
+	floating?: boolean;
 	/** T43: false until the pointer travels past the 4 px click threshold.
 	 *  A plain click decides nothing: no snap/point check runs and the caller
 	 *  keeps the stack intact (focus alone is handled by its own handler). */
@@ -364,18 +378,53 @@ export type DragDecision =
 	| null;
 
 export function dragDecisionFor(input: DragDecisionInput): DragDecision {
-	const { moved, pointer, bounds, start, offset, inside, columnId, index, width, shortAxis } = input;
+	const { moved, pointer, bounds, start, offset, inside, columnId, index, width, shortAxis, floating } = input;
 	if (!moved) return null;
-	const detected = snapEdgeForDrag(pointer, bounds, pointer.shiftKey, FLOAT_SNAP_MARGIN);
+	const detected = snapEdgeForDrag(pointer, bounds, pointer.shiftKey, FLOAT_SNAP_MARGIN, floating);
 	const edge = shortAxis && (detected === "top" || detected === "bottom") ? null : detected;
 	if (edge) return { kind: "dock", edge, columnId, width };
-	if (!pointer.shiftKey && inside && columnId) return { kind: "move", columnId, index: index ?? 0 };
+	// A floating window is never inserted into a column: the only docking path
+	// is the top snap zone above. Everywhere else it stays at the dropped frame.
+	if (!floating && !pointer.shiftKey && inside && columnId) return { kind: "move", columnId, index: index ?? 0 };
 	return { kind: "undock", frame: {
 		x: pointer.x - offset.x,
 		y: pointer.y - offset.y,
 		width: start.width,
 		height: start.height,
 	} };
+}
+
+/**
+ * T45 — the pure state of a placement gesture. A pointerdown on a drag handle
+ * arms a session; a move is accepted only while the primary button is held and
+ * the pointer has travelled at least DRAG_MOVE_THRESHOLD (Manhattan) px. A lost
+ * pointerup followed by a buttonless hover cancels an armed session instead of
+ * letting it place a window. No DOM, no React, no mutation of the inputs.
+ */
+export const DRAG_MOVE_THRESHOLD = 5;
+
+export interface DragGesture {
+	origin: { x: number; y: number };
+	active: boolean;
+	started: boolean;
+}
+
+export function beginDragGesture(at: { x: number; y: number }): DragGesture {
+	return { origin: { x: at.x, y: at.y }, active: true, started: false };
+}
+
+export function dragMoveState(
+	gesture: DragGesture | null,
+	move: { x: number; y: number; buttons: number },
+): { gesture: DragGesture | null; accepted: boolean } {
+	if (!gesture || !gesture.active || (move.buttons & 1) === 0) return { gesture: null, accepted: false };
+	const distance = Math.abs(move.x - gesture.origin.x) + Math.abs(move.y - gesture.origin.y);
+	if (distance < DRAG_MOVE_THRESHOLD) return { gesture, accepted: false };
+	return { gesture: { ...gesture, started: true }, accepted: true };
+}
+
+export function endDragGesture(): null {
+	return null;
 }
 
 /** The translucent drop target. Left/right take 40% of the whole board;
