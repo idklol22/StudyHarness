@@ -1,5 +1,5 @@
 /**
- * T18 — chat topic/file tags.
+ * T18 — chat topic/file tags: the worker-facing composition root.
  *
  * Files are FREE and record-derived (learner backticked paths + the three
  * read-style tool calls); topics come from the T19 free-helper `tagChat()`
@@ -7,105 +7,21 @@
  * (`tags.topicsAt`), so a restart never resets the window. A failed or skipped
  * worker call keeps the old topics AND the old stamp.
  *
- * The three collectors/filters below are pure so the sidebar can import them
- * without pulling server state into the client bundle. Only `tagAfterTurn`
- * touches the composition root, and it does so lazily.
+ * The collectors/filter/chip helpers live in ../core/chat-tags.ts (browser-safe
+ * and re-exported below for the server/tests), so the client sidebar never
+ * crosses the server boundary. Only `tagAfterTurn` touches the composition
+ * root, and it does so lazily.
  */
 import type { PiEngine } from "../agent/models.ts";
 import type { tagChat as TagChatWorker } from "../agent/subagents/study-workers.ts";
-import type { ChatListItem, ChatRecord, ChatTags } from "../core/contracts.ts";
-import { parseFilePaths } from "../core/file-paths.ts";
+import type { ChatRecord } from "../core/contracts.ts";
+import { collectFileTags, messageText, topicsDue } from "../core/chat-tags.ts";
 import { placementScopeLabel, type Library } from "../core/study/model.ts";
 
-const DAY_MS = 86_400_000;
-const FILE_CAP = 20;
+export { collectFileTags, topicsDue, applyTagFilter, tagChipValues } from "../core/chat-tags.ts";
+
 const OPENING_CHARS = 1200;
 const REPLY_CHARS = 1500;
-
-/** Basename for a tag: normalise Windows separators, then keep the last
- * non-empty segment with its extension. No filesystem access. */
-function tagBasename(raw: string): string {
-	const parts = raw.replace(/\\/g, "/").split("/");
-	for (let i = parts.length - 1; i >= 0; i--) {
-		if (parts[i]) return parts[i]!;
-	}
-	return "";
-}
-
-/** Native user/assistant text only — tool results, errors and marker details
- * never contribute a tag. */
-function messageText(message: unknown): string {
-	const content = (message as { content?: unknown } | undefined)?.content;
-	const text = typeof content === "string"
-		? content
-		: Array.isArray(content)
-			? content.map((c) => (c && (c as { type?: string }).type === "text" ? String((c as { text?: unknown }).text ?? "") : "")).join(" ")
-			: "";
-	return text.replace(/\s+/g, " ").trim();
-}
-
-/** Every file a chat touched, as deduped/capped basenames:
- *  - rooted paths backticked in learner messages (`parseFilePaths`),
- *  - `path` on `read` / `show_image` tool calls,
- *  - `material` on `study_material`: a library id resolves to its fileName,
- *    anything else is used as a (path-ish) raw string.
- * Case-insensitive dedupe, locale-insensitive A→Z, capped at 20. */
-export function collectFileTags(record: Pick<ChatRecord, "messages">, library: Library): string[] {
-	const found: string[] = [];
-	const seen = new Set<string>();
-	const add = (value: unknown): void => {
-		if (typeof value !== "string" || !value) return;
-		const name = tagBasename(value);
-		if (!name) return;
-		const key = name.toLowerCase();
-		if (seen.has(key)) return;
-		seen.add(key);
-		found.push(name);
-	};
-
-	for (const message of record.messages ?? []) {
-		const role = (message as { role?: string }).role;
-		if (role === "user") {
-			for (const part of parseFilePaths(messageText(message))) {
-				if (part.kind === "path") add(part.path);
-			}
-			continue;
-		}
-		if (role !== "assistant") continue; // toolResult errors + details-only payloads ignored
-		const content = (message as { content?: unknown }).content;
-		if (!Array.isArray(content)) continue;
-		for (const block of content) {
-			if (!block || typeof block !== "object") continue;
-			const call = block as { type?: unknown; name?: unknown; arguments?: unknown };
-			if (call.type !== "toolCall") continue;
-			const args = call.arguments && typeof call.arguments === "object" ? call.arguments as Record<string, unknown> : {};
-			if (call.name === "read" || call.name === "show_image") {
-				add(args.path);
-			} else if (call.name === "study_material") {
-				const raw = args.material;
-				const match = typeof raw === "string" ? library.materials.find((m) => m.id === raw) : undefined;
-				add(match ? match.fileName : raw);
-			}
-		}
-	}
-
-	found.sort((a, b) => {
-		const al = a.toLowerCase();
-		const bl = b.toLowerCase();
-		if (al < bl) return -1;
-		if (al > bl) return 1;
-		return a < b ? -1 : a > b ? 1 : 0;
-	});
-	return found.slice(0, FILE_CAP);
-}
-
-/** Due when absent/unparseable or a full rolling day has elapsed. */
-export function topicsDue(topicsAt: string | undefined, nowMs: number): boolean {
-	if (typeof topicsAt !== "string" || !topicsAt) return true;
-	const at = Date.parse(topicsAt);
-	if (!Number.isFinite(at)) return true;
-	return nowMs - at >= DAY_MS;
-}
 
 /** First Learner / first Tutor line, each already capped to the worker's
  * character budget. Mirrors chatLines without importing server state. */
@@ -139,20 +55,6 @@ function sanitizeTopics(raw: unknown): string[] {
 		out.push(topic);
 	}
 	return out;
-}
-
-/** Case-insensitive exact match. OR within a kind, AND between kinds; an
- * empty kind matches everything (a chat without tags still passes). */
-export function applyTagFilter(chats: readonly ChatListItem[], filter: { topics: string[]; files: string[] }): ChatListItem[] {
-	const wantedTopics = (filter.topics ?? []).map((t) => String(t).toLowerCase());
-	const wantedFiles = (filter.files ?? []).map((f) => String(f).toLowerCase());
-	return chats.filter((chat) => {
-		const topics = (chat.tags?.topics ?? []).map((t) => String(t).toLowerCase());
-		const files = (chat.tags?.files ?? []).map((f) => String(f).toLowerCase());
-		const topicOk = wantedTopics.length === 0 || wantedTopics.some((t) => topics.includes(t));
-		const fileOk = wantedFiles.length === 0 || wantedFiles.some((f) => files.includes(f));
-		return topicOk && fileOk;
-	});
 }
 
 export interface TagAfterTurnDeps {

@@ -16,6 +16,9 @@
  */
 
 export * from "./contracts.ts";
+// T18 chat tags: pure collectors/filter/chip helpers. Re-exported by name so
+// messageText stays internal to the worker composition in src/server.
+export { collectFileTags, topicsDue, applyTagFilter, tagChipValues } from "./chat-tags.ts";
 export { embedLearnerImage } from "./learner-image-svg.ts";
 export * from "./ports.ts";
 export * from "./chains.ts";

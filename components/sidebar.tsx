@@ -17,12 +17,11 @@ import { Hint } from "@/components/ui/hint";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { fuzzyScore } from "@/src/core";
+import { applyTagFilter, fuzzyScore, tagChipValues } from "@/src/core";
 import { useServerEvent, useServerResync } from "@/components/server-events";
 import { useLibrary } from "@/components/study/subject-tree";
 import { SubjectsPanel } from "@/components/study/subject-panel";
 import { displayOrder, groupChats } from "@/components/study/group-chats";
-import { applyTagFilter } from "@/src/server/chat-tags.ts";
 import type { ChatListItem } from "@/src/core";
 import { kbdEventForAction } from "@/src/core";
 import { notifySettingsSaved } from "@/components/settings-signal";
@@ -411,26 +410,6 @@ export function RenameRow({ chat, onCommit, onCancel }: { chat: ChatListItem; on
 	);
 }
 
-/** Tag counts for the chips: case-insensitive keys, first-seen display text,
- * sorted by count desc then A→Z (locale-insensitive). */
-function tagChipValues(values: ReadonlyArray<string>): Array<{ value: string; count: number }> {
-	const counts = new Map<string, { value: string; count: number }>();
-	for (const raw of values) {
-		if (typeof raw !== "string" || !raw.trim()) continue;
-		const value = raw.trim();
-		const key = value.toLowerCase();
-		const entry = counts.get(key);
-		if (entry) entry.count++;
-		else counts.set(key, { value, count: 1 });
-	}
-	return [...counts.values()].sort((a, b) => {
-		if (b.count !== a.count) return b.count - a.count;
-		const al = a.value.toLowerCase();
-		const bl = b.value.toLowerCase();
-		return al < bl ? -1 : al > bl ? 1 : a.value < b.value ? -1 : a.value > b.value ? 1 : 0;
-	});
-}
-
 const TAG_CHIP_CLASS = "h-6 rounded-md border border-border/60 bg-background px-2 text-[11px] leading-none text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground";
 const TAG_CHIP_SELECTED = "bg-accent text-accent-foreground ring-1 ring-border-strong";
 const TAG_CLEAR_CLASS = "h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground";
@@ -443,17 +422,17 @@ export interface TagFilterBarProps {
 }
 
 /** The topic/file chip bar. Pure: filter state lives in SessionsSidebar, so
- * this renders statically for the render tests. Returns null when no loaded
- * chat carries a tag (and the caller withholds it until chats have loaded). */
+ * this renders statically for the render tests. Hidden until chats load; an
+ * ACTIVE filter keeps the bar mounted even when no chat carries a tag, so its
+ * Clear button can always undo a persisted (possibly now-unmatchable) pick. */
 export function TagFilterBar({ chats, filter, onToggle, onClear }: TagFilterBarProps) {
-	if (!chats.length) return null;
+	const active = filter.topics.length > 0 || filter.files.length > 0;
 	const topics = tagChipValues(chats.flatMap((c) => c.tags?.topics ?? []));
 	const files = tagChipValues(chats.flatMap((c) => c.tags?.files ?? []));
-	if (!topics.length && !files.length) return null;
+	if (!active && !topics.length && !files.length) return null;
 
 	const selectedTopics = new Set(filter.topics.map((t) => t.toLowerCase()));
 	const selectedFiles = new Set(filter.files.map((f) => f.toLowerCase()));
-	const active = filter.topics.length > 0 || filter.files.length > 0;
 
 	const chip = (kind: "topic" | "file", value: string) => {
 		const selected = (kind === "topic" ? selectedTopics : selectedFiles).has(value.toLowerCase());
@@ -474,7 +453,7 @@ export function TagFilterBar({ chats, filter, onToggle, onClear }: TagFilterBarP
 	};
 
 	return (
-		<div className="flex flex-wrap items-center gap-1 px-2 pb-2 pt-1 max-h-18 overflow-y-auto">
+		<div className="flex flex-wrap items-center gap-1 px-2 pb-2 pt-1 max-h-[72px] overflow-y-auto">
 			{topics.length > 0 && (
 				<span className="flex flex-wrap items-center gap-1">
 					<span className="text-[10px] uppercase text-faint">TOPICS</span>
@@ -489,9 +468,14 @@ export function TagFilterBar({ chats, filter, onToggle, onClear }: TagFilterBarP
 				</span>
 			)}
 			{active && (
-				<button type="button" data-testid="tag-filter-clear" onClick={onClear} className={TAG_CLEAR_CLASS}>
-					Clear
-				</button>
+				<>
+					{!topics.length && !files.length && (
+						<span className="text-[10px] uppercase text-faint">tag filter active</span>
+					)}
+					<button type="button" data-testid="tag-filter-clear" onClick={onClear} className={TAG_CLEAR_CLASS}>
+						Clear
+					</button>
+				</>
 			)}
 		</div>
 	);
@@ -503,6 +487,7 @@ function SessionsSidebar() {
 	const [chats, setChats] = useState<ChatListItem[] | null>(null);
 	const [query, setQuery] = useState("");
 	const [tagFilter, setTagFilter] = useState<TagFilter>(emptyTagFilter);
+	const tagFilterActive = tagFilter.topics.length > 0 || tagFilter.files.length > 0;
 	const pathname = usePathname();
 	const router = useRouter();
 	const { open: openSettings } = useSettingsDialog();
@@ -906,7 +891,11 @@ function SessionsSidebar() {
 						<div className="px-2 py-4 text-xs text-muted-foreground">Loading…</div>
 					) : shown.length === 0 ? (
 						<div className="px-2 py-4 text-xs text-muted-foreground">
-							{query.trim() ? "No sessions match." : "No sessions yet."}
+							{query.trim()
+								? "No sessions match."
+								: tagFilterActive
+									? "No sessions match these tags."
+									: "No sessions yet."}
 						</div>
 					) : (
 						(() => {
