@@ -169,7 +169,7 @@ export const KEYBOARD_ACTIONS: readonly KeyActionDef[] = [
 	{ id: "ws-overview", label: "Toggle window overview", scope: "workspace", binding: "mod+alt+o" },
 	// T40 — stack/split the focused window. mod matches Ctrl AND Meta, and the
 	// mod+alt+ prefix keeps both chords typing-safe (isTypingSafeWorkspaceBinding).
-	{ id: "ws-stack", label: "Stack onto previous window (tab)", scope: "workspace", binding: "mod+alt+s" },
+	{ id: "ws-stack", label: "Stack window onto previous window (tab)", scope: "workspace", binding: "mod+alt+s" },
 	{ id: "ws-split-tab", label: "Split active tab into its own tile", scope: "workspace", binding: "mod+alt+shift+s" },
 ];
 

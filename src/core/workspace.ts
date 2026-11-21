@@ -872,9 +872,12 @@ export function nextTabId(layout: WorkspaceLayout, id: string, dir: number): str
 
 /**
  * T40 — the window `ws-stack` should stack onto: the nearest predecessor of
- * `focusedId` in focus order that lives in a DIFFERENT slot. A sibling tab is
- * skipped (the reducer would only reorder that same stack), so a window whose
- * only predecessors are in its own stack has no target.
+ * `focusedId` in focus order that lives in a DIFFERENT docked slot. Two kinds
+ * of candidate are skipped: a sibling tab in the focused window's own slot
+ * (the reducer would only reorder that same stack), and a FLOATING window
+ * (the `stack` reducer only accepts an `ontoId` living in a column, so a float
+ * target would be a silent no-op). Thus a window whose only predecessors are
+ * its own tabs or floats has no target.
  *
  * The local `focusSequence` mirrors `workspaceFocusOrder` (keyboard.ts) line
  * for line — docked columns left→right, slots top→bottom with the focused tab
@@ -906,7 +909,11 @@ export function stackTargetForFocus(layout: WorkspaceLayout, focusedId: string):
 	for (let i = index - 1; i >= 0; i--) {
 		const candidate = order[i]!;
 		const candidateSlot = slotContaining(layout, candidate);
-		if (focusedSlot && candidateSlot && candidateSlot.includes(focusedId)) continue;
+		// Floats are not docked: the `stack` reducer rejects a float `ontoId`,
+		// so targeting one would make `ws-stack` a silent no-op. Keep walking
+		// back to the nearest docked predecessor (null if there is none).
+		if (!candidateSlot) continue;
+		if (focusedSlot && candidateSlot.includes(focusedId)) continue;
 		return candidate;
 	}
 	return null;
