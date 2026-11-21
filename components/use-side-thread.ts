@@ -50,6 +50,9 @@ export interface SideThreadState {
 	/** True when `model` is a fresh header pick not yet accepted by an ask.
 	 *  A resync snapshot must not overwrite it with the durable thread's value. */
 	modelPending?: boolean;
+	/** T51: a reply arrived while this window was collapsed and unfocused.
+	 *  View-only and ephemeral — never written into `SideWindowState`. */
+	unread?: boolean;
 }
 
 /** One manager owns every window. `frame`/`collapsed`/`arranged` are view
@@ -136,9 +139,9 @@ export function sideThreadReducer(state: SideThreadManagerState = emptySideThrea
 			const threadId = action.threadId ?? action.thread?.id ?? `side_${action.segmentId}`;
 			const existing = state.windows[threadId];
 			const windows = existing
-				? { ...state.windows, [threadId]: { ...existing, mode: state.mode, ...(action.passage ? { pendingPassage: action.passage } : {}) } }
+				? { ...state.windows, [threadId]: { ...existing, mode: state.mode, unread: false, ...(action.passage ? { pendingPassage: action.passage } : {}) } }
 				: { ...state.windows, [threadId]: {
-					threadId, segmentId: action.segmentId, messages: action.thread?.messages ?? [], answering: false, streamText: "",
+					threadId, segmentId: action.segmentId, messages: action.thread?.messages ?? [], answering: false, streamText: "", unread: false,
 					mode: state.mode, anchor: action.anchor, pendingPassage: action.passage,
 					...(action.thread?.model ? { model: action.thread.model } : {}),
 					...(action.parentThreadId ? { parentThreadId: action.parentThreadId } : {}),
@@ -151,14 +154,26 @@ export function sideThreadReducer(state: SideThreadManagerState = emptySideThrea
 			};
 			return state.arranged && action.viewport ? arrangeWindows(next, action.viewport) : next;
 		}
-		case "focus":
-			return Object.hasOwn(state.windows, action.threadId) ? { ...state, focusedThreadId: action.threadId } : state;
-		case "collapse":
-			return Object.hasOwn(state.windows, action.threadId) && !state.collapsed[action.threadId]
-				? { ...state, collapsed: { ...state.collapsed, [action.threadId]: true } } : state;
-		case "uncollapse":
-			return Object.hasOwn(state.windows, action.threadId) && state.collapsed[action.threadId]
-				? { ...state, collapsed: { ...state.collapsed, [action.threadId]: false } } : state;
+		case "focus": {
+			const window = state.windows[action.threadId];
+			if (!window) return state;
+			const windows = window.unread
+				? { ...state.windows, [action.threadId]: { ...window, unread: false } }
+				: state.windows;
+			return { ...state, focusedThreadId: action.threadId, windows };
+		}
+		case "collapse": {
+			const window = state.windows[action.threadId];
+			if (!window || state.collapsed[action.threadId]) return state;
+			return { ...state, collapsed: { ...state.collapsed, [action.threadId]: true },
+				windows: { ...state.windows, [action.threadId]: { ...window, unread: false } } };
+		}
+		case "uncollapse": {
+			const window = state.windows[action.threadId];
+			if (!window || !state.collapsed[action.threadId]) return state;
+			return { ...state, collapsed: { ...state.collapsed, [action.threadId]: false },
+				windows: { ...state.windows, [action.threadId]: { ...window, unread: false } } };
+		}
 		case "close-window": {
 			if (!Object.hasOwn(state.windows, action.threadId)) return state;
 			const windows = { ...state.windows }; delete windows[action.threadId];
@@ -206,7 +221,13 @@ export function sideThreadReducer(state: SideThreadManagerState = emptySideThrea
 			const window = state.windows[threadId];
 			if (!window) return state; // closed or never opened: stale stream ignored
 			const updated = streamWindow(window, action);
-			return updated === window ? state : { ...state, windows: { ...state.windows, [threadId]: updated } };
+			// T51: only this window's own reply marks its pill unread, and only
+			// while it is collapsed and another thread holds focus. Drafts and
+			// replies to sibling threads never touch another window's flag.
+			const reply = action.type === "text" || action.type === "done";
+			const unread = reply && state.collapsed[threadId] === true && state.focusedThreadId !== threadId;
+			const next = unread && !window.unread ? { ...updated, unread: true } : updated;
+			return next === window ? state : { ...state, windows: { ...state.windows, [threadId]: next } };
 		}
 	}
 }

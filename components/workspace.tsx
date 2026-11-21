@@ -17,7 +17,7 @@ import { useRouter } from "next/navigation";
 import { FolderIcon, GripVertical, LayoutGridIcon, XIcon } from "lucide-react";
 import { followupRegistryIds, followupRenderableIds, isTypingElement, resolveSettings, sanitizeUserSettings, threadPillTitle, type ChatPlacement, type ChatSettings, type FollowupWindowRef, type LhMessage } from "@/src/core";
 import {
-	activeTabForSlot, axisLock, beginDragGesture, bindingForAction, columnAtPoint, createWheelRouterState, DEFAULT_COLUMN_WIDTH, dragDecisionFor, dragMoveState, emptyWorkspaceLayout, endDragGesture, eventBinding, focusTab, isDoubleTap, kbdEventForAction, KEYBOARD_ACTIONS, KEYMAP_CHANGED_EVENT, layoutFromSideWindows, MIN_COLUMN_WIDTH, MIN_WINDOW_WIDTH, newWindowAction, nextTabId, normalizeWheelDelta, openNestedFollowup, overviewDropAction, parseWorkspaceLayout, pickHorizontalIndex, previewRect, resetSizes, routeHorizontalWheel, rowPageScroll, serializeWorkspaceLayout, sideWindowsStorageKey, sizeWindow, SNAP_MARGIN, snapEdge, stackTargetForFocus, windowFocusClass, workspaceFocusOrder, workspaceReducer, workspaceStorageKey,
+	activeTabForSlot, axisLock, beginDragGesture, bindingForAction, columnAtPoint, createWheelRouterState, DEFAULT_COLUMN_WIDTH, dragDecisionFor, dragMoveState, emptyWorkspaceLayout, endDragGesture, eventBinding, focusTab, isDoubleTap, kbdEventForAction, KEYBOARD_ACTIONS, KEYMAP_CHANGED_EVENT, layoutFromSideWindows, MIN_COLUMN_WIDTH, MIN_WINDOW_WIDTH, newWindowAction, nextTabId, normalizeWheelDelta, openNestedFollowup, overviewDropAction, parseWorkspaceLayout, pickHorizontalIndex, previewRect, resetSizes, routeHorizontalWheel, rowPageScroll, serializeWorkspaceLayout, setWindowCollapsed, sideWindowsStorageKey, sizeWindow, SNAP_MARGIN, snapEdge, stackTargetForFocus, windowFocusClass, workspaceFocusOrder, workspaceReducer, workspaceStorageKey,
 	type DragGesture, type Frame, type KeyAction, type OverviewDropTarget, type PreviewRect, type ScrollableRect, type SnapEdge, type WheelRouterState, type WorkspaceAction,
 	type WorkspaceColumn, type WorkspaceLayout, type WorkspaceWindow,
 } from "@/src/core";
@@ -53,6 +53,8 @@ export type WorkspaceFollowup = SideThreadHandlers & {
 	/** T50: collapsed follow-ups stay in the registry but are never drawn here;
 	 *  Chat renders their bottom-left pill instead. */
 	collapsed?: boolean;
+	/** T51: reply arrived while this follow-up was collapsed and unfocused. */
+	unread?: boolean;
 	parentThreadId?: string;
 	frame?: Frame | null;
 	focused?: boolean;
@@ -293,6 +295,23 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			return next;
 		});
 	}, [chatId, signature, loaded]);
+
+	// T51: the manager owns the collapse flag; mirror it into the persisted
+	// layout. The placement-free action leaves a docked slot (and its width) or
+	// an exact float frame untouched, so uncollapse restores it verbatim.
+	useEffect(() => {
+		if (!loaded) return;
+		setLayout((previous) => {
+			let next = previous;
+			for (const followup of followups ?? []) {
+				const id = `followup:${followup.state.threadId}`;
+				const collapsed = followup.collapsed === true;
+				if ((next.collapsed[id] ?? false) === collapsed) continue;
+				next = setWindowCollapsed(next, id, collapsed);
+			}
+			return next;
+		});
+	}, [followups, loaded]);
 
 	useEffect(() => {
 		if (!loaded) return;
@@ -1121,6 +1140,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 				onDraftChange={followup.onDraftChange} onAsk={followup.onAsk} onStop={followup.onStop}
 				onExpand={followup.onExpand} onFloat={followup.onFloat} onClose={followup.onClose}
 				onCurrentStep={followup.onCurrentStep} onModelChange={followup.onModelChange}
+				onCollapse={followup.onCollapse}
 				depth={followup.depth} openNested={followup.openNested} />;
 		}
 		if (window.kind === "reader") {
