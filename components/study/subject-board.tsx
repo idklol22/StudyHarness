@@ -1,0 +1,111 @@
+"use client";
+
+/**
+ * The subject Board tab (T07): a dense, stock-market-board-style grid with one tile per topic — mastery %, its
+ * change over 7 days, a 14-day review sparkline, the due count and when the topic was last studied. Only the
+ * cards payload is fetched here; the library and chat list already belong to the scope page.
+ */
+import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
+import { useServerEvent } from "@/components/server-events";
+import { buildSubjectBoard, timeAgo, topicsOf, type BoardTile, type Card, type ChatPlacement, type Library } from "@/src/core";
+
+const GRID = "mt-3 grid gap-2";
+const GRID_STYLE = { gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))" } as const;
+const TILE = "block min-w-0 rounded-lg border border-border bg-card p-3 transition-colors hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lh-focus)]";
+
+function TopicTile({ tile, subjectId }: { tile: BoardTile; subjectId: string }) {
+	const delta = tile.masteryDelta;
+	const tone = delta == null || delta === 0 ? "text-muted-foreground" : delta > 0 ? "text-success" : "text-error";
+	const peak = Math.max(1, ...tile.reviews14d);
+	const points = tile.reviews14d.map((count, i) => `${i * (104 / 13)},${22 - (count / peak) * 18}`).join(" ");
+
+	return (
+		<Link href={`/subjects/${subjectId}/${tile.topicId}`} data-testid={`board-tile-${tile.topicId}`} title={tile.name} className={TILE}>
+			<span className="block truncate text-xs font-medium text-foreground">{tile.name}</span>
+
+			<div className="mt-2 text-2xl font-title tabular-nums text-foreground">{tile.mastery == null ? "—" : `${tile.mastery}%`}</div>
+			<div className={`mt-0.5 flex items-center gap-1 text-[11px] tabular-nums ${tone}`} title="Mastery change over the last 7 days">
+				{delta == null ? "—" : delta === 0 ? "0%" : (
+					<>
+						<span aria-hidden="true">{delta > 0 ? "▲" : "▼"}</span>
+						<span>{delta > 0 ? `+${delta}%` : `${Math.abs(delta)}%`}</span>
+					</>
+				)}
+			</div>
+
+			<div className="mt-3 flex items-center gap-2">
+				<span className="text-muted-foreground" {...(tile.reviewsTotal === 0 ? { title: "No reviews in the last 14 days" } : {})}>
+					<svg width="104" height="24" viewBox="0 0 104 24" preserveAspectRatio="none" aria-hidden="true">
+						{tile.reviewsTotal === 0 ? (
+							<line x1="0" y1="22" x2="104" y2="22" stroke="currentColor" opacity="0.4" />
+						) : (
+							<polyline fill="none" stroke="currentColor" strokeWidth="1.5" vectorEffect="non-scaling-stroke" points={points} />
+						)}
+					</svg>
+				</span>
+				<span className="text-[10px] text-muted-foreground tabular-nums">{tile.reviewsTotal} · 14d</span>
+			</div>
+
+			<div className="mt-2 flex items-center gap-2 border-t border-border pt-2 text-[11px] text-muted-foreground">
+				<span>Due <span className={tile.due > 0 ? "text-warning" : "text-muted-foreground"}>{tile.due}</span></span>
+				<span>·</span>
+				<span>{tile.lastStudied ? timeAgo(tile.lastStudied) : "Never"}</span>
+			</div>
+		</Link>
+	);
+}
+
+export function SubjectBoard({ subjectId, library, chats }: {
+	subjectId: string;
+	library: Library;
+	chats: ReadonlyArray<{ updatedAt: string; placement?: ChatPlacement }>;
+}) {
+	const [cards, setCards] = useState<Card[] | null>(null);
+	const [failed, setFailed] = useState(false);
+
+	const load = useCallback(async () => {
+		try {
+			const res = await fetch(`/api/study/cards?subjectId=${encodeURIComponent(subjectId)}`, { cache: "no-store" });
+			const data = await res.json() as { cards?: Card[]; error?: string };
+			if (Array.isArray(data.cards)) { setCards(data.cards); setFailed(false); }
+			else { setCards([]); setFailed(true); }
+		} catch { setCards([]); setFailed(true); }
+	}, [subjectId]);
+	useEffect(() => { void load(); }, [load]);
+	useServerEvent("sources-changed", load);
+
+	const tiles = buildSubjectBoard({ subjectId, library, cards: cards ?? [], chats });
+	const count = topicsOf(library, subjectId).length;
+
+	return (
+		<section className="mt-6" data-testid="subject-board">
+			<div className="flex flex-wrap items-baseline justify-between gap-2">
+				<h2 className="text-[11px] font-medium uppercase tracking-widest text-muted-foreground">Subject board</h2>
+				<span className="text-[11px] text-muted-foreground">{tiles.length} topics · sorted by needs attention</span>
+			</div>
+
+			{cards === null ? (
+				<div className={GRID} style={GRID_STYLE}>
+					{[0, 1, 2].map((i) => (
+						<div key={i} className="rounded-lg border bg-card p-3">
+							<div className="h-3 w-2/3 rounded bg-muted" />
+							<div className="mt-2 h-6 w-14 rounded bg-muted" />
+						</div>
+					))}
+				</div>
+			) : (
+				<>
+					{failed && <p role="alert" className="mb-2 rounded-md border border-border bg-card px-3 py-2 text-xs text-error">Could not load flashcard stats. Showing topic names only.</p>}
+					{count === 0 ? (
+						<p className="text-sm text-muted-foreground">No topics yet. Add a topic to see its board.</p>
+					) : (
+						<div className={GRID} style={GRID_STYLE}>
+							{tiles.map((tile) => <TopicTile key={tile.topicId} tile={tile} subjectId={subjectId} />)}
+						</div>
+					)}
+				</>
+			)}
+		</section>
+	);
+}
