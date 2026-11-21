@@ -10,7 +10,8 @@ import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completio
 import { configureProviderSource, piModels } from "../agent/models.ts";
 import { readSettings } from "../store/settings.ts";
 import { CustomBodyLimitError, readBoundedJson } from "./custom-provider-body.ts";
-import { CUSTOM_PROVIDER } from "../core/auth-keys.ts";
+import { CUSTOM_PROVIDER, CROWLLM_PROVIDER } from "../core/auth-keys.ts";
+import { CROWLLM_BASE_URL } from "./crowllm-catalog.ts";
 import { customBindingMatches } from "../core/custom-provider-auth.ts";
 import { customAuthState, customKeyAuthorized } from "./custom-provider-auth.ts";
 import {
@@ -33,10 +34,15 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 /** Install the sole custom source: donor settings + explicit authentication.
  * Publication captures a consistent snapshot; an already-started operation
  * cannot acquire a later endpoint's key. No file configuration source exists. */
-export function installCustomProviderSource(readAuth = customAuthState): void {
+export function installCustomProviderSource(
+	readAuth: typeof customAuthState = customAuthState,
+	/** Injected readers avoid a keys.ts ↔ custom-provider.ts cycle. */
+	readCrowLLMKey: () => string | undefined = () => undefined,
+	listCrowLLMModels: () => readonly CustomModel[] = () => [],
+): void {
 	let fingerprint: string | undefined;
 	configureProviderSource({
-		isCustom: (id) => id === CUSTOM_PROVIDER.id,
+		isCustom: (id) => id === CUSTOM_PROVIDER.id || id === CROWLLM_PROVIDER.id,
 		sync(models) {
 			const cp = readSettings()?.customProvider;
 			// Validate the durable nonce/URL/mode before resolving ANY credential.
@@ -44,10 +50,24 @@ export function installCustomProviderSource(readAuth = customAuthState): void {
 			const auth = readAuth(cp?.authMode === "apiKey", cp);
 			const key = auth.key;
 			const ready = customProviderUsable(cp) && auth.readable && customBindingMatches(cp, auth.binding) && (cp.authMode === "keyless" || customKeyAuthorized(cp, auth));
-			const next = JSON.stringify([cp, auth]); // Private in-memory fingerprint, never a public revision.
+			const crowKey = readCrowLLMKey();
+			const crowModels = listCrowLLMModels();
+			// Private in-memory fingerprint, never logged or returned: include the
+			// key value so a rotation re-registers the provider immediately.
+			const next = JSON.stringify([cp, auth, crowKey, crowModels.map((m) => m.id)]);
 			if (next === fingerprint) return;
 			if (ready) models.setProvider(buildOpenAiCompatibleProvider({ ...cp, baseUrl: cp.baseUrl, models: cp.models ?? [], apiKey: key }));
 			else models.deleteProvider(CUSTOM_PROVIDER.id);
+			if (crowKey !== undefined) {
+				models.setProvider(buildOpenAiCompatibleProvider({
+					baseUrl: CROWLLM_BASE_URL,
+					models: crowModels,
+					apiKey: crowKey,
+					id: CROWLLM_PROVIDER.id,
+					name: CROWLLM_PROVIDER.label,
+					envVar: CROWLLM_PROVIDER.envVar,
+				}));
+			} else models.deleteProvider(CROWLLM_PROVIDER.id);
 			fingerprint = next;
 		},
 	});
@@ -66,13 +86,14 @@ function toPiModel(
 	model: CustomModel,
 	baseUrl: string,
 	overrides: Record<string, CustomModelOverride>,
+	providerId: string = CUSTOM_PROVIDER.id,
 ): Model<Api> {
 	const pin = overrides[model.id];
 	return {
 		id: model.id,
 		name: model.id,
 		api: "openai-completions",
-		provider: CUSTOM_PROVIDER.id,
+		provider: providerId as Model<Api>["provider"],
 		baseUrl,
 		// Pin wins; else detected from the endpoint's metadata (see
 		// detectReasoning). true makes pi-ai offer the standard levels and send
@@ -95,17 +116,24 @@ export function buildOpenAiCompatibleProvider(input: {
 	overrides?: Record<string, CustomModelOverride>;
 	/** Already resolved for this publication; absent means explicit keyless. */
 	apiKey?: string;
+	/** Identity overrides. Defaults keep the single custom endpoint byte-for-byte. */
+	id?: string;
+	name?: string;
+	envVar?: string;
 }): Provider<Api> {
 	const overrides = input.overrides ?? {};
+	const id = input.id ?? CUSTOM_PROVIDER.id;
+	const name = input.name ?? CUSTOM_PROVIDER.label;
+	const envVar = input.envVar ?? CUSTOM_PROVIDER.envVar;
 	return createProvider<Api>({
-		id: CUSTOM_PROVIDER.id,
-		name: CUSTOM_PROVIDER.label,
+		id: id as Provider<Api>["id"],
+		name,
 		baseUrl: input.baseUrl,
 		auth: { apiKey: {
-			name: `${CUSTOM_PROVIDER.label} API key`,
-			resolve: async () => ({ auth: { apiKey: input.apiKey ?? KEYLESS_PLACEHOLDER }, source: input.apiKey ? CUSTOM_PROVIDER.envVar : "keyless" }),
+			name: `${name} API key`,
+			resolve: async () => ({ auth: { apiKey: input.apiKey ?? KEYLESS_PLACEHOLDER }, source: input.apiKey ? envVar : "keyless" }),
 		} },
-		models: input.models.map((m) => toPiModel(m, input.baseUrl, overrides)),
+		models: input.models.map((m) => toPiModel(m, input.baseUrl, overrides, id)),
 		api: openAICompletionsApi(),
 	});
 }
@@ -126,14 +154,14 @@ export type DiscoverResult =
 /** Probe GET {baseUrl}/models for model ids. Scheme validated (http/https
  *  only); keyless endpoints answer without a bearer. Non-2xx or unparseable
  *  body → honest error, never a silent empty list. */
-export async function discoverModels(baseUrl: string, apiKey?: string): Promise<DiscoverResult> {
+export async function discoverModels(baseUrl: string, apiKey?: string, fetchFn: typeof fetch = fetch): Promise<DiscoverResult> {
 	const base = normalizeBaseUrl(baseUrl);
 	if (!base) return { ok: false, error: "Base URL must be a valid http(s) URL" };
 	const key = apiKey?.trim();
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), 15_000);
 	try {
-		const res = await fetch(`${base}/models`, {
+		const res = await fetchFn(`${base}/models`, {
 			headers: key ? { authorization: `Bearer ${key}` } : {},
 			signal: controller.signal,
 			redirect: "manual",

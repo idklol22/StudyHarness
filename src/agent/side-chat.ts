@@ -64,6 +64,8 @@ export interface SideAnswerResult {
 	outcome: "done" | "aborted" | "error";
 	/** The provider's failure text (outcome "error"). */
 	errorMessage?: string;
+	/** Provider id that served this reply after a fallback (T25). */
+	via?: string;
 }
 
 function textOf(message: AssistantMessage): string {
@@ -131,7 +133,8 @@ export async function streamSideAnswer(opts: {
 				}
 			} else if (event.type === "done") {
 				capture?.reply(event.message);
-				return { text: textOf(event.message) || text, usage: event.message.usage, outcome: "done" };
+				const via = (event.message as { via?: string }).via;
+				return { text: textOf(event.message) || text, usage: event.message.usage, outcome: "done", ...(via ? { via } : {}) };
 			} else if (event.type === "error") {
 				capture?.reply(event.error);
 				failure = new Error(event.error.errorMessage ?? event.reason);

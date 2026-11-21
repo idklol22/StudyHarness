@@ -157,6 +157,8 @@ export interface SideChatMessage {
 	at: string;
 	/** assistant only: provider-qualified model ("provider:id"). */
 	model?: string;
+	/** assistant only: provider id that served this reply after a fallback (T25). */
+	via?: string;
 	/** Idempotency identity of the ask/retry producing this reply. */
 	requestId?: string;
 	/** assistant only: the learner stopped the answer; `text` is partial. */

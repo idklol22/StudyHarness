@@ -8,6 +8,7 @@ import {
 	type TeachingAgent,
 } from "../agent/teacher-agent.ts";
 import { capOutput, leanThinking, piEngineForSpec, type PiEngine } from "../agent/models.ts";
+import { resilientEngine } from "../agent/fallback-engine.ts";
 import "./usage.ts";
 import { withUsageTask } from "../agent/usage.ts";
 import { connectionBackgroundAllowed as subscriptionBackgroundAllowed, connectionScopeCurrent, isSubscriptionProvider } from "../agent/subscription-connections.ts";
@@ -181,7 +182,7 @@ setTurnRunner(async (chatId, input) => {
  *  FRESH so a settings PUT between dispatch and spawn lands. */
 export function resolveEngine(role: ModelRole): PiEngine | undefined {
 	const record = stores.settingsStore.readSettings();
-	const spec = resolveRoleSpecRouted(role, record, providerKeyPresent("openrouter"));
+	const spec = resolveRoleSpecRouted(role, record, providerKeyPresent("openrouter"), providerKeyPresent("crowllm"));
 	if (!spec) return undefined;
 	// Token diet: background helpers think little and answer briefly.
 	const lean = LEAN_ROLES.has(role);
@@ -409,6 +410,19 @@ async function handleChatInputInner(
 			} catch { return Response.json({ error: "The selected model is unavailable." }, { status: 503 }); }
 		} else return Response.json({ error: conversation.provider === "chatgpt" ? chatGPTStreamError("model catalog") : isSubscriptionProvider(conversation.provider) ? nativeSubscriptionError(conversation.provider, "model catalog") : "The selected model is unavailable." }, { status: 503 });
 	}
+	// T25: interactive replies retry once, then walk the user's provider chain
+	// inside one stream. T14's OpenRouter replay (wired at agent construction)
+	// stays the last resort when that chain exhausts before any text is shown.
+	conversationEngine = resilientEngine({
+		base: conversationEngine,
+		spec: effectiveSpec,
+		chain: effective.agent.fallbackChain,
+		keyPresent: providerKeyPresent,
+		buildEngine: (spec) => {
+			try { return piEngineForSpec(spec, () => callPurpose.background, lifecycle, retentionForSlot("strong"), "chat"); }
+			catch { return undefined; } // catalog miss: skip this fallback candidate
+		},
+	});
 	const capturedPolicy = submissionImagePolicyKey(conversationEngine);
 	// T14: the submission was admitted against the EFFECTIVE model (which may
 	// already be the OpenRouter fallback), not merely the chat's pinned primary.

@@ -115,6 +115,7 @@ import { createPluginSessionActionContext, type PluginSessionViewInput } from "@
 import type { SessionInputViewReader, SessionViewTargets, NativeQuestionViewState, ViewReaderRef } from "./session-view-readers";
 import type { JobRecord, Phase3, QuestionAnswerData, QuestionFormDraft, TurnUsage, SessionPricing } from "@/src/core";
 import type { LhViewMessage } from "@/src/core";
+import { fallbackProviderLabel } from "@/src/core";
 import { PhaseChip, PhaseDivider } from "@/components/phase-divider";
 import {
 	CompactionCutDivider,
@@ -2046,9 +2047,10 @@ export function Chat({
 											</div>
 									) : (
 									<Message from="assistant" className="max-w-full">
-									{(m.model || m.fallback === "openrouter") && <div className="flex flex-col gap-1">
+									{(m.model || m.fallback === "openrouter" || m.via) && <div className="flex flex-col gap-1">
 									{m.model && <div data-testid="assistant-model-label" title={m.model} className="font-ui text-[11px] leading-[1.4] text-muted-foreground">{prettyModel(m.model!, true)}</div>}
 									{m.fallback === "openrouter" && <div data-testid="fallback-label" className="text-[11px] leading-4 text-muted-foreground">via OpenRouter fallback</div>}
+									{m.via && <div data-testid="assistant-fallback-label" title={`served by ${m.via} after fallback`} className="font-ui text-[11px] leading-[1.4] text-muted-foreground">via {fallbackProviderLabel(m.via)} fallback</div>}
 									</div>}
 									<MessageContent className="w-full">
 											{m.parts.map((part, pi) => {
