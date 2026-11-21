@@ -25,6 +25,25 @@ export type PanelAction =
 export const emptyPanel: PanelState = { items: [], activeKey: null };
 export const itemKey = (item: Pick<PanelItem, "kind" | "id" | "instance">) => `${item.kind}:${item.id}${item.instance != null ? "#" + item.instance : ""}`;
 
+/** T47: the sessionStorage marker that makes the files strip's auto-open a
+ *  one-time event per chat. It is view state, not part of the panel record. */
+export const panelInitializedKey = (chatId: string) => `lh.panel.initialized.${chatId}`;
+
+/**
+ * T47 — pure seam for the panel's initial items. An existing saved record (or
+ * a chat whose files item was already auto-opened once) is returned verbatim;
+ * otherwise a fresh chat WITH a subject opens the shared files picker exactly
+ * once, and a chat with no subject opens nothing. Never mutates `saved`.
+ */
+export function initialPanelItems(
+	saved: PanelState | null | undefined,
+	initialized: boolean,
+	subjectId?: string,
+): PanelItem[] {
+	if (saved && (initialized || saved.items.length > 0)) return saved.items;
+	return subjectId ? [{ kind: "files", id: "files", title: "Files", subjectId }] : [];
+}
+
 export function panelReducer(state: PanelState, action: PanelAction): PanelState {
 	switch (action.type) {
 		case "open": {

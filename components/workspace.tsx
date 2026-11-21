@@ -17,7 +17,7 @@ import { useRouter } from "next/navigation";
 import { FolderIcon, GripVertical, LayoutGridIcon, XIcon } from "lucide-react";
 import { isTypingElement, resolveSettings, sanitizeUserSettings, threadPillTitle, type ChatPlacement, type ChatSettings, type LhMessage } from "@/src/core";
 import {
-	activeTabForSlot, axisLock, beginDragGesture, bindingForAction, columnAtPoint, createWheelRouterState, DEFAULT_COLUMN_WIDTH, dragDecisionFor, dragMoveState, emptyWorkspaceLayout, endDragGesture, eventBinding, focusTab, isDoubleTap, kbdEventForAction, KEYBOARD_ACTIONS, KEYMAP_CHANGED_EVENT, layoutFromSideWindows, MIN_COLUMN_WIDTH, MIN_WINDOW_WIDTH, newWindowAction, nextTabId, normalizeWheelDelta, openNestedFollowup, overviewDropAction, parseWorkspaceLayout, pickHorizontalIndex, previewRect, resetSizes, resizeMainColumn, resizeTargetId, routeHorizontalWheel, rowPageScroll, serializeWorkspaceLayout, sideWindowsStorageKey, sizeWindow, SNAP_MARGIN, snapEdge, stackTargetForFocus, windowFocusClass, workspaceFocusOrder, workspaceReducer, workspaceStorageKey,
+	activeTabForSlot, axisLock, beginDragGesture, bindingForAction, columnAtPoint, createWheelRouterState, DEFAULT_COLUMN_WIDTH, defaultWorkspaceLayout, dragDecisionFor, dragMoveState, emptyWorkspaceLayout, endDragGesture, eventBinding, FILE_COLUMN_MIN_WIDTH, FILES_STRIP_WIDTH, FILES_WINDOW_ID, focusTab, isDoubleTap, isFilesStripColumn, kbdEventForAction, KEYBOARD_ACTIONS, KEYMAP_CHANGED_EVENT, layoutFromSideWindows, MIN_COLUMN_WIDTH, MIN_WINDOW_WIDTH, newWindowAction, nextTabId, normalizeWheelDelta, openNestedFollowup, overviewDropAction, parseWorkspaceLayout, pickHorizontalIndex, previewRect, resetSizes, resizeMainColumn, resizeTargetId, routeHorizontalWheel, rowPageScroll, serializeWorkspaceLayout, sideWindowsStorageKey, sizeWindow, SNAP_MARGIN, snapEdge, stackTargetForFocus, windowFocusClass, workspaceFocusOrder, workspaceReducer, workspaceStorageKey,
 	type DragGesture, type Frame, type KeyAction, type OverviewDropTarget, type PreviewRect, type ScrollableRect, type SnapEdge, type WheelRouterState, type WorkspaceAction,
 	type WorkspaceColumn, type WorkspaceLayout, type WorkspaceWindow,
 } from "@/src/core";
@@ -134,6 +134,12 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	const layoutRef = useRef<WorkspaceLayout>(emptyWorkspaceLayout());
 	const [layout, setLayout] = useState<WorkspaceLayout>(emptyWorkspaceLayout());
 	layoutRef.current = layout;
+	// T47: the files strip only exists on subject chats, and only until the
+	// panel provider registers the real `files:files` item. These refs let the
+	// hydration/reconcile effects see both without re-subscribing.
+	const panelSubjectRef = useRef(panel?.subjectId);
+	panelSubjectRef.current = panel?.subjectId;
+	const freshStripRef = useRef(false);
 	// Pre-maximize layout, held only for the matching ws-restore. A restore
 	// with no snapshot floats the focused window centred instead.
 	const maximizeSnapshotRef = useRef<WorkspaceLayout | null>(null);
@@ -217,8 +223,10 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	const shortRef = useRef(false);
 	shortRef.current = total < 640;
 
-	// Hydration-safe storage read. The old follow-up record is only consulted
-	// when the new key is absent, and is never written back.
+	// Hydration-safe storage read. A saved `lh:workspace:<chatId>` record is
+	// never overwritten; the old follow-up record is only consulted when the
+	// new key is absent (and is never written back). A missing/cleared — or
+	// corrupt — key on a subject chat starts from the default files strip.
 	useEffect(() => {
 		let parsed: WorkspaceLayout | null = null;
 		let raw: string | null = null;
@@ -228,6 +236,10 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			if (!parsed && raw === null) {
 				const old = window.localStorage.getItem(sideWindowsStorageKey(chatId));
 				parsed = layoutFromSideWindows(old);
+			}
+			if (!parsed && panelSubjectRef.current) {
+				parsed = defaultWorkspaceLayout();
+				freshStripRef.current = true;
 			}
 			const stored = Number(window.localStorage.getItem(PANEL_WIDTH_KEY));
 			if (stored > 0 && stored < 1) setFraction(stored);
@@ -243,7 +255,16 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	useEffect(() => {
 		if (!loaded) return;
 		setLayout((previous) => {
-			const valid = new Set(Object.keys(registryRef.current));
+			const registryNow = registryRef.current;
+			const valid = new Set(Object.keys(registryNow));
+			// On a fresh subject chat the provider may not have registered the
+			// `files:files` item yet. Keep the default strip's id valid until it
+			// does, then drop the guard so a later close is never undone.
+			if (freshStripRef.current && !Object.hasOwn(registryNow, FILES_WINDOW_ID)) {
+				valid.add(FILES_WINDOW_ID);
+			} else {
+				freshStripRef.current = false;
+			}
 			let next = parseWorkspaceLayout(serializeWorkspaceLayout(previous), [...valid]) ?? emptyWorkspaceLayout();
 			const present = new Set<string>([
 				...next.columns.flatMap((column) => (column.slots ?? column.windows.map((window) => [window])).flat()),
@@ -251,7 +272,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			]);
 			for (const id of valid) {
 				if (present.has(id)) continue;
-				const window = registryRef.current[id]!;
+				const window = registryNow[id]!;
 				if (window.kind === "followup") {
 					const parentThreadId = followupByThreadRef.current[window.refId]?.state.parentThreadId;
 					if (parentThreadId) {
@@ -264,7 +285,16 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 						next = workspaceReducer(next, { type: "undock", id, frame });
 						if (next.focusedId === null) next = workspaceReducer(next, { type: "focus", id });
 					}
-				} else next = workspaceReducer(next, newWindowAction(next, window));
+				} else {
+					const action = newWindowAction(next, window);
+					// T47: a plain right dock would land AFTER the strip. Route
+					// new readers/citations/figures/chats to a fresh column just
+					// to its left so the strip stays pinned to the right edge.
+					if (action.type === "dock" && action.edge === "right" && id !== FILES_WINDOW_ID
+						&& next.columns.some((column) => isFilesStripColumn(column))) {
+						next = workspaceReducer(next, { type: "dockBeforeFilesStrip", id, width: action.width });
+					} else next = workspaceReducer(next, action);
+				}
 			}
 			return next;
 		});
@@ -1290,11 +1320,16 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 						// anchor) wins over the divider-dragged column width and
 						// may be as small as 200 px; the row scrolls when the
 						// columns together are wider than the host.
-						const width = layout.sizes?.[column.windows[0] ?? ""]?.width ?? column.width;
+						// T47: the files strip is an ordinary column, only 220 px
+						// wide by default with a 200 px floor.
+						const strip = isFilesStripColumn(column);
+						const anchor = column.windows[0] ?? column.slots?.[0]?.[0] ?? "";
+						const width = layout.sizes?.[anchor]?.width ?? (strip ? FILES_STRIP_WIDTH : column.width);
 						const slots = column.slots ?? column.windows.map((id) => [id]);
 						return <Fragment key={column.id}>
 							<div data-testid={`workspace-column-${column.id}`}
-								style={{ width, minWidth: MIN_WINDOW_WIDTH, flex: "0 0 auto" }}
+								data-files-strip={strip ? "true" : undefined}
+								style={{ width, minWidth: strip ? FILE_COLUMN_MIN_WIDTH : MIN_WINDOW_WIDTH, flex: "0 0 auto" }}
 								className="flex flex-col gap-1.5 overflow-y-auto">
 								{slots.map((slot, at) => dockedSlot(slot, column, at))}
 								{drag?.insert?.columnId === column.id && drag.insert.index === slots.length && <InsertionLine />}

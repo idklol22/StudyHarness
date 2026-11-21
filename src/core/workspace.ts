@@ -64,6 +64,7 @@ export interface WorkspaceLayout {
  *  no caller bypasses it with a direct spread of `columns` or `floating`. */
 export type WorkspaceAction =
 	| { type: "dock"; id: string; edge: SnapEdge; width?: number; columnId?: string | null }
+	| { type: "dockBeforeFilesStrip"; id: string; width?: number }
 	| { type: "move"; id: string; columnId: string; index: number }
 	| { type: "undock"; id: string; frame: Frame }
 	| { type: "stack"; id: string; ontoId: string }
@@ -83,6 +84,8 @@ export const FILE_COLUMN_MIN_WIDTH = 200;
 /** T47: the files picker's id. Shared here so T46's resize helpers can
  *  recognise a strip column before the strip itself exists. */
 export const FILES_WINDOW_ID = "reader:files:files";
+/** T47: the width a freshly hydrated files strip starts at. */
+export const FILES_STRIP_WIDTH = 220;
 /** T34: the smallest any window (docked slot or floating frame) may become.
  *  Divider drags still stop at MIN_COLUMN_WIDTH; keyboard resize goes to 200. */
 export const MIN_WINDOW_WIDTH = 200;
@@ -303,6 +306,26 @@ function withActiveTab(layout: WorkspaceLayout, slot: readonly string[], id: str
 
 export function emptyWorkspaceLayout(): WorkspaceLayout {
 	return { columns: [], floating: {}, focusedId: null, collapsed: {} };
+}
+
+/**
+ * T47 — the layout a fresh subject chat starts with: one narrow files strip
+ * docked at the very right edge and nothing else. Every call returns a fresh
+ * record (including fresh nested arrays), so no caller can mutate a shared
+ * default. The caller skips this when the chat has no `subjectId`.
+ */
+export function defaultWorkspaceLayout(): WorkspaceLayout {
+	return {
+		columns: [{
+			id: "col-files-strip",
+			width: FILES_STRIP_WIDTH,
+			slots: [[FILES_WINDOW_ID]],
+			windows: [FILES_WINDOW_ID],
+		}],
+		floating: {},
+		focusedId: null,
+		collapsed: {},
+	};
 }
 
 /** Nearest edge within `margin`; center and outside the rect mean no snap.
@@ -855,6 +878,11 @@ export function workspaceReducer(layout: WorkspaceLayout, action: WorkspaceActio
 			next = insertDock(removeIdImpl(layout, action.id, "preserve"), action);
 			break;
 		}
+		case "dockBeforeFilesStrip": {
+			if (action.width !== undefined && !finite(action.width)) return layout;
+			next = dockBeforeFilesStrip(layout, action.id, action.width);
+			break;
+		}
 		case "move": {
 			const targetIndex = layout.columns.findIndex((column) => column.id === action.columnId);
 			if (targetIndex < 0 || !firstPlacement(layout, action.id)) return layout;
@@ -1075,6 +1103,29 @@ export function dockWindow(
 	});
 }
 
+/**
+ * T47 — dock `id` into a fresh column immediately LEFT of the first files
+ * strip, so new PDFs, citations, figures and chats never push the strip off
+ * the right edge. Atomic: `id` is removed from every slot/floating frame first
+ * and the fresh column is built through `insertDock`, keeping the duplicate
+ * invariant, column-id uniqueness, focus and collapse behaviour identical to
+ * an ordinary right dock. With no strip present it degrades to a plain right
+ * dock. Pure: the input is never mutated.
+ */
+export function dockBeforeFilesStrip(layout: WorkspaceLayout, id: string, width?: number): WorkspaceLayout {
+	const w = finite(width) ? width : DEFAULT_COLUMN_WIDTH;
+	const base = removeIdImpl(layout, id, "preserve");
+	const stripIndex = base.columns.findIndex((column) => isFilesStripColumn(column));
+	if (stripIndex < 0) return dockWindow(base, id, "right", w);
+	const docked = insertDock(base, { type: "dock", id, edge: "right", width: w });
+	const columns = copyColumns(docked.columns);
+	const fresh = columns.pop()!;
+	// The strip-adjacent column uses the narrow floor, not the ordinary 280.
+	fresh.width = Math.max(FILE_COLUMN_MIN_WIDTH, w);
+	columns.splice(stripIndex, 0, fresh);
+	return { ...docked, columns };
+}
+
 /** Pull a window out of the columns into a fixed frame. Empty columns go away. */
 export function undockWindow(layout: WorkspaceLayout, id: string, frame: Frame): WorkspaceLayout {
 	const parsed = parseFrame(frame);
@@ -1208,14 +1259,23 @@ export function sizeWindow(
 	return { ...layout, sizes: { ...layout.sizes, [anchor]: next } };
 }
 
-/** T34: equal-split reset. Clears every per-window override and gives each
- *  column `max(280, floor(hostWidth / count))`. Floating frames, focus and
- *  z-order are untouched; a layout with no columns (or a non-finite host
- *  width) is returned unchanged. */
+/** T34/T47: equal-split reset. Clears every per-window override. Strip columns
+ *  are pinned back to `FILES_STRIP_WIDTH` (220) and skipped in the split; the
+ *  remaining host width is divided equally over the other columns, each with a
+ *  280 floor. Floating frames, focus, collapse and z-order are untouched; a
+ *  layout with no columns (or a non-finite host width) is returned unchanged. */
 export function resetSizes(layout: WorkspaceLayout, hostWidth: number): WorkspaceLayout {
 	if (!layout.columns.length || !finite(hostWidth)) return layout;
-	const width = Math.max(MIN_COLUMN_WIDTH, Math.floor(hostWidth / layout.columns.length));
-	const columns = layout.columns.map((column) => ({ ...column, width }));
+	const stripCount = layout.columns.filter((column) => isFilesStripColumn(column)).length;
+	const hostCount = layout.columns.length - stripCount;
+	// A strip's own size entry is cleared with every other override above; we
+	// pin it directly through the column width instead of re-adding one.
+	const width = hostCount > 0
+		? Math.max(MIN_COLUMN_WIDTH, Math.floor((hostWidth - stripCount * FILES_STRIP_WIDTH) / hostCount))
+		: MIN_COLUMN_WIDTH;
+	const columns = layout.columns.map((column) => isFilesStripColumn(column)
+		? { ...column, width: FILES_STRIP_WIDTH }
+		: { ...column, width });
 	return {
 		columns,
 		floating: layout.floating,
@@ -1317,10 +1377,16 @@ export function parseWorkspaceLayout(raw: unknown, knownIds?: readonly string[])
 	if (Array.isArray(value.columns)) {
 		for (const rawColumn of value.columns) {
 			if (!isRecord(rawColumn) || typeof rawColumn.id !== "string" || !COLUMN_ID_RE.test(rawColumn.id) || seenColumns.has(rawColumn.id)) continue;
-			const width = finite(rawColumn.width) && rawColumn.width >= MIN_COLUMN_WIDTH ? rawColumn.width : MIN_COLUMN_WIDTH;
 			const source: unknown[] = Array.isArray(rawColumn.slots) && rawColumn.slots.length
 				? rawColumn.slots
 				: Array.isArray(rawColumn.windows) ? rawColumn.windows.map((id) => [id]) : [];
+			// T47: a files strip keeps a narrow (>=200) width on reload;
+			// ordinary columns still floor at 280. Recognise both slot and
+			// legacy window representations. Duplicate strip ids are already
+			// dropped by the `seenWindows` check below.
+			const strip = source.some((rawSlot) => Array.isArray(rawSlot) && rawSlot.includes(FILES_WINDOW_ID));
+			const floor = strip ? FILE_COLUMN_MIN_WIDTH : MIN_COLUMN_WIDTH;
+			const width = finite(rawColumn.width) && rawColumn.width >= floor ? rawColumn.width : floor;
 			const slots: string[][] = [];
 			for (const rawSlot of source) {
 				if (!Array.isArray(rawSlot)) continue;
