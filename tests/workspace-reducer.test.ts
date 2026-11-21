@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
 	DEFAULT_COLUMN_WIDTH,
-	assertWorkspaceInvariant, duplicateWorkspaceIds, parseWorkspaceLayout, removeId,
+	assertWorkspaceInvariant, duplicateWorkspaceIds, emptyWorkspaceLayout, parseWorkspaceLayout, removeId,
 	serializeWorkspaceLayout, workspaceReducer,
 	type Frame, type WorkspaceAction, type WorkspaceColumn, type WorkspaceLayout,
 } from "../src/core/workspace.ts";
@@ -105,6 +105,40 @@ describe("workspace invariant", () => {
 		assert.deepEqual(floating.floating["chat:x"], frame(5, 6));
 		assert.equal(workspaceReducer(floating, { type: "focus", id: "chat:x" }), floating);
 		assert.deepEqual(duplicateWorkspaceIds(removeId(floating, "chat:x")), []);
+	});
+
+	it("undock introduces an absent id so a new follow-up can be added then focused", () => {
+		const empty = emptyWorkspaceLayout();
+		const snapshot = JSON.stringify(empty);
+		const added = workspaceReducer(empty, {
+			type: "undock", id: "followup:new", frame: frame(1, 2, 300, 200),
+		});
+		assert.notEqual(added, empty, "undock must insert an id that is not in the layout");
+		assert.deepEqual(added.floating["followup:new"], frame(1, 2, 300, 200));
+		assert.equal(countId(added, "followup:new"), 1);
+		assert.equal(added.focusedId, null);
+		assert.equal(JSON.stringify(empty), snapshot, "input unchanged");
+
+		// The reconcile effect focuses only after the window was inserted.
+		const focused = workspaceReducer(added, { type: "focus", id: "followup:new" });
+		assert.equal(focused.focusedId, "followup:new");
+		assert.equal(countId(focused, "followup:new"), 1);
+		assert.deepEqual(duplicateWorkspaceIds(focused), []);
+	});
+
+	it("column resize applies per-move deltas without compounding pointer travel", () => {
+		let current = lay([col("a", [["chat:a"]], 400), col("b", [["chat:b"]], 400)]);
+		// Three pointermoves at cumulative offsets +10/+20/+30 px are sent as
+		// per-move deltas (clientX - lastX) by startColumnResize. Sending the
+		// cumulative offsets instead would add them to the changing width each
+		// time and overshoot to [460, 340].
+		let lastX = 0;
+		for (const clientX of [10, 20, 30]) {
+			const dx = clientX - lastX;
+			lastX = clientX;
+			current = workspaceReducer(current, { type: "resizeColumn", index: 0, dx });
+		}
+		assert.deepEqual(current.columns.map((column) => column.width), [430, 370]);
 	});
 });
 

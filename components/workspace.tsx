@@ -290,8 +290,15 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 		event.stopPropagation();
 		const handle = event.currentTarget;
 		handle.setPointerCapture(event.pointerId);
-		const startX = event.clientX;
-		const move = (e: PointerEvent) => setLayout((previous) => workspaceReducer(previous, { type: "resizeColumn", index, dx: e.clientX - startX }));
+		// The reducer adds dx to the CURRENT column width, so feed it the
+		// per-move delta. Passing cumulative travel would add the whole drag
+		// distance on every pointermove and slam the column into its minimum.
+		let lastX = event.clientX;
+		const move = (e: PointerEvent) => {
+			const dx = e.clientX - lastX;
+			lastX = e.clientX;
+			setLayout((previous) => workspaceReducer(previous, { type: "resizeColumn", index, dx }));
+		};
 		const up = () => {
 			handle.removeEventListener("pointermove", move);
 			handle.removeEventListener("pointerup", up);

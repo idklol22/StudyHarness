@@ -461,7 +461,10 @@ export function workspaceReducer(layout: WorkspaceLayout, action: WorkspaceActio
 		}
 		case "undock": {
 			const frame = parseFrame(action.frame);
-			if (!frame || !firstPlacement(layout, action.id)) return layout;
+			// An absent id is introduced into `floating` (e.g. a brand-new
+			// follow-up in the reconcile effect). `removeId` still repairs any
+			// duplicates for an id that already has a placement.
+			if (!frame) return layout;
 			const wasFocused = layout.focusedId === action.id;
 			const base = removeId(layout, action.id);
 			next = {
@@ -495,7 +498,9 @@ export function workspaceReducer(layout: WorkspaceLayout, action: WorkspaceActio
 		}
 		case "setFrame": {
 			const frame = parseFrame(action.frame);
-			if (!frame || !firstPlacement(layout, action.id)) return layout;
+			// Symmetric with `undock`: a valid frame also introduces an absent
+			// id. Frame validation and `removeId` keep duplicates repaired.
+			if (!frame) return layout;
 			const wasFocused = layout.focusedId === action.id;
 			const base = removeId(layout, action.id);
 			next = {
