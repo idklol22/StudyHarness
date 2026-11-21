@@ -341,7 +341,7 @@ const RESIZE_HANDLES: { edge: SideThreadResizeEdge; className: string }[] = [
  * here once; callers only supply content and a resize callback. Docked windows
  * borrow the same title typography through `SideThreadBody`.
  */
-export function FloatWindowShell({ boxRef, frame, focused, dim, testId, zIndex, style, className, children, onFocus, onPointerDown, onResize, ariaLabel }: {
+export function FloatWindowShell({ boxRef, frame, focused, dim, testId, zIndex, style, className, children, onFocus, onPointerDown, onPointerEnter, onResize, ariaLabel }: {
 	boxRef: React.Ref<HTMLDivElement>;
 	frame: SideThreadFrame | null;
 	focused?: boolean;
@@ -353,12 +353,14 @@ export function FloatWindowShell({ boxRef, frame, focused, dim, testId, zIndex, 
 	children: ReactNode;
 	onFocus?: () => void;
 	onPointerDown?: () => void;
+	/** T42: opt-in focus-follows-mouse, wired by the workspace only. */
+	onPointerEnter?: () => void;
 	onResize: (event: React.PointerEvent<HTMLElement>, edge: SideThreadResizeEdge) => void;
 	ariaLabel?: string;
 }) {
 	const faded = dim ?? !focused;
 	return <div ref={boxRef} role="dialog" aria-label={ariaLabel ?? "Floating window"} data-testid={testId} data-focused={focused === true}
-		onPointerDown={onPointerDown ?? onFocus} onFocusCapture={onFocus}
+		onPointerDown={onPointerDown ?? onFocus} onFocusCapture={onFocus} onPointerEnter={onPointerEnter}
 		style={{ position: "fixed", zIndex: zIndex ?? (focused ? 61 : 60), ...(frame ? { left: frame.x, top: frame.y, width: frame.width, height: frame.height } : {}), ...style }}
 		className={cn("lh-no-drag flex min-h-[120px] min-w-[200px] flex-col overflow-hidden rounded-lg border border-border bg-card p-3 text-sm shadow-lg",
 			faded && "opacity-30 transition-opacity duration-150 motion-reduce:transition-none hover:opacity-100 focus-within:opacity-100", className)}>
@@ -375,7 +377,7 @@ export function FloatWindowShell({ boxRef, frame, focused, dim, testId, zIndex, 
  * scrolling never moves it (T29). Render as native session content, not a
  * body portal: whole-session surfaces must cover/inactivate this companion
  * without closing it or losing its draft. */
-export function SideThreadPopover({ state, chatId, composer, frame: externalFrame, onFrame, focused, arranged, depth, openNested, onCollapse, onArrange, onFocus, onDragStart: externalDrag, ...handlers }: {
+export function SideThreadPopover({ state, chatId, composer, frame: externalFrame, onFrame, focused, arranged, depth, openNested, onCollapse, onArrange, onFocus, onPointerEnter, onDragStart: externalDrag, ...handlers }: {
 	state: SideThreadState; chatId: string; composer: () => HTMLElement | null;
 	/** Managed by the multi-window hook: cascaded, dragged or arranged. Absent
 	 *  on the first window, which uses the original anchored placement. */
@@ -388,6 +390,8 @@ export function SideThreadPopover({ state, chatId, composer, frame: externalFram
 	onCollapse?: () => void;
 	onArrange?: () => void;
 	onFocus?: () => void;
+	/** T42: forwarded to the shell root for opt-in focus-follows-mouse. */
+	onPointerEnter?: () => void;
 	/** T27: the workspace supplies its snap-aware drag for floating windows. */
 	onDragStart?: (event: React.PointerEvent<HTMLElement>) => void;
 } & SideThreadHandlers) {
@@ -446,7 +450,7 @@ export function SideThreadPopover({ state, chatId, composer, frame: externalFram
 	// measured; after that its pixel frame is the single source of truth.
 	const style: React.CSSProperties = activeFrame ? {} : { left: 0, top: 0, visibility: "hidden" };
 	return <FloatWindowShell boxRef={boxRef} frame={activeFrame} focused={focused} testId="side-thread-popover"
-		ariaLabel="Follow-up" style={style} onFocus={onFocus} onResize={startResize}>
+		ariaLabel="Follow-up" style={style} onFocus={onFocus} onPointerEnter={onPointerEnter} onResize={startResize}>
 		<SideThreadBody key={state.threadId} state={state} chatId={chatId} {...handlers} onDragStart={externalDrag}
 			onCollapse={onCollapse} onArrange={onArrange} arranged={arranged} depth={depth} openNested={openNested} showSource />
 	</FloatWindowShell>;

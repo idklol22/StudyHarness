@@ -15,13 +15,14 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { FolderIcon, GripVertical, LayoutGridIcon, XIcon } from "lucide-react";
-import { threadPillTitle, type ChatPlacement, type ChatSettings, type LhMessage } from "@/src/core";
+import { isTypingElement, resolveSettings, sanitizeUserSettings, threadPillTitle, type ChatPlacement, type ChatSettings, type LhMessage } from "@/src/core";
 import {
 	activeTabForSlot, axisLock, bindingForAction, columnAtPoint, createWheelRouterState, DEFAULT_COLUMN_WIDTH, dragDecisionFor, emptyWorkspaceLayout, eventBinding, focusTab, isDoubleTap, kbdEventForAction, KEYBOARD_ACTIONS, KEYMAP_CHANGED_EVENT, layoutFromSideWindows, MIN_COLUMN_WIDTH, MIN_WINDOW_WIDTH, newWindowAction, nextTabId, normalizeWheelDelta, openNestedFollowup, overviewDropAction, parseWorkspaceLayout, pickHorizontalIndex, previewRect, resetSizes, routeHorizontalWheel, rowPageScroll, serializeWorkspaceLayout, sideWindowsStorageKey, sizeWindow, SNAP_MARGIN, snapEdge, stackTargetForFocus, workspaceFocusOrder, workspaceReducer, workspaceStorageKey,
 	type Frame, type KeyAction, type OverviewDropTarget, type PreviewRect, type ScrollableRect, type SnapEdge, type WheelRouterState, type WorkspaceAction,
 	type WorkspaceColumn, type WorkspaceLayout, type WorkspaceWindow,
 } from "@/src/core";
 import { cn } from "@/lib/utils";
+import { useSettingsSaved } from "@/components/settings-signal";
 import { FloatWindowShell, SideThreadBody, SideThreadPopover, type SideThreadHandlers } from "./side-thread";
 import { PanelBody, useSidePanel } from "./panel/side-panel";
 import { clampPanelFraction, itemKey, PANEL_WIDTH_KEY } from "./panel/panel-store";
@@ -304,6 +305,34 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	function windowIdToThread(id: string): string {
 		return id.startsWith("followup:") ? id.slice("followup:".length) : "";
 	}
+
+	// T42 — opt-in focus-follows-mouse. A ref (not state) keeps the hover
+	// handlers stable and always sees the latest saved General section.
+	const focusFollowsMouseRef = useRef(false);
+	const readFocusFollowsMouse = useCallback(async () => {
+		let enabled = false;
+		try {
+			const response = await fetch("/api/settings");
+			if (response.ok) {
+				const body = await response.json() as { settings?: unknown } | null;
+				enabled = resolveSettings(sanitizeUserSettings(body?.settings ?? null)).general.focusFollowsMouse;
+			}
+		} catch {
+			// Missing/malformed settings resolve to the factory default (OFF).
+		}
+		focusFollowsMouseRef.current = enabled;
+	}, []);
+	useEffect(() => { void readFocusFollowsMouse(); }, [readFocusFollowsMouse]);
+	useSettingsSaved((section) => { if (section === "general") void readFocusFollowsMouse(); });
+
+	const hoverFocus = useCallback((id: string) => {
+		if (!focusFollowsMouseRef.current) return;
+		if (isTypingElement(document.activeElement)) return;
+		// Only layout actions change focus/z-order — never DOM .focus(), so
+		// hovering cannot steal the caret from a text field.
+		if (Object.hasOwn(layoutRef.current.floating, id)) bringToFrontWindow(id);
+		else focusWindow(id);
+	}, [bringToFrontWindow, focusWindow]);
 
 	const removeFromLayout = useCallback((id: string) => {
 		setLayout((previous) => workspaceReducer(previous, { type: "close", id }));
@@ -1057,6 +1086,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 				return <div key={tabId} data-testid="workspace-tab" data-window-id={tabId}
 					role="tab" aria-selected={active} tabIndex={0}
 					onPointerDown={startDrag(tabId, { tab: true, slot, columnId, slotIndex })}
+					onPointerEnter={() => hoverFocus(tabId)}
 					onClick={() => focusWindow(tabId)}
 					onKeyDown={(event) => {
 						if (event.key === "Enter" || event.key === " ") { event.preventDefault(); focusWindow(tabId); }
@@ -1109,6 +1139,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			{insertion?.columnId === column.id && insertion.index === at && <InsertionLine />}
 			<div data-testid="workspace-window" data-window-id={id} data-slot-index={at}
 				onPointerDown={() => focusWindow(id)} onFocus={() => focusWindow(id)}
+				onPointerEnter={() => hoverFocus(id)}
 				style={height !== undefined ? { height } : undefined}
 				className={cn("flex min-h-[120px] min-w-[200px] flex-col rounded-lg border border-border bg-card",
 					height === undefined ? "flex-1" : "shrink-0",
@@ -1137,13 +1168,13 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 					onExpand={followup.onExpand} onFloat={followup.onFloat} onClose={() => closeWindow(id)}
 					onCurrentStep={followup.onCurrentStep} onModelChange={followup.onModelChange}
 					onCollapse={followup.onCollapse} onArrange={followup.onArrange} onFocus={() => bringToFrontWindow(id)}
-					onDragStart={startDrag(id)} />
+					onPointerEnter={() => hoverFocus(id)} onDragStart={startDrag(id)} />
 			</div>;
 		}
 		return <FloatWindowShell key={id} boxRef={(node) => {
 				if (node) floatNodes.current.set(id, node); else floatNodes.current.delete(id);
 			}} frame={frame} focused={focused} testId="workspace-float" ariaLabel={window.title}
-			onFocus={() => bringToFrontWindow(id)} onResize={startResize(id)} className="p-0">
+			onFocus={() => bringToFrontWindow(id)} onPointerEnter={() => hoverFocus(id)} onResize={startResize(id)} className="p-0">
 			{chrome(id, window, focused, chatIndexById[id] ?? 0)}
 		</FloatWindowShell>;
 	};

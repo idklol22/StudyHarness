@@ -340,6 +340,8 @@ export const ROLE_SLOT: Readonly<Record<ModelRole, ModelSlotName>> = {
 export interface GeneralSettings {
 	/** Automatic startup/24h update checks (default ON). Manual checks bypass this. */
 	autoUpdate?: boolean;
+	/** T42: opt-in focus-follows-mouse (default OFF, preserving click-to-focus). */
+	focusFollowsMouse?: boolean;
 }
 
 /** One app-wide dictation preference, shared by every composer. */
@@ -568,7 +570,7 @@ export interface FactorySettings {
 export const FACTORY_SETTINGS: FactorySettings = {
 	version: CURRENT_SETTINGS_VERSION,
 	agent: { workerRequestConcurrency: 8, fallbackChain: [...FALLBACK_CHAIN_PROVIDERS] },
-	general: { autoUpdate: true },
+	general: { autoUpdate: true, focusFollowsMouse: false },
 	dictation: { language: "en" },
 	appearance: {
 		theme: "default",
@@ -618,6 +620,8 @@ function sanitizeGeneral(raw: Record<string, unknown>): GeneralSettings {
 	const out: GeneralSettings = {};
 	const autoUpdate = boolOrDrop(raw.autoUpdate);
 	if (autoUpdate !== undefined) out.autoUpdate = autoUpdate;
+	const focusFollowsMouse = boolOrDrop(raw.focusFollowsMouse);
+	if (focusFollowsMouse !== undefined) out.focusFollowsMouse = focusFollowsMouse;
 	return out;
 }
 

@@ -84,7 +84,7 @@ function asRecord(body: unknown): Record<string, unknown> | null {
 	return body as Record<string, unknown>;
 }
 
-/** general: { autoUpdate?: boolean } */
+/** general: { autoUpdate?: boolean; focusFollowsMouse?: boolean } */
 export function parseGeneralSettingsBody(body: unknown): SettingsBodyResult<GeneralSettings> {
 	const raw = asRecord(body);
 	if (!raw) return { ok: false, error: "Invalid JSON body" };
@@ -94,6 +94,12 @@ export function parseGeneralSettingsBody(body: unknown): SettingsBodyResult<Gene
 			return { ok: false, error: "autoUpdate must be a boolean" };
 		}
 		settings.autoUpdate = raw.autoUpdate;
+	}
+	if (raw.focusFollowsMouse !== undefined) {
+		if (typeof raw.focusFollowsMouse !== "boolean") {
+			return { ok: false, error: "focusFollowsMouse must be a boolean" };
+		}
+		settings.focusFollowsMouse = raw.focusFollowsMouse;
 	}
 	return { ok: true, settings };
 }

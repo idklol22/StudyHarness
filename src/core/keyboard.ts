@@ -322,15 +322,22 @@ export function kbdEventForAction(action: KeyAction): string {
 	return `lh:kbd-${action}`;
 }
 
+/** True when the element is a typing surface (input, textarea, select or a
+ *  contentEditable). Shared by the keyboard guard and T42's hover focus, so
+ *  a caret in a text field is never stolen or interrupted. */
+export function isTypingElement(target: Element | null): boolean {
+	if (!target) return false;
+	const element = target as HTMLElement;
+	const tag = element.tagName;
+	if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+	return element.isContentEditable;
+}
+
 /** True when the event lands in a typing surface (input, textarea, or a
  *  contentEditable). In one, only mod/alt combos (and Tab, which types
  *  nothing) may fire — bare keys belong to the field (typing, caret). */
 export function isTypingSurface(e: KeyboardEvent): boolean {
-	const target = e.target as HTMLElement | null;
-	if (!target) return false;
-	const tag = target.tagName;
-	if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
-	return target.isContentEditable;
+	return isTypingElement(e.target as Element | null);
 }
 
 /** macOS styling for binding display ("⌘D", "⇧⇥", "⌥↑"). */

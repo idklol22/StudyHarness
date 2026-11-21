@@ -45,7 +45,7 @@ import {
 	type UserSettings,
 } from "@/src/core";
 import { useAppearance } from "./appearance.tsx";
-import { SettingsSection } from "./controls.tsx";
+import { SettingsRow, SettingsSection, Toggle } from "./controls.tsx";
 import { UpdateSettings } from "./update-settings.tsx";
 import { LoginItemSettings } from "./login-item-settings.tsx";
 import { AgentSection } from "./agent-section.tsx";
@@ -455,6 +455,12 @@ export function SettingsDialogBody({
 											void write("general", { ...record.general, autoUpdate: on })
 										}
 									/>
+									<SettingsRow label="Focus follows mouse" hint="Focus a window by hovering it" testid="row-focus-follows-mouse">
+										<Toggle checked={record.general?.focusFollowsMouse ?? false} label="focus follows mouse"
+											onChange={(on) =>
+												void write("general", { ...record.general, focusFollowsMouse: on })
+											} />
+									</SettingsRow>
 									<LoginItemSettings />
 								</SettingsSection>
 							)}
