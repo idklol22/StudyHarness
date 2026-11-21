@@ -324,6 +324,7 @@ export function snapEdgeForDrag(pointer: WorkspacePoint, area: WorkspaceRect, sh
  * tab-split targets and passes the already-measured geometry in; this helper
  * only resolves the three placement outcomes. No DOM, no React, no mutation,
  * and no viewport clamp — an exact free frame survives verbatim (04).
+ * T43: a click without movement resolves to `null` (no action to commit).
  */
 export interface DragDecisionInput {
 	pointer: { x: number; y: number; shiftKey: boolean };
@@ -343,15 +344,21 @@ export interface DragDecisionInput {
 	width: number;
 	/** Suppress only top/bottom snap (phone-sized boards keep left/right). */
 	shortAxis?: boolean;
+	/** T43: false until the pointer travels past the 4 px click threshold.
+	 *  A plain click decides nothing: no snap/point check runs and the caller
+	 *  keeps the stack intact (focus alone is handled by its own handler). */
+	moved: boolean;
 }
 
 export type DragDecision =
 	| { kind: "dock"; edge: SnapEdge; columnId?: string; width: number }
 	| { kind: "move"; columnId: string; index: number }
-	| { kind: "undock"; frame: Frame };
+	| { kind: "undock"; frame: Frame }
+	| null;
 
 export function dragDecisionFor(input: DragDecisionInput): DragDecision {
-	const { pointer, bounds, start, offset, inside, columnId, index, width, shortAxis } = input;
+	const { moved, pointer, bounds, start, offset, inside, columnId, index, width, shortAxis } = input;
+	if (!moved) return null;
 	const detected = snapEdgeForDrag(pointer, bounds, pointer.shiftKey, FLOAT_SNAP_MARGIN);
 	const edge = shortAxis && (detected === "top" || detected === "bottom") ? null : detected;
 	if (edge) return { kind: "dock", edge, columnId, width };

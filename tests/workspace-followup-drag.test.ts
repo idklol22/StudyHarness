@@ -21,7 +21,7 @@ const id = "followup:t";
 const baseInput: DragDecisionInput = {
 	pointer: { x: 600, y: 350, shiftKey: false },
 	bounds: area, start, offset,
-	inside: true, columnId: "col-a", index: 2, width: 480,
+	inside: true, columnId: "col-a", index: 2, width: 480, moved: true,
 };
 const decide = (over: Partial<DragDecisionInput> = {}): DragDecision => dragDecisionFor({
 	...baseInput, ...over,
@@ -34,6 +34,7 @@ const floatingLayout = (): WorkspaceLayout => ({
 });
 
 function commit(layout: WorkspaceLayout, decision: DragDecision): WorkspaceLayout {
+	if (!decision) return layout;
 	if (decision.kind === "dock") return workspaceReducer(layout, {
 		type: "dock", id, edge: decision.edge, width: decision.width, columnId: decision.columnId,
 	});
@@ -119,7 +120,7 @@ describe("a follow-up decision applied through workspaceReducer", () => {
 		const layout = floatingLayout();
 		const original = JSON.stringify(layout);
 		// A dock would have been produced mid-gesture, but cancel never commits it.
-		assert.equal(decide({ pointer: { x: 112, y: 300, shiftKey: false } }).kind, "dock");
+		assert.equal(decide({ pointer: { x: 112, y: 300, shiftKey: false } })!.kind, "dock");
 		assert.equal(JSON.stringify(layout), original);
 		assert.deepEqual(layout.floating[id], start);
 	});
