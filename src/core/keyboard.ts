@@ -19,6 +19,8 @@
  * Order is fixed: mod, alt, shift, then the key.
  */
 
+import type { WorkspaceLayout } from "./workspace.ts";
+
 export type KeyAction =
 	| "toggle-dictation"
 	| "open-model-picker"
@@ -37,11 +39,51 @@ export type KeyAction =
 	| "question-submit"
 	| "open-settings"
 	| "toggle-user-thinking"
-	| "toggle-question-thread";
+	| "toggle-question-thread"
+	// T32 — Linux-style window control, owned by the mounted workspace.
+	| "ws-snap-left"
+	| "ws-snap-right"
+	| "ws-maximize"
+	| "ws-restore"
+	| "ws-col-prev"
+	| "ws-col-next"
+	// T33 — page the horizontal tiling row one window width (no focused tile
+	// required); the mounted workspace scrolls areaRef directly.
+	| "ws-scroll-prev"
+	| "ws-scroll-next"
+	| "ws-focus-1"
+	| "ws-focus-2"
+	| "ws-focus-3"
+	| "ws-focus-4"
+	| "ws-focus-5"
+	| "ws-focus-6"
+	| "ws-focus-7"
+	| "ws-focus-8"
+	| "ws-focus-9"
+	| "ws-close"
+	| "ws-toggle-float"
+	// T34 — free resize of the focused window (±40 px) and equal-split reset.
+	| "ws-grow-width"
+	| "ws-shrink-width"
+	| "ws-grow-height"
+	| "ws-shrink-height"
+	| "ws-reset-size"
+	// T35 — cycle the active tab of the focused stack. Bare Alt chords, so
+	// the typing guard rejects them while a field owns the keypress.
+	| "ws-prev-tab"
+	| "ws-next-tab"
+	// T36 — zoomed-out Activities-style overview. A second ws-maximize press
+	// inside the double-tap window toggles the same boolean.
+	| "ws-overview"
+	// T40 — stack the focused window as a tab onto its distinct predecessor in
+	// focus order, and split the active tab back out into its own tile. Both
+	// ride mod+alt so they stay safe while a field owns the keypress.
+	| "ws-stack"
+	| "ws-split-tab";
 
 /** Where the cheat sheet groups an action (display only — dispatch is
  *  global; a seam that isn't mounted simply no-ops). */
-export type KeyScope = "global" | "chat" | "graph";
+export type KeyScope = "global" | "chat" | "graph" | "workspace";
 
 export interface KeyActionDef {
 	id: KeyAction;
@@ -87,6 +129,48 @@ export const KEYBOARD_ACTIONS: readonly KeyActionDef[] = [
 	{ id: "question-prev-row", label: "Question · previous row", scope: "chat", binding: "arrowup", displayOnly: true },
 	{ id: "question-pick-row", label: "Question · pick row", scope: "chat", binding: "space", displayOnly: true },
 	{ id: "question-submit", label: "Question · submit", scope: "chat", binding: "enter", displayOnly: true },
+	// T32 — Windows steals Win+Arrow, so the defaults ride mod+alt (mod matches
+	// Ctrl AND Meta, letting Super/⌘ variants pass through unchanged). The
+	// mounted workspace is the only surface that answers these events.
+	{ id: "ws-snap-left", label: "Snap window left", scope: "workspace", binding: "mod+alt+arrowleft" },
+	{ id: "ws-snap-right", label: "Snap window right", scope: "workspace", binding: "mod+alt+arrowright" },
+	{ id: "ws-maximize", label: "Maximize window", scope: "workspace", binding: "mod+alt+arrowup" },
+	{ id: "ws-restore", label: "Restore layout", scope: "workspace", binding: "mod+alt+arrowdown" },
+	{ id: "ws-col-prev", label: "Move to previous column", scope: "workspace", binding: "mod+alt+shift+arrowleft" },
+	{ id: "ws-col-next", label: "Move to next column", scope: "workspace", binding: "mod+alt+shift+arrowright" },
+	{ id: "ws-scroll-prev", label: "Scroll row left", scope: "workspace", binding: "mod+alt+pageup" },
+	{ id: "ws-scroll-next", label: "Scroll row right", scope: "workspace", binding: "mod+alt+pagedown" },
+	{ id: "ws-focus-1", label: "Focus window 1", scope: "workspace", binding: "mod+alt+1" },
+	{ id: "ws-focus-2", label: "Focus window 2", scope: "workspace", binding: "mod+alt+2" },
+	{ id: "ws-focus-3", label: "Focus window 3", scope: "workspace", binding: "mod+alt+3" },
+	{ id: "ws-focus-4", label: "Focus window 4", scope: "workspace", binding: "mod+alt+4" },
+	{ id: "ws-focus-5", label: "Focus window 5", scope: "workspace", binding: "mod+alt+5" },
+	{ id: "ws-focus-6", label: "Focus window 6", scope: "workspace", binding: "mod+alt+6" },
+	{ id: "ws-focus-7", label: "Focus window 7", scope: "workspace", binding: "mod+alt+7" },
+	{ id: "ws-focus-8", label: "Focus window 8", scope: "workspace", binding: "mod+alt+8" },
+	{ id: "ws-focus-9", label: "Focus window 9", scope: "workspace", binding: "mod+alt+9" },
+	{ id: "ws-close", label: "Close window", scope: "workspace", binding: "mod+alt+w" },
+	{ id: "ws-toggle-float", label: "Float / dock window", scope: "workspace", binding: "mod+alt+f" },
+	// T34 — same Workspace group, same help/settings treatment as 02. Windows
+	// steals Win+Arrow but leaves mod+alt+=/- free (Shift stays explicit).
+	{ id: "ws-grow-width", label: "Grow window width", scope: "workspace", binding: "mod+alt+equal" },
+	{ id: "ws-shrink-width", label: "Shrink window width", scope: "workspace", binding: "mod+alt+minus" },
+	{ id: "ws-grow-height", label: "Grow window height", scope: "workspace", binding: "mod+alt+shift+equal" },
+	{ id: "ws-shrink-height", label: "Shrink window height", scope: "workspace", binding: "mod+alt+shift+minus" },
+	{ id: "ws-reset-size", label: "Reset window sizes", scope: "workspace", binding: "mod+alt+0" },
+	// T35 — browser-style stack cycling. "[" / "]" are written canonically as
+	// bracketleft/bracketright (matching KeyboardEvent.code); actionForBinding
+	// accepts the printed-character aliases too.
+	{ id: "ws-prev-tab", label: "Previous tab in stack", scope: "workspace", binding: "alt+bracketleft" },
+	{ id: "ws-next-tab", label: "Next tab in stack", scope: "workspace", binding: "alt+bracketright" },
+	// T36 — the overview chord (and the matching toolbar button) toggle one
+	// boolean. mod+alt stays typing-safe; double-↑ is handled by the mounted
+	// workspace on the ws-maximize event, with this binding as its reset key.
+	{ id: "ws-overview", label: "Toggle window overview", scope: "workspace", binding: "mod+alt+o" },
+	// T40 — stack/split the focused window. mod matches Ctrl AND Meta, and the
+	// mod+alt+ prefix keeps both chords typing-safe (isTypingSafeWorkspaceBinding).
+	{ id: "ws-stack", label: "Stack window onto previous window (tab)", scope: "workspace", binding: "mod+alt+s" },
+	{ id: "ws-split-tab", label: "Split active tab into its own tile", scope: "workspace", binding: "mod+alt+shift+s" },
 ];
 
 export type KeymapAction = KeyAction | `plugin:${string}:${string}`;
@@ -136,9 +220,35 @@ export function effectiveKeymap(): Map<string, KeyAction> {
 	return map;
 }
 
+/** Printed-character aliases for the bracket keys. A test (or a user rebind)
+ *  may spell the T35 chords "alt+[" / "alt+]"; the canonical registry form is
+ *  "alt+bracketleft" / "alt+bracketright" from KeyboardEvent.code. */
+function canonicalBinding(binding: string): string {
+	return binding.replace(/(^|\+)([[\]])/g, (_whole, separator: string, key: string) =>
+		`${separator}${key === "[" ? "bracketleft" : "bracketright"}`);
+}
+
 /** Which action a normalized binding fires, if any (override-aware). */
 export function actionForBinding(binding: string): KeyAction | undefined {
-	return effectiveKeymap().get(binding);
+	return effectiveKeymap().get(canonicalBinding(binding));
+}
+
+/** The typing guard for workspace chords. The defaults all keep mod+alt, so
+ *  they never type a character. A user rebind that drops either one can (alt
+ *  alone still inserts characters on many layouts), so it may not fire while
+ *  a field owns the keypress — which is why T35's bare `alt+bracketleft` /
+ *  `alt+bracketright` stack chords are rejected in a typing surface. */
+export function isTypingSafeWorkspaceBinding(binding: string): boolean {
+	return /^mod\+alt\+/.test(binding);
+}
+
+/** Resolve a workspace chord with the typing guard applied. Pure — the caller
+ *  supplies `typing` from `isTypingSurface`. Returns null for a guarded chord
+ *  or whenever the binding belongs to a non-workspace action. */
+export function workspaceActionForBinding(binding: string, typing: boolean): KeyAction | null {
+	if (typing && !isTypingSafeWorkspaceBinding(binding)) return null;
+	const action = actionForBinding(binding);
+	return action && action.startsWith("ws-") ? action : null;
 }
 
 /** The effective (override-aware) binding for one action — display use. */
@@ -172,13 +282,30 @@ export function eventBinding(e: KeyboardEvent): string {
 }
 
 /** The key part of a modified binding. A non-ASCII `key` (the layout's own
- *  letter) falls back to `code` — KeyK → "k", Comma → "," — the only keys the
- *  registry binds by character. */
+ *  letter, or an ⌥/AltGr-shifted digit) falls back to `code` — KeyK → "k",
+ *  Comma → ",", Digit1/Numpad1 → "1" — the only keys the registry binds by
+ *  character. Without the digit fallback, ⌘⌥1 on macOS produces `key: "¡"`
+ *  with `code: "Digit1"` and never matches `mod+alt+1`. T34 adds the physical
+ *  Equal/NumpadAdd → "equal" and Minus/NumpadSubtract → "minus" pair; Shift is
+ *  carried by the modifier list, never baked into these key names. */
 function modifiedKey(e: KeyboardEvent): string {
+	// The character is ambiguous for these keys: Shift+= reports "+", and
+	// numpad keys report "+" / "-" with their own codes. The physical key is
+	// the stable binding identity; no other code is consulted here.
+	if (e.code === "Equal" || e.code === "NumpadAdd") return "equal";
+	if (e.code === "Minus" || e.code === "NumpadSubtract") return "minus";
+	// T35: Alt+] reports `key: "]"` on US and a layout-specific character
+	// elsewhere; the physical code is the stable binding identity.
+	if (e.code === "BracketLeft") return "bracketleft";
+	if (e.code === "BracketRight") return "bracketright";
 	const key = e.key.toLowerCase();
 	// Inspect the reported character: lowercasing can expand it (İ → i̇).
 	if (e.key.length !== 1 || e.key <= "\x7f" || !(e.metaKey || e.ctrlKey || e.altKey)) return key;
 	if (e.code === "Comma") return ",";
+	// Digits only fall back under Alt/Option (⌘⌥1 → "¡", AltGr layouts): plain
+	// Ctrl+é on a layout whose Digit2 types "é" keeps its own meaning.
+	const digit = e.altKey ? /^(?:Digit|Numpad)([0-9])$/.exec(e.code) : null;
+	if (digit) return digit[1]!;
 	const letter = /^Key([A-Z])$/.exec(e.code);
 	return letter?.[1] ? letter[1].toLowerCase() : key;
 }
@@ -195,15 +322,22 @@ export function kbdEventForAction(action: KeyAction): string {
 	return `lh:kbd-${action}`;
 }
 
+/** True when the element is a typing surface (input, textarea, select or a
+ *  contentEditable). Shared by the keyboard guard and T42's hover focus, so
+ *  a caret in a text field is never stolen or interrupted. */
+export function isTypingElement(target: Element | null): boolean {
+	if (!target) return false;
+	const element = target as HTMLElement;
+	const tag = element.tagName;
+	if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+	return element.isContentEditable;
+}
+
 /** True when the event lands in a typing surface (input, textarea, or a
  *  contentEditable). In one, only mod/alt combos (and Tab, which types
  *  nothing) may fire — bare keys belong to the field (typing, caret). */
 export function isTypingSurface(e: KeyboardEvent): boolean {
-	const target = e.target as HTMLElement | null;
-	if (!target) return false;
-	const tag = target.tagName;
-	if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
-	return target.isContentEditable;
+	return isTypingElement(e.target as Element | null);
 }
 
 /** macOS styling for binding display ("⌘D", "⇧⇥", "⌥↑"). */
@@ -224,6 +358,12 @@ const KEY_GLYPH: Record<string, string> = {
 	escape: "Esc",
 	space: "Space",
 	" ": "Space",
+	// T34: these bind by name (eventBinding's physical-key fallback) but read
+	// as their printed characters in the cheat sheet and Settings.
+	equal: "=",
+	minus: "-",
+	bracketleft: "[",
+	bracketright: "]",
 };
 
 /** Format a binding for display: "mod+shift+f" → "⌘⇧F". */
@@ -238,4 +378,27 @@ export function formatBinding(binding: string): string {
 	}
 	const keyGlyph = KEY_GLYPH[key] ?? key.toUpperCase();
 	return glyphs.join("") + keyGlyph;
+}
+
+/** 1-based focus order for `ws-focus-N`: docked slots left→right, top→bottom
+ *  with each stack's active tab first, then floating windows in zOrder (or
+ *  the floating record's key order when no zOrder exists). Pure. */
+export function workspaceFocusOrder(layout: WorkspaceLayout): string[] {
+	const order: string[] = [];
+	const seen = new Set<string>();
+	const push = (id: string) => {
+		if (seen.has(id)) return;
+		seen.add(id);
+		order.push(id);
+	};
+	for (const column of layout.columns) {
+		const slots = column.slots ?? column.windows.map((id) => [id]);
+		for (const slot of slots) {
+			if (layout.focusedId && slot.includes(layout.focusedId)) push(layout.focusedId);
+			for (const id of slot) push(id);
+		}
+	}
+	const floatingIds = layout.zOrder?.length ? layout.zOrder : Object.keys(layout.floating);
+	for (const id of floatingIds) if (id in layout.floating) push(id);
+	return order;
 }

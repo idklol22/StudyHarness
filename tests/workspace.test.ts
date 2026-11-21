@@ -10,7 +10,7 @@ import {
 
 const area = { left: 100, top: 50, width: 1000, height: 600 };
 const win = (id: string, kind: WorkspaceWindow["kind"] = "chat"): WorkspaceWindow => ({ id, kind, refId: id, title: id });
-const column = (id: string, windows: string[], width = DEFAULT_COLUMN_WIDTH): WorkspaceColumn => ({ id, width, windows });
+const column = (id: string, windows: string[], width = DEFAULT_COLUMN_WIDTH): WorkspaceColumn => ({ id, width, windows, slots: windows.map((window) => [window]) });
 const layout = (columns: WorkspaceColumn[], floating: Record<string, Frame> = {}, focusedId: string | null = null): WorkspaceLayout => ({ columns, floating, focusedId, collapsed: {} });
 const frame = (x = 10, y = 20, width = 400, height = 300): Frame => ({ x, y, width, height });
 
@@ -95,7 +95,7 @@ describe("dockWindow", () => {
 	it("unshifts left, pushes right and removes the floating frame", () => {
 		const start = layout([], { "chat:x": frame() }, "chat:x");
 		const left = dockWindow(start, "chat:x", "left");
-		assert.deepEqual(left.columns, [{ id: slug("chat:x"), width: DEFAULT_COLUMN_WIDTH, windows: ["chat:x"] }]);
+		assert.deepEqual(left.columns, [{ id: slug("chat:x"), width: DEFAULT_COLUMN_WIDTH, windows: ["chat:x"], slots: [["chat:x"]] }]);
 		assert.deepEqual(left.floating, {});
 		assert.equal(left.focusedId, "chat:x");
 
@@ -137,20 +137,21 @@ describe("undockWindow", () => {
 });
 
 describe("resizeColumns", () => {
-	it("transfers pixels while preserving the pair's sum", () => {
+	it("grows only the left neighbour — no pair-sum preservation or screen cap", () => {
 		const cols = [column("a", ["chat:a"], 400), column("b", ["chat:b"], 400)];
-		const next = resizeColumns(cols, 0, 120);
-		assert.equal(next[0]?.width, 520);
-		assert.equal(next[1]?.width, 280);
-		assert.equal(next[0]!.width + next[1]!.width, 800);
+		const next = resizeColumns(cols, 0, 1200);
+		assert.equal(next[0]?.width, 1600);
+		assert.equal(next[1]?.width, 400, "the right column is untouched");
+		assert.equal(next[0]!.width + next[1]!.width, 2000, "the pair's sum is free to grow");
 		assert.equal(cols[0]?.width, 400, "input unchanged");
 	});
 
-	it("clamps at MIN_COLUMN_WIDTH in both directions", () => {
+	it("clamps the left neighbour at MIN_COLUMN_WIDTH and ignores invalid dividers", () => {
 		const cols = [column("a", ["chat:a"], 300), column("b", ["chat:b"], 300)];
 		assert.equal(resizeColumns(cols, 0, -500)[0]?.width, MIN_COLUMN_WIDTH);
-		assert.equal(resizeColumns(cols, 0, 500)[1]?.width, MIN_COLUMN_WIDTH);
+		assert.equal(resizeColumns(cols, 0, 500)[1]?.width, 300, "right stays put");
 		assert.deepEqual(resizeColumns(cols, 9, 50).map((c) => c.width), [300, 300]);
+		assert.deepEqual(resizeColumns(cols, 1, 50).map((c) => c.width), [300, 300], "one divider for two columns");
 	});
 });
 
@@ -198,8 +199,8 @@ describe("parseWorkspaceLayout / serializeWorkspaceLayout", () => {
 		};
 		const parsed = parseWorkspaceLayout(raw)!;
 		assert.deepEqual(parsed.columns, [
-			{ id: "a", width: MIN_COLUMN_WIDTH, windows: ["chat:ok", "followup:x"] },
-			{ id: "b", width: MIN_COLUMN_WIDTH, windows: ["reader:pdf:1"] },
+			{ id: "a", width: MIN_COLUMN_WIDTH, windows: ["chat:ok", "followup:x"], slots: [["chat:ok"], ["followup:x"]] },
+			{ id: "b", width: MIN_COLUMN_WIDTH, windows: ["reader:pdf:1"], slots: [["reader:pdf:1"]] },
 		]);
 		assert.deepEqual(parsed.floating, {});
 		assert.deepEqual(parsed.collapsed, { "chat:ok": true });
@@ -209,7 +210,7 @@ describe("parseWorkspaceLayout / serializeWorkspaceLayout", () => {
 	it("filters unknown ids when a known-id set is supplied", () => {
 		const start = layout([column("a", ["chat:a", "chat:b"])], { "chat:c": frame() }, "chat:b");
 		const parsed = parseWorkspaceLayout(serializeWorkspaceLayout(start), ["chat:b"])!;
-		assert.deepEqual(parsed.columns, [{ id: "a", width: DEFAULT_COLUMN_WIDTH, windows: ["chat:b"] }]);
+		assert.deepEqual(parsed.columns, [{ id: "a", width: DEFAULT_COLUMN_WIDTH, windows: ["chat:b"], slots: [["chat:b"]] }]);
 		assert.deepEqual(parsed.floating, {});
 		assert.equal(parsed.focusedId, "chat:b");
 	});

@@ -7,9 +7,9 @@ import { useModelCatalog } from "@/components/model-picker";
 import { MenuShell } from "@/components/menu-shell";
 import { ModelMenuList } from "@/components/settings/model-menu";
 
-/** The follow-up header's model picker. A pick applies to the NEXT ask in
- *  this thread only: existing answers keep their recorded model, and nothing
- *  is written to Settings or the thread until an ask actually uses it. */
+/** The follow-up header's model picker. A pick applies to this follow-up
+ *  thread: it is sent with every ask and shown again when the window reopens.
+ *  Existing answers keep their recorded model; Settings is left untouched. */
 export function SideThreadModelPicker({ model, onPick, disabled = false }: {
 	model?: ChatSettings["model"];
 	onPick: (next?: ChatSettings["model"]) => void;
@@ -32,7 +32,7 @@ export function SideThreadModelPicker({ model, onPick, disabled = false }: {
 			ref={triggerRef}
 			type="button"
 			data-testid="side-thread-model-picker"
-			title="Follow-up model — applies to the next answer"
+			title="Model — applies to this follow-up thread"
 			aria-label="Follow-up model"
 			aria-haspopup="menu"
 			aria-expanded={open}
@@ -70,7 +70,7 @@ export function SideThreadModelPicker({ model, onPick, disabled = false }: {
 					onPick={(entry) => pick({ provider: entry.provider, id: entry.id })}
 					footer={catalog && models?.length === 0
 						? "No models — add a provider key in Keys"
-						: "Applies to the next follow-up in this thread"}
+						: "Applies to this follow-up thread"}
 				/>
 			</MenuShell>
 		)}

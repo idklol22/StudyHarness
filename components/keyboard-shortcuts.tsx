@@ -34,6 +34,7 @@ import {
 	isTypingSurface,
 	kbdEventForAction,
 	KEYBOARD_ACTIONS,
+	workspaceActionForBinding,
 } from "@/src/core";
 import { pluginQuestionKeySuppressed, composingQuestionKey } from "./plugin-question-keys";
 import { isDictationActive } from "@/components/dictation";
@@ -46,6 +47,13 @@ import { dispatchPluginActionShortcut, pluginShortcutScopeLabel, usePluginShortc
 // the dispatcher composes event names through the ONE helper — a second
 // spelling here is how the ⌘B bug happened.
 export { kbdEventForAction };
+
+/** Cheat-sheet group order — Workspace sits right after Chat. Exported so the
+ *  pure registry test can pin that every workspace action has a visible row.
+ *  T34's five resize/reset rows, T35's two tab-cycle rows and T36's overview
+ *  row need no special casing here: they are ordinary `workspace`-scope
+ *  KEYBOARD_ACTIONS and render with the same <kbd> badges. */
+export const CHEAT_SHEET_SCOPES = ["global", "chat", "workspace", "graph"] as const;
 
 export function KeyboardShortcuts() {
 	const router = useRouter();
@@ -111,13 +119,21 @@ export function KeyboardShortcuts() {
 
 			// ── Registry dispatch. Leaf editors/rebinding keep their claims.
 			if (e.defaultPrevented) return;
-			const action = actionForBinding(eventBinding(e));
+			const binding = eventBinding(e);
+			const action = actionForBinding(binding);
 			if (!action) { dispatchPluginActionShortcut(e, manager, controller); return; }
 
 			// The input guard: inside a typing surface only mod/alt combos
 			// fire (they never type a character). Bare keys — "?" included —
 			// pass through so the field keeps them. Tab already returned above.
-			if (isTypingSurface(e) && !(e.metaKey || e.ctrlKey || e.altKey)) return;
+			const typing = isTypingSurface(e);
+			if (typing && !(e.metaKey || e.ctrlKey || e.altKey)) return;
+
+			// Workspace chords stay on the existing eventBinding → actionForBinding
+			// path. Only a rebind that loses Ctrl/Alt is additionally guarded:
+			// it must not fire from a typing surface (the defaults all keep
+			// mod+alt, where mod matches Ctrl and Meta/Super).
+			if (action.startsWith("ws-") && !workspaceActionForBinding(binding, typing)) return;
 
 			// Dispatch: global commands we own run here; surface commands
 			// ride the window event for the mounted surface to catch.
@@ -149,6 +165,18 @@ export function KeyboardShortcuts() {
 					window.dispatchEvent(new CustomEvent(kbdEventForAction(action)));
 					break;
 				default:
+					if (action.startsWith("ws-")) {
+						// Includes T33's ws-scroll-prev/next: page the tiling row
+						// one window width via the same window-event seam.
+						// Claim the chord so browser/Electron defaults (arrow
+						// scrolling, Ctrl+W closing a tab, …) never fire too.
+						// A modal/leaf owner's stopPropagation means the bubble
+						// listener never sees the event, so nothing is claimed
+						// in that case. The mounted workspace answers the event.
+						e.preventDefault();
+						window.dispatchEvent(new CustomEvent(kbdEventForAction(action)));
+						break;
+					}
 					if (dispatchFocusedPluginShortcut(action, controller)) break;
 					// Core dictation is a background-page service, not a modal
 					// command. A foreground plugin gets its focused claim above.
@@ -169,10 +197,11 @@ export function KeyboardShortcuts() {
 function CheatSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
 	const headingId = useId();
 	const { rows: pluginRows } = usePluginShortcutRows();
-	const scopes = ["global", "chat", "graph"] as const;
+	const scopes = CHEAT_SHEET_SCOPES;
 	const scopeLabels: Record<(typeof scopes)[number], string> = {
 		global: "Global",
 		chat: "Chat",
+		workspace: "Workspace",
 		graph: "Graph view",
 	};
 	return (

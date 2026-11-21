@@ -35,9 +35,15 @@ import {
 import { SettingsRow } from "./controls.tsx";
 import { coreShortcutBindings, pluginShortcutScopeLabel, useKeymapRevision, usePluginShortcutRows } from "../plugin-shortcuts";
 
-const SCOPES: { scope: KeyScope; label: string }[] = [
+/** Render order of the scope groups — Workspace sits right after Chat. The
+ *  rows themselves come straight from KEYBOARD_ACTIONS (including T33's
+ *  ws-scroll-prev/next row-paging chords, T34's five resize/reset rows,
+ *  T35's two tab-cycle rows and T36's overview row), so rebinding/reset and
+ *  the lh:keymap overrides work here with no new storage key. */
+export const SCOPES: { scope: KeyScope; label: string }[] = [
 	{ scope: "global", label: "Global" },
 	{ scope: "chat", label: "Chat" },
+	{ scope: "workspace", label: "Workspace" },
 	{ scope: "graph", label: "Graph" },
 ];
 

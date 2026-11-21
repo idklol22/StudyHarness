@@ -261,6 +261,7 @@ export function resolveSettings(record: UserSettings | null): EffectiveSettings 
 	return {
 		general: {
 			autoUpdate: record?.general?.autoUpdate ?? FACTORY_SETTINGS.general.autoUpdate,
+			focusFollowsMouse: record?.general?.focusFollowsMouse ?? FACTORY_SETTINGS.general.focusFollowsMouse,
 		},
 		dictation: {
 			language: record?.dictation?.language ?? FACTORY_SETTINGS.dictation.language,

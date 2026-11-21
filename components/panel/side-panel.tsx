@@ -12,7 +12,7 @@ import { useImageSnapshot } from "@/components/artifacts/use-image-snapshot";
 import type { ReaderSnip } from "@/lib/reader-snip";
 import type { Library, Material } from "@/src/core";
 import type { CitationMaterial } from "./citations";
-import { clampPanelFraction, emptyPanel, itemKey, loadPanel, PANEL_WIDTH_KEY, panelReducer, savePanel, type PanelItem } from "./panel-store";
+import { clampPanelFraction, emptyPanel, initialPanelItems, itemKey, loadPanel, PANEL_WIDTH_KEY, panelInitializedKey, panelReducer, savePanel, type PanelItem } from "./panel-store";
 
 export interface PanelMaterial extends CitationMaterial { subjectId: string; text: boolean }
 export interface SidePanelApi {
@@ -41,12 +41,24 @@ export function SidePanelProvider({ chatId, subjectId, onSnip, children }: { cha
 	const [state, dispatch] = useReducer(panelReducer, emptyPanel);
 	const [materials, setMaterials] = useState<PanelMaterial[]>([]);
 	const loaded = useRef(false);
+	// subjectId is supplied with the chat payload at mount; hold it in a ref so
+	// the one-time load effect sees the current value without re-running.
+	const subjectIdRef = useRef(subjectId);
+	subjectIdRef.current = subjectId;
 
 	useEffect(() => {
 		dispatch({ type: "clear" });
+		let initialized = false;
+		try { initialized = window.sessionStorage.getItem(panelInitializedKey(chatId)) !== null; } catch { /* private mode */ }
 		const saved = loadPanel(chatId);
-		for (const item of saved.items) dispatch({ type: "open", item: { ...item, nonce: undefined } });
+		const items = initialPanelItems(saved, initialized, subjectIdRef.current);
+		for (const item of items) dispatch({ type: "open", item: { ...item, nonce: undefined } });
 		if (saved.activeKey) dispatch({ type: "focus", key: saved.activeKey });
+		// Auto-opening the files item is once per chat: from now on the saved
+		// record (or an empty panel the user closed) is authoritative.
+		if (!initialized && !saved.items.length && items.length) {
+			try { window.sessionStorage.setItem(panelInitializedKey(chatId), "1"); } catch { /* best effort */ }
+		}
 		loaded.current = true;
 	}, [chatId]);
 	useEffect(() => { if (loaded.current) savePanel(chatId, state); }, [chatId, state]);
@@ -66,7 +78,9 @@ export function SidePanelProvider({ chatId, subjectId, onSnip, children }: { cha
 	materialsRef.current = materials;
 	const openMaterial = useCallback((materialId: string, page?: number) => {
 		const m = materialsRef.current.find((x) => x.id === materialId);
-		dispatch({ type: "open", item: { kind: m?.text ? "note" : "pdf", id: materialId, title: m?.title ?? m?.fileName ?? "File", subjectId: m?.subjectId ?? subjectId, page } });
+		// T41/T47: every file opens as a NEW tab of the shared files stack and
+		// becomes the focused tab, rather than replacing an existing reader.
+		dispatch({ type: "open", newTab: true, item: { kind: m?.text ? "note" : "pdf", id: materialId, title: m?.title ?? m?.fileName ?? "File", subjectId: m?.subjectId ?? subjectId, page } });
 	}, [subjectId]);
 	const openCitation = useCallback((materialId: string, page?: number) => {
 		const m = materialsRef.current.find((x) => x.id === materialId);
@@ -231,7 +245,7 @@ function FilesPicker() {
 	const files = (panel?.materials ?? []).filter((m) => `${m.fileName} ${m.title ?? ""}`.toLowerCase().includes(query.trim().toLowerCase()));
 	return (
 		<div className="flex h-full flex-col gap-2 p-3" data-testid="panel-files">
-			<input aria-label="Filter files" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter files" className="rounded-md border border-border bg-background px-2 py-1.5 text-sm outline-none placeholder:text-muted-foreground" />
+			<input aria-label="Filter files" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter files" className="rounded-md border border-border bg-background px-2 py-1.5 text-sm placeholder:text-muted-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lh-focus)]" />
 			<ul className="min-h-0 flex-1 space-y-1 overflow-y-auto">
 				{files.map((m) => (
 					<li key={m.id}>

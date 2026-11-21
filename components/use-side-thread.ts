@@ -44,9 +44,12 @@ export interface SideThreadState {
 	failedQuestion?: string;
 	/** The branch this window came from (nested follow-ups). */
 	parentThreadId?: string;
-	/** Explicit follow-up-header pick for the NEXT ask in this thread. Not
-	 *  persisted until an ask actually uses it. */
+	/** The effective model choice for this follow-up thread: seeded from the
+	 *  durable thread, or the header's unsent pick. Sent with every ask. */
 	model?: { provider: string; id: string };
+	/** True when `model` is a fresh header pick not yet accepted by an ask.
+	 *  A resync snapshot must not overwrite it with the durable thread's value. */
+	modelPending?: boolean;
 }
 
 /** One manager owns every window. `frame`/`collapsed`/`arranged` are view
@@ -107,7 +110,9 @@ type SideStreamAction = Extract<SideThreadAction, { type: "snapshot" | "start" |
 function streamWindow(window: SideThreadState, action: SideStreamAction): SideThreadState {
 	if (action.type === "snapshot" || action.type === "done") return {
 		...window, messages: action.thread.messages,
-		...(action.type === "snapshot" ? { model: action.thread.model } : {}),
+		// A snapshot reflects the durable thread, except when the header has a
+		// pick the server has not accepted yet — that local choice wins.
+		...(action.type === "snapshot" && !window.modelPending ? { model: action.thread.model } : {}),
 		...(action.type === "done" || (action.type === "snapshot" && action.answering === false && action.thread.messages.at(-1)?.role === "assistant") ? { error: undefined } : {}),
 		...(action.type === "done" ? { answering: false, streamText: "" } : {
 			...(action.answering !== undefined ? { answering: action.answering } : {}),
@@ -115,9 +120,9 @@ function streamWindow(window: SideThreadState, action: SideStreamAction): SideTh
 		}),
 	};
 	if (action.type === "start") return { ...window, answering: true, streamText: "", error: undefined, failedQuestion: undefined };
-	if (action.type === "accepted") return { ...window, pendingPassage: undefined };
+	if (action.type === "accepted") return { ...window, pendingPassage: undefined, modelPending: false };
 	if (action.type === "text") return { ...window, answering: true, streamText: action.text };
-	if (action.type === "model") return { ...window, model: action.model };
+	if (action.type === "model") return { ...window, model: action.model, modelPending: true };
 	return { ...window, answering: false, error: action.error, failedQuestion: action.question };
 }
 
@@ -133,6 +138,7 @@ export function sideThreadReducer(state: SideThreadManagerState = emptySideThrea
 				: { ...state.windows, [threadId]: {
 					threadId, segmentId: action.segmentId, messages: action.thread?.messages ?? [], answering: false, streamText: "",
 					mode: state.mode, anchor: action.anchor, pendingPassage: action.passage,
+					...(action.thread?.model ? { model: action.thread.model } : {}),
 					...(action.parentThreadId ? { parentThreadId: action.parentThreadId } : {}),
 				} };
 			const frames = action.frame && !sameFrame(state.frames[threadId], action.frame)
@@ -178,6 +184,7 @@ export function sideThreadReducer(state: SideThreadManagerState = emptySideThrea
 				if (!thread) continue;
 				windows[id] = { threadId: id, segmentId: thread.anchor.messageId, messages: thread.messages,
 					answering: false, streamText: "", mode: state.mode, anchor: { kind: "composer" },
+					...(thread.model ? { model: thread.model } : {}),
 					...(thread.parentThreadId ? { parentThreadId: thread.parentThreadId } : {}) };
 			}
 			const frames = Object.fromEntries(Object.entries(action.saved.windows).filter(([id]) => Object.hasOwn(windows, id))
@@ -359,9 +366,12 @@ export function useSideThread(chatId: string, messages: readonly LhMessage[], ge
 		const parent = managerRef.current.windows[parentThreadId];
 		if (!parent || !canNestFollowUp(parentThreadId, threadsRef.current)) return;
 		const viewport = viewportSize();
+		// Placement belongs to the workspace: it docks the child beside the
+		// parent. Do not force a cascaded float frame for a nested open; the
+		// new thread id and its parentThreadId are kept verbatim.
 		dispatch({ type: "open", segmentId: parent.segmentId, anchor: parent.anchor, threadId: newSideThreadId(),
-			parentThreadId, passage: { ...passage, parentThreadId }, frame: cascadeFromFocused(viewport), viewport });
-	}, [cascadeFromFocused]);
+			parentThreadId, passage: { ...passage, parentThreadId }, viewport });
+	}, []);
 	const focus = useCallback((threadId: string) => dispatch({ type: "focus", threadId }), []);
 	const collapse = useCallback((threadId: string) => dispatch({ type: "collapse", threadId }), []);
 	const uncollapse = useCallback((threadId: string) => dispatch({ type: "uncollapse", threadId }), []);
@@ -396,7 +406,11 @@ export function useSideThread(chatId: string, messages: readonly LhMessage[], ge
 		try {
 			const existing = threadsRef.current.some((thread) => thread.id === current.threadId);
 			const working = current.segmentId === sideSegmentId(messagesRef.current) ? workingRef.current?.() : undefined;
-			const chosen = current.model;
+			// `current.model` is the effective thread choice: seeded from the
+			// durable thread on open/hydrate, or the header's latest pick. Send
+			// it on every ask (including retry) so the server resolves it
+			// instead of the Settings default; Auto means no model on the wire.
+			const effectiveModel = current.model;
 			const identity = existing ? { threadId: current.threadId }
 				: current.parentThreadId ? { threadId: current.threadId, parentThreadId: current.parentThreadId } : { anchor: {
 					messageId: current.segmentId, partId: `${current.segmentId}-t0`, blockIndex: 0, blockText: "This teaching segment and its question.",
@@ -405,7 +419,7 @@ export function useSideThread(chatId: string, messages: readonly LhMessage[], ge
 				method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
 				body: JSON.stringify({ ...identity, text, quotes: passage ? [passage.text] : [], ...(quote ? { quoteCitations: [quote] } : {}),
 					...(images?.length ? { images: images.map(image => ({ ...image })) } : {}), requestId, ...(retry ? { retry: true, threadId: current.threadId } : {}),
-					...(working ? { working } : {}), ...(chosen ? { model: chosen } : {}) }),
+					...(working ? { working } : {}), ...(effectiveModel ? { model: effectiveModel } : {}) }),
 			});
 			if (!response.ok) { await consume(response, current.threadId, token); return false; }
 			dispatch({ type: "accepted", threadId: current.threadId });

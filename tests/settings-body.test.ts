@@ -33,6 +33,17 @@ describe("parseGeneralSettingsBody", () => {
 		assert.equal(parseGeneralSettingsBody("x").ok, false);
 		assert.equal(parseGeneralSettingsBody({ autoUpdate: "yes" }).ok, false);
 	});
+
+	it("accepts a strict focusFollowsMouse boolean and rejects a string", () => {
+		assert.deepEqual(parseGeneralSettingsBody({ focusFollowsMouse: true }), {
+			ok: true, settings: { focusFollowsMouse: true },
+		});
+		assert.deepEqual(parseGeneralSettingsBody({ autoUpdate: false, focusFollowsMouse: true }), {
+			ok: true, settings: { autoUpdate: false, focusFollowsMouse: true },
+		});
+		assert.equal(parseGeneralSettingsBody({ focusFollowsMouse: "yes" }).ok, false);
+		assert.equal(parseGeneralSettingsBody({ focusFollowsMouse: 1 }).ok, false);
+	});
 });
 
 describe("parseAgentSettingsBody", () => {
