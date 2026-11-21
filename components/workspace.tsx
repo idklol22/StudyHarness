@@ -17,12 +17,12 @@ import { useRouter } from "next/navigation";
 import { FolderIcon, GripVertical, XIcon } from "lucide-react";
 import { threadPillTitle, type ChatPlacement, type ChatSettings, type LhMessage } from "@/src/core";
 import {
-	DEFAULT_COLUMN_WIDTH, KEYBOARD_ACTIONS, MIN_COLUMN_WIDTH, SNAP_MARGIN,
+	DEFAULT_COLUMN_WIDTH, FLOAT_SNAP_MARGIN, KEYBOARD_ACTIONS, MIN_COLUMN_WIDTH,
 	axisLock, createWheelRouterState, normalizeWheelDelta, pickHorizontalIndex,
 	routeHorizontalWheel, rowPageScroll,
 	columnAtPoint, emptyWorkspaceLayout, kbdEventForAction, layoutFromSideWindows,
 	parseWorkspaceLayout, previewRect, serializeWorkspaceLayout,
-	sideWindowsStorageKey, snapEdge, workspaceFocusOrder, workspaceReducer,
+	sideWindowsStorageKey, snapEdgeForDrag, workspaceFocusOrder, workspaceReducer,
 	workspaceStorageKey,
 	type Frame, type KeyAction, type ScrollableRect, type WheelRouterState,
 	type WorkspaceLayout, type WorkspaceWindow,
@@ -31,7 +31,7 @@ import { cn } from "@/lib/utils";
 import { FloatWindowShell, SideThreadBody, SideThreadPopover, type SideThreadHandlers } from "./side-thread";
 import { PanelBody, useSidePanel } from "./panel/side-panel";
 import { clampPanelFraction, itemKey, PANEL_WIDTH_KEY } from "./panel/panel-store";
-import { clampDragged, resizeSideThread, type SideThreadResizeEdge, type SideThreadViewport } from "./side-thread-float";
+import { resizeSideThread, type SideThreadResizeEdge, type SideThreadViewport } from "./side-thread-float";
 import type { SidePassage, SideThreadAnchor, SideThreadState } from "./use-side-thread";
 
 /** Everything a workspace chat window needs, supplied by the /tiles route. */
@@ -234,6 +234,14 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 
 	const focusWindow = useCallback((id: string) => {
 		setLayout((previous) => workspaceReducer(previous, { type: "focus", id }));
+		followupByThreadRef.current[windowIdToThread(id)]?.onFocus?.();
+	}, []);
+
+	// A click anywhere on a floating window (the shell's pointerdown, including
+	// a follow-up popover's drag header) raises it above the others. The reducer
+	// reorders zOrder/floating once, so no duplicate insertion can occur.
+	const bringToFrontWindow = useCallback((id: string) => {
+		setLayout((previous) => workspaceReducer(previous, { type: "bringToFront", id }));
 		followupByThreadRef.current[windowIdToThread(id)]?.onFocus?.();
 	}, []);
 
@@ -583,14 +591,16 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 		const move = (e: PointerEvent) => {
 			const bounds = area?.getBoundingClientRect();
 			if (!bounds) return;
-			const detected = snapEdge(e, bounds, SNAP_MARGIN);
+			// Shift is re-read on every move: pressed or released mid-drag, the
+			// last evaluation wins and forces an exact free placement.
+			const detected = snapEdgeForDrag(e, bounds, e.shiftKey, FLOAT_SNAP_MARGIN);
 			const edge = shortRef.current && (detected === "top" || detected === "bottom") ? null : detected;
 			if (edge) {
 				const columnId = edge === "left" || edge === "right" ? null : columnAtPoint(previous.columns, e.clientX, bounds.left);
 				drop = { kind: "dock", edge, columnId: columnId ?? undefined, width: widthOf(id, previous) };
 				const local = previewRect(edge, { left: 0, top: 0, width: bounds.width, height: bounds.height }, relativeColumnRect(columnId));
 				setDrag({ id, edge, preview: local, insert: null, floatFrame: null });
-			} else if (e.clientX >= bounds.left && e.clientX <= bounds.right && e.clientY >= bounds.top && e.clientY <= bounds.bottom) {
+			} else if (!e.shiftKey && e.clientX >= bounds.left && e.clientX <= bounds.right && e.clientY >= bounds.top && e.clientY <= bounds.bottom) {
 				const columnId = columnAtPoint(previous.columns, e.clientX, bounds.left);
 				if (columnId) {
 					const index = insertionIndex(columnId, e.clientY);
@@ -598,25 +608,38 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 					setDrag({ id, edge: null, preview: null, insert: { columnId, index }, floatFrame: null });
 				}
 			} else {
-				const at = clampDragged({ x: e.clientX - offsetX, y: e.clientY - offsetY }, { width: start.width, height: start.height }, floatViewport());
-				const nextFrame: Frame = { ...start, ...at };
+				// Outside the board, or Shift held: land exactly where dropped.
+				// No viewport clamp and no rounding — even a negative x or a
+				// frame wider than the viewport survives as dropped (04).
+				const nextFrame: Frame = {
+					x: e.clientX - offsetX,
+					y: e.clientY - offsetY,
+					width: start.width,
+					height: start.height,
+				};
 				drop = { kind: "undock", frame: nextFrame };
 				setDrag({ id, edge: null, preview: null, insert: null, floatFrame: nextFrame });
 			}
 		};
-		const end = () => {
+		const up = () => {
 			handle.removeEventListener("pointermove", move);
-			handle.removeEventListener("pointerup", end);
-			handle.removeEventListener("pointercancel", end);
+			handle.removeEventListener("pointerup", up);
+			handle.removeEventListener("pointercancel", cancel);
 			setDrag(null);
 			const finalDrop: Drop = drop;
 			if (finalDrop.kind === "dock") setLayout((previous) => workspaceReducer(previous, { type: "dock", id, edge: finalDrop.edge, width: finalDrop.width, columnId: finalDrop.columnId }));
 			else if (finalDrop.kind === "move") setLayout((previous) => workspaceReducer(previous, { type: "move", id, columnId: finalDrop.columnId, index: finalDrop.index }));
 			else setLayout((previous) => workspaceReducer(previous, { type: "undock", id, frame: finalDrop.frame }));
 		};
+		const cancel = () => {
+			handle.removeEventListener("pointermove", move);
+			handle.removeEventListener("pointerup", up);
+			handle.removeEventListener("pointercancel", cancel);
+			setDrag(null);
+		};
 		handle.addEventListener("pointermove", move);
-		handle.addEventListener("pointerup", end);
-		handle.addEventListener("pointercancel", end);
+		handle.addEventListener("pointerup", up);
+		handle.addEventListener("pointercancel", cancel);
 	}, [insertionIndex, relativeColumnRect, widthOf]);
 
 	const startResize = useCallback((id: string) => (event: ReactPointerEvent<HTMLElement>, edge: SideThreadResizeEdge) => {
@@ -709,14 +732,14 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 					onDraftChange={followup.onDraftChange} onAsk={followup.onAsk} onStop={followup.onStop}
 					onExpand={followup.onExpand} onFloat={followup.onFloat} onClose={() => closeWindow(id)}
 					onCurrentStep={followup.onCurrentStep} onModelChange={followup.onModelChange}
-					onCollapse={followup.onCollapse} onArrange={followup.onArrange} onFocus={() => focusWindow(id)}
+					onCollapse={followup.onCollapse} onArrange={followup.onArrange} onFocus={() => bringToFrontWindow(id)}
 					onDragStart={startDrag(id)} />
 			</div>;
 		}
 		return <FloatWindowShell key={id} boxRef={(node) => {
 				if (node) floatNodes.current.set(id, node); else floatNodes.current.delete(id);
 			}} frame={frame} focused={focused} testId="workspace-float" ariaLabel={window.title}
-			onFocus={() => focusWindow(id)} onResize={startResize(id)} className="p-0">
+			onFocus={() => bringToFrontWindow(id)} onResize={startResize(id)} className="p-0">
 			{chrome(id, window, focused, chatIndexById[id] ?? 0)}
 		</FloatWindowShell>;
 	};
@@ -787,7 +810,9 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 				</div>
 			)}
 		</aside>
-		{Object.keys(layout.floating).map(floatingWindow)}
+		{/* zOrder is oldest→newest; paint the raised window last. Any floating
+		 * id missing from zOrder keeps its insertion position after them. */}
+		{[...new Set([...(layout.zOrder ?? []).filter((id) => id in layout.floating), ...Object.keys(layout.floating)])].map(floatingWindow)}
 	</>;
 }
 

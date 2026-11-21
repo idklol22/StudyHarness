@@ -60,6 +60,8 @@ export type WorkspaceAction =
 
 export const MIN_COLUMN_WIDTH = 280;
 export const SNAP_MARGIN = 48;
+/** T37: the narrow snap band used only while dragging a floating window. */
+export const FLOAT_SNAP_MARGIN = 24;
 export const DEFAULT_COLUMN_WIDTH = 480;
 export const WORKSPACE_STORAGE_PREFIX = "lh:workspace:";
 
@@ -184,6 +186,14 @@ export function snapEdge(pointer: WorkspacePoint, rect: WorkspaceRect, margin: n
 		}
 	}
 	return best;
+}
+
+/** T37: snap band for an active drag. Holding Shift forces free placement, so
+ *  no edge is reported (and the caller shows no preview). `snapEdge` keeps its
+ *  48 px default for callers that are not dragging. */
+export function snapEdgeForDrag(pointer: WorkspacePoint, area: WorkspaceRect, shiftHeld: boolean, margin: number = FLOAT_SNAP_MARGIN): SnapEdge | null {
+	if (shiftHeld) return null;
+	return snapEdge(pointer, area, margin);
 }
 
 /** The translucent drop target. Left/right take 40% of the whole board;
