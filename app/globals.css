@@ -168,6 +168,8 @@
 	--color-accent-foreground: var(--accent-foreground);
 	--color-destructive: var(--destructive);
 	--color-border: var(--border);
+	--color-border-strong: var(--lh-border-strong);
+	--color-faint: var(--lh-text-faint);
 	--color-input: var(--input);
 	--color-ring: var(--ring);
 	--color-line-strong: var(--lh-line-strong);

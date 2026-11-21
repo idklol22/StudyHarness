@@ -14,7 +14,7 @@ import { PATHS } from "../../config.ts";
 import { emit } from "../core/events.ts";
 import type { ChatStore } from "../core/ports.ts";
 import type { ChatPlacement } from "../core/study/model.ts";
-import type { ChatRecord, ChatSettings, ChatSummary, ExtractionRunUsage, ImageSnapshot, PlanTree, SideChatThread, TurnUsage } from "../core/contracts.ts";
+import type { ChatRecord, ChatSettings, ChatSummary, ChatTags, ExtractionRunUsage, ImageSnapshot, PlanTree, SideChatThread, TurnUsage } from "../core/contracts.ts";
 import { CURRENT_CHAT_VERSION } from "../core/contracts.ts";
 import type { LhMessage } from "../core/native-messages.ts";
 import { activeProblemOf, danglingQuestionOf } from "../core/native-messages.ts";
@@ -27,8 +27,9 @@ function chatFile(id: string): string {
 }
 
 /** THE SILENCE LAW (push S6, 2026-10-02): chats-changed announces ONLY
- *  list-SHAPE mutations — createChat, renameChat, deleteChat (below,
- *  each emits post-write). The content writers (saveMessages,
+ *  list-SHAPE mutations — createChat, renameChat, deleteChat, and saveTags
+ *  (below, each emits post-write; tags are list-visible via the filter bar).
+ *  The content writers (saveMessages,
  *  appendTurnUsage, appendExtractionUsage, saveSettings, saveTree) are
  *  DELIBERATELY SILENT: saveMessages fires per turn-persist and would
  *  spam the bus, and every list-visible change it causes (title, order,
@@ -206,6 +207,26 @@ function renameChat(id: string, title: string): ChatRecord {
 	return record;
 }
 
+/** Persist topic/file tags. Same discipline as renameChat: not conversation
+ *  activity, so updatedAt stays put and sidebar order never churns. The
+ *  topicsAt stamp is stored on the chat (the rolling 24h survives app
+ *  restarts). A byte-identical tags object is a true no-op — no write, no
+ *  event — so a failed/skipped topic pass that re-saves the old topics
+ *  stays silent. */
+function saveTags(id: string, tags: ChatTags): void {
+	const record = getChat(id);
+	if (!record) throw new Error(`Chat not found: ${id}`);
+	const next: ChatTags = {
+		topics: tags.topics,
+		files: tags.files,
+		...(tags.topicsAt ? { topicsAt: tags.topicsAt } : {}),
+	};
+	if (JSON.stringify(next) === JSON.stringify(record.tags ?? null)) return;
+	record.tags = next;
+	writeChat(record);
+	emit("chats-changed", {});
+}
+
 /** Delete the session record file entirely (session-deletion wave 6,
  *  owner 2026-09-22). False when the id is unknown — the route turns that
  *  into a 404. The record's graph traces and jobs are the route's
@@ -266,6 +287,7 @@ export const chatStore: ChatStore = {
 	saveTree,
 	saveSettings,
 	renameChat,
+	saveTags,
 	deleteChat,
 	appendTurnUsage,
 	appendExtractionUsage,

@@ -14,6 +14,7 @@ import type { PluginAgentRecord } from "./plugin-agents.ts";
 import type { PluginTaskRecord } from "./plugin-workers.ts";
 import type {
 	ChatRecord,
+	ChatTags,
 	ImageSnapshot,
 	ChatSettings,
 	ChatSummary,
@@ -85,6 +86,12 @@ export interface ChatStore {
 	 * Like saveSettings: a rename is NOT conversation activity — updatedAt
 	 * stays put, so sidebar order never churns on a rename. */
 	renameChat(id: string, title: string): ChatRecord;
+	/** Persist topic/file tags through the writeChat choke point. Like a
+	 * rename: NOT conversation activity (updatedAt stays put). Builds
+	 * `{ topics, files, ...(topicsAt ? { topicsAt } : {}) }`; a byte-identical
+	 * write is a no-op. Announces `chats-changed` exactly once on a real
+	 * change (the sidebar's chips are list-visible), nothing else. */
+	saveTags(id: string, tags: ChatTags): void;
 	/** Delete the session record entirely (session-deletion wave 6, owner
 	 *  2026-09-22). False when the id is unknown. The graph-ledger purge and
 	 *  job cleanup are the caller's choreography (core/graph-deletion.ts +

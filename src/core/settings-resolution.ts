@@ -131,6 +131,20 @@ export function smallTaskOpenRouter(record: UserSettings | null, openRouterKeyPr
 	return { provider: or.model.provider, id: or.model.id, thinkingLevel: "off" };
 }
 
+/**
+ * The FREE helper jobs route (T19): the OpenRouter small-task pick first;
+ * else the CHEAP slot forced to thinking "off"; else nothing. Deliberately
+ * ignores agent.models.extractor overrides and NEVER consults the strong
+ * slot — titles keep using resolveEngine("extractor") on their own chain.
+ */
+export function resolveFreeHelperSpec(record: UserSettings | null, keyPresent: boolean): EffectiveModelSpec | undefined {
+	const routed = smallTaskOpenRouter(record, keyPresent);
+	if (routed) return routed;
+	const cheap = resolveSlot(record?.models?.cheap);
+	if (!cheap) return undefined;
+	return { provider: cheap.provider, id: cheap.id, thinkingLevel: "off" };
+}
+
 /** Side questions (#16) = the FOLLOW-UP window. Order: the explicit
  *  agent.models.sideQuestion override; else, unless the owner chose
  *  "strong", the small-task route (OpenRouter pick, else the CHEAP slot);

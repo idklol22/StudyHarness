@@ -22,10 +22,11 @@ import { withUsageTask } from "../usage.ts";
 const TOOL_TASK: Record<string, string> = {
 	submit_pages: "page-reading", submit_captures: "inbox", submit_context: "context", submit_picks: "notes", submit_blocks: "notes",
 	submit_title: "title", submit_topics: "topics", submit_ideas: "ideas", submit_field: "field", submit_note: "planner-absorb",
+	submit_topics_for_chat: "tags", submit_running_notes: "running-notes",
 };
 const ROLE_TASK: Partial<Record<ModelRole, string>> = { extractor: "extraction", auditor: "audit", pdfReader: "page-reading" };
-export function submitTaskLabel(toolName: string, role: ModelRole): string {
-	return TOOL_TASK[toolName] ?? ROLE_TASK[role] ?? role;
+export function submitTaskLabel(toolName: string, role?: ModelRole): string {
+	return TOOL_TASK[toolName] ?? (role ? ROLE_TASK[role] ?? role : "background");
 }
 
 // ── the weak-model string-heal (owner, 2026-09-28; moved here from
@@ -57,7 +58,10 @@ export function healStringifiedArrays(raw: unknown): unknown {
 }
 
 export function runSubmitAgent<T>(opts: SubmitAgentOptions<T>): Promise<T> {
-	return withUsageTask(submitTaskLabel(opts.toolName, opts.role), () => runSubmitAgentInner(opts), { chatId: opts.chatId });
+	return withUsageTask(submitTaskLabel(opts.toolName, opts.role), () => runSubmitAgentInner(opts), {
+		chatId: opts.chatId,
+		...(opts.background !== undefined ? { background: opts.background } : {}),
+	});
 }
 
 interface SubmitAgentOptions<T> {
@@ -93,6 +97,10 @@ interface SubmitAgentOptions<T> {
 	 *  a problem string yields an isError result (invalidInputResult) →
 	 *  the model retries within maxTurns. null = accept. */
 	validate?: (value: T) => string | null;
+	/** Label this one job as background in the usage ledger (T19 free
+	 *  helpers). Absent = keep the engine's own flag — every older caller
+	 *  behaves exactly as before. */
+	background?: boolean;
 }
 
 async function runSubmitAgentInner<T>(opts: SubmitAgentOptions<T>): Promise<T> {

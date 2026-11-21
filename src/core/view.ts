@@ -77,6 +77,8 @@ export interface LhViewMessage {
 	/** Provider-qualified model ("provider:id") of the last native assistant
 	 *  step in this group; absent on legacy messages with no model stamp. */
 	model?: string;
+	/** T14: the reply came from the OpenRouter small-tasks fallback. */
+	fallback?: "openrouter";
 }
 
 /** The provider-qualified model stamp of a native assistant message — or
@@ -325,6 +327,7 @@ export function projectView(messages: readonly LhMessage[], live?: LiveTurnState
 			}
 			const group = lastAssistant();
 			const model = assistantViewModel(m);
+			const fallback = (m as { lhFallback?: "openrouter" }).lhFallback;
 			if (group) {
 				// Same group: the step separator renders between the steps.
 				// Several native steps can share one view message; the last
@@ -332,8 +335,9 @@ export function projectView(messages: readonly LhMessage[], live?: LiveTurnState
 				group.parts.push({ type: "step-start", sourceMessageId: m.id }, ...parts);
 				const nextModel = model ?? group.model;
 				if (nextModel !== undefined) group.model = nextModel;
+				if (fallback) group.fallback = fallback;
 			} else {
-				out.push({ id: m.id, role: "assistant", parts: [{ type: "step-start", sourceMessageId: m.id }, ...parts], ...(model ? { model } : {}) });
+				out.push({ id: m.id, role: "assistant", parts: [{ type: "step-start", sourceMessageId: m.id }, ...parts], ...(model ? { model } : {}), ...(fallback ? { fallback } : {}) });
 			}
 			continue;
 		}

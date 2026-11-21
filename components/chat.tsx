@@ -2046,7 +2046,10 @@ export function Chat({
 											</div>
 									) : (
 									<Message from="assistant" className="max-w-full">
-									{m.model && <div data-testid="assistant-model-label" title={m.model} className="mb-1 font-ui text-[11px] leading-[1.4] text-muted-foreground">{prettyModel(m.model!, true)}</div>}
+									{(m.model || m.fallback === "openrouter") && <div className="flex flex-col gap-1">
+									{m.model && <div data-testid="assistant-model-label" title={m.model} className="font-ui text-[11px] leading-[1.4] text-muted-foreground">{prettyModel(m.model!, true)}</div>}
+									{m.fallback === "openrouter" && <div data-testid="fallback-label" className="text-[11px] leading-4 text-muted-foreground">via OpenRouter fallback</div>}
+									</div>}
 									<MessageContent className="w-full">
 											{m.parts.map((part, pi) => {
 												if (part.pluginProblem) return <ProblemCard key={pi} part={{ ...part, state: part.state ?? "input-available", toolCallId: part.toolCallId ?? "" }} />;

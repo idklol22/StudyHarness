@@ -15,6 +15,17 @@ import type { ChatPlacement } from "../study/model.ts";
 
 // ─── Chat records (the session store's on-disk format) ───────────────────────
 
+/** Topic + file tags for a chat. Topics come from the free T19 `tagChat()`
+ * worker (at most once per rolling 24h); files are a free, record-derived
+ * projection. `topicsAt` is the ISO stamp of the last SUCCESSFUL topic run —
+ * a failed or skipped run never writes it. Absent tags are valid (older chats
+ * need no migration) and there is no schema-version bump. */
+export interface ChatTags {
+	topics: string[];
+	files: string[];
+	topicsAt?: string;
+}
+
 /** Session kind: teach is the default when a saved record omits kind.
  * Practice uses the adaptive-practice agent without teaching extraction or
  * graph writes. Reading an absent kind does not require a record migration. */
@@ -36,6 +47,8 @@ export interface ChatRecord {
 	/** Where the session lives in the Study library (subject, optional topic) and how it started
 	 * (from scratch, or checking what the learner knows first). Absent on sessions that predate Study. */
 	placement?: ChatPlacement;
+	/** Topics the chat covered and files it touched; absent on untagged chats. */
+	tags?: ChatTags;
 	/** The session's plan tree, written by the native plan tools. */
 	tree?: PlanTree;
 	/** Append-only usage log, separate from message history: one entry per billed
@@ -152,6 +165,9 @@ export interface SideChatMessage {
 	pending?: boolean;
 	/** assistant only: the call failed; `text` is whatever arrived. */
 	error?: string;
+	/** assistant only: T14 — answered by the OpenRouter small-tasks fallback
+	 *  after a Claude Code attempt failed before delivering text. UI-only. */
+	lhFallback?: "openrouter";
 }
 
 /** One side thread per explanation and associated question, displayed in
@@ -317,6 +333,8 @@ export interface ChatSummary {
 	kind: ChatKind;
 	/** The session's place in the Study library, when it has one. */
 	placement?: ChatPlacement;
+	/** Topics/files tags, when the chat has been tagged. Rides the list payload. */
+	tags?: ChatTags;
 	messageCount: number;
 	/** Transcript-derived phase: probe ends at successful probe_done completion;
 	 * plan ends at the first node-tagged teaching question call, not its answer. */
@@ -333,6 +351,8 @@ export interface ChatSummary {
  * busy means a native conversation turn is in flight; detached background
  * jobs do not make the session busy. These flags are not persisted status. */
 export interface ChatListItem extends ChatSummary {
+	/** Tags are on the summary too; repeated here so the list contract names them outright. */
+	tags?: ChatTags;
 	busy: boolean;
 	/** True while background context compaction holds the chat's model gate.
 	 * Supplied by the live compaction registry, not by saved compaction markers. */
