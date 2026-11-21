@@ -483,6 +483,11 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	useEffect(() => {
 		const onEscape = (event: KeyboardEvent) => {
 			if (event.key !== "Escape") return;
+			// Claim Esc only while the overview is actually open. Otherwise this
+			// document listener would swallow the global abort chain (and other
+			// document-level Esc owners) for every mounted workspace. A layer
+			// stacked above the overview may also have claimed the key already.
+			if (!overviewRef.current || event.defaultPrevented) return;
 			event.preventDefault();
 			event.stopPropagation();
 			event.stopImmediatePropagation();
@@ -1130,7 +1135,10 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			className={narrow
 				? "fixed inset-y-0 right-0 z-40 flex min-h-0 w-full min-w-0 flex-col border-l border-border bg-background shadow-lg"
 				: "relative flex h-full min-w-0 shrink-0 flex-col border-l border-border bg-background"}>
-			{!narrow && hasWindows && (
+			{/* The exit affordance must survive for as long as the overlay is
+			    visible — including after the last window was closed from a
+			    card, when hasWindows flips to false beneath the grid. */}
+			{!narrow && (hasWindows || overview) && (
 				<>
 					<div role="separator" aria-orientation="vertical" aria-label="Resize workspace"
 						data-testid="workspace-divider" onPointerDown={startHostResize}

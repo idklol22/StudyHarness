@@ -162,11 +162,34 @@ function pointer(f: WheelFixture, element: Element, type: string, at: { x: numbe
 	act(() => { element.dispatchEvent(event); });
 }
 
-function escape(f: WheelFixture): Event {
+function escape(f: WheelFixture, target?: Element, claimed = false): Event {
 	const event = new f.dom.window.Event("keydown", { bubbles: true, cancelable: true });
 	Object.assign(event, { key: "Escape", code: "Escape" });
-	act(() => { f.dom.document.dispatchEvent(event); });
+	// `claimed` models a surfaced layer above the overview taking Esc first.
+	if (claimed) event.preventDefault();
+	act(() => { (target ?? f.dom.document).dispatchEvent(event); });
 	return event;
+}
+
+/** Mirror the real KeyboardShortcuts fallback: a window bubble listener that
+ *  dispatches lh:kbd-abort-turn only for an unclaimed Escape. The fixture
+ *  doesn't mount KeyboardShortcuts, so this is the seam the fix must preserve. */
+function installAbortFallback(f: WheelFixture): { count(): number; dispose(): void } {
+	let count = 0;
+	const onAbort = () => { count++; };
+	const onKeyDown = (event: KeyboardEvent) => {
+		if (event.key === "Escape" && !event.defaultPrevented)
+			window.dispatchEvent(new f.dom.window.CustomEvent("lh:kbd-abort-turn"));
+	};
+	window.addEventListener("lh:kbd-abort-turn", onAbort);
+	window.addEventListener("keydown", onKeyDown);
+	return {
+		count: () => count,
+		dispose() {
+			window.removeEventListener("lh:kbd-abort-turn", onAbort);
+			window.removeEventListener("keydown", onKeyDown);
+		},
+	};
 }
 
 async function open(f: WheelFixture): Promise<void> {
@@ -194,6 +217,35 @@ describe("Workspace overview — mounted gestures", () => {
 			assert.equal(aborts, 0, "the global abort fallback never fires");
 			assert.equal(overview(f), null, "Esc exits");
 			window.removeEventListener("lh:kbd-abort-turn", onAbort);
+		} finally { await f.dispose(); }
+	});
+
+	it("with the overview closed, Escape still reaches the global abort chain", async () => {
+		const f = await mountWheelWorkspace(mountedLayout);
+		try {
+			assert.equal(overview(f), null, "closed initially");
+			const fallback = installAbortFallback(f);
+			try {
+				const event = escape(f);
+				assert.equal(event.defaultPrevented, false, "the workspace does not claim Esc while closed");
+				assert.equal(fallback.count(), 1, "lh:kbd-abort-turn still fires");
+			} finally { fallback.dispose(); }
+		} finally { await f.dispose(); }
+	});
+
+	it("with the overview open, a layer above keeps its claimed Escape", async () => {
+		const f = await mountWheelWorkspace(mountedLayout);
+		try {
+			await open(f);
+			const fallback = installAbortFallback(f);
+			try {
+				// A layer stacked above the overview claims Esc before the
+				// workspace's document listener sees it (already defaultPrevented).
+				const event = escape(f, undefined, true);
+				assert.equal(event.defaultPrevented, true, "the surfaced layer claimed it");
+				assert.ok(overview(f), "the overview does not exit on a claimed Esc");
+				assert.equal(fallback.count(), 0, "no abort on a claimed Esc");
+			} finally { fallback.dispose(); }
 		} finally { await f.dispose(); }
 	});
 
@@ -285,6 +337,21 @@ describe("Workspace overview — mounted gestures", () => {
 			const ids = cardIds(f);
 			assert.equal(new Set(ids).size, ids.length, "no ghost card");
 			assert.deepEqual([...ids].sort(), ["chat:a", "chat:b", "chat:c", "chat:d"], "no lost window");
+		} finally { await f.dispose(); }
+	});
+
+	it("closing the last card keeps the exit button over the empty overview", async () => {
+		const f = await mountWheelWorkspace(lay([col("a", [["chat:solo"]])]));
+		try {
+			await open(f);
+			assert.deepEqual(cardIds(f), ["chat:solo"]);
+			click(f, card(f, "chat:solo").querySelector('[data-testid="workspace-overview-close"]')!);
+			f.removeChatFromSource("solo"); // what the /tiles navigation does after closeWindow
+			assert.ok(overview(f), "the overlay stays open");
+			assert.ok(overviewButton(f), "the exit button survives the last window closing");
+			assert.match(overview(f)!.textContent ?? "", /No windows open/);
+			click(f, overviewButton(f));
+			assert.equal(overview(f), null, "the surviving button exits");
 		} finally { await f.dispose(); }
 	});
 });

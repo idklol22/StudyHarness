@@ -37,6 +37,9 @@ export interface WheelFixture {
 	wheel(init?: WheelInit, target?: HTMLElement): Event;
 	/** Dispatch the same window event the keyboard dispatcher emits. */
 	fireKey(action: KeyAction): void;
+	/** Drop an id from the durable chat source (what a /tiles navigation does
+	 *  after a card close), so the registry and `hasWindows` actually change. */
+	removeChatFromSource(id: string): void;
 	/** Run the queued requestAnimationFrame callbacks. */
 	flushRaf(): void;
 	/** Let the 180 ms idle gesture boundary elapse. */
@@ -119,14 +122,15 @@ export async function mountWheelWorkspace(start: WorkspaceLayout): Promise<Wheel
 	const chatIds = [...start.columns.flatMap((column) => column.slots ?? column.windows.map((id) => [id])).flat(), ...Object.keys(start.floating)]
 		.filter((id) => id.startsWith("chat:"))
 		.map((id) => id.slice("chat:".length));
-	const workspaceChats = Object.fromEntries(chatIds.map((id) => [id, { id, title: id, initialMessages: [] }]));
+	let workspaceChats = Object.fromEntries(chatIds.map((id) => [id, { id, title: id, initialMessages: [] }]));
 	const root: Root = createRoot(dom.document.querySelector<HTMLElement>("#root")!);
 	const router = { bfcacheId: "wheel-fixture", push() {}, refresh() {}, back() {}, forward() {}, prefetch() {}, replace() {} };
+	const renderTree = () => createElement(AppRouterContext.Provider, { value: router },
+		createElement(InteractionLayersProvider, null,
+			createElement(Workspace, { chatId: "fixture", workspaceChats, renderChat: () => null })));
 	try {
 		await act(async () => {
-			root.render(createElement(AppRouterContext.Provider, { value: router },
-				createElement(InteractionLayersProvider, null,
-					createElement(Workspace, { chatId: "fixture", workspaceChats, renderChat: () => null }))));
+			root.render(renderTree());
 		});
 	} catch (error) {
 		for (const [key, descriptor] of saved) {
@@ -160,6 +164,12 @@ export async function mountWheelWorkspace(start: WorkspaceLayout): Promise<Wheel
 		},
 		fireKey(action) {
 			act(() => { window.dispatchEvent(new dom.window.CustomEvent(kbdEventForAction(action))); });
+		},
+		removeChatFromSource(id) {
+			const next = { ...workspaceChats };
+			delete next[id];
+			workspaceChats = next;
+			act(() => { root.render(renderTree()); });
 		},
 		flushRaf() {
 			act(() => {
