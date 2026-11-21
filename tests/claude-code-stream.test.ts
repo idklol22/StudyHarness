@@ -752,7 +752,9 @@ test("cwd is an empty temp dir; prompt and mcp config live in a separate private
 	assert.ok(!privateDir.startsWith(call.cwd + sep));
 	assert.equal(dirname(getFlagValue(call.args, "--mcp-config")), privateDir);
 	assert.equal(call.systemPrompt, "You are a tutor.");
-	assert.equal(call.mcpConfigMode, 0o600);
+	// POSIX enforces the 0o600 chmod; Windows has no POSIX mode bits, so Node
+	// reports a regular file as 0o666 regardless of the requested permissions.
+	assert.equal(call.mcpConfigMode, process.platform === "win32" ? 0o666 : 0o600);
 
 	const mcpConfig = JSON.parse(call.mcpConfig) as { mcpServers: Record<string, { url: string }> };
 	assert.match(mcpConfig.mcpServers.learnharness?.url ?? "", /^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
@@ -1141,7 +1143,9 @@ test("normal completion escalates termination when the child ignores SIGTERM", a
 	const { events, calls } = await runScenario(t, [JSON.stringify({ fake: "ignore-term" }), ...readFixtureLines("text.jsonl"), HOLD]);
 	assert.equal(getLastEvent(events).type, "done");
 	await assertCleanedUp(getOnlyCall(calls));
-	assert.equal(getOnlyCall(calls).child.signalCode, "SIGKILL");
+	// On Windows Node maps every child.kill() to SIGTERM (no POSIX signals), so
+	// the escalation still terminates the child but reports SIGTERM as its code.
+	assert.equal(getOnlyCall(calls).child.signalCode, process.platform === "win32" ? "SIGTERM" : "SIGKILL");
 });
 
 for (const asyncVersionFailure of [false, true]) test(`${asyncVersionFailure ? "an asynchronous version-check" : "a synchronous spawn"} failure removes both temp directories and the bridge`, async () => {
