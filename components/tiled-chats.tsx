@@ -88,14 +88,35 @@ export function TiledChats({ initialIds, chats }: {
 		if (valid.join(",") !== initialIds.join(",")) syncUrl(valid);
 	}, [initialIds, valid, syncUrl]);
 
-	// Focus a tile: move its id to the front of the LRU. A plain refocus never
-	// touches the URL — only add/close/filter changes the left-to-right order.
-	const focusTile = useCallback((index: number, id: string) => {
-		if (!idsRef.current.includes(id)) return;
-		if (focusedIndexRef.current === index && recentRef.current[0] === id) return;
-		const next = [id, ...recentRef.current.filter(candidate => candidate !== id && idsRef.current.includes(candidate))];
-		setRecent(next);
-		setFocusedIndex(index);
+	// Browser back/forward — and the force-dynamic payload that follows an
+	// add/close — arrive as new server props. Adopt the new id set while keeping
+	// the locally focused chat focused when it survives in that set. A same-id
+	// payload refresh (a turn advanced) is a no-op, so drafts/focus never reset.
+	useEffect(() => {
+		if (valid.join(",") === idsRef.current.join(",")) return;
+		const focusedId = idsRef.current[focusedIndexRef.current];
+		const kept = valid.filter(id => recentRef.current.includes(id));
+		const ordered = focusedId && valid.includes(focusedId)
+			? [focusedId, ...kept.filter(candidate => candidate !== focusedId)]
+			: kept;
+		setIds(valid);
+		setRecent(ordered);
+		setFocusedIndex(focusedId ? Math.max(0, valid.indexOf(focusedId)) : 0);
+		setFractions(equalFractions(valid.length));
+	}, [valid]);
+
+	// The single focus seam: every entry point (pointer, tab, keyboard, swipe)
+	// moves its id to the front of the LRU and clamps the index. A plain refocus
+	// never touches the URL — only add/close/filter changes the tile order.
+	const focusTile = useCallback((index: number) => {
+		const current = idsRef.current;
+		if (current.length === 0) return;
+		const clamped = Math.max(0, Math.min(current.length - 1, index));
+		const id = current[clamped];
+		if (!id) return;
+		if (focusedIndexRef.current === clamped && recentRef.current[0] === id) return;
+		setRecent([id, ...recentRef.current.filter(candidate => candidate !== id && current.includes(candidate))]);
+		setFocusedIndex(clamped);
 	}, []);
 
 	// Close: one tile left returns to the plain chat route; otherwise remove it,
@@ -123,7 +144,10 @@ export function TiledChats({ initialIds, chats }: {
 	useEffect(() => {
 		const onAdd = (event: Event) => {
 			const { id } = (event as CustomEvent<{ id: string }>).detail;
-			if (!id || !chats[id]) return;
+			// The id need not be in the current server payload: the replace below
+			// makes the force-dynamic route fetch and supply that chat. A known id
+			// simply gets focused (addTileId dedupes) without moving the board.
+			if (!id) return;
 			const result = addTileId(idsRef.current, recentRef.current, id);
 			setIds(result.ids);
 			setRecent(result.recent);
@@ -133,7 +157,7 @@ export function TiledChats({ initialIds, chats }: {
 		};
 		window.addEventListener("lh:tiles-add", onAdd);
 		return () => window.removeEventListener("lh:tiles-add", onAdd);
-	}, [chats, syncUrl]);
+	}, [syncUrl]);
 
 	// Ctrl+Alt+←/→ steps focus, even from the composer. No registry entry: this
 	// is owned by the board, and mod+alt+arrow types nothing into a text field.
@@ -143,11 +167,11 @@ export function TiledChats({ initialIds, chats }: {
 			if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
 			event.preventDefault();
 			const dir = event.key === "ArrowLeft" ? -1 : 1;
-			setFocusedIndex(current => moveTileFocus(current, idsRef.current.length, dir));
+			focusTile(moveTileFocus(focusedIndexRef.current, idsRef.current.length, dir));
 		};
 		window.addEventListener("keydown", onKey);
 		return () => window.removeEventListener("keydown", onKey);
-	}, []);
+	}, [focusTile]);
 
 	// Narrow containers switch to one tile + tabs. Widening restores the stored
 	// fractions (we never overwrite them in tab mode).
@@ -172,8 +196,8 @@ export function TiledChats({ initialIds, chats }: {
 		if (now - swipeRef.current.last < SWIPE_COOLDOWN_MS) return;
 		swipeRef.current.last = now;
 		const dir: -1 | 1 = step.dir === 1 ? 1 : -1; // fired ⇒ non-zero
-		setFocusedIndex(current => moveTileFocus(current, idsRef.current.length, dir));
-	}, []);
+		focusTile(moveTileFocus(focusedIndexRef.current, idsRef.current.length, dir));
+	}, [focusTile]);
 
 	// Divider drag steals width from the adjacent tile only, clamped to MIN_TILE.
 	const startDrag = useCallback((index: number) => (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -222,7 +246,7 @@ export function TiledChats({ initialIds, chats }: {
 								type="button"
 								data-testid={`tile-tab-${i}`}
 								aria-current={i === focusedIndex ? "true" : undefined}
-								onClick={() => focusTile(i, id)}
+								onClick={() => focusTile(i)}
 								className={cn(
 									"h-8 px-3 text-xs text-muted-foreground hover:bg-accent hover:text-foreground",
 									i === focusedIndex && "border-b-2 border-[var(--lh-accent)] text-foreground"
@@ -235,22 +259,26 @@ export function TiledChats({ initialIds, chats }: {
 				)}
 				<div ref={rowRef} className="flex min-w-0 flex-1 overflow-hidden" onWheel={onWheel}>
 					{ids.map((id, i) => {
-						if (needTabs && i !== focusedIndex) return null;
 						const chat = chats[id];
 						if (!chat) return null;
 						const focused = i === focusedIndex;
 						return (
 							<Fragment key={id}>
 								<div
-									onPointerDown={() => focusTile(i, id)}
-									onFocus={() => focusTile(i, id)}
+									onPointerDown={() => focusTile(i)}
+									onFocus={() => focusTile(i)}
 									className={cn(
 										"relative min-w-0 shrink-0",
+										// Keep every tile mounted in tab mode: hiding (not
+										// unmounting) preserves drafts, scroll and live turns.
+										needTabs && !focused && "hidden",
 										focused
 											? "z-10 outline outline-1 -outline-offset-1 outline-[var(--lh-accent)]"
 											: "hover:outline hover:outline-1 hover:outline-[var(--lh-border-strong)]"
 									)}
-									style={{ width: `${(fractions[i] ?? 1 / ids.length) * 100}%` }}
+									// Tab mode shows one full-width tile; stored fractions
+									// stay untouched so widening restores the manual drag.
+									style={{ width: needTabs ? "100%" : `${(fractions[i] ?? 1 / ids.length) * 100}%` }}
 								>
 									<Chat
 										key={id}
