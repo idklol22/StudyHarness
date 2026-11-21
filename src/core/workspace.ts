@@ -447,9 +447,22 @@ export function workspaceReducer(layout: WorkspaceLayout, action: WorkspaceActio
 		}
 		case "resizeColumn": {
 			if (!finite(action.dx) || action.index < 0 || action.index >= layout.columns.length - 1) return layout;
-			const columns = resizeColumns(layout.columns, action.index, action.dx);
+			const target = layout.columns[action.index]!;
+			const anchor = target.windows[0] ?? target.slots?.[0]?.[0] ?? null;
+			const override = anchor ? layout.sizes?.[anchor] : undefined;
+			const overrideWidth = override?.width;
+			// The component renders `sizes[anchor].width ?? column.width`, so a
+			// keyboard override shadows the stored column width. Seed the drag
+			// from the edge the user actually sees and keep the override in
+			// lockstep below, or the divider goes dead after a size nudge.
+			const renderedWidth = finite(overrideWidth) ? overrideWidth : target.width;
+			const seeded = renderedWidth === target.width ? layout.columns
+				: layout.columns.map((column, index) => index === action.index ? { ...column, width: renderedWidth } : column);
+			const columns = resizeColumns(seeded, action.index, action.dx);
 			if (columns.every((column, index) => column.width === layout.columns[index]!.width)) return layout;
-			next = { ...layout, columns };
+			let sizes = layout.sizes;
+			if (anchor) sizes = { ...layout.sizes, [anchor]: { ...override, width: columns[action.index]!.width } };
+			next = { ...layout, columns, ...(sizes !== layout.sizes ? { sizes } : {}) };
 			break;
 		}
 		case "dock": {
@@ -573,9 +586,18 @@ export function resizeColumns(columns: readonly WorkspaceColumn[], dividerIndex:
  *  rows use ±40), clamped at 200×120. Docked windows keep the override in
  *  `sizes`, keyed by the SLOT'S ANCHOR (its top id) so a tabbed slot resizes
  *  as one unit: `width` means the column width, `height` that slot's height.
- *  Floating windows change their frame directly — a workspace-owned frame is
- *  never re-clamped against the viewport. Non-finite deltas are a no-op. */
-export function sizeWindow(layout: WorkspaceLayout, id: string, deltaWidth: number, deltaHeight: number): WorkspaceLayout {
+ *  A pure layout has no slot height, so the DOM-owning caller passes the
+ *  measured height as `slotHeight` for the first nudge; later ones accumulate
+ *  from the stored override. Floating windows change their frame directly — a
+ *  workspace-owned frame is never re-clamped against the viewport. Non-finite
+ *  deltas are a no-op. */
+export function sizeWindow(
+	layout: WorkspaceLayout,
+	id: string,
+	deltaWidth: number,
+	deltaHeight: number,
+	slotHeight?: number,
+): WorkspaceLayout {
 	if (!finite(deltaWidth) || !finite(deltaHeight) || (deltaWidth === 0 && deltaHeight === 0)) return layout;
 
 	const floating = layout.floating[id];
@@ -609,10 +631,10 @@ export function sizeWindow(layout: WorkspaceLayout, id: string, deltaWidth: numb
 		next.width = Math.max(MIN_WINDOW_WIDTH, oldWidth + deltaWidth);
 	}
 	if (deltaHeight !== 0) {
-		// A pure layout has no field for a docked slot's rendered height; the
-		// override grows from the documented 120px floor until the component
-		// applies it as an inline height on the slot's flex item.
-		const oldHeight = finite(previous.height) ? previous.height : MIN_WINDOW_HEIGHT;
+		// Seed the first nudge from the slot's measured height so a normal flex
+		// tile grows from what the user sees instead of collapsing to the floor.
+		const measured = finite(slotHeight) && slotHeight > 0 ? slotHeight : MIN_WINDOW_HEIGHT;
+		const oldHeight = finite(previous.height) ? previous.height : measured;
 		next.height = Math.max(MIN_WINDOW_HEIGHT, oldHeight + deltaHeight);
 	}
 	if (next.width === previous.width && next.height === previous.height) return layout;

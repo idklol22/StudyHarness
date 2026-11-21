@@ -379,6 +379,47 @@ describe("workspace chords — dispatched reducer actions", () => {
 		} finally { await f.dispose(); }
 	});
 
+	it("T34 a divider drag still moves the column after a keyboard width resize", async () => {
+		const original: WorkspaceLayout = {
+			columns: [column("a", [["chat:a"]], 480), column("b", [["chat:b"]], 480)],
+			floating: {}, focusedId: "chat:a", collapsed: {},
+		};
+		const f = await mountWorkspace(original);
+		try {
+			const leftStyle = () => document.querySelector<HTMLElement>('[data-testid="workspace-column-a"]')!.getAttribute("style")!;
+			assert.ok(leftStyle().includes("480px"), leftStyle());
+			f.fire("ws-grow-width");
+			assert.ok(leftStyle().includes("520px"), leftStyle());
+
+			const divider = document.querySelector<HTMLElement>('[data-testid="workspace-divider-0"]')!;
+			// linkedom has no pointer-capture implementation.
+			(divider as HTMLElement & { setPointerCapture?: (id: number) => void }).setPointerCapture = () => {};
+			const pointer = (type: string, clientX: number) => {
+				const event = new Event(type, { bubbles: true, cancelable: true });
+				Object.assign(event, { pointerId: 1, button: 0, clientX, clientY: 10 });
+				act(() => { divider.dispatchEvent(event); });
+			};
+			pointer("pointerdown", 100);
+			pointer("pointermove", 180); // +80 px on the rendered left edge
+			pointer("pointerup", 180);
+			assert.ok(leftStyle().includes("600px"), `the override the component renders follows the drag: ${leftStyle()}`);
+		} finally { await f.dispose(); }
+	});
+
+	it("T34 the first height nudge grows from the measured slot height", async () => {
+		const original: WorkspaceLayout = {
+			columns: [column("a", [["chat:a"]], 480)], floating: {}, focusedId: "chat:a", collapsed: {},
+		};
+		const f = await mountWorkspace(original);
+		try {
+			const tile = document.querySelector<HTMLElement>('[data-testid="workspace-window"]')!;
+			tile.getBoundingClientRect = () => ({ height: 400 } as unknown as DOMRect);
+			f.fire("ws-grow-height");
+			const style = document.querySelector<HTMLElement>('[data-testid="workspace-window"]')!.getAttribute("style") ?? "";
+			assert.ok(style.includes("440px"), `400px slot + 40, not the 120px floor: ${style}`);
+		} finally { await f.dispose(); }
+	});
+
 	it("T34 resize chords are no-ops when no window is focused", async () => {
 		const original: WorkspaceLayout = {
 			columns: [column("a", [["chat:a"]])], floating: {}, focusedId: null, collapsed: {},

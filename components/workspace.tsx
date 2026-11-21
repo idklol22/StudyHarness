@@ -351,6 +351,24 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 		return column?.width ?? previous.floating[id]?.width ?? DEFAULT_COLUMN_WIDTH;
 	}, []);
 
+	// A docked slot's height lives only in the DOM, not in the pure layout.
+	// Measure the rendered tile (the slot anchor, so tabbed slots report one
+	// height) and hand it to sizeWindow for the first keyboard height nudge —
+	// otherwise that nudge would seed from the 120px floor and collapse a
+	// normal, hundreds-of-pixels-tall tile on the first press.
+	const measuredSlotHeight = useCallback((id: string, previous: WorkspaceLayout): number | undefined => {
+		let anchor: string | null = null;
+		for (const column of previous.columns) {
+			for (const slot of column.slots ?? column.windows.map((window) => [window])) {
+				if (slot.includes(id)) { anchor = slot[0]!; break; }
+			}
+			if (anchor) break;
+		}
+		const tile = areaRef.current?.querySelector<HTMLElement>(`[data-window-id="${anchor ?? id}"]`);
+		const height = tile?.getBoundingClientRect().height;
+		return height !== undefined && Number.isFinite(height) && height > 0 ? height : undefined;
+	}, []);
+
 	// ── T32 keyboard control. One window listener per workspace chord; the
 	// listener map is built once and delegates to a ref so every press sees
 	// the current layout/registry/callbacks without re-subscribing.
@@ -445,10 +463,10 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 				setLayout((previous) => sizeWindow(previous, id, -40, 0));
 				break;
 			case "ws-grow-height":
-				setLayout((previous) => sizeWindow(previous, id, 0, 40));
+				setLayout((previous) => sizeWindow(previous, id, 0, 40, measuredSlotHeight(id, previous)));
 				break;
 			case "ws-shrink-height":
-				setLayout((previous) => sizeWindow(previous, id, 0, -40));
+				setLayout((previous) => sizeWindow(previous, id, 0, -40, measuredSlotHeight(id, previous)));
 				break;
 			case "ws-reset-size":
 				setLayout((previous) => resetSizes(previous, areaRef.current?.clientWidth ?? total));

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
 	MIN_COLUMN_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
-	resetSizes, resizeColumns, sizeWindow,
+	resetSizes, resizeColumns, sizeWindow, workspaceReducer,
 	type Frame, type WorkspaceColumn, type WorkspaceLayout,
 } from "../src/core/workspace.ts";
 import { actionForBinding, eventBinding, formatBinding, IS_MAC, KEYBOARD_ACTIONS } from "../src/core/keyboard.ts";
@@ -46,6 +46,31 @@ describe("resizeColumns — only the left neighbour moves", () => {
 	});
 });
 
+describe("resizeColumn — the dragged edge is the rendered width", () => {
+	const twoColumns = () => layout([column("a", ["chat:a"], 480), column("b", ["chat:b"], 400)]);
+
+	it("updates an existing size override so the divider stays live after a keyboard resize", () => {
+		const start: WorkspaceLayout = { ...twoColumns(), sizes: { "chat:a": { width: 520 } } };
+		const next = workspaceReducer(start, { type: "resizeColumn", index: 0, dx: 80 });
+		assert.equal(next.columns[0]?.width, 600, "drag seeds from the rendered 520, not the stored 480");
+		assert.deepEqual(next.sizes, { "chat:a": { width: 600 } }, "the rendered override follows the drag");
+		assert.equal(next.columns[1]?.width, 400, "right column untouched");
+		assert.equal(start.sizes?.["chat:a"]?.width, 520, "input unchanged");
+	});
+
+	it("seeds an override from the rendered width when none existed", () => {
+		const next = workspaceReducer(twoColumns(), { type: "resizeColumn", index: 0, dx: 80 });
+		assert.equal(next.columns[0]?.width, 560);
+		assert.deepEqual(next.sizes, { "chat:a": { width: 560 } });
+	});
+
+	it("preserves a height-only override while syncing width", () => {
+		const start: WorkspaceLayout = { ...twoColumns(), sizes: { "chat:a": { height: 160 } } };
+		const next = workspaceReducer(start, { type: "resizeColumn", index: 0, dx: 80 });
+		assert.deepEqual(next.sizes, { "chat:a": { height: 160, width: 560 } });
+	});
+});
+
 describe("sizeWindow — docked overrides and floating frames", () => {
 	const docked = () => layout([column("a", ["chat:a"], 400)]);
 
@@ -59,6 +84,17 @@ describe("sizeWindow — docked overrides and floating frames", () => {
 	it("stores a height override without inventing a width override", () => {
 		const next = sizeWindow(docked(), "chat:a", 0, 40);
 		assert.deepEqual(next.sizes, { "chat:a": { height: MIN_WINDOW_HEIGHT + 40 } });
+	});
+
+	it("seeds the first height nudge from the measured slot height, not the 120px floor", () => {
+		const grown = sizeWindow(docked(), "chat:a", 0, 40, 400);
+		assert.deepEqual(grown.sizes, { "chat:a": { height: 440 } });
+		assert.deepEqual(sizeWindow(docked(), "chat:a", 0, -40, 400).sizes, { "chat:a": { height: 360 } });
+		// Later presses accumulate from the stored override, not the measurement.
+		assert.deepEqual(sizeWindow(grown, "chat:a", 0, 40, 400).sizes, { "chat:a": { height: 480 } });
+		// A missing/non-finite measurement falls back to the documented floor.
+		assert.deepEqual(sizeWindow(docked(), "chat:a", 0, 40).sizes, { "chat:a": { height: 160 } });
+		assert.deepEqual(sizeWindow(docked(), "chat:a", 0, 40, Number.NaN).sizes, { "chat:a": { height: 160 } });
 	});
 
 	it("clamps docked sizes at 200x120", () => {
