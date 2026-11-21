@@ -8,6 +8,7 @@ const mats: CitationMaterial[] = [
 	{ id: "notes", fileName: "notes.md", pageCount: 0 },
 	{ id: "file", fileName: "file.pdf", pageCount: 10 },
 	{ id: "lecture", fileName: "Lecture 3 - Graphs.pdf", pageCount: 30, title: "Graph Theory" },
+	{ id: "bold", fileName: "14 (1).pdf", pageCount: 40 },
 ];
 
 const vectors = [
@@ -58,6 +59,55 @@ describe("citation forms", () => {
 		assert.deepEqual(findCitations(citationToken("p10", 3, "(P10-10.pdf, p. 3)"), mats), []);
 		assert.deepEqual(findCitations("[notes.md](https://example.com)", mats), []);
 		assert.equal(findCitations("[notes.md]", mats).length, 1, "bare brackets still match");
+	});
+
+	it("consumes markdown emphasis wrappers without leaking markers into the label", () => {
+		const bold = findCitations("**14 (1).pdf**", mats);
+		assert.equal(bold.length, 1, JSON.stringify(bold));
+		assert.equal(bold[0]!.text, "14 (1).pdf");
+		assert.equal(bold[0]!.page, undefined);
+
+		const italic = findCitations("*14 (1).pdf*", mats);
+		assert.equal(italic.length, 1, JSON.stringify(italic));
+		assert.equal(italic[0]!.text, "14 (1).pdf");
+
+		const underscore = findCitations("__14 (1).pdf__", mats);
+		assert.equal(underscore.length, 1, JSON.stringify(underscore));
+		assert.equal(underscore[0]!.text, "14 (1).pdf");
+
+		const bracketed = findCitations("**[14 (1).pdf]**", mats);
+		assert.equal(bracketed.length, 1, JSON.stringify(bracketed));
+		assert.equal(bracketed[0]!.text, "[14 (1).pdf]");
+
+		const ranged = findCitations("**file.pdf p.3-4**", mats);
+		assert.equal(ranged.length, 1, JSON.stringify(ranged));
+		assert.equal(ranged[0]!.page, 3);
+		assert.equal(ranged[0]!.text, "file.pdf p.3-4");
+	});
+
+	it("keeps bracket wrappers in the label and trailing prose punctuation out of the chip", () => {
+		assert.equal(findCitations("[**notes.md**]", mats)[0]?.text, "[notes.md]");
+		assert.equal(findCitations("[[notes.md]]", mats)[0]?.text, "[notes.md]");
+		assert.equal(findCitations("**[14 (1).pdf]**", mats)[0]?.text, "[14 (1).pdf]");
+	});
+
+	it("drops emphasis markers in linkCitations and keeps the token label clean", () => {
+		const linked = linkCitations("Read **14 (1).pdf** now", mats);
+		assert.ok(!linked.includes("*"), `stray emphasis marker in: ${linked}`);
+		assert.ok(linked.includes("`lh-cite|bold|1|14 (1).pdf`"), linked);
+		assert.ok(linkCitations("**file.pdf**'s", mats).includes("`lh-cite|file|1|file.pdf`'s"));
+		assert.ok(linkCitations("**file.pdf**)", mats).includes("`lh-cite|file|1|file.pdf`)"));
+	});
+
+	it("still matches emphasis glued to a word or to another citation", () => {
+		assert.equal(findCitations("See**file.pdf** now", mats).length, 1);
+		assert.equal(findCitations("**file.pdf**and more", mats).length, 1);
+		assert.equal(findCitations("**file.pdf****notes.md**", mats).length, 2);
+		assert.equal(findCitations("**file.pdf**notes.md", mats).length, 2);
+	});
+
+	it("does not treat an underscore inside a word as a wrapper", () => {
+		assert.deepEqual(findCitations("A_file.pdf", mats), []);
 	});
 });
 
