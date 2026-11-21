@@ -17,11 +17,12 @@ import { useRouter } from "next/navigation";
 import { FolderIcon, GripVertical, XIcon } from "lucide-react";
 import { threadPillTitle, type ChatPlacement, type ChatSettings, type LhMessage } from "@/src/core";
 import {
-	DEFAULT_COLUMN_WIDTH, MIN_COLUMN_WIDTH, SNAP_MARGIN,
-	columnAtPoint, emptyWorkspaceLayout, layoutFromSideWindows,
+	DEFAULT_COLUMN_WIDTH, KEYBOARD_ACTIONS, MIN_COLUMN_WIDTH, SNAP_MARGIN,
+	columnAtPoint, emptyWorkspaceLayout, kbdEventForAction, layoutFromSideWindows,
 	parseWorkspaceLayout, previewRect, serializeWorkspaceLayout,
-	sideWindowsStorageKey, snapEdge, workspaceReducer, workspaceStorageKey,
-	type Frame, type WorkspaceLayout, type WorkspaceWindow,
+	sideWindowsStorageKey, snapEdge, workspaceFocusOrder, workspaceReducer,
+	workspaceStorageKey,
+	type Frame, type KeyAction, type WorkspaceLayout, type WorkspaceWindow,
 } from "@/src/core";
 import { cn } from "@/lib/utils";
 import { FloatWindowShell, SideThreadBody, SideThreadPopover, type SideThreadHandlers } from "./side-thread";
@@ -100,6 +101,9 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	const layoutRef = useRef<WorkspaceLayout>(emptyWorkspaceLayout());
 	const [layout, setLayout] = useState<WorkspaceLayout>(emptyWorkspaceLayout());
 	layoutRef.current = layout;
+	// Pre-maximize layout, held only for the matching ws-restore. A restore
+	// with no snapshot floats the focused window centred instead.
+	const maximizeSnapshotRef = useRef<WorkspaceLayout | null>(null);
 	const [loaded, setLoaded] = useState(false);
 	const [narrowOpen, setNarrowOpen] = useState(true);
 	const [total, setTotal] = useState(1400);
@@ -331,6 +335,96 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	const widthOf = useCallback((id: string, previous: WorkspaceLayout) => {
 		const column = previous.columns.find((candidate) => candidate.windows.includes(id));
 		return column?.width ?? previous.floating[id]?.width ?? DEFAULT_COLUMN_WIDTH;
+	}, []);
+
+	// ── T32 keyboard control. One window listener per workspace chord; the
+	// listener map is built once and delegates to a ref so every press sees
+	// the current layout/registry/callbacks without re-subscribing.
+	function centeredFrame(id: string): Frame {
+		const existing = layoutRef.current.floating[id];
+		const view = floatViewport();
+		const width = existing?.width ?? Math.min(DEFAULT_COLUMN_WIDTH, Math.max(200, Math.round(view.width * 0.6)));
+		const height = existing?.height ?? 320;
+		return {
+			x: Math.max(0, Math.round((view.width - width) / 2)),
+			y: Math.max(0, Math.round((view.height - height) / 2)),
+			width,
+			height,
+		};
+	}
+
+	const handleWorkspaceKey = (action: KeyAction) => {
+		const current = layoutRef.current;
+		const id = current.focusedId;
+		if (!id) return;
+		switch (action) {
+			case "ws-snap-left":
+			case "ws-snap-right": {
+				const edge = action === "ws-snap-left" ? "left" : "right";
+				setLayout((previous) => workspaceReducer(previous, { type: "dock", id, edge, width: widthOf(id, previous) }));
+				break;
+			}
+			case "ws-maximize": {
+				maximizeSnapshotRef.current = current;
+				const hostWidth = Math.max(MIN_COLUMN_WIDTH, Math.round(areaRef.current?.clientWidth ?? total));
+				const empty = { ...current, columns: [], floating: {}, focusedId: null } satisfies WorkspaceLayout;
+				setLayout(workspaceReducer(empty, { type: "dock", id, edge: "left", width: hostWidth }));
+				break;
+			}
+			case "ws-restore": {
+				const snapshot = maximizeSnapshotRef.current;
+				maximizeSnapshotRef.current = null;
+				if (snapshot) setLayout(snapshot);
+				else setLayout((previous) => workspaceReducer(previous, { type: "undock", id, frame: centeredFrame(id) }));
+				break;
+			}
+			case "ws-col-prev":
+			case "ws-col-next": {
+				const at = current.columns.findIndex((column) =>
+					(column.slots ?? column.windows.map((window) => [window])).some((slot) => slot.includes(id)));
+				if (at < 0) return;
+				const target = at + (action === "ws-col-prev" ? -1 : 1);
+				const column = current.columns[target];
+				if (target < 0 || target >= current.columns.length || !column) return;
+				setLayout((previous) => workspaceReducer(previous, { type: "move", id, columnId: column.id, index: 0 }));
+				break;
+			}
+			case "ws-close":
+				closeWindow(id);
+				break;
+			case "ws-toggle-float":
+				if (id in current.floating)
+					setLayout((previous) => workspaceReducer(previous, { type: "dock", id, edge: "right", width: widthOf(id, previous) }));
+				else
+					setLayout((previous) => workspaceReducer(previous, { type: "undock", id, frame: centeredFrame(id) }));
+				break;
+			default: {
+				const focus = /^ws-focus-(\d)$/.exec(action);
+				if (!focus) return;
+				const target = workspaceFocusOrder(current)[Number(focus[1]) - 1];
+				if (target) focusWindow(target);
+				break;
+			}
+		}
+	};
+	const workspaceKeyRef = useRef(handleWorkspaceKey);
+	workspaceKeyRef.current = handleWorkspaceKey;
+
+	useEffect(() => {
+		const handlers = new Map<KeyAction, (event: Event) => void>();
+		for (const def of KEYBOARD_ACTIONS) {
+			if (def.scope !== "workspace" || def.displayOnly) continue;
+			const handler = (event: Event) => {
+				if (event.defaultPrevented) return;
+				if (!Object.keys(registryRef.current).length) return;
+				workspaceKeyRef.current(def.id);
+			};
+			handlers.set(def.id, handler);
+			window.addEventListener(kbdEventForAction(def.id), handler);
+		}
+		return () => {
+			for (const [action, handler] of handlers) window.removeEventListener(kbdEventForAction(action), handler);
+		};
 	}, []);
 
 	const startDrag = useCallback((id: string) => (event: ReactPointerEvent<HTMLElement>) => {
