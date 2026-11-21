@@ -716,7 +716,7 @@ function restorePendingDeliveries(chatId: string): void {
  * the learner may take arbitrarily long to answer, and that is correct —
  * the steer fires right after their answer turn completes.
  */
-async function waitForIdle(chatId: string): Promise<void> {
+export async function waitForIdle(chatId: string): Promise<void> {
 	for (;;) {
 		const record = stores.chatStore.getChat(chatId);
 		if (!record || !(state().queues.get(chatId) ?? []).some((entry) => !entry.waking && !entry.deferred && !entry.handedTo)) return;

@@ -41,6 +41,9 @@ import { keepContextAfterTurn, studyContributions } from "./study-agent.ts";
 import { digestMaterial } from "./study-digest-job.ts";
 import { adoptAttachments } from "./study-attachments.ts";
 import { titleAfterFirstTurn } from "./chat-title.ts";
+import { freeHelperEngine } from "./free-helper.ts";
+import { runningNotesAfterTurn } from "./running-notes.ts";
+import { study } from "./study-runtime.ts";
 import { preparePluginQuestionSubmission, reconcilePluginQuestionCompatibility, type QuestionTypeResolver } from "./plugin-questions.ts";
 import { searchAvailable, searchProvider } from "./search.ts";
 import { prepareSubmissionImages, prepareSubmissionImageChannels, prepareProblemSubmissionImageChannels, submissionImagePolicyKey } from "./submission-images.ts";
@@ -1030,6 +1033,8 @@ async function handleChatInputInner(
 				}
 				// A descriptive title from the first exchange (never replaces a title the learner set).
 				titleAfterFirstTurn(chatId, { engineFor: resolveEngine });
+				// Free helper: silent, throttled running notes for the subject (never blocks settlement).
+				runningNotesAfterTurn(chatId, { engineFor: () => freeHelperEngine(), now: () => Date.now(), library: () => study.library() });
 				// Study: refresh the topic/subject context document from this exchange (throttled; never blocks or throws).
 				if (record.placement && stamped.length > 0) {
 					const recent = (stores.chatStore.getChat(chatId)?.messages ?? []).slice(-6);

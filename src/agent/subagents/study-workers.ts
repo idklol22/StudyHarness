@@ -247,6 +247,106 @@ export async function titleChat(input: { opening: string; reply: string; files: 
 	return out.title.replace(/["“”]/g, "").replace(/\s+/g, " ").trim().replace(/[.。]+$/, "").slice(0, 72);
 }
 
+// ── free helper jobs (T19): chat topic tags + per-subject running notes ────────────────────────────────────────
+// Both use the free-helper engine injected by the caller, never the title
+// chain's "extractor" engine. Titles stay exactly as above.
+
+const TOPIC_MAX = 5;
+const TOPIC_WORDS = 4;
+const TOPIC_CHARS = 32;
+const NOTE_LIST_MAX = 20;
+const NOTE_NEW_MAX = 8;
+const NOTE_CHARS = 120;
+
+/** A short lower-case phrase: spaces/hyphens only, ≤4 words, ≤32 chars. */
+function cleanTopic(raw: unknown): string {
+	if (typeof raw !== "string") return "";
+	const cleaned = raw.replace(/\s+/g, " ").trim().toLowerCase().replace(/[^\p{L}\p{N} -]/gu, "").replace(/\s+/g, " ").trim();
+	if (!cleaned) return "";
+	return cleaned.split(" ").filter(Boolean).slice(0, TOPIC_WORDS).join(" ").slice(0, TOPIC_CHARS).trim();
+}
+
+const TAGS_PROMPT = "You label what a chat was about. Return at most 5 short lower-case topic phrases (max 4 words, max 32 characters). Prefer the supplied Study topic names verbatim when one fits; otherwise use plain words. No file names, no chatting, no punctuation except spaces and hyphens. An empty list is allowed. Submit with submit_topics_for_chat.";
+const tagsSchema = Type.Object({ topics: Type.Array(Type.String()) });
+
+/** Topic tags for a chat (consumed by T18). `topics` are the subject's Study
+ *  topic names, already lower-cased by the caller; a matching submitted
+ *  phrase is snapped back to the supplied name verbatim. Files are T18's job —
+ *  this worker returns topics only. */
+export async function tagChat(input: { title: string; opening: string; reply: string; files: readonly string[]; topics: readonly string[]; place: string }, env: WorkerEnv): Promise<{ topics: string[] }> {
+	const verbatim = input.topics.map((t) => (typeof t === "string" ? t.replace(/\s+/g, " ").trim().toLowerCase() : "")).filter(Boolean);
+	return runSubmitAgent<{ topics: string[] }>({
+		role: "extractor", toolName: "submit_topics_for_chat", toolDescription: "Submit the chat's topic tags.", parameters: tagsSchema,
+		fill: (i) => {
+			const byKey = new Map(verbatim.map((t) => [t.toLowerCase(), t]));
+			const raw: unknown[] = Array.isArray(i.topics) ? i.topics : [];
+			const out: string[] = [];
+			const seen = new Set<string>();
+			for (const item of raw) {
+				const topic = cleanTopic(item);
+				if (!topic) continue;
+				const key = topic.toLowerCase();
+				if (seen.has(key)) continue;
+				seen.add(key);
+				const supplied = byKey.get(key);
+				out.push(supplied && supplied.length <= TOPIC_CHARS && supplied.split(" ").length <= TOPIC_WORDS ? supplied : topic);
+				if (out.length >= TOPIC_MAX) break;
+			}
+			return { topics: out };
+		},
+		systemPrompt: TAGS_PROMPT,
+		prompt: `Where it lives: ${input.place}\nTitle: ${input.title || "(none)"}\nFiles attached: ${input.files.join(", ") || "none"}\nStudy topic names: ${verbatim.join(", ") || "(none)"}\n\nLearner: ${input.opening.slice(0, 1200)}\n\nTutor: ${input.reply.slice(0, 1500)}`,
+		engine: env.engine, signal: env.signal, chatId: env.chatId, onStep: (usage, model) => env.onUsage?.(usage, model),
+		neverSubmitted: "The tagger did not submit.",
+		validate: (v) => (v.topics.some((t) => typeof t !== "string") ? "Submit topics as plain strings." : null),
+		background: true,
+	});
+}
+
+/** One-line plain text: collapse whitespace, drop a leading markdown bullet, cap. */
+function cleanNote(raw: unknown): string {
+	if (typeof raw !== "string") return "";
+	return raw.replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim().replace(/^[-*+]\s+/, "").trim().slice(0, NOTE_CHARS);
+}
+
+const NOTES_PROMPT = "You keep a learner's running notes current. You are given the existing OPEN QUESTIONS and TODOS plus the latest chat transcript. Return the COMPLETE current lists: keep every item that is still open exactly as written, remove items the chat resolved, and add at most 8 new short single-line items (max 120 characters, no Markdown, no duplicates). Submit with submit_running_notes.";
+const notesSchema = Type.Object({ openQuestions: Type.Array(Type.String()), todos: Type.Array(Type.String()) });
+
+/** The COMPLETE current running-note lists. Existing items the model keeps
+ *  are preserved verbatim; resolved ones (omitted by the model) drop out; at
+ *  most 8 new items per list are added; each list is capped at 20. */
+export async function mergeRunningNotes(input: { subject: string; place: string; openQuestions: readonly string[]; todos: readonly string[]; transcript: string }, env: WorkerEnv): Promise<{ openQuestions: string[]; todos: string[] }> {
+	const existingQuestions = input.openQuestions.map(cleanNote).filter(Boolean);
+	const existingTodos = input.todos.map(cleanNote).filter(Boolean);
+	const merge = (raw: unknown, existing: string[]): string[] => {
+		const byKey = new Map(existing.map((x) => [x.toLowerCase(), x]));
+		const kept: string[] = [];
+		const added: string[] = [];
+		const seen = new Set<string>();
+		for (const item of Array.isArray(raw) ? raw : []) {
+			const text = cleanNote(item);
+			if (!text) continue;
+			const key = text.toLowerCase();
+			if (seen.has(key)) continue;
+			seen.add(key);
+			const original = byKey.get(key);
+			if (original !== undefined) kept.push(original);
+			else if (added.length < NOTE_NEW_MAX) added.push(text);
+		}
+		return [...kept, ...added].slice(0, NOTE_LIST_MAX);
+	};
+	return runSubmitAgent<{ openQuestions: string[]; todos: string[] }>({
+		role: "extractor", toolName: "submit_running_notes", toolDescription: "Submit the complete current running notes.", parameters: notesSchema,
+		fill: (i) => ({ openQuestions: merge(i.openQuestions, existingQuestions), todos: merge(i.todos, existingTodos) }),
+		systemPrompt: NOTES_PROMPT,
+		prompt: `Subject: ${input.subject}\nPlace: ${input.place}\n\nOPEN QUESTIONS (current):\n${existingQuestions.map((q) => `- ${q}`).join("\n") || "(none)"}\n\nTODOS (current):\n${existingTodos.map((t) => `- ${t}`).join("\n") || "(none)"}\n\nLatest transcript:\n${input.transcript.slice(-12000)}`,
+		engine: env.engine, signal: env.signal, chatId: env.chatId, onStep: (usage, model) => env.onUsage?.(usage, model),
+		neverSubmitted: "The notes merger did not submit.",
+		validate: (v) => (v.openQuestions.some((x) => typeof x !== "string") || v.todos.some((x) => typeof x !== "string") ? "Submit plain text items." : null),
+		background: true,
+	});
+}
+
 // ── topics and ideas from a file ────────────────────────────────────────────────────────────────────────────────
 
 const TOPICS_PROMPT = `You organise a learner's course material into TOPICS and IDEAS. You get an outline of one file (every page's headings and opening words) and the subject's existing topics.
