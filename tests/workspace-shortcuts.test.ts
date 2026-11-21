@@ -170,6 +170,8 @@ describe("cheat sheet and Settings rows — pure table check", () => {
 		"ws-grow-height": "mod+alt+shift+equal",
 		"ws-shrink-height": "mod+alt+shift+minus",
 		"ws-reset-size": "mod+alt+0",
+		"ws-prev-tab": "alt+bracketleft",
+		"ws-next-tab": "alt+bracketright",
 	};
 
 	it("both surfaces register a Workspace group holding every workspace action", () => {
@@ -432,6 +434,25 @@ describe("workspace chords — dispatched reducer actions", () => {
 			f.fire("ws-shrink-height");
 			f.fire("ws-reset-size");
 			assert.equal(cell.getAttribute("style"), before);
+		} finally { await f.dispose(); }
+	});
+
+	it("T35 tab-cycle chords switch the active tab and wrap within the stack", async () => {
+		const stacked: WorkspaceLayout = {
+			columns: [column("a", [["chat:a", "chat:b", "chat:c"]])],
+			floating: {}, focusedId: "chat:b", collapsed: {}, activeTab: { "chat:a": "chat:b" },
+		};
+		const f = await mountWorkspace(stacked);
+		try {
+			const rendered = () => document.querySelector<HTMLElement>('[data-testid="workspace-window"]')!.getAttribute("data-window-id");
+			assert.equal(document.querySelectorAll('[data-testid="workspace-tab"]').length, 3);
+			assert.equal(rendered(), "chat:b", "the active tab is the one rendered");
+			f.fire("ws-next-tab");
+			assert.equal(rendered(), "chat:c");
+			f.fire("ws-next-tab");
+			assert.equal(rendered(), "chat:a", "wraps to the first tab");
+			f.fire("ws-prev-tab");
+			assert.equal(rendered(), "chat:c", "wraps back to the last tab");
 		} finally { await f.dispose(); }
 	});
 

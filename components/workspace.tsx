@@ -23,9 +23,9 @@ import {
 	columnAtPoint, emptyWorkspaceLayout, kbdEventForAction, layoutFromSideWindows,
 	parseWorkspaceLayout, previewRect, serializeWorkspaceLayout,
 	sideWindowsStorageKey, snapEdge, workspaceFocusOrder, workspaceReducer,
-	workspaceStorageKey,
+	workspaceStorageKey, activeTabForSlot, focusTab, nextTabId,
 	type Frame, type KeyAction, type ScrollableRect, type WheelRouterState,
-	type WorkspaceLayout, type WorkspaceWindow,
+	type WorkspaceColumn, type WorkspaceLayout, type WorkspaceWindow,
 } from "@/src/core";
 import { cn } from "@/lib/utils";
 import { FloatWindowShell, SideThreadBody, SideThreadPopover, type SideThreadHandlers } from "./side-thread";
@@ -70,7 +70,10 @@ export type WorkspaceFollowup = SideThreadHandlers & {
 type Drop =
 	| { kind: "dock"; edge: "left" | "right" | "top" | "bottom"; columnId?: string; width: number }
 	| { kind: "move"; columnId: string; index: number }
-	| { kind: "undock"; frame: Frame };
+	| { kind: "undock"; frame: Frame }
+	| { kind: "stack"; ontoId: string }
+	| { kind: "reorderTab"; toColumnId: string; toSlot: number; toIndex: number }
+	| { kind: "split"; mode: "tile" | "float"; columnId?: string; index?: number };
 
 interface DragState {
 	id: string;
@@ -78,6 +81,24 @@ interface DragState {
 	preview: { left: number; top: number; width: number; height: number } | null;
 	insert: { columnId: string; index: number } | null;
 	floatFrame: Frame | null;
+	/** T35: a 2 px accent line over the stack being dropped onto. */
+	stackLine: { left: number; top: number; width: number } | null;
+	/** T35: a 2 px insertion line between tabs of one strip. */
+	tabInsert: { left: number; top: number; height: number } | null;
+}
+
+/** Which slot (if any) holds `id`, with its stable column/slot indices. */
+function slotOf(layout: WorkspaceLayout, id: string): {
+	column: WorkspaceColumn; slots: string[][]; slotIndex: number; slot: string[];
+} | null {
+	for (const column of layout.columns) {
+		const slots = column.slots ?? column.windows.map((window) => [window]);
+		for (let slotIndex = 0; slotIndex < slots.length; slotIndex++) {
+			const slot = slots[slotIndex]!;
+			if (slot.includes(id)) return { column, slots, slotIndex, slot };
+		}
+	}
+	return null;
 }
 
 const NARROW = 900;
@@ -233,7 +254,9 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	}, []);
 
 	const focusWindow = useCallback((id: string) => {
-		setLayout((previous) => workspaceReducer(previous, { type: "focus", id }));
+		// focusTab also marks the tab active in its stack (a no-entry change for
+		// floating windows and single-member slots).
+		setLayout((previous) => focusTab(previous, id));
 		followupByThreadRef.current[windowIdToThread(id)]?.onFocus?.();
 	}, []);
 
@@ -346,8 +369,19 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 		return children.length;
 	}, []);
 
+	/** Where a tab would land inside one strip (left half of a tab = before it). */
+	const tabInsertionIndex = useCallback((strip: HTMLElement, x: number): number => {
+		const tabs = Array.from(strip.querySelectorAll<HTMLElement>('[data-testid="workspace-tab"]'));
+		for (let i = 0; i < tabs.length; i++) {
+			const rect = tabs[i]!.getBoundingClientRect();
+			if (x < rect.left + rect.width / 2) return i;
+		}
+		return tabs.length;
+	}, []);
+
 	const widthOf = useCallback((id: string, previous: WorkspaceLayout) => {
-		const column = previous.columns.find((candidate) => candidate.windows.includes(id));
+		const column = previous.columns.find((candidate) =>
+			(candidate.slots ?? candidate.windows.map((window) => [window])).some((slot) => slot.includes(id)));
 		return column?.width ?? previous.floating[id]?.width ?? DEFAULT_COLUMN_WIDTH;
 	}, []);
 
@@ -401,6 +435,13 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 		const id = current.focusedId;
 		if (!id) return;
 		switch (action) {
+			case "ws-prev-tab":
+			case "ws-next-tab": {
+				const target = nextTabId(current, id, action === "ws-next-tab" ? 1 : -1);
+				if (!target) return; // no-op for a floating window or single tab
+				setLayout((previous) => focusTab(previous, target));
+				break;
+			}
 			case "ws-snap-left":
 			case "ws-snap-right": {
 				const edge = action === "ws-snap-left" ? "left" : "right";
@@ -476,14 +517,10 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 				if (!focus) return;
 				const target = workspaceFocusOrder(current)[Number(focus[1]) - 1];
 				if (!target) return;
-				// A slot renders only its top id (the `windows` mirror). Focusing
-				// a hidden stack member would leave no tile with the accent
-				// outline — resolve to the rendered top so the outline follows,
-				// while the stacked-tab UI keeps owning its active-tab state.
-				const top = current.columns
-					.flatMap((column) => column.slots ?? column.windows.map((window) => [window]))
-					.find((slot) => slot.includes(target))?.[0] ?? target;
-				focusWindow(top);
+				// T35: a stack renders its ACTIVE tab, and workspaceFocusOrder puts
+				// that tab first, so focusing it leaves the accent on the tile the
+				// user actually sees.
+				focusWindow(target);
 				break;
 			}
 		}
@@ -600,7 +637,9 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 		// so follow it; there is still only ever one listener attached.
 	}, [narrow, narrowOpen]);
 
-	const startDrag = useCallback((id: string) => (event: ReactPointerEvent<HTMLElement>) => {
+	const startDrag = useCallback((id: string, options?: {
+		tab?: boolean; slot?: string[]; columnId?: string; slotIndex?: number;
+	}) => (event: ReactPointerEvent<HTMLElement>) => {
 		if (event.button !== 0 || (event.target as Element).closest("button")) return;
 		event.preventDefault();
 		const handle = event.currentTarget;
@@ -610,35 +649,85 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 		const floating = previous.floating[id];
 		const element = floatNodes.current.get(id)
 			?? area?.querySelector<HTMLElement>(`[data-window-id="${id}"]`);
-		const rect = element?.getBoundingClientRect();
-		const start: Frame = floating ?? { x: rect?.left ?? 0, y: rect?.top ?? 0, width: rect?.width ?? DEFAULT_COLUMN_WIDTH, height: rect?.height ?? 320 };
+		const slotElement = options?.tab ? handle.closest<HTMLElement>('[data-slot-index]') : null;
+		const stripElement = options?.tab ? handle.closest<HTMLElement>('[data-testid="workspace-tab-strip"]') : null;
+		const slotRect = slotElement?.getBoundingClientRect() ?? element?.getBoundingClientRect();
+		const stripRect = stripElement?.getBoundingClientRect();
+		const measured = slotRect ?? element?.getBoundingClientRect();
+		const start: Frame = floating ?? { x: measured?.left ?? 0, y: measured?.top ?? 0,
+			width: measured?.width ?? DEFAULT_COLUMN_WIDTH, height: measured?.height ?? 320 };
 		const offsetX = event.clientX - start.x;
 		const offsetY = event.clientY - start.y;
 		let drop: Drop = { kind: "undock", frame: start };
-		setDrag({ id, edge: null, preview: null, insert: null, floatFrame: start });
+		const clearDrag = (extra: Partial<DragState> = {}): DragState => ({
+			id, edge: null, preview: null, insert: null, floatFrame: null,
+			stackLine: null, tabInsert: null, ...extra,
+		});
+		setDrag(clearDrag({ floatFrame: start }));
 
 		const move = (e: PointerEvent) => {
 			const bounds = area?.getBoundingClientRect();
 			if (!bounds) return;
+
+			// T35 — a title bar or tab strip under the pointer is a stack
+			// target. It wins over snapping/moving (a stack is an explicit drop).
+			const under = typeof document !== "undefined" && document.elementFromPoint
+				? document.elementFromPoint(e.clientX, e.clientY) : null;
+			const target = under?.closest<HTMLElement>('[data-sw-stack-target]');
+			const ontoId = target?.getAttribute("data-sw-stack-target");
+			if (target && ontoId && ontoId !== id) {
+				const info = slotOf(previous, ontoId);
+				if (options?.tab && options.slot?.includes(ontoId) && info) {
+					// Same strip: show the 2 px insertion line and reorder.
+					const index = tabInsertionIndex(target, e.clientX);
+					drop = { kind: "reorderTab", toColumnId: info.column.id, toSlot: info.slotIndex, toIndex: index };
+					const tabs = Array.from(target.querySelectorAll<HTMLElement>('[data-testid="workspace-tab"]'));
+					const strip = target.getBoundingClientRect();
+					const marker = tabs[Math.min(index, tabs.length - 1)]?.getBoundingClientRect();
+					setDrag(clearDrag({ tabInsert: {
+						left: index >= tabs.length ? strip.right - 1 : marker?.left ?? strip.left,
+						top: strip.top, height: strip.height,
+					} }));
+				} else {
+					drop = { kind: "stack", ontoId };
+					const line = target.getBoundingClientRect();
+					setDrag(clearDrag({ stackLine: { left: line.left, top: line.top, width: line.width } }));
+				}
+				return;
+			}
+
+			// T35 — pulling a tab below its strip (>16 px) or outside its slot
+			// splits it into a neighbour slot; Alt floats it instead.
+			if (options?.tab && options.slot && options.slot.length > 1) {
+				const outside = !slotRect || e.clientX < slotRect.left || e.clientX > slotRect.right || e.clientY > slotRect.bottom;
+				const below = stripRect ? e.clientY - stripRect.bottom > 16 : false;
+				if (outside || below) {
+					drop = { kind: "split", mode: e.altKey ? "float" : "tile",
+						columnId: options.columnId, index: (options.slotIndex ?? 0) + 1 };
+					setDrag(clearDrag());
+					return;
+				}
+			}
+
 			const detected = snapEdge(e, bounds, SNAP_MARGIN);
 			const edge = shortRef.current && (detected === "top" || detected === "bottom") ? null : detected;
 			if (edge) {
 				const columnId = edge === "left" || edge === "right" ? null : columnAtPoint(previous.columns, e.clientX, bounds.left);
 				drop = { kind: "dock", edge, columnId: columnId ?? undefined, width: widthOf(id, previous) };
 				const local = previewRect(edge, { left: 0, top: 0, width: bounds.width, height: bounds.height }, relativeColumnRect(columnId));
-				setDrag({ id, edge, preview: local, insert: null, floatFrame: null });
+				setDrag(clearDrag({ edge, preview: local }));
 			} else if (e.clientX >= bounds.left && e.clientX <= bounds.right && e.clientY >= bounds.top && e.clientY <= bounds.bottom) {
 				const columnId = columnAtPoint(previous.columns, e.clientX, bounds.left);
 				if (columnId) {
 					const index = insertionIndex(columnId, e.clientY);
 					drop = { kind: "move", columnId, index };
-					setDrag({ id, edge: null, preview: null, insert: { columnId, index }, floatFrame: null });
+					setDrag(clearDrag({ insert: { columnId, index } }));
 				}
 			} else {
 				const at = clampDragged({ x: e.clientX - offsetX, y: e.clientY - offsetY }, { width: start.width, height: start.height }, floatViewport());
 				const nextFrame: Frame = { ...start, ...at };
 				drop = { kind: "undock", frame: nextFrame };
-				setDrag({ id, edge: null, preview: null, insert: null, floatFrame: nextFrame });
+				setDrag(clearDrag({ floatFrame: nextFrame }));
 			}
 		};
 		const end = () => {
@@ -649,12 +738,19 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			const finalDrop: Drop = drop;
 			if (finalDrop.kind === "dock") setLayout((previous) => workspaceReducer(previous, { type: "dock", id, edge: finalDrop.edge, width: finalDrop.width, columnId: finalDrop.columnId }));
 			else if (finalDrop.kind === "move") setLayout((previous) => workspaceReducer(previous, { type: "move", id, columnId: finalDrop.columnId, index: finalDrop.index }));
+			else if (finalDrop.kind === "stack") setLayout((previous) => workspaceReducer(previous, { type: "stack", id, ontoId: finalDrop.ontoId }));
+			else if (finalDrop.kind === "reorderTab") setLayout((previous) => workspaceReducer(previous, {
+				type: "reorderTab", id, toColumnId: finalDrop.toColumnId, toSlot: finalDrop.toSlot, toIndex: finalDrop.toIndex,
+			}));
+			else if (finalDrop.kind === "split") setLayout((previous) => workspaceReducer(previous, {
+				type: "split", id, mode: finalDrop.mode, columnId: finalDrop.columnId, index: finalDrop.index,
+			}));
 			else setLayout((previous) => workspaceReducer(previous, { type: "undock", id, frame: finalDrop.frame }));
 		};
 		handle.addEventListener("pointermove", move);
 		handle.addEventListener("pointerup", end);
 		handle.addEventListener("pointercancel", end);
-	}, [insertionIndex, relativeColumnRect, widthOf]);
+	}, [insertionIndex, relativeColumnRect, tabInsertionIndex, widthOf]);
 
 	const startResize = useCallback((id: string) => (event: ReactPointerEvent<HTMLElement>, edge: SideThreadResizeEdge) => {
 		if (event.button !== 0) return;
@@ -697,8 +793,43 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 		return <>{renderChat(payload, chatIndex, focused)}</>;
 	};
 
-	const chrome = (id: string, window: WorkspaceWindow, focused: boolean, chatIndex: number): ReactNode => <>
-		<div data-testid="workspace-window-title" onPointerDown={startDrag(id)}
+	/** T35: a 28 px browser-style strip for a multi-tab slot. Tabs scroll
+	 *  horizontally (96 px minimum) on narrow screens. */
+	const tabStrip = (slot: string[], columnId: string, slotIndex: number): ReactNode => {
+		const activeId = activeTabForSlot(layout, slot);
+		return <div data-testid="workspace-tab-strip" data-sw-stack-target={activeId}
+			role="tablist" aria-label="Window tabs"
+			className="flex h-7 min-w-0 shrink-0 items-stretch overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+			{slot.map((tabId) => {
+				const item = registry[tabId];
+				if (!item) return null;
+				const active = tabId === activeId;
+				return <div key={tabId} data-testid="workspace-tab" data-window-id={tabId}
+					role="tab" aria-selected={active} tabIndex={0}
+					onPointerDown={startDrag(tabId, { tab: true, slot, columnId, slotIndex })}
+					onClick={() => focusWindow(tabId)}
+					onKeyDown={(event) => {
+						if (event.key === "Enter" || event.key === " ") { event.preventDefault(); focusWindow(tabId); }
+					}}
+					onAuxClick={(event) => { if (event.button === 1) { event.preventDefault(); closeWindow(tabId); } }}
+					className={cn("flex min-w-24 max-w-44 shrink-0 cursor-grab touch-none select-none items-center gap-1 border-b-2 px-2 font-ui text-[11px] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--lh-focus)]",
+						active ? "border-[var(--lh-accent)] text-foreground" : "border-transparent text-muted-foreground hover:bg-accent")}>
+					<span className="min-w-0 flex-1 truncate">{item.title}</span>
+					<button type="button" data-testid="workspace-tab-close" aria-label={`Close ${item.title}`}
+						onPointerDown={(event) => { event.stopPropagation(); if (event.button === 1) closeWindow(tabId); }}
+						onClick={(event) => { event.stopPropagation(); closeWindow(tabId); }}
+						className="flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground">
+						<XIcon aria-hidden="true" className="size-4" />
+					</button>
+				</div>;
+			})}
+		</div>;
+	};
+
+	const chrome = (id: string, window: WorkspaceWindow, focused: boolean, chatIndex: number,
+		strip?: { slot: string[]; columnId: string; slotIndex: number }): ReactNode => <>
+		{strip && strip.slot.length > 1 && tabStrip(strip.slot, strip.columnId, strip.slotIndex)}
+		<div data-testid="workspace-window-title" data-sw-stack-target={id} onPointerDown={startDrag(id)}
 			className="flex h-8 shrink-0 cursor-grab touch-none select-none items-center gap-2 px-3 active:cursor-grabbing">
 			<GripVertical aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
 			<span className="min-w-0 flex-1 truncate font-ui text-[11px] text-muted-foreground">{window.title}</span>
@@ -712,17 +843,21 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 		<div className="min-h-0 flex-1 overflow-hidden">{renderBody(window, chatIndex, focused)}</div>
 	</>;
 
-	const dockedWindow = (id: string, columnId: string, anchor: string, index: number): ReactNode => {
-		const window = registry[id];
+	/** One tile per slot, showing the stack's active tab. Single-tab slots are
+	 *  byte-for-byte the old chrome: a 32 px title bar and no strip. */
+	const dockedSlot = (slot: string[], column: WorkspaceColumn, at: number): ReactNode => {
+		const anchor = slot[0]!;
+		const id = activeTabForSlot(layout, slot);
+		const window = registry[id] ?? registry[anchor];
 		if (!window) return null;
 		const focused = layout.focusedId === id;
 		const insertion = drag?.insert;
 		// T34: the override is keyed by the slot anchor, so a slot shared with
 		// tabs gets one height for the whole slot, not one per active tab.
 		const height = layout.sizes?.[anchor]?.height;
-		return <Fragment key={id}>
-			{insertion?.columnId === columnId && insertion.index === index && <InsertionLine />}
-			<div data-testid="workspace-window" data-window-id={id}
+		return <Fragment key={anchor}>
+			{insertion?.columnId === column.id && insertion.index === at && <InsertionLine />}
+			<div data-testid="workspace-window" data-window-id={id} data-slot-index={at}
 				onPointerDown={() => focusWindow(id)} onFocus={() => focusWindow(id)}
 				style={height !== undefined ? { height } : undefined}
 				className={cn("flex min-h-[120px] min-w-[200px] flex-col rounded-lg border border-border bg-card",
@@ -730,7 +865,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 					focused
 						? "outline outline-1 -outline-offset-1 outline-[var(--lh-accent)]"
 						: "opacity-30 transition-opacity hover:opacity-100 focus-within:opacity-100")}>
-				{chrome(id, window, focused, chatIndexById[id] ?? 0)}
+				{chrome(id, window, focused, chatIndexById[id] ?? 0, { slot, columnId: column.id, slotIndex: at })}
 			</div>
 		</Fragment>;
 	};
@@ -801,12 +936,13 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 						// may be as small as 200 px; the row scrolls when the
 						// columns together are wider than the host.
 						const width = layout.sizes?.[column.windows[0] ?? ""]?.width ?? column.width;
+						const slots = column.slots ?? column.windows.map((id) => [id]);
 						return <Fragment key={column.id}>
 							<div data-testid={`workspace-column-${column.id}`}
 								style={{ width, minWidth: MIN_WINDOW_WIDTH, flex: "0 0 auto" }}
 								className="flex flex-col gap-1.5 overflow-y-auto">
-								{column.windows.map((id, at) => dockedWindow(id, column.id, column.windows[at]!, at))}
-								{drag?.insert?.columnId === column.id && drag.insert.index === column.windows.length && <InsertionLine />}
+								{slots.map((slot, at) => dockedSlot(slot, column, at))}
+								{drag?.insert?.columnId === column.id && drag.insert.index === slots.length && <InsertionLine />}
 							</div>
 							{index < layout.columns.length - 1 && (
 								<div role="separator" aria-orientation="vertical" aria-label="Resize workspace column"
@@ -824,6 +960,16 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 						<div aria-hidden="true"
 							style={{ left: drag.floatFrame.x, top: drag.floatFrame.y, width: drag.floatFrame.width, height: drag.floatFrame.height }}
 							className="pointer-events-none fixed z-50 rounded-lg border border-dashed border-[var(--lh-focus)]" />
+					)}
+					{drag?.stackLine && (
+						<div aria-hidden="true" data-testid="workspace-stack-line"
+							style={{ left: drag.stackLine.left, top: drag.stackLine.top, width: drag.stackLine.width, height: 2 }}
+							className="pointer-events-none fixed z-50 bg-[var(--lh-accent)] opacity-70" />
+					)}
+					{drag?.tabInsert && (
+						<div aria-hidden="true" data-testid="workspace-tab-insertion"
+							style={{ left: drag.tabInsert.left, top: drag.tabInsert.top, height: drag.tabInsert.height, width: 2 }}
+							className="pointer-events-none fixed z-50 bg-[var(--lh-focus)]" />
 					)}
 				</div>
 			) : (

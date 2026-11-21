@@ -67,7 +67,11 @@ export type KeyAction =
 	| "ws-shrink-width"
 	| "ws-grow-height"
 	| "ws-shrink-height"
-	| "ws-reset-size";
+	| "ws-reset-size"
+	// T35 — cycle the active tab of the focused stack. Bare Alt chords, so
+	// the typing guard rejects them while a field owns the keypress.
+	| "ws-prev-tab"
+	| "ws-next-tab";
 
 /** Where the cheat sheet groups an action (display only — dispatch is
  *  global; a seam that isn't mounted simply no-ops). */
@@ -146,6 +150,11 @@ export const KEYBOARD_ACTIONS: readonly KeyActionDef[] = [
 	{ id: "ws-grow-height", label: "Grow window height", scope: "workspace", binding: "mod+alt+shift+equal" },
 	{ id: "ws-shrink-height", label: "Shrink window height", scope: "workspace", binding: "mod+alt+shift+minus" },
 	{ id: "ws-reset-size", label: "Reset window sizes", scope: "workspace", binding: "mod+alt+0" },
+	// T35 — browser-style stack cycling. "[" / "]" are written canonically as
+	// bracketleft/bracketright (matching KeyboardEvent.code); actionForBinding
+	// accepts the printed-character aliases too.
+	{ id: "ws-prev-tab", label: "Previous tab in stack", scope: "workspace", binding: "alt+bracketleft" },
+	{ id: "ws-next-tab", label: "Next tab in stack", scope: "workspace", binding: "alt+bracketright" },
 ];
 
 export type KeymapAction = KeyAction | `plugin:${string}:${string}`;
@@ -195,15 +204,24 @@ export function effectiveKeymap(): Map<string, KeyAction> {
 	return map;
 }
 
+/** Printed-character aliases for the bracket keys. A test (or a user rebind)
+ *  may spell the T35 chords "alt+[" / "alt+]"; the canonical registry form is
+ *  "alt+bracketleft" / "alt+bracketright" from KeyboardEvent.code. */
+function canonicalBinding(binding: string): string {
+	return binding.replace(/(^|\+)([[\]])/g, (_whole, separator: string, key: string) =>
+		`${separator}${key === "[" ? "bracketleft" : "bracketright"}`);
+}
+
 /** Which action a normalized binding fires, if any (override-aware). */
 export function actionForBinding(binding: string): KeyAction | undefined {
-	return effectiveKeymap().get(binding);
+	return effectiveKeymap().get(canonicalBinding(binding));
 }
 
 /** The typing guard for workspace chords. The defaults all keep mod+alt, so
  *  they never type a character. A user rebind that drops either one can (alt
  *  alone still inserts characters on many layouts), so it may not fire while
- *  a field owns the keypress. */
+ *  a field owns the keypress — which is why T35's bare `alt+bracketleft` /
+ *  `alt+bracketright` stack chords are rejected in a typing surface. */
 export function isTypingSafeWorkspaceBinding(binding: string): boolean {
 	return /^mod\+alt\+/.test(binding);
 }
@@ -260,6 +278,10 @@ function modifiedKey(e: KeyboardEvent): string {
 	// the stable binding identity; no other code is consulted here.
 	if (e.code === "Equal" || e.code === "NumpadAdd") return "equal";
 	if (e.code === "Minus" || e.code === "NumpadSubtract") return "minus";
+	// T35: Alt+] reports `key: "]"` on US and a layout-specific character
+	// elsewhere; the physical code is the stable binding identity.
+	if (e.code === "BracketLeft") return "bracketleft";
+	if (e.code === "BracketRight") return "bracketright";
 	const key = e.key.toLowerCase();
 	// Inspect the reported character: lowercasing can expand it (İ → i̇).
 	if (e.key.length !== 1 || e.key <= "\x7f" || !(e.metaKey || e.ctrlKey || e.altKey)) return key;
@@ -315,6 +337,8 @@ const KEY_GLYPH: Record<string, string> = {
 	// as their printed characters in the cheat sheet and Settings.
 	equal: "=",
 	minus: "-",
+	bracketleft: "[",
+	bracketright: "]",
 };
 
 /** Format a binding for display: "mod+shift+f" → "⌘⇧F". */
