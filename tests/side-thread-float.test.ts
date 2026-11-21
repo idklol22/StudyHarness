@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { clampDragged, fitSideThreadFrame, fitResizableSideThreadFrame, placeSideThread, resizeSideThread, SIDE_THREAD_MIN_HEIGHT, SIDE_THREAD_WIDTH, type SideThreadResizeEdge } from "../components/side-thread-float.ts";
+import { arrangeFrames, cascadeFrame, clampDragged, fitSideThreadFrame, fitResizableSideThreadFrame, placeSideThread, resizeSideThread, SIDE_THREAD_MIN_HEIGHT, SIDE_THREAD_WIDTH, type SideThreadResizeEdge, type SideThreadFrame } from "../components/side-thread-float.ts";
 
 const viewport = { width: 1400, height: 900 };
 
@@ -98,5 +98,46 @@ describe("eight-edge/corner resizing", () => {
 		const wide = resizeSideThread(frame, "w", { x: -250, y: 0 }, viewport);
 		assert.equal(wide.width, 850);
 		assert.equal(fitResizableSideThreadFrame({ ...wide, x: 700 }, viewport).width, 850);
+	});
+});
+
+describe("follow-up cascade", () => {
+	const from: SideThreadFrame = { x: 100, y: 100, width: 416, height: 300 };
+	it("offsets +32/+32 and clamps to the viewport", () => {
+		assert.deepEqual(cascadeFrame(from, viewport), { x: 132, y: 132, width: 416, height: 300 });
+		const corner = cascadeFrame({ x: 1350, y: 850, width: 416, height: 300 }, viewport);
+		assert.equal(corner.x, viewport.width - 416 - 8);
+		assert.equal(corner.y, viewport.height - 300 - 8);
+	});
+	it("steps 16px below 640px", () => {
+		assert.deepEqual(cascadeFrame(from, { width: 600, height: 900 }), { x: 116, y: 116, width: 416, height: 300 });
+		assert.deepEqual(cascadeFrame(from, viewport, 8), { x: 108, y: 108, width: 416, height: 300 });
+	});
+});
+
+describe("arrange follow-up windows", () => {
+	const frame = (): SideThreadFrame => ({ x: 0, y: 0, width: 416, height: 300 });
+	it("fills the right 60% band with a single window", () => {
+		const [one] = arrangeFrames([frame()], viewport);
+		const bandLeft = Math.round(viewport.width * 0.4);
+		assert.deepEqual(one, { x: bandLeft + 8, y: 8, width: viewport.width - bandLeft - 16, height: viewport.height - 16 });
+	});
+	it("uses three columns, two rows and 8px gaps for four windows", () => {
+		const frames = arrangeFrames([frame(), frame(), frame(), frame()], viewport);
+		const bandLeft = Math.round(viewport.width * 0.4);
+		const cellWidth = (viewport.width - bandLeft - 4 * 8) / 3;
+		const cellHeight = (viewport.height - 3 * 8) / 2;
+		assert.deepEqual(frames.map((f) => f.x), [bandLeft + 8, bandLeft + 16 + cellWidth, bandLeft + 24 + 2 * cellWidth, bandLeft + 8]);
+		assert.deepEqual(frames.map((f) => f.y), [8, 8, 8, 8 + cellHeight + 8]);
+		for (const f of frames) { assert.equal(f.width, cellWidth); assert.equal(f.height, cellHeight); }
+	});
+	it("uses one column below 640px", () => {
+		const narrow = { width: 600, height: 900 };
+		const frames = arrangeFrames([frame(), frame()], narrow);
+		const bandLeft = Math.round(narrow.width * 0.4);
+		assert.equal(frames[0]!.x, bandLeft + 8);
+		assert.equal(frames[1]!.x, frames[0]!.x);
+		assert.ok(frames[1]!.y > frames[0]!.y);
+		assert.equal(frames[0]!.width, narrow.width - bandLeft - 16);
 	});
 });

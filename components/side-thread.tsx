@@ -1,8 +1,8 @@
 "use client";
 
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ImageContent } from "@earendil-works/pi-ai";
-import { ArrowRight, Camera, CornerDownLeft, GripVertical, MessageCircleQuestion, Mic, Paperclip, Pin, PinOff, Square, X } from "lucide-react";
+import { ArrowRight, Camera, Columns3, CornerDownLeft, GripVertical, MessageCircleQuestion, Mic, Minus, Paperclip, Pin, PinOff, Square, X } from "lucide-react";
 import { actionForBinding, collectCitations, eventBinding, SIDE_QUOTE_MAX_CHARS, SIDE_QUESTION_MAX_CHARS, type ChatSettings, type TextSelector, type TutorCitation } from "@/src/core";
 import { prettyModel } from "@/components/usage-format";
 import { rmsToMeter, type DictationPhase } from "./dictation";
@@ -17,8 +17,8 @@ import { BrailleSpinner } from "./braille-spinner";
 import { Button } from "./ui/button";
 import { Textarea } from "./ui/textarea";
 import { fitResizableSideThreadFrame, placeSideThread, resizeSideThread, type SideThreadFrame, type SideThreadResizeEdge, type SideThreadPlacement, type SideThreadViewport } from "./side-thread-float";
-import type { SelectionAction } from "./selection-toolbar";
-import type { SideThreadAnchor, SideThreadOpenArgs, SideThreadState } from "./use-side-thread";
+import { SelectionToolbar, type SelectionAction } from "./selection-toolbar";
+import type { SidePassage, SideThreadAnchor, SideThreadOpenArgs, SideThreadState } from "./use-side-thread";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
 import { SideThreadModelPicker } from "./side-thread-model-picker";
@@ -34,6 +34,26 @@ export function createSideQuestionActions({ open }: { open: (args: SideThreadOpe
 			open({ anchor: { kind: "range", range: capture.range.cloneRange() }, passage: {
 				text, sourceMessageId: capture.messageId, selector: { start, end, prefix, suffix },
 			} });
+			return true;
+		},
+	}];
+}
+/** Selecting text inside a follow-up answer can branch a nested follow-up.
+ *  Offered only while the thread is shallower than the depth cap; the server
+ *  independently rejects a fourth level. */
+export function createNestedFollowUpAction({ openNested, threadId, depth }: {
+	openNested: (parentThreadId: string, passage: SidePassage, anchor: SideThreadAnchor) => void;
+	threadId: string;
+	depth: number;
+}): SelectionAction[] {
+	if (depth >= 3) return [];
+	return [{
+		id: "side-nested-follow-up", label: "Follow up", ariaLabel: "Ask a nested follow-up about this passage",
+		icon: MessageCircleQuestion, testId: "side-nested-follow-up", visible: () => true,
+		onSelect: (capture) => {
+			const { text, start, end, prefix, suffix } = capture.selector;
+			openNested(threadId, { text, sourceMessageId: capture.messageId, selector: { start, end, prefix, suffix }, parentThreadId: threadId },
+				{ kind: "range", range: capture.range.cloneRange() });
 			return true;
 		},
 	}];
@@ -55,10 +75,11 @@ export interface SideThreadHandlers {
 	/** The header picker's choice for the NEXT ask in this thread. */
 	onModelChange?: (model?: ChatSettings["model"]) => void;
 }
-function Passage({ text, chatId, sourceMessageId, selector, citation: savedCitation }: { text: string; chatId?: string; sourceMessageId?: string; selector?: Omit<TextSelector, "text">; citation?: TutorCitation }) {
+function Passage({ text, chatId, sourceMessageId, selector, citation: savedCitation, parentThreadId }: { text: string; chatId?: string; sourceMessageId?: string; selector?: Omit<TextSelector, "text">; citation?: TutorCitation; parentThreadId?: string }) {
 	const actions = useContext(CitationActionsContext);
 	const quote = <blockquote className="line-clamp-3 border-l-2 border-border pl-2 text-xs italic text-muted-foreground">{text}</blockquote>;
-	if (!actions?.openSource || (!savedCitation && (!chatId || !sourceMessageId))) return quote;
+	// A nested quote has no native source message: never offer a link to one.
+	if (parentThreadId || !actions?.openSource || (!savedCitation && (!chatId || !sourceMessageId))) return quote;
 	const citation: TutorCitation = savedCitation ?? { version: 1, chatId: chatId!, messageId: sourceMessageId!, text,
 		...(selector ?? { start: 0, end: text.length, prefix: "", suffix: "" }) };
 	return <button type="button" data-testid="side-passage-link" aria-label="Show the quoted tutor text" title="Show in the lesson"
@@ -80,8 +101,15 @@ function SideInputMeter({ levelRef }: { levelRef?: { current: number } }) {
 
 /** #451's companion body, rendering the durable raw messages supplied by
  * #487's service. There is no sharing toggle, generated note, or deletion. */
-export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onDraftChange, onAsk, onStop, onExpand, onFloat, onClose, onCurrentStep, onModelChange, onDragStart }: {
+export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onDraftChange, onAsk, onStop, onExpand, onFloat, onClose, onCurrentStep, onModelChange, onDragStart,
+	onCollapse, onArrange, arranged, depth, openNested }: {
 	state: SideThreadState; chatId?: string; onDragStart?: (event: React.PointerEvent<HTMLElement>) => void;
+	/** Window-only controls; absent in the docked panel. */
+	onCollapse?: () => void;
+	onArrange?: () => void;
+	arranged?: boolean;
+	depth?: number;
+	openNested?: (parentThreadId: string, passage: SidePassage, anchor: SideThreadAnchor) => void;
 } & SideThreadHandlers) {
 	const controller = useOptionalInteractionLayers();
 	const [question, setQuestion] = useState(draft || state.failedQuestion || "");
@@ -102,6 +130,10 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 	const [captureError, setCaptureError] = useState("");
 	const inputRef = useRef<HTMLTextAreaElement>(null);
 	const scrollRef = useRef<HTMLDivElement>(null);
+	const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
+	useEffect(() => { setScrollEl(scrollRef.current); }, []);
+	const nestedActions = useMemo(() => openNested ? createNestedFollowUpAction({ openNested, threadId: state.threadId, depth: depth ?? 1 }) : [],
+		[openNested, state.threadId, depth]);
 	useEffect(() => { if (isInteractionScopeEligible(inputRef.current, controller)) inputRef.current?.focus({ preventScroll: true }); }, [state.mode, controller]);
 	useEffect(() => {
 		const scroll = scrollRef.current;
@@ -145,15 +177,22 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 				<MessageCircleQuestion aria-hidden="true" className="size-3.5 text-muted-foreground" />
 				<span className="flex-1 font-ui text-xs text-muted-foreground">Follow-up</span>
 				<SideThreadModelPicker model={state.model} onPick={(next) => onModelChange?.(next)} disabled={state.answering} />
+				{onCollapse && <Button type="button" size="icon-xs" variant="ghost" data-testid="side-collapse" aria-label="Collapse follow-up" title="Collapse follow-up"
+					className="h-[22px] text-muted-foreground hover:bg-accent hover:text-foreground" onClick={onCollapse}><Minus aria-hidden="true" /></Button>}
+				{onArrange && <Button type="button" size="icon-xs" variant="ghost" data-testid="side-arrange" aria-label="Arrange follow-up windows"
+					title={arranged ? "Restore follow-up windows" : "Arrange follow-up windows"} aria-pressed={arranged === true}
+					className="h-[22px] text-muted-foreground hover:bg-accent hover:text-foreground" onClick={onArrange}><Columns3 aria-hidden="true" /></Button>}
 				<Button type="button" size="icon-xs" variant="ghost" aria-label={state.mode === "popover" ? "Dock side conversation" : "Float side conversation"}
-					title={state.mode === "popover" ? "Pin to side" : "Unpin to float"} onClick={state.mode === "popover" ? onExpand : onFloat}>
+					title={state.mode === "popover" ? "Pin to side" : "Unpin to float"} onClick={state.mode === "popover" ? onExpand : onFloat}
+					className="h-[22px] text-muted-foreground hover:bg-accent hover:text-foreground">
 					{state.mode === "popover" ? <Pin aria-hidden="true" /> : <PinOff aria-hidden="true" />}
 				</Button>
-				<Button type="button" size="icon-xs" variant="ghost" aria-label="Close side conversation" title="Close" onClick={onClose}><X aria-hidden="true" /></Button>
+				<Button type="button" size="icon-xs" variant="ghost" aria-label="Close side conversation" title="Close" onClick={onClose}
+					className="h-[22px] text-muted-foreground hover:bg-accent hover:text-foreground"><X aria-hidden="true" /></Button>
 			</div>
 			<div ref={scrollRef} data-side-scroll="" className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto font-prose">
 				{state.messages.map((message) => (
-					<div key={message.id} data-testid={message.role === "user" ? "side-learner-message" : "side-helper-message"} className={message.role === "user" ? "ml-auto flex w-fit max-w-[70%] flex-col gap-1.5 rounded-xl bg-muted px-3 py-2 text-sm [overflow-wrap:anywhere]" : "flex flex-col gap-1.5 text-sm"}>
+					<div key={message.id} data-testid={message.role === "user" ? "side-learner-message" : "side-helper-message"} data-source-message-id={message.id} className={message.role === "user" ? "ml-auto flex w-fit max-w-[70%] flex-col gap-1.5 rounded-xl bg-muted px-3 py-2 text-sm [overflow-wrap:anywhere]" : "flex flex-col gap-1.5 text-sm"}>
 						{message.quotes?.map((quote, index) => <Passage key={index} text={quote} citation={collectCitations(message.quoteCitations?.[index] ?? "")[0]?.citation} />)}
 						{message.role === "user" ? <p className="whitespace-pre-wrap font-medium">{message.text}</p> : <>
 							{message.role === "assistant" && message.model && <span data-testid="side-model-label" title={message.model} className="font-ui text-[11px] leading-[1.4] text-muted-foreground">{prettyModel(message.model!, true)}</span>}
@@ -176,7 +215,7 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 				{onCurrentStep && <button type="button" data-testid="side-current-step" className="flex items-center gap-1.5 self-start font-ui text-xs text-muted-foreground hover:text-foreground" onClick={onCurrentStep}>
 					Go to current step <ArrowRight aria-hidden="true" className="size-3.5" />
 				</button>}
-				{state.pendingPassage && <Passage text={state.pendingPassage.text} chatId={chatId} sourceMessageId={state.pendingPassage.sourceMessageId} selector={state.pendingPassage.selector} />}
+				{state.pendingPassage && <Passage text={state.pendingPassage.text} chatId={chatId} sourceMessageId={state.pendingPassage.sourceMessageId} selector={state.pendingPassage.selector} parentThreadId={state.pendingPassage.parentThreadId} />}
 				{dictation?.error && <p role="alert" className="font-ui text-xs text-destructive">{dictation.error}</p>}
 				{captureError && <p role="alert" className="font-ui text-xs text-destructive">{captureError}</p>}
 				<ImageAttachments images={attachments.images} onRemove={attachments.remove} error={attachments.error} />
@@ -234,6 +273,9 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 					</button>
 				</div>
 			</div>
+			{/* Scoped to this window's scroll area: selecting an answer here can
+			    branch a nested follow-up, never touch teacher prose. */}
+			<SelectionToolbar viewport={scrollEl} actions={nestedActions} zClass="z-[70]" />
 			{cropSource && <ScreenCropOverlay src={cropSource}
 				onCancel={() => setCropSource(null)}
 				onConfirm={(image) => { attachments.addContent(image); setCropSource(null); }} />}
@@ -278,23 +320,42 @@ const RESIZE_HANDLES: { edge: SideThreadResizeEdge; className: string }[] = [
  * borders/corners resize the floating window without changing the dock.
  * Render as native session content, not a body portal: whole-session surfaces
  * must cover/inactivate this companion without closing it or losing its draft. */
-export function SideThreadPopover({ state, chatId, composer, ...handlers }: { state: SideThreadState; chatId: string; composer: () => HTMLElement | null } & SideThreadHandlers) {
+export function SideThreadPopover({ state, chatId, composer, frame: externalFrame, onFrame, focused, arranged, depth, openNested, onCollapse, onArrange, onFocus, ...handlers }: {
+	state: SideThreadState; chatId: string; composer: () => HTMLElement | null;
+	/** Managed by the multi-window hook: cascaded, dragged or arranged. Absent
+	 *  on the first window, which uses the original anchored placement. */
+	frame?: SideThreadFrame | null;
+	onFrame?: (frame: SideThreadFrame) => void;
+	focused?: boolean;
+	arranged?: boolean;
+	depth?: number;
+	openNested?: (parentThreadId: string, passage: SidePassage, anchor: SideThreadAnchor) => void;
+	onCollapse?: () => void;
+	onArrange?: () => void;
+	onFocus?: () => void;
+} & SideThreadHandlers) {
 	const controller = useOptionalInteractionLayers();
 	const boxRef = useRef<HTMLDivElement>(null);
 	const [placement, setPlacement] = useState<SideThreadPlacement | null>(null);
-	const [frame, setFrame] = useState<SideThreadFrame | null>(null);
-	const frameRef = useRef(frame); frameRef.current = frame;
+	const [activeFrame, setActiveFrame] = useState<SideThreadFrame | null>(externalFrame ?? null);
+	const frameRef = useRef(activeFrame); frameRef.current = activeFrame;
 	const stateRef = useRef(state); stateRef.current = state;
+	const onFrameRef = useRef(onFrame); onFrameRef.current = onFrame;
+	const report = useCallback((next: SideThreadFrame) => { setActiveFrame(next); onFrameRef.current?.(next); }, []);
+	useEffect(() => {
+		if (externalFrame && (externalFrame.x !== frameRef.current?.x || externalFrame.y !== frameRef.current?.y ||
+			externalFrame.width !== frameRef.current?.width || externalFrame.height !== frameRef.current?.height)) setActiveFrame(externalFrame);
+	}, [externalFrame?.x, externalFrame?.y, externalFrame?.width, externalFrame?.height]);
 	useLayoutEffect(() => {
 		let raf = 0;
 		const place = () => {
 			const box = boxRef.current;
 			if (!box) return;
 			const viewport = sideThreadViewport();
-			const frame = frameRef.current;
-			if (frame) {
-				const next = fitResizableSideThreadFrame(frame, viewport);
-				if (next.x !== frame.x || next.y !== frame.y || next.width !== frame.width || next.height !== frame.height) setFrame(next);
+			const active = frameRef.current;
+			if (active) {
+				const next = fitResizableSideThreadFrame(active, viewport);
+				if (next.x !== active.x || next.y !== active.y || next.width !== active.width || next.height !== active.height) report(next);
 				return;
 			}
 			const current = stateRef.current;
@@ -313,8 +374,15 @@ export function SideThreadPopover({ state, chatId, composer, ...handlers }: { st
 		chromeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class", "data-lh-platform"] });
 		window.addEventListener("scroll", rePlace, true); window.addEventListener("resize", rePlace);
 		return () => { cancelAnimationFrame(raf); observer.disconnect(); chromeObserver.disconnect(); window.removeEventListener("scroll", rePlace, true); window.removeEventListener("resize", rePlace); };
-	}, [composer]);
-	const placed = placement !== null;
+	}, [composer, report]);
+	// Anchored placement is also a frame: report it so the next window can
+	// cascade from it and an arrange can include it.
+	useLayoutEffect(() => {
+		if (!placement || frameRef.current || !boxRef.current) return;
+		const rect = boxRef.current.getBoundingClientRect();
+		if (rect.width && rect.height) report({ x: rect.left, y: rect.top, width: rect.width, height: rect.height });
+	}, [placement, report]);
+	const placed = placement !== null || activeFrame !== null;
 	useEffect(() => {
 		if (placed && isInteractionScopeEligible(boxRef.current, controller)) boxRef.current?.querySelector<HTMLElement>('[data-testid="side-thread-input"]')?.focus({ preventScroll: true });
 	}, [placed, controller]);
@@ -327,19 +395,24 @@ export function SideThreadPopover({ state, chatId, composer, ...handlers }: { st
 	const startDrag = (event: React.PointerEvent<HTMLElement>) => {
 		if (event.button !== 0 || (event.target as Element).closest("button") || !boxRef.current) return;
 		event.preventDefault(); const start = currentFrame();
-		const dx = event.clientX - start.x; const dy = event.clientY - start.y; setFrame(start);
-		track(event, (move) => setFrame(fitResizableSideThreadFrame({ ...start, x: move.clientX - dx, y: move.clientY - dy }, sideThreadViewport())));
+		const dx = event.clientX - start.x; const dy = event.clientY - start.y; report(start);
+		track(event, (move) => report(fitResizableSideThreadFrame({ ...start, x: move.clientX - dx, y: move.clientY - dy }, sideThreadViewport())));
 	};
 	const startResize = (event: React.PointerEvent<HTMLElement>, edge: SideThreadResizeEdge) => {
 		if (event.button !== 0 || !boxRef.current) return;
-		event.preventDefault(); const start = currentFrame(); const origin = { x: event.clientX, y: event.clientY }; setFrame(start);
-		track(event, (move) => setFrame(resizeSideThread(start, edge, { x: move.clientX - origin.x, y: move.clientY - origin.y }, sideThreadViewport())));
+		event.preventDefault(); const start = currentFrame(); const origin = { x: event.clientX, y: event.clientY }; report(start);
+		track(event, (move) => report(resizeSideThread(start, edge, { x: move.clientX - origin.x, y: move.clientY - origin.y }, sideThreadViewport())));
 	};
-	const style: React.CSSProperties = frame ? { left: frame.x, top: frame.y, width: frame.width, height: frame.height }
+	const style: React.CSSProperties = activeFrame ? { left: activeFrame.x, top: activeFrame.y, width: activeFrame.width, height: activeFrame.height }
 		: placement ? { ...placement.style, maxHeight: placement.maxHeight } : { left: 0, top: 0, visibility: "hidden" };
-	return <div ref={boxRef} role="dialog" aria-label="Follow-up" data-testid="side-thread-popover"
-		style={{ position: "fixed", zIndex: 60, ...style }} className="lh-no-drag flex flex-col overflow-hidden rounded-xl border bg-card p-3 text-sm shadow-lg">
-		<SideThreadBody key={state.threadId} state={state} chatId={chatId} {...handlers} onDragStart={startDrag} />
+	// Focus is purely the last pointerdown/focusin — never a JS hover state.
+	const dim = focused ? "" : "opacity-30 transition-opacity duration-150 motion-reduce:transition-none hover:opacity-100 focus-within:opacity-100";
+	return <div ref={boxRef} role="dialog" aria-label="Follow-up" data-testid="side-thread-popover" data-focused={focused === true}
+		onPointerDown={onFocus} onFocusCapture={onFocus}
+		style={{ position: "fixed", zIndex: focused ? 61 : 60, ...style }}
+		className={`lh-no-drag flex flex-col overflow-hidden rounded-xl border bg-card p-3 text-sm shadow-lg ${dim}`}>
+		<SideThreadBody key={state.threadId} state={state} chatId={chatId} {...handlers} onDragStart={startDrag}
+			onCollapse={onCollapse} onArrange={onArrange} arranged={arranged} depth={depth} openNested={openNested} />
 		{RESIZE_HANDLES.map(({ edge, className }) => <div key={edge} aria-hidden="true" data-side-resize={edge}
 			data-testid={edge === "s" ? "side-thread-resize" : `side-thread-resize-${edge}`} className={`absolute touch-none ${className}`}
 			onPointerDown={(event) => startResize(event, edge)} />)}

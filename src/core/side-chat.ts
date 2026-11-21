@@ -23,6 +23,7 @@
 
 import type { AssistantMessage, ImageContent, ToolResultMessage } from "@earendil-works/pi-ai";
 import type { ChatRecord, SideChatAnchor, SideChatMessage, SideChatThread } from "./contracts/chat.ts";
+import { titleFromPrompt } from "./contracts/graph.ts";
 import type { LhMarkerMessage, LhMessage } from "./native-messages.ts";
 import type { LhViewMessage, LhViewPart } from "./view.ts";
 import {
@@ -226,6 +227,10 @@ export interface SideAskInput {
 	images?: ImageContent[];
 	quoteCitations?: string[];
 	retry?: boolean;
+	/** First turn of a nested follow-up: the generated id comes in `threadId`,
+	 *  and the thread branches from this parent. Later turns send only the
+	 *  stored threadId; the parent is already on the durable thread. */
+	parentThreadId?: string;
 	/** Stable across an uncertain POST retry: never generate twice for one ask. */
 	requestId?: string;
 	/** Current unsubmitted working; reference context, not a submitted answer. */
@@ -313,10 +318,17 @@ export function parseSideAskInput(raw: unknown): SideAskInput {
 		}
 	}
 	const references = quoteCitations === undefined ? {} : { quoteCitations: quoteCitations as string[] };
+	const parentThreadId = body.parentThreadId;
+	if (parentThreadId !== undefined) {
+		if (typeof parentThreadId !== "string" || !ID_RE.test(parentThreadId)) throw new SideChatInputError("parentThreadId is invalid");
+		if (body.threadId === undefined) throw new SideChatInputError("parentThreadId needs a threadId");
+	}
 	const threadId = body.threadId;
 	if (threadId !== undefined) {
 		if (typeof threadId !== "string" || !ID_RE.test(threadId)) throw new SideChatInputError("threadId is invalid");
-		return { threadId, text, quotes: quotes.map((q) => clip(q, SIDE_QUOTE_MAX_CHARS)), ...extra, ...references };
+		if (parentThreadId === threadId) throw new SideChatInputError("parentThreadId must differ from threadId");
+		return { threadId, text, quotes: quotes.map((q) => clip(q, SIDE_QUOTE_MAX_CHARS)), ...extra, ...references,
+			...(typeof parentThreadId === "string" ? { parentThreadId } : {}) };
 	}
 	if (body.anchor === undefined) throw new SideChatInputError("either threadId or anchor is required");
 	return { anchor: parseSideAnchor(body.anchor), text, quotes: quotes.map((q) => clip(q, SIDE_QUOTE_MAX_CHARS)), ...extra, ...references };
@@ -337,6 +349,38 @@ export function newSideThreadId(): string {
 
 export function newSideThread(anchor: SideChatAnchor, at = new Date().toISOString()): SideChatThread {
 	return { id: `side_${anchor.messageId}`, anchor, open: true, createdAt: at, messages: [] };
+}
+
+/** Root = 1, one nested level = 2, deepest allowed = 3. Pure, browser-safe. */
+export const SIDE_THREAD_MAX_DEPTH = 3;
+const PILL_MAX_CHARS = 28;
+
+/** Walk a nested thread's parent chain to its root. Broken chains stop at the
+ *  missing record; a cycle stops as soon as an id repeats. Unknown ids are
+ *  treated as roots (depth 1), so a half-synced view never overstates depth. */
+export function sideThreadDepth(id: string, threads: readonly SideChatThread[]): number {
+	const byId = new Map(threads.map((thread) => [thread.id, thread]));
+	const seen = new Set<string>([id]);
+	let depth = 1;
+	let current = byId.get(id);
+	while (current?.parentThreadId && !seen.has(current.parentThreadId)) {
+		seen.add(current.parentThreadId);
+		depth++;
+		current = byId.get(current.parentThreadId);
+	}
+	return depth;
+}
+
+/** A follow-up can only start from a thread shallower than the cap. */
+export function canNestFollowUp(id: string, threads: readonly SideChatThread[]): boolean {
+	return sideThreadDepth(id, threads) < SIDE_THREAD_MAX_DEPTH;
+}
+
+/** Compact pill label from the thread's first user message. Smart word-boundary
+ *  truncation first, then a hard cap that includes the ellipsis. */
+export function threadPillTitle(text: string): string {
+	const title = titleFromPrompt(text);
+	return title.length > PILL_MAX_CHARS ? `${title.slice(0, PILL_MAX_CHARS - 1)}…` : title;
 }
 
 export function newSideQuestion(text: string, quotes: readonly string[], images?: readonly Readonly<ImageContent>[], at = new Date().toISOString()): SideChatMessage {
@@ -601,12 +645,13 @@ function quoteBlocks(quotes: readonly string[] | undefined): string {
  * user turn; earlier answers replay as assistant turns (a failed or
  * stopped answer keeps its partial text plus a note, so roles alternate).
  */
-export function sideChatModelTurns(thread: SideChatThread, lessonDocument: string): SideModelTurn[] {
+export function sideChatModelTurns(thread: SideChatThread, lessonDocument: string, options?: { includeContext?: boolean }): SideModelTurn[] {
 	const turns: SideModelTurn[] = [];
+	const includeContext = options?.includeContext !== false;
 	thread.messages.forEach((message, i) => {
 		if (message.role === "user") {
 			const parts: string[] = [];
-			if (i === 0) {
+			if (i === 0 && includeContext) {
 				parts.push(
 					`<lesson>\n${lessonDocument || "(The session has no teaching content yet.)"}\n</lesson>`,
 					`The learner opened this side question on the following passage of the lesson:\n\n<passage>\n${thread.anchor.blockText}\n</passage>`,

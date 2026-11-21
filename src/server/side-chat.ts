@@ -8,7 +8,7 @@ import type { ChatStore } from "../core/ports.ts";
 import { failedOutputCallIds, newMessageId, userFacingTextOf } from "../core/native-messages.ts";
 import { ChatInputError } from "../core/input-events.ts";
 import {
-	newSideQuestion, newSideThread, sideSegmentId, sideChatLessonDocument,
+	canNestFollowUp, newSideQuestion, newSideThread, sideSegmentId, sideChatLessonDocument,
 	sideChatModelTurns, sideThreadAwaitsAnswer, type SideAskInput,
 } from "../core/side-chat.ts";
 import { collectCitations } from "../core/citations.ts";
@@ -145,7 +145,18 @@ export function createSideChatService(deps: SideChatDeps): SideChatService {
 		if (!record) return Response.json({ error: "Unknown chat" }, { status: 404 });
 		const threads = record.sideChats ?? [];
 		let target = input.threadId ? threads.find((thread) => thread.id === input.threadId) : undefined;
-		if (input.threadId && !target) return Response.json({ error: "Unknown side conversation" }, { status: 404 });
+		if (input.threadId && !target && !input.parentThreadId) return Response.json({ error: "Unknown side conversation" }, { status: 404 });
+		if (!target && input.parentThreadId) {
+			const parent = threads.find((thread) => thread.id === input.parentThreadId);
+			if (!parent) return Response.json({ error: "Unknown parent follow-up" }, { status: 404 });
+			if (!canNestFollowUp(parent.id, threads)) return Response.json({ error: "Follow-up nesting is limited to three levels" }, { status: 409 });
+			// The client generated this id; adopt it verbatim so its window and
+			// the durable thread are the same thing. The parent's anchor is the
+			// real lesson prose — a nested quote has no native message of its own.
+			target = { id: input.threadId!, anchor: parent.anchor, open: true,
+				createdAt: new Date().toISOString(), messages: [], parentThreadId: parent.id,
+				...(input.model ? { model: input.model } : {}) };
+		}
 		if (!target && input.anchor) {
 			const segment = sideSegmentId(record.messages, input.anchor.messageId);
 			if (!segment) return Response.json({ error: "The source is not a teaching segment in this session" }, { status: 400 });
@@ -195,7 +206,15 @@ export function createSideChatService(deps: SideChatDeps): SideChatService {
 			modelThread = thread;
 		}
 		const lesson = sideChatLessonDocument(record.messages);
-		const turns = sideChatModelTurns(modelThread, lesson);
+		// A nested thread inherits the lesson/passage from its parent exactly
+		// once, then replays its own turns without that context. If the parent
+		// is still awaiting an answer, bridge the role gap explicitly.
+		const parent = target.parentThreadId ? threads.find((thread) => thread.id === target.parentThreadId) : undefined;
+		const parentTurns = parent ? sideChatModelTurns(parent, lesson) : null;
+		if (parentTurns?.at(-1)?.role === "user") parentTurns.push({ role: "assistant", text: "(The parent follow-up has no answer yet.)" });
+		const turns = parentTurns
+			? [...parentTurns, ...sideChatModelTurns(modelThread, "", { includeContext: false })]
+			: sideChatModelTurns(modelThread, lesson);
 		if (input.working?.trim()) turns[turns.length - 1]!.text += `\n\nLearner's current working (not submitted):\n${input.working.trim()}`;
 		const instructions = deps.instructions();
 		const estimatedTokens = Math.ceil((instructions.length + turns.reduce((sum, turn) => sum + turn.text.length, 0)) / 4);

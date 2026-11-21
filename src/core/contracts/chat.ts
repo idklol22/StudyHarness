@@ -170,6 +170,10 @@ export interface SideChatThread {
 	 * means "resolve from Settings as today"; existing answers keep their own
 	 * recorded model. Same shape as ChatSettings.model. */
 	model?: { provider: string; id: string };
+	/** A nested follow-up branches from this thread. Walking the parent chain
+	 * gives its depth; root threads have no parent. Optional so records written
+	 * before nested follow-ups need no migration and no schema bump. */
+	parentThreadId?: string;
 }
 
 /** Persisted token accounting for one model call. Undefined means the

@@ -1,15 +1,30 @@
 "use client";
 
-/** #451's single floating/docked companion, backed by #487's durable service.
- * Closing detaches a view; messages are already saved, and returning can
- * subscribe to a still-running answer. No close-time commits or tutor notes. */
+/** #451's floating/docked companion, now a cascade of follow-up windows per
+ * chat plus nested follow-ups. Closing a window detaches only that view;
+ * messages live in `ChatRecord.sideChats`, drafts in memory, and layout in
+ * per-chat localStorage. No close-time commits or tutor notes. */
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import type { ImageContent } from "@earendil-works/pi-ai";
-import { serializeCitation, sideSegmentId, type ChatSettings, type LhMessage, type TextSelector, type SideChatMessage, type SideChatThread } from "@/src/core";
+import {
+	canNestFollowUp, newSideThreadId, serializeCitation, sideSegmentId,
+	type ChatSettings, type LhMessage, type TextSelector, type SideChatMessage, type SideChatThread,
+} from "@/src/core";
+import {
+	parseSideWindowState, serializeSideWindowState, sideWindowsStorageKey, type SideWindowState,
+} from "@/src/core";
+import { arrangeFrames, cascadeFrame, type SideThreadFrame, type SideThreadViewport } from "./side-thread-float";
 import { useServerEvent, useServerResync } from "./server-events";
 
 export type SideThreadAnchor = { kind: "range"; range: Range } | { kind: "element"; element: HTMLElement } | { kind: "composer" };
-export interface SidePassage { text: string; sourceMessageId: string; selector?: Omit<TextSelector, "text"> }
+export interface SidePassage {
+	text: string;
+	sourceMessageId: string;
+	selector?: Omit<TextSelector, "text">;
+	/** Set on a nested follow-up: the quoted passage has no native source, so
+	 *  it renders as a plain blockquote and is sent as a bare quote. */
+	parentThreadId?: string;
+}
 export interface SideThreadOpenArgs {
 	anchor: SideThreadAnchor;
 	passage?: SidePassage;
@@ -27,36 +42,71 @@ export interface SideThreadState {
 	anchor: SideThreadAnchor;
 	error?: string;
 	failedQuestion?: string;
+	/** The branch this window came from (nested follow-ups). */
+	parentThreadId?: string;
 	/** Explicit follow-up-header pick for the NEXT ask in this thread. Not
 	 *  persisted until an ask actually uses it. */
 	model?: { provider: string; id: string };
 }
+
+/** One manager owns every window. `frame`/`collapsed`/`arranged` are view
+ * state mirrored to localStorage; `mode` is mirrored onto each window so a
+ * `SideThreadBody` only ever needs its own state. */
+export interface SideThreadManagerState {
+	mode: "popover" | "panel";
+	windows: Record<string, SideThreadState>;
+	frames: Record<string, SideThreadFrame>;
+	collapsed: Record<string, boolean>;
+	focusedThreadId: string | null;
+	arranged: boolean;
+	previousFrames?: Record<string, SideThreadFrame>;
+}
+
 export type SideThreadAction =
-	| { type: "open"; segmentId: string; anchor: SideThreadAnchor; passage?: SidePassage; thread?: SideChatThread }
+	| { type: "open"; segmentId: string; anchor: SideThreadAnchor; passage?: SidePassage; thread?: SideChatThread;
+		threadId?: string; parentThreadId?: string; frame?: SideThreadFrame; viewport?: SideThreadViewport }
+	| { type: "focus"; threadId: string }
+	| { type: "collapse"; threadId: string }
+	| { type: "uncollapse"; threadId: string }
+	| { type: "close-window"; threadId: string }
+	| { type: "frame"; threadId: string; frame: SideThreadFrame }
+	| { type: "arrange-toggle"; viewport: SideThreadViewport }
+	| { type: "arrange"; viewport: SideThreadViewport }
+	| { type: "hydrate"; saved: SideWindowState; threads: readonly SideChatThread[] }
 	| { type: "snapshot"; thread: SideChatThread; answering?: boolean; text?: string }
 	| { type: "start"; threadId: string }
 	| { type: "accepted"; threadId: string }
 	| { type: "text"; threadId: string; text: string }
 	| { type: "error"; threadId: string; error: string; question?: string }
 	| { type: "done"; thread: SideChatThread }
-	| { type: "mode"; mode: "popover" | "panel" }
 	| { type: "model"; threadId: string; model?: { provider: string; id: string } }
-	| { type: "close" };
-export function sideThreadReducer(state: SideThreadState | null, action: SideThreadAction): SideThreadState | null {
-	if (action.type === "close") return null;
-	if (action.type === "open") {
-		const threadId = action.thread?.id ?? `side_${action.segmentId}`;
-		if (state?.threadId === threadId) return { ...state, ...(action.passage ? { pendingPassage: action.passage } : {}) };
-		return { threadId, segmentId: action.segmentId, messages: action.thread?.messages ?? [], answering: false, streamText: "",
-			mode: state?.mode ?? "popover", anchor: action.anchor, pendingPassage: action.passage };
-	}
-	if (!state) return state;
-	if (action.type === "mode") return { ...state, mode: action.mode };
-	const threadId = "thread" in action ? action.thread.id : action.threadId;
-	if (threadId !== state.threadId) return state;
-	if (action.type === "model") return { ...state, model: action.model };
+	| { type: "mode"; mode: "popover" | "panel" };
+
+export const emptySideThreadManager: SideThreadManagerState = {
+	mode: "popover", windows: {}, frames: {}, collapsed: {}, focusedThreadId: null, arranged: false,
+};
+
+function defaultFrame(viewport: SideThreadViewport): SideThreadFrame {
+	return { x: 8, y: 8, width: Math.min(416, Math.max(0, viewport.width - 16)), height: Math.max(0, Math.min(400, viewport.height - 16)) };
+}
+
+function arrangeWindows(state: SideThreadManagerState, viewport: SideThreadViewport): SideThreadManagerState {
+	const ids = Object.keys(state.windows);
+	if (!ids.length) return { ...state, arranged: true };
+	const frames = ids.map((id) => state.frames[id] ?? defaultFrame(viewport));
+	const arranged = arrangeFrames(frames, viewport);
+	return { ...state, arranged: true, frames: Object.fromEntries(ids.map((id, index) => [id, arranged[index]!])) };
+}
+
+function sameFrame(a: SideThreadFrame | undefined, b: SideThreadFrame): boolean {
+	return !!a && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+}
+
+type SideStreamAction = Extract<SideThreadAction, { type: "snapshot" | "start" | "accepted" | "text" | "error" | "done" | "model" }>;
+
+function streamWindow(window: SideThreadState, action: SideStreamAction): SideThreadState {
 	if (action.type === "snapshot" || action.type === "done") return {
-		...state, messages: action.thread.messages,
+		...window, messages: action.thread.messages,
 		...(action.type === "snapshot" ? { model: action.thread.model } : {}),
 		...(action.type === "done" || (action.type === "snapshot" && action.answering === false && action.thread.messages.at(-1)?.role === "assistant") ? { error: undefined } : {}),
 		...(action.type === "done" ? { answering: false, streamText: "" } : {
@@ -64,30 +114,130 @@ export function sideThreadReducer(state: SideThreadState | null, action: SideThr
 			...(action.text !== undefined ? { streamText: action.text } : {}),
 		}),
 	};
-	if (action.type === "start") return { ...state, answering: true, streamText: "", error: undefined, failedQuestion: undefined };
-	if (action.type === "accepted") return { ...state, pendingPassage: undefined };
-	if (action.type === "text") return { ...state, answering: true, streamText: action.text };
-	return { ...state, answering: false, error: action.error, failedQuestion: action.question };
+	if (action.type === "start") return { ...window, answering: true, streamText: "", error: undefined, failedQuestion: undefined };
+	if (action.type === "accepted") return { ...window, pendingPassage: undefined };
+	if (action.type === "text") return { ...window, answering: true, streamText: action.text };
+	if (action.type === "model") return { ...window, model: action.model };
+	return { ...window, answering: false, error: action.error, failedQuestion: action.question };
+}
+
+/** Multi-window reducer. Stream actions are keyed by threadId so a stale
+ *  stream can never overwrite a different (or closed) window. */
+export function sideThreadReducer(state: SideThreadManagerState = emptySideThreadManager, action: SideThreadAction): SideThreadManagerState {
+	switch (action.type) {
+		case "open": {
+			const threadId = action.threadId ?? action.thread?.id ?? `side_${action.segmentId}`;
+			const existing = state.windows[threadId];
+			const windows = existing
+				? { ...state.windows, [threadId]: { ...existing, mode: state.mode, ...(action.passage ? { pendingPassage: action.passage } : {}) } }
+				: { ...state.windows, [threadId]: {
+					threadId, segmentId: action.segmentId, messages: action.thread?.messages ?? [], answering: false, streamText: "",
+					mode: state.mode, anchor: action.anchor, pendingPassage: action.passage,
+					...(action.parentThreadId ? { parentThreadId: action.parentThreadId } : {}),
+				} };
+			const frames = action.frame && !sameFrame(state.frames[threadId], action.frame)
+				? { ...state.frames, [threadId]: action.frame } : state.frames;
+			const next: SideThreadManagerState = {
+				...state, windows, frames, focusedThreadId: threadId,
+				collapsed: { ...state.collapsed, [threadId]: false },
+			};
+			return state.arranged && action.viewport ? arrangeWindows(next, action.viewport) : next;
+		}
+		case "focus":
+			return Object.hasOwn(state.windows, action.threadId) ? { ...state, focusedThreadId: action.threadId } : state;
+		case "collapse":
+			return Object.hasOwn(state.windows, action.threadId) && !state.collapsed[action.threadId]
+				? { ...state, collapsed: { ...state.collapsed, [action.threadId]: true } } : state;
+		case "uncollapse":
+			return Object.hasOwn(state.windows, action.threadId) && state.collapsed[action.threadId]
+				? { ...state, collapsed: { ...state.collapsed, [action.threadId]: false } } : state;
+		case "close-window": {
+			if (!Object.hasOwn(state.windows, action.threadId)) return state;
+			const windows = { ...state.windows }; delete windows[action.threadId];
+			const frames = { ...state.frames }; delete frames[action.threadId];
+			const collapsed = { ...state.collapsed }; delete collapsed[action.threadId];
+			const focusedThreadId = state.focusedThreadId === action.threadId ? Object.keys(windows).at(-1) ?? null : state.focusedThreadId;
+			return { ...state, windows, frames, collapsed, focusedThreadId };
+		}
+		case "frame":
+			return Object.hasOwn(state.windows, action.threadId) && !sameFrame(state.frames[action.threadId], action.frame)
+				? { ...state, frames: { ...state.frames, [action.threadId]: action.frame } } : state;
+		case "arrange":
+			return arrangeWindows(state, action.viewport);
+		case "arrange-toggle":
+			if (!state.arranged) return { ...arrangeWindows(state, action.viewport), previousFrames: { ...state.frames } };
+			return { ...state, arranged: false, frames: state.previousFrames ?? state.frames, previousFrames: undefined };
+		case "hydrate": {
+			// Only windows whose durable thread still exists come back. The
+			// anchor is a benign placeholder: geometry and messages are what the
+			// restored view needs until a real selection re-anchors it.
+			const byId = new Map(action.threads.map((thread) => [thread.id, thread]));
+			const windows: Record<string, SideThreadState> = {};
+			for (const id of Object.keys(action.saved.windows)) {
+				const thread = byId.get(id);
+				if (!thread) continue;
+				windows[id] = { threadId: id, segmentId: thread.anchor.messageId, messages: thread.messages,
+					answering: false, streamText: "", mode: state.mode, anchor: { kind: "composer" },
+					...(thread.parentThreadId ? { parentThreadId: thread.parentThreadId } : {}) };
+			}
+			const frames = Object.fromEntries(Object.entries(action.saved.windows).filter(([id]) => Object.hasOwn(windows, id))
+				.map(([id, entry]) => [id, entry.frame as SideThreadFrame]));
+			const collapsed = Object.fromEntries(Object.entries(action.saved.windows).filter(([id]) => Object.hasOwn(windows, id))
+				.map(([id, entry]) => [id, entry.collapsed]));
+			const focusedThreadId = action.saved.focusedThreadId && Object.hasOwn(windows, action.saved.focusedThreadId) ? action.saved.focusedThreadId : null;
+			return { ...state, windows, frames, collapsed, focusedThreadId,
+				arranged: action.saved.arranged,
+				...(action.saved.previousFrames ? { previousFrames: { ...action.saved.previousFrames } as Record<string, SideThreadFrame> } : {}) };
+		}
+		case "mode":
+			return { ...state, mode: action.mode,
+				windows: Object.fromEntries(Object.entries(state.windows).map(([id, window]) => [id, { ...window, mode: action.mode }])) };
+		default: {
+			const threadId = "thread" in action ? action.thread.id : action.threadId;
+			const window = state.windows[threadId];
+			if (!window) return state; // closed or never opened: stale stream ignored
+			const updated = streamWindow(window, action);
+			return updated === window ? state : { ...state, windows: { ...state.windows, [threadId]: updated } };
+		}
+	}
+}
+
+/** Convert the manager into the localStorage payload (view state only). */
+export function sideWindowStateOf(manager: SideThreadManagerState): SideWindowState {
+	return {
+		windows: Object.fromEntries(Object.entries(manager.windows).map(([id, window]) => [id, {
+			frame: manager.frames[id] ?? { x: 8, y: 8, width: 416, height: 400 }, collapsed: manager.collapsed[id] === true,
+		}])),
+		focusedThreadId: manager.focusedThreadId,
+		arranged: manager.arranged,
+		...(manager.previousFrames ? { previousFrames: manager.previousFrames } : {}),
+	};
+}
+
+function viewportSize(): SideThreadViewport {
+	if (typeof window === "undefined") return { width: 1400, height: 900 };
+	return { width: window.innerWidth, height: window.innerHeight };
 }
 
 export function useSideThread(chatId: string, messages: readonly LhMessage[], getWorking?: () => string) {
-	const [state, dispatch] = useReducer(sideThreadReducer, null);
+	const [manager, dispatch] = useReducer(sideThreadReducer, emptySideThreadManager);
 	const [threads, setThreads] = useState<SideChatThread[]>([]);
-	const stateRef = useRef(state); stateRef.current = state;
+	const managerRef = useRef(manager); managerRef.current = manager;
 	const messagesRef = useRef(messages); messagesRef.current = messages;
 	const threadsRef = useRef(threads); threadsRef.current = threads;
 	const workingRef = useRef(getWorking); workingRef.current = getWorking;
-	const connection = useRef<{ controller: AbortController; token: number } | null>(null);
+	const connections = useRef(new Map<string, { controller: AbortController; token: number }>());
 	const serial = useRef(0);
 	const revision = useRef(0);
 	const refreshSerial = useRef(0);
-	const uncertain = useRef<{ segmentId: string; text: string; quote?: string; requestId: string } | null>(null);
+	const uncertain = useRef(new Map<string, { segmentId: string; text: string; quote?: string; requestId: string }>());
 	const drafts = useRef(new Map<string, string>());
 	const [, syncExternalDraft] = useState(0);
+	const state = manager.focusedThreadId ? manager.windows[manager.focusedThreadId] ?? null : null;
 	const draftFor = useCallback((threadId: string) => drafts.current.get(threadId) ?? "", []);
 	const saveDraft = useCallback((threadId: string, text: string, notify = false) => {
 		drafts.current.set(threadId, text);
-		if (notify) syncExternalDraft((revision) => revision + 1);
+		if (notify) syncExternalDraft((value) => value + 1);
 	}, []);
 	const adopt = useCallback((thread: SideChatThread) => {
 		revision.current++;
@@ -103,19 +253,43 @@ export function useSideThread(chatId: string, messages: readonly LhMessage[], ge
 			const payload = await response.json() as { threads: SideChatThread[]; answering: Record<string, string> };
 			if (request !== refreshSerial.current || before !== revision.current) return;
 			setThreads(payload.threads);
-			const current = stateRef.current;
-			const thread = current && payload.threads.find((entry) => entry.id === current.threadId);
-			if (thread) dispatch({ type: "snapshot", thread,
-				answering: Object.hasOwn(payload.answering, thread.id), text: payload.answering[thread.id] ?? "" });
+			for (const id of Object.keys(managerRef.current.windows)) {
+				const thread = payload.threads.find((entry) => entry.id === id);
+				if (thread) dispatch({ type: "snapshot", thread,
+					answering: Object.hasOwn(payload.answering, id), text: payload.answering[id] ?? "" });
+			}
 		} catch { /* a later change/resync retries a detached view's read */ }
 	}, [chatId]);
-	useEffect(() => { void refresh(); return () => { refreshSerial.current++; connection.current?.controller.abort(); }; }, [refresh]);
+	useEffect(() => { void refresh(); return () => { refreshSerial.current++; for (const { controller } of connections.current.values()) controller.abort(); connections.current.clear(); }; }, [refresh]);
 	useServerEvent("side-chats-changed", (event) => { if (event.chatId === chatId) void refresh(); });
 	useServerEvent("record-changed", (event) => { if (event.chatId === chatId) void refresh(); });
 	useServerResync(() => { void refresh(); });
 
+	// Per-chat layout: read once on mount, apply once durable threads arrive,
+	// then write debounced. The durable threads themselves are never mirrored.
+	const pendingLayout = useRef<SideWindowState | null>(null);
+	useEffect(() => {
+		if (typeof localStorage === "undefined") return;
+		try {
+			pendingLayout.current = parseSideWindowState(localStorage.getItem(sideWindowsStorageKey(chatId)));
+		} catch { /* a corrupt layout just starts fresh */ }
+	}, [chatId]);
+	useEffect(() => {
+		if (!pendingLayout.current || !threads.length) return;
+		const saved = pendingLayout.current;
+		pendingLayout.current = null;
+		dispatch({ type: "hydrate", saved, threads });
+	}, [threads]);
+	useEffect(() => {
+		if (typeof localStorage === "undefined") return;
+		const timer = setTimeout(() => {
+			try { localStorage.setItem(sideWindowsStorageKey(chatId), serializeSideWindowState(sideWindowStateOf(manager))); } catch { /* private mode */ }
+		}, 150);
+		return () => clearTimeout(timer);
+	}, [chatId, manager]);
+
 	const consume = useCallback(async (response: Response, threadId: string, token: number) => {
-		if (token !== connection.current?.token) { await response.body?.cancel(); return; }
+		if (token !== connections.current.get(threadId)?.token) { await response.body?.cancel(); return; }
 		if (!response.ok) {
 			const body = await response.json().catch(() => null) as { error?: string | { message?: string } } | null;
 			throw new Error(typeof body?.error === "string" ? body.error : body?.error?.message ?? "The side conversation could not be reached.");
@@ -124,13 +298,13 @@ export function useSideThread(chatId: string, messages: readonly LhMessage[], ge
 		if (!reader) throw new Error("The side answer had no response stream.");
 		const decoder = new TextDecoder(); let buffer = ""; let terminal = false;
 		const apply = (line: string) => {
-			if (!line.trim() || token !== connection.current?.token) return;
+			if (!line.trim() || token !== connections.current.get(threadId)?.token) return;
 			const event = JSON.parse(line) as { type: string; thread?: SideChatThread; text?: string; error?: string };
 			if (event.type === "done" || event.type === "error") terminal = true;
 			if (event.thread) {
 				adopt(event.thread);
 				dispatch({ type: event.type === "done" ? "done" : "snapshot", thread: event.thread });
-				uncertain.current = null;
+				uncertain.current.delete(threadId);
 			} else if (event.type === "text") {
 				revision.current++; // an older GET must not rewind a newer stream tail
 				dispatch({ type: "text", threadId, text: event.text ?? "" });
@@ -145,81 +319,121 @@ export function useSideThread(chatId: string, messages: readonly LhMessage[], ge
 				let newline: number;
 				while ((newline = buffer.indexOf("\n")) >= 0) { apply(buffer.slice(0, newline)); buffer = buffer.slice(newline + 1); }
 			}
-			if (!terminal && token === connection.current?.token) throw new Error("The side answer disconnected. Reopen the conversation to reconnect.");
+			if (!terminal && token === connections.current.get(threadId)?.token) throw new Error("The side answer disconnected. Reopen the conversation to reconnect.");
 		} finally { reader.releaseLock(); }
 	}, [adopt]);
 
+	const detach = useCallback((threadId: string) => {
+		connections.current.get(threadId)?.controller.abort();
+		connections.current.delete(threadId);
+	}, []);
 	const attach = useCallback((thread: SideChatThread) => {
-		connection.current?.controller.abort();
+		detach(thread.id);
 		const controller = new AbortController(); const token = ++serial.current;
-		connection.current = { controller, token };
+		connections.current.set(thread.id, { controller, token });
 		void fetch(`/api/chats/${chatId}/side-chats/${thread.id}`, { cache: "no-store", signal: controller.signal })
 			.then((response) => consume(response, thread.id, token))
-			.catch((error) => { if (!controller.signal.aborted && token === connection.current?.token) dispatch({ type: "error", threadId: thread.id, error: String(error.message ?? error) }); });
-	}, [chatId, consume]);
+			.catch((error) => { if (!controller.signal.aborted && connections.current.get(thread.id)?.token === token) dispatch({ type: "error", threadId: thread.id, error: String(error.message ?? error) }); });
+	}, [chatId, consume, detach]);
+
+	const cascadeFromFocused = useCallback((viewport: SideThreadViewport): SideThreadFrame | undefined => {
+		const focused = managerRef.current.focusedThreadId;
+		const frame = focused ? managerRef.current.frames[focused] : undefined;
+		return frame ? cascadeFrame(frame, viewport) : undefined;
+	}, []);
 	const open = useCallback(({ anchor, passage, sourceMessageId, questionCallId }: SideThreadOpenArgs) => {
 		const source = sourceMessageId ?? passage?.sourceMessageId ?? (questionCallId ? messagesRef.current.find((message) => message.role === "assistant" &&
 			message.content.some((block) => block.type === "toolCall" && block.id === questionCallId))?.id : undefined);
 		const segmentId = sideSegmentId(messagesRef.current, source);
 		if (!segmentId) return;
 		const thread = threadsRef.current.find((entry) => entry.anchor.messageId === segmentId);
-		dispatch({ type: "open", segmentId, anchor, passage, thread });
+		const threadId = thread?.id ?? `side_${segmentId}`;
+		const viewport = viewportSize();
+		// A second selection in the same segment focuses the existing window.
+		dispatch({ type: "open", segmentId, anchor, passage, thread, threadId,
+			...(managerRef.current.windows[threadId] ? {} : { frame: cascadeFromFocused(viewport) }), viewport });
 		if (thread) attach(thread);
-		else { connection.current?.controller.abort(); connection.current = null; }
-	}, [attach]);
+		else detach(threadId);
+	}, [attach, cascadeFromFocused, detach]);
+	const openNested = useCallback((parentThreadId: string, passage: SidePassage, anchor: SideThreadAnchor) => {
+		const parent = managerRef.current.windows[parentThreadId];
+		if (!parent || !canNestFollowUp(parentThreadId, threadsRef.current)) return;
+		const viewport = viewportSize();
+		dispatch({ type: "open", segmentId: parent.segmentId, anchor: parent.anchor, threadId: newSideThreadId(),
+			parentThreadId, passage: { ...passage, parentThreadId }, frame: cascadeFromFocused(viewport), viewport });
+	}, [cascadeFromFocused]);
+	const focus = useCallback((threadId: string) => dispatch({ type: "focus", threadId }), []);
+	const collapse = useCallback((threadId: string) => dispatch({ type: "collapse", threadId }), []);
+	const uncollapse = useCallback((threadId: string) => dispatch({ type: "uncollapse", threadId }), []);
+	const closeWindow = useCallback((threadId: string) => { detach(threadId); dispatch({ type: "close-window", threadId }); }, [detach]);
 	const close = useCallback((expectedThreadId?: string) => {
-		if (expectedThreadId && stateRef.current?.threadId !== expectedThreadId) return;
-		connection.current?.controller.abort(); connection.current = null;
-		dispatch({ type: "close" });
+		const id = expectedThreadId ?? managerRef.current.focusedThreadId;
+		if (id) closeWindow(id);
+	}, [closeWindow]);
+	const collapseFocused = useCallback(() => {
+		const id = managerRef.current.focusedThreadId;
+		if (id) dispatch({ type: "collapse", threadId: id });
 	}, []);
+	const setFrame = useCallback((threadId: string, frame: SideThreadFrame) => dispatch({ type: "frame", threadId, frame }), []);
+	const toggleArrange = useCallback(() => dispatch({ type: "arrange-toggle", viewport: viewportSize() }), []);
+
 	const ask = useCallback(async (text: string, retry = false, expectedThreadId?: string, images?: readonly Readonly<ImageContent>[]): Promise<boolean> => {
-		const current = stateRef.current;
-		if (!current || (expectedThreadId && expectedThreadId !== current.threadId) || current.answering || (!text.trim() && !images?.length && !retry)) return false;
+		const threadId = expectedThreadId ?? managerRef.current.focusedThreadId;
+		const current = threadId ? managerRef.current.windows[threadId] : null;
+		if (!current || current.answering || (!text.trim() && !images?.length && !retry)) return false;
 		const passage = current.pendingPassage;
-		const quote = passage ? serializeCitation({ version: 1, chatId, messageId: passage.sourceMessageId, text: passage.text,
+		const quote = passage && !passage.parentThreadId ? serializeCitation({ version: 1, chatId, messageId: passage.sourceMessageId, text: passage.text,
 			...(passage.selector ?? { start: 0, end: passage.text.length, prefix: "", suffix: "" }) }) : undefined;
-		const previous = uncertain.current;
+		const previous = uncertain.current.get(current.threadId);
 		const requestId = previous?.segmentId === current.segmentId && previous.text === text && previous.quote === quote
 			? previous.requestId : `ask_${crypto.randomUUID().replaceAll("-", "")}`;
-		uncertain.current = { segmentId: current.segmentId, text, quote, requestId };
-		connection.current?.controller.abort();
+		uncertain.current.set(current.threadId, { segmentId: current.segmentId, text, quote, requestId });
+		detach(current.threadId);
 		const controller = new AbortController(); const token = ++serial.current;
-		connection.current = { controller, token };
+		connections.current.set(current.threadId, { controller, token });
 		revision.current++;
 		dispatch({ type: "start", threadId: current.threadId });
 		try {
 			const existing = threadsRef.current.some((thread) => thread.id === current.threadId);
 			const working = current.segmentId === sideSegmentId(messagesRef.current) ? workingRef.current?.() : undefined;
 			const chosen = current.model;
+			const identity = existing ? { threadId: current.threadId }
+				: current.parentThreadId ? { threadId: current.threadId, parentThreadId: current.parentThreadId } : { anchor: {
+					messageId: current.segmentId, partId: `${current.segmentId}-t0`, blockIndex: 0, blockText: "This teaching segment and its question.",
+				} };
 			const response = await fetch(`/api/chats/${chatId}/side-chats`, {
 				method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
-				body: JSON.stringify({ ...(existing ? { threadId: current.threadId } : { anchor: {
-					messageId: current.segmentId, partId: `${current.segmentId}-t0`, blockIndex: 0, blockText: "This teaching segment and its question.",
-				} }), text, quotes: passage ? [passage.text] : [], ...(quote ? { quoteCitations: [quote] } : {}), ...(images?.length ? { images: images.map(image => ({ ...image })) } : {}), requestId, ...(retry ? { retry: true, threadId: current.threadId } : {}), ...(working ? { working } : {}), ...(chosen ? { model: chosen } : {}) }),
+				body: JSON.stringify({ ...identity, text, quotes: passage ? [passage.text] : [], ...(quote ? { quoteCitations: [quote] } : {}),
+					...(images?.length ? { images: images.map(image => ({ ...image })) } : {}), requestId, ...(retry ? { retry: true, threadId: current.threadId } : {}),
+					...(working ? { working } : {}), ...(chosen ? { model: chosen } : {}) }),
 			});
 			if (!response.ok) { await consume(response, current.threadId, token); return false; }
-			// Accepted and durable before streaming: the UI can clear its draft.
 			dispatch({ type: "accepted", threadId: current.threadId });
 			void consume(response, current.threadId, token).catch((error) => {
-				if (!controller.signal.aborted && token === connection.current?.token) {
+				if (!controller.signal.aborted && connections.current.get(current.threadId)?.token === token) {
 					dispatch({ type: "error", threadId: current.threadId, error: String(error.message ?? error) }); void refresh();
 				}
 			});
 			return true;
 		} catch (error) {
-			if (!controller.signal.aborted && token === connection.current?.token) dispatch({ type: "error", threadId: current.threadId, error: String((error as Error).message ?? error), question: text });
+			if (!controller.signal.aborted && connections.current.get(current.threadId)?.token === token) {
+				dispatch({ type: "error", threadId: current.threadId, error: String((error as Error).message ?? error), question: text });
+			}
 			return false;
 		}
-	}, [chatId, consume, refresh]);
-	const stop = useCallback(() => {
-		const current = stateRef.current;
-		if (current) void fetch(`/api/chats/${chatId}/side-chats/${current.threadId}/stop`, { method: "POST" }).catch(() => {});
+	}, [chatId, consume, detach, refresh]);
+	const stop = useCallback((threadId?: string) => {
+		const id = typeof threadId === "string" ? threadId : managerRef.current.focusedThreadId;
+		if (id) void fetch(`/api/chats/${chatId}/side-chats/${id}/stop`, { method: "POST" }).catch(() => {});
 	}, [chatId]);
-	const setModel = useCallback((model?: ChatSettings["model"]) => {
-		const current = stateRef.current;
-		if (current) dispatch({ type: "model", threadId: current.threadId, model });
+	const setModel = useCallback((model?: ChatSettings["model"], threadId?: string) => {
+		const id = threadId ?? managerRef.current.focusedThreadId;
+		if (id) dispatch({ type: "model", threadId: id, model });
 	}, []);
-	return { state, threads, open, close, ask, stop, setModel, draftFor, saveDraft, currentSegmentId: sideSegmentId(messages),
+	return {
+		state, manager, threads, windows: manager.windows, frames: manager.frames, collapsed: manager.collapsed, arranged: manager.arranged,
+		open, openNested, focus, collapse, uncollapse, close, closeWindow, collapseFocused, setFrame, toggleArrange,
+		ask, stop, setModel, draftFor, saveDraft, currentSegmentId: sideSegmentId(messages),
 		expand: () => dispatch({ type: "mode", mode: "panel" }),
 		float: () => dispatch({ type: "mode", mode: "popover" }),
 		hasHistory: (sourceMessageId: string) => {
