@@ -61,7 +61,7 @@ const view = (rowsData: SubjectRowData[], lib: Library, over: Partial<React.Comp
 		<SubjectPanelView
 			rows={rowsData}
 			library={lib}
-			collapsed={new Set()}
+			expanded={new Set()}
 			pathname="/"
 			adding=""
 			onToggle={() => {}}
@@ -145,16 +145,22 @@ describe("Subjects panel markup", () => {
 		assert.doesNotMatch(html, /opacity-0/, "no hover-only actions — that was the old tree's problem");
 	});
 
-	it("topics render one level deep with links and chat counts, and collapse hides them", () => {
+	it("starts collapsed: topics hidden with right-chevron Expand, and expand reveals them with Collapse", () => {
 		const { data, lib, ml, dp } = rows();
-		const open = view(data, lib);
+		const collapsed = view(data, lib);
+		assert.doesNotMatch(collapsed, new RegExp(`data-testid="topic-${dp}"`), "topics are hidden by default");
+		assert.match(collapsed, new RegExp(`data-testid="subject-${ml}"`), "the subject row remains");
+		assert.match(collapsed, /aria-expanded="false"/, "chevron starts collapsed");
+		assert.match(collapsed, /aria-label="Expand Machine Learning"/);
+		assert.doesNotMatch(collapsed, /rotate-90/, "chevron is not rotated while collapsed");
+
+		const open = view(data, lib, { expanded: new Set([ml]) });
 		assert.match(open, new RegExp(`data-testid="topic-${dp}"`));
 		assert.match(open, new RegExp(`href="/subjects/${ml}/${dp}"`));
 		assert.match(open, /2 chats/);
-
-		const collapsed = view(data, lib, { collapsed: new Set([ml]) });
-		assert.doesNotMatch(collapsed, new RegExp(`data-testid="topic-${dp}"`), "collapsed subjects hide their topics");
-		assert.match(collapsed, new RegExp(`data-testid="subject-${ml}"`), "the subject row remains");
+		assert.match(open, /aria-expanded="true"/, "expanded subjects open their chevron");
+		assert.match(open, /aria-label="Collapse Machine Learning"/);
+		assert.match(open, /rotate-90/, "chevron rotates when expanded");
 	});
 
 	it("the add-subject action reveals an inline input; an empty library has an empty hint", () => {
