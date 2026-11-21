@@ -74,7 +74,12 @@ export type KeyAction =
 	| "ws-next-tab"
 	// T36 — zoomed-out Activities-style overview. A second ws-maximize press
 	// inside the double-tap window toggles the same boolean.
-	| "ws-overview";
+	| "ws-overview"
+	// T40 — stack the focused window as a tab onto its distinct predecessor in
+	// focus order, and split the active tab back out into its own tile. Both
+	// ride mod+alt so they stay safe while a field owns the keypress.
+	| "ws-stack"
+	| "ws-split-tab";
 
 /** Where the cheat sheet groups an action (display only — dispatch is
  *  global; a seam that isn't mounted simply no-ops). */
@@ -162,6 +167,10 @@ export const KEYBOARD_ACTIONS: readonly KeyActionDef[] = [
 	// boolean. mod+alt stays typing-safe; double-↑ is handled by the mounted
 	// workspace on the ws-maximize event, with this binding as its reset key.
 	{ id: "ws-overview", label: "Toggle window overview", scope: "workspace", binding: "mod+alt+o" },
+	// T40 — stack/split the focused window. mod matches Ctrl AND Meta, and the
+	// mod+alt+ prefix keeps both chords typing-safe (isTypingSafeWorkspaceBinding).
+	{ id: "ws-stack", label: "Stack window onto previous window (tab)", scope: "workspace", binding: "mod+alt+s" },
+	{ id: "ws-split-tab", label: "Split active tab into its own tile", scope: "workspace", binding: "mod+alt+shift+s" },
 ];
 
 export type KeymapAction = KeyAction | `plugin:${string}:${string}`;
@@ -313,15 +322,22 @@ export function kbdEventForAction(action: KeyAction): string {
 	return `lh:kbd-${action}`;
 }
 
+/** True when the element is a typing surface (input, textarea, select or a
+ *  contentEditable). Shared by the keyboard guard and T42's hover focus, so
+ *  a caret in a text field is never stolen or interrupted. */
+export function isTypingElement(target: Element | null): boolean {
+	if (!target) return false;
+	const element = target as HTMLElement;
+	const tag = element.tagName;
+	if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+	return element.isContentEditable;
+}
+
 /** True when the event lands in a typing surface (input, textarea, or a
  *  contentEditable). In one, only mod/alt combos (and Tab, which types
  *  nothing) may fire — bare keys belong to the field (typing, caret). */
 export function isTypingSurface(e: KeyboardEvent): boolean {
-	const target = e.target as HTMLElement | null;
-	if (!target) return false;
-	const tag = target.tagName;
-	if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
-	return target.isContentEditable;
+	return isTypingElement(e.target as Element | null);
 }
 
 /** macOS styling for binding display ("⌘D", "⇧⇥", "⌥↑"). */

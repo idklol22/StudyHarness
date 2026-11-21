@@ -20,7 +20,7 @@ import {
 describe("FACTORY_SETTINGS (the compiled factory layer)", () => {
 	it("pins the owner-decided defaults", () => {
 		assert.equal(CURRENT_SETTINGS_VERSION, 1);
-		assert.deepEqual(FACTORY_SETTINGS.general, { autoUpdate: true });
+		assert.deepEqual(FACTORY_SETTINGS.general, { autoUpdate: true, focusFollowsMouse: false });
 		assert.deepEqual(FACTORY_SETTINGS.agent, {
 			workerRequestConcurrency: 8,
 			// T25: interactive retry/fallback order.
@@ -74,7 +74,7 @@ describe("sanitizeUserSettings", () => {
 	it("round-trips a fully valid record field-for-field", () => {
 		const record = {
 			version: 1,
-			general: { autoUpdate: false },
+			general: { autoUpdate: false, focusFollowsMouse: true },
 			agent: {
 				models: {
 					researcher: { model: { provider: "openrouter", id: "qwen/qwen3.8-flash" }, thinkingLevel: "high" },
@@ -115,9 +115,17 @@ describe("sanitizeUserSettings", () => {
 		assert.deepEqual(out.general, { autoUpdate: true });
 	});
 
+	it("general.focusFollowsMouse keeps a strict boolean and drops other types", () => {
+		assert.deepEqual(sanitizeUserSettings({ version: 1, general: { focusFollowsMouse: true } })?.general,
+			{ focusFollowsMouse: true });
+		assert.deepEqual(sanitizeUserSettings({ version: 1, general: { focusFollowsMouse: "yes" } })?.general, {});
+		assert.deepEqual(sanitizeUserSettings({ version: 1, general: { autoUpdate: false, focusFollowsMouse: false } })?.general,
+			{ autoUpdate: false, focusFollowsMouse: false });
+	});
+
 	it("wrong-typed fields DROP (resolve to factory), never crash", () => {
 		const out = sanitizeUserSettings({
-			general: { autoUpdate: "yes" },
+			general: { autoUpdate: "yes", focusFollowsMouse: "yes" },
 			agent: { tools: { research: "no" }, prompts: { "system-prompt.md": 1 }, models: { researcher: "fast" } },
 			appearance: { theme: "Sepia!", sessionNameSerif: "true" },
 			graph: { enabled: 0 },

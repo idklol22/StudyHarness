@@ -254,6 +254,27 @@ describe("Settings integration", () => {
 		assert.equal(q(host, "toggle-auto-update")!.getAttribute("aria-checked"), "false");
 	});
 
+	it("the focus-follows-mouse row sends the complete General section, preserving autoUpdate", async () => {
+		bridge();
+		const record = { version: 1, general: { autoUpdate: true, futureSibling: "keep" } };
+		const puts: unknown[] = [];
+		globalThis.fetch = async (input, init) => {
+			assert.equal(String(input), init?.method === "PUT" ? "/api/settings/general" : "/api/settings");
+			if (init?.method === "PUT") {
+				const body = JSON.parse(String(init.body)); puts.push(body);
+				return Response.json({ settings: { ...record, general: body } });
+			}
+			return Response.json({ settings: record });
+		};
+		const host = await mount(<SettingsDialogBody initialSection="general" onClose={() => {}} />);
+		assert.ok(q(host, "row-focus-follows-mouse"));
+		assert.equal(q(host, "toggle-focus-follows-mouse")!.getAttribute("aria-checked"), "false");
+		await click(q(host, "toggle-focus-follows-mouse"));
+		assert.deepEqual(puts, [{ autoUpdate: true, futureSibling: "keep", focusFollowsMouse: true }]);
+		assert.equal(q(host, "toggle-focus-follows-mouse")!.getAttribute("aria-checked"), "true");
+		assert.equal(q(host, "toggle-auto-update")!.getAttribute("aria-checked"), "true");
+	});
+
 	it("the shell's navigation request opens General, but opening alone never checks", async () => {
 		const b = bridge();
 		globalThis.fetch = async () => Response.json({ settings: { version: 1 } });

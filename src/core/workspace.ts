@@ -27,7 +27,16 @@ import { parseSideWindowState } from "./side-thread-windows.ts";
 export type WorkspaceKind = "chat" | "reader" | "followup";
 export type SnapEdge = "left" | "right" | "top" | "bottom";
 
-export interface WorkspaceWindow { id: string; kind: WorkspaceKind; refId: string; title: string }
+export interface WorkspaceWindow {
+	id: string;
+	kind: WorkspaceKind;
+	refId: string;
+	title: string;
+	/** T41: a shared tab stack this window joins when newly discovered. Only
+	 *  subject files (`pdf`/`note` readers) carry `"files"`; figures, the files
+	 *  picker, chats and follow-ups are unstacked. Not persisted in the layout. */
+	stackKey?: string;
+}
 
 /** `windows` is kept as a mirror of `slots.map(slot => slot[0]!)` so records
  *  written before stacks existed still load. When `slots` is absent, `windows`
@@ -191,6 +200,49 @@ export function activeTabForSlot(layout: WorkspaceLayout, slot: readonly string[
 	return active && slot.includes(active) ? active : anchor;
 }
 
+/** A window id's shared-stack membership, derived from the id because the
+ *  layout stores ids only (and T41 deliberately persists no `stackKey`).
+ *  `reader:pdf:*` and `reader:note:*` — including citation instances like
+ *  `reader:pdf:m1#1` — are subject files in the `"files"` stack. Figures, the
+ *  `reader:files:files` picker, chats and follow-ups belong to no stack. */
+function stackKeyForWindowId(id: string): string | undefined {
+	return /^reader:(?:pdf|note):/.test(id) ? "files" : undefined;
+}
+
+/**
+ * T41 — the single reducer action for a window first seen in the registry
+ * reconcile effect. A window carrying `stackKey` joins the matching live stack:
+ * scan columns left→right / slots top→bottom for the first slot holding a
+ * member of that stack, then stack onto that slot's ACTIVE tab (never a stored
+ * id that may since have been removed). With no key, or no live member, dock a
+ * fresh column on `edge` of `width`.
+ *
+ * Pure and total: `layout` is only read; an empty/unknown input still yields a
+ * valid dock action.
+ */
+export function newWindowAction(
+	layout: WorkspaceLayout,
+	win: WorkspaceWindow,
+	width?: number,
+	edge?: SnapEdge,
+): WorkspaceAction {
+	const dock: WorkspaceAction = {
+		type: "dock",
+		id: win?.id ?? "",
+		edge: edge ?? "right",
+		width: width ?? DEFAULT_COLUMN_WIDTH,
+	};
+	if (!win?.stackKey || !layout?.columns?.length) return dock;
+	for (const column of layout.columns) {
+		for (const slot of slotsOf(column)) {
+			if (slot.some((id) => stackKeyForWindowId(id) === win.stackKey)) {
+				return { type: "stack", id: win.id, ontoId: activeTabForSlot(layout, slot) };
+			}
+		}
+	}
+	return dock;
+}
+
 /** Rebuild the anchor-keyed active-tab record after any slot change. Entries
  *  for non-anchors, departed ids and ids no longer in their slot are dropped;
  *  a valid `focusedId` inside a slot repairs a stale anchor key. Entries for
@@ -264,6 +316,52 @@ export function snapEdge(pointer: WorkspacePoint, rect: WorkspaceRect, margin: n
 export function snapEdgeForDrag(pointer: WorkspacePoint, area: WorkspaceRect, shiftHeld: boolean, margin: number = FLOAT_SNAP_MARGIN): SnapEdge | null {
 	if (shiftHeld) return null;
 	return snapEdge(pointer, area, margin);
+}
+
+/**
+ * T39 — the single, pure snap/move/free decision behind every workspace drag,
+ * including floating follow-ups. The DOM-owning caller detects stack/reorder/
+ * tab-split targets and passes the already-measured geometry in; this helper
+ * only resolves the three placement outcomes. No DOM, no React, no mutation,
+ * and no viewport clamp — an exact free frame survives verbatim (04).
+ */
+export interface DragDecisionInput {
+	pointer: { x: number; y: number; shiftKey: boolean };
+	/** Workspace area rect, in the same coordinate space as `pointer`. */
+	bounds: WorkspaceRect;
+	/** `layout.floating[id]` for a float; measured DOM frame for a docked tile. */
+	start: Frame;
+	/** Grab offset (pointer minus frame origin) captured on pointerdown. */
+	offset: { x: number; y: number };
+	/** Pointer inside the board rect — gates `move` (columnAtPoint clamps x). */
+	inside: boolean;
+	/** Column under the pointer, used by `move` and top/bottom `dock`. */
+	columnId?: string;
+	/** Insertion index inside that column, used by `move`. */
+	index?: number;
+	/** Dock width from the caller's `widthOf()`. */
+	width: number;
+	/** Suppress only top/bottom snap (phone-sized boards keep left/right). */
+	shortAxis?: boolean;
+}
+
+export type DragDecision =
+	| { kind: "dock"; edge: SnapEdge; columnId?: string; width: number }
+	| { kind: "move"; columnId: string; index: number }
+	| { kind: "undock"; frame: Frame };
+
+export function dragDecisionFor(input: DragDecisionInput): DragDecision {
+	const { pointer, bounds, start, offset, inside, columnId, index, width, shortAxis } = input;
+	const detected = snapEdgeForDrag(pointer, bounds, pointer.shiftKey, FLOAT_SNAP_MARGIN);
+	const edge = shortAxis && (detected === "top" || detected === "bottom") ? null : detected;
+	if (edge) return { kind: "dock", edge, columnId, width };
+	if (!pointer.shiftKey && inside && columnId) return { kind: "move", columnId, index: index ?? 0 };
+	return { kind: "undock", frame: {
+		x: pointer.x - offset.x,
+		y: pointer.y - offset.y,
+		width: start.width,
+		height: start.height,
+	} };
 }
 
 /** The translucent drop target. Left/right take 40% of the whole board;
@@ -696,7 +794,10 @@ export function workspaceReducer(layout: WorkspaceLayout, action: WorkspaceActio
 		}
 		case "stack": {
 			if (action.id === action.ontoId) return layout;
-			if (!firstPlacement(layout, action.id)) return layout;
+			// T41: a newly discovered file is stacked before it has any
+			// placement, so — like `dock`/`undock` — `stack` may introduce an
+			// absent id. `removeIdImpl` still repairs an id that IS present, and
+			// the target check below rejects a missing `ontoId`.
 			const exists = layout.columns.some((column) => slotsOf(column).some((slot) => slot.includes(action.ontoId)));
 			if (!exists) return layout;
 			next = insertStack(removeIdImpl(layout, action.id, "preserve"), action);
@@ -822,6 +923,55 @@ export function nextTabId(layout: WorkspaceLayout, id: string, dir: number): str
 	if (index < 0) return null;
 	const step = dir < 0 ? -1 : 1;
 	return slot[(index + step + slot.length) % slot.length] ?? null;
+}
+
+/**
+ * T40 — the window `ws-stack` should stack onto: the nearest predecessor of
+ * `focusedId` in focus order that lives in a DIFFERENT docked slot. Two kinds
+ * of candidate are skipped: a sibling tab in the focused window's own slot
+ * (the reducer would only reorder that same stack), and a FLOATING window
+ * (the `stack` reducer only accepts an `ontoId` living in a column, so a float
+ * target would be a silent no-op). Thus a window whose only predecessors are
+ * its own tabs or floats has no target.
+ *
+ * The local `focusSequence` mirrors `workspaceFocusOrder` (keyboard.ts) line
+ * for line — docked columns left→right, slots top→bottom with the focused tab
+ * first, then floats in zOrder (or floating key order). It stays here rather
+ * than importing keyboard.ts, which already imports this module. Pure: no DOM,
+ * no mutation, and `focusedId` unknown or first in the order returns null.
+ */
+export function stackTargetForFocus(layout: WorkspaceLayout, focusedId: string): string | null {
+	const order: string[] = [];
+	const seen = new Set<string>();
+	const push = (id: string) => {
+		if (seen.has(id)) return;
+		seen.add(id);
+		order.push(id);
+	};
+	for (const column of layout.columns) {
+		const slots = slotsOf(column);
+		for (const slot of slots) {
+			if (layout.focusedId && slot.includes(layout.focusedId)) push(layout.focusedId);
+			for (const id of slot) push(id);
+		}
+	}
+	const floatingIds = layout.zOrder?.length ? layout.zOrder : Object.keys(layout.floating);
+	for (const id of floatingIds) if (id in layout.floating) push(id);
+
+	const index = order.indexOf(focusedId);
+	if (index <= 0) return null; // unknown id or first in focus order
+	const focusedSlot = slotContaining(layout, focusedId);
+	for (let i = index - 1; i >= 0; i--) {
+		const candidate = order[i]!;
+		const candidateSlot = slotContaining(layout, candidate);
+		// Floats are not docked: the `stack` reducer rejects a float `ontoId`,
+		// so targeting one would make `ws-stack` a silent no-op. Keep walking
+		// back to the nearest docked predecessor (null if there is none).
+		if (!candidateSlot) continue;
+		if (focusedSlot && candidateSlot.includes(focusedId)) continue;
+		return candidate;
+	}
+	return null;
 }
 
 /** Dock a window. Left/right add a column; top/bottom insert at the edge of

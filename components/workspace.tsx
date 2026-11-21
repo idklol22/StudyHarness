@@ -15,13 +15,14 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { FolderIcon, GripVertical, LayoutGridIcon, XIcon } from "lucide-react";
-import { threadPillTitle, type ChatPlacement, type ChatSettings, type LhMessage } from "@/src/core";
+import { isTypingElement, resolveSettings, sanitizeUserSettings, threadPillTitle, type ChatPlacement, type ChatSettings, type LhMessage } from "@/src/core";
 import {
-	activeTabForSlot, axisLock, bindingForAction, columnAtPoint, createWheelRouterState, DEFAULT_COLUMN_WIDTH, emptyWorkspaceLayout, eventBinding, FLOAT_SNAP_MARGIN, focusTab, isDoubleTap, kbdEventForAction, KEYBOARD_ACTIONS, KEYMAP_CHANGED_EVENT, layoutFromSideWindows, MIN_COLUMN_WIDTH, MIN_WINDOW_WIDTH, nextTabId, normalizeWheelDelta, openNestedFollowup, overviewDropAction, parseWorkspaceLayout, pickHorizontalIndex, previewRect, resetSizes, routeHorizontalWheel, rowPageScroll, serializeWorkspaceLayout, sideWindowsStorageKey, sizeWindow, SNAP_MARGIN, snapEdge, snapEdgeForDrag, workspaceFocusOrder, workspaceReducer, workspaceStorageKey,
+	activeTabForSlot, axisLock, bindingForAction, columnAtPoint, createWheelRouterState, DEFAULT_COLUMN_WIDTH, dragDecisionFor, emptyWorkspaceLayout, eventBinding, focusTab, isDoubleTap, kbdEventForAction, KEYBOARD_ACTIONS, KEYMAP_CHANGED_EVENT, layoutFromSideWindows, MIN_COLUMN_WIDTH, MIN_WINDOW_WIDTH, newWindowAction, nextTabId, normalizeWheelDelta, openNestedFollowup, overviewDropAction, parseWorkspaceLayout, pickHorizontalIndex, previewRect, resetSizes, routeHorizontalWheel, rowPageScroll, serializeWorkspaceLayout, sideWindowsStorageKey, sizeWindow, SNAP_MARGIN, snapEdge, stackTargetForFocus, workspaceFocusOrder, workspaceReducer, workspaceStorageKey,
 	type Frame, type KeyAction, type OverviewDropTarget, type PreviewRect, type ScrollableRect, type SnapEdge, type WheelRouterState, type WorkspaceAction,
 	type WorkspaceColumn, type WorkspaceLayout, type WorkspaceWindow,
 } from "@/src/core";
 import { cn } from "@/lib/utils";
+import { useSettingsSaved } from "@/components/settings-signal";
 import { FloatWindowShell, SideThreadBody, SideThreadPopover, type SideThreadHandlers } from "./side-thread";
 import { PanelBody, useSidePanel } from "./panel/side-panel";
 import { clampPanelFraction, itemKey, PANEL_WIDTH_KEY } from "./panel/panel-store";
@@ -177,7 +178,12 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 		}
 		for (const item of panel?.items ?? []) {
 			const refId = itemKey(item);
-			map[`reader:${refId}`] = { id: `reader:${refId}`, kind: "reader", refId, title: item.title || "Reader" };
+			// T41: subject files share one tabs stack. Citation instances
+			// (`pdf:m1#1`) are panel items too, so they join it as well; figures
+			// and the `files:files` picker stay unstacked.
+			const stackKey = item.kind === "pdf" || item.kind === "note" ? "files" : undefined;
+			map[`reader:${refId}`] = { id: `reader:${refId}`, kind: "reader", refId, title: item.title || "Reader",
+				...(stackKey ? { stackKey } : {}) };
 		}
 		if (workspaceChats) {
 			for (const [id, payload] of Object.entries(workspaceChats)) {
@@ -255,7 +261,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 						next = workspaceReducer(next, { type: "undock", id, frame });
 						if (next.focusedId === null) next = workspaceReducer(next, { type: "focus", id });
 					}
-				} else next = workspaceReducer(next, { type: "dock", id, edge: "right" });
+				} else next = workspaceReducer(next, newWindowAction(next, window));
 			}
 			return next;
 		});
@@ -299,6 +305,34 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	function windowIdToThread(id: string): string {
 		return id.startsWith("followup:") ? id.slice("followup:".length) : "";
 	}
+
+	// T42 — opt-in focus-follows-mouse. A ref (not state) keeps the hover
+	// handlers stable and always sees the latest saved General section.
+	const focusFollowsMouseRef = useRef(false);
+	const readFocusFollowsMouse = useCallback(async () => {
+		let enabled = false;
+		try {
+			const response = await fetch("/api/settings");
+			if (response.ok) {
+				const body = await response.json() as { settings?: unknown } | null;
+				enabled = resolveSettings(sanitizeUserSettings(body?.settings ?? null)).general.focusFollowsMouse;
+			}
+		} catch {
+			// Missing/malformed settings resolve to the factory default (OFF).
+		}
+		focusFollowsMouseRef.current = enabled;
+	}, []);
+	useEffect(() => { void readFocusFollowsMouse(); }, [readFocusFollowsMouse]);
+	useSettingsSaved((section) => { if (section === "general") void readFocusFollowsMouse(); });
+
+	const hoverFocus = useCallback((id: string) => {
+		if (!focusFollowsMouseRef.current) return;
+		if (isTypingElement(document.activeElement)) return;
+		// Only layout actions change focus/z-order — never DOM .focus(), so
+		// hovering cannot steal the caret from a text field.
+		if (Object.hasOwn(layoutRef.current.floating, id)) bringToFrontWindow(id);
+		else focusWindow(id);
+	}, [bringToFrontWindow, focusWindow]);
 
 	const removeFromLayout = useCallback((id: string) => {
 		setLayout((previous) => workspaceReducer(previous, { type: "close", id }));
@@ -631,6 +665,17 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			case "ws-reset-size":
 				setLayout((previous) => resetSizes(previous, areaRef.current?.clientWidth ?? total));
 				break;
+			// T40 — stack the focused window as a tab onto its nearest distinct
+			// predecessor in focus order; split pulls the active tab back out
+			// into a fresh neighbour slot. Both reuse the existing reducer actions.
+			case "ws-stack": {
+				const onto = stackTargetForFocus(current, id);
+				if (onto) setLayout((previous) => workspaceReducer(previous, { type: "stack", id, ontoId: onto }));
+				break;
+			}
+			case "ws-split-tab":
+				setLayout((previous) => workspaceReducer(previous, { type: "split", id, mode: "tile" }));
+				break;
 			default: {
 				const focus = /^ws-focus-(\d)$/.exec(action);
 				if (!focus) return;
@@ -856,33 +901,33 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			}
 
 			// Shift is re-read on every move: pressed or released mid-drag, the
-			// last evaluation wins and forces an exact free placement.
-			const detected = snapEdgeForDrag(e, bounds, e.shiftKey, FLOAT_SNAP_MARGIN);
-			const edge = shortRef.current && (detected === "top" || detected === "bottom") ? null : detected;
-			if (edge) {
-				const columnId = edge === "left" || edge === "right" ? null : columnAtPoint(previous.columns, e.clientX, bounds.left);
-				drop = { kind: "dock", edge, columnId: columnId ?? undefined, width: widthOf(id, previous) };
-				const local = previewRect(edge, { left: 0, top: 0, width: bounds.width, height: bounds.height }, relativeColumnRect(columnId));
-				setDrag(clearDrag({ edge, preview: local }));
-			} else if (!e.shiftKey && e.clientX >= bounds.left && e.clientX <= bounds.right && e.clientY >= bounds.top && e.clientY <= bounds.bottom) {
-				const columnId = columnAtPoint(previous.columns, e.clientX, bounds.left);
-				if (columnId) {
-					const index = insertionIndex(columnId, e.clientY);
-					drop = { kind: "move", columnId, index };
-					setDrag(clearDrag({ insert: { columnId, index } }));
-				}
+			// last evaluation wins and forces an exact free placement. The pure
+			// seam resolves snap/move/free from measured geometry; everything
+			// above (stack/reorder/tab-split) needs the live DOM and stays here.
+			const inside = e.clientX >= bounds.left && e.clientX <= bounds.right
+				&& e.clientY >= bounds.top && e.clientY <= bounds.bottom;
+			const columnId = columnAtPoint(previous.columns, e.clientX, bounds.left);
+			const decision = dragDecisionFor({
+				pointer: { x: e.clientX, y: e.clientY, shiftKey: e.shiftKey },
+				bounds,
+				start,
+				offset: { x: offsetX, y: offsetY },
+				inside,
+				columnId: columnId ?? undefined,
+				index: columnId ? insertionIndex(columnId, e.clientY) : undefined,
+				width: widthOf(id, previous),
+				shortAxis: shortRef.current,
+			});
+			if (decision.kind === "dock") {
+				drop = decision;
+				const local = previewRect(decision.edge, { left: 0, top: 0, width: bounds.width, height: bounds.height }, relativeColumnRect(decision.columnId));
+				setDrag(clearDrag({ edge: decision.edge, preview: local }));
+			} else if (decision.kind === "move") {
+				drop = decision;
+				setDrag(clearDrag({ insert: { columnId: decision.columnId, index: decision.index } }));
 			} else {
-				// Outside the board, or Shift held: land exactly where dropped.
-				// No viewport clamp and no rounding — even a negative x or a
-				// frame wider than the viewport survives as dropped (04).
-				const nextFrame: Frame = {
-					x: e.clientX - offsetX,
-					y: e.clientY - offsetY,
-					width: start.width,
-					height: start.height,
-				};
-				drop = { kind: "undock", frame: nextFrame };
-				setDrag(clearDrag({ floatFrame: nextFrame }));
+				drop = decision;
+				setDrag(clearDrag({ floatFrame: decision.frame }));
 			}
 		};
 		const up = () => {
@@ -1041,6 +1086,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 				return <div key={tabId} data-testid="workspace-tab" data-window-id={tabId}
 					role="tab" aria-selected={active} tabIndex={0}
 					onPointerDown={startDrag(tabId, { tab: true, slot, columnId, slotIndex })}
+					onPointerEnter={() => hoverFocus(tabId)}
 					onClick={() => focusWindow(tabId)}
 					onKeyDown={(event) => {
 						if (event.key === "Enter" || event.key === " ") { event.preventDefault(); focusWindow(tabId); }
@@ -1093,6 +1139,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			{insertion?.columnId === column.id && insertion.index === at && <InsertionLine />}
 			<div data-testid="workspace-window" data-window-id={id} data-slot-index={at}
 				onPointerDown={() => focusWindow(id)} onFocus={() => focusWindow(id)}
+				onPointerEnter={() => hoverFocus(id)}
 				style={height !== undefined ? { height } : undefined}
 				className={cn("flex min-h-[120px] min-w-[200px] flex-col rounded-lg border border-border bg-card",
 					height === undefined ? "flex-1" : "shrink-0",
@@ -1121,13 +1168,13 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 					onExpand={followup.onExpand} onFloat={followup.onFloat} onClose={() => closeWindow(id)}
 					onCurrentStep={followup.onCurrentStep} onModelChange={followup.onModelChange}
 					onCollapse={followup.onCollapse} onArrange={followup.onArrange} onFocus={() => bringToFrontWindow(id)}
-					onDragStart={startDrag(id)} />
+					onPointerEnter={() => hoverFocus(id)} onDragStart={startDrag(id)} />
 			</div>;
 		}
 		return <FloatWindowShell key={id} boxRef={(node) => {
 				if (node) floatNodes.current.set(id, node); else floatNodes.current.delete(id);
 			}} frame={frame} focused={focused} testId="workspace-float" ariaLabel={window.title}
-			onFocus={() => bringToFrontWindow(id)} onResize={startResize(id)} className="p-0">
+			onFocus={() => bringToFrontWindow(id)} onPointerEnter={() => hoverFocus(id)} onResize={startResize(id)} className="p-0">
 			{chrome(id, window, focused, chatIndexById[id] ?? 0)}
 		</FloatWindowShell>;
 	};
