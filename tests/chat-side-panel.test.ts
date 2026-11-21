@@ -64,3 +64,46 @@ describe("panel store", () => {
 		assert.ok(clampPanelFraction(0.01, 1400) >= 320 / 1400 - 1e-9);
 	});
 });
+
+describe("citation new tabs", () => {
+	const base: PanelItem = { kind: "pdf", id: "m1", title: "P10-10.pdf", page: 3 };
+	const cite = (page: number): PanelItem => ({ kind: "pdf", id: "m1", title: `P10-10.pdf · p.${page}`, page });
+
+	it("appends a distinct tab without touching earlier items", () => {
+		let s = panelReducer(emptyPanel, { type: "open", item: base });
+		const before = s.items;
+		s = panelReducer(s, { type: "open", newTab: true, item: cite(10) });
+		assert.equal(s.items.length, 2);
+		assert.equal(s.items[0], before[0], "previous item is byte-for-byte unchanged");
+		assert.equal(s.items[1]?.instance, 1);
+		assert.equal(s.items[1]?.page, 10);
+		assert.equal(s.items[1]?.nonce, 1);
+		assert.equal(s.activeKey, "pdf:m1#1");
+	});
+
+	it("increments the instance on every repeated open of the same file", () => {
+		let s = emptyPanel;
+		for (const page of [3, 10, 7]) s = panelReducer(s, { type: "open", newTab: true, item: cite(page) });
+		assert.deepEqual(s.items.map(itemKey), ["pdf:m1#1", "pdf:m1#2", "pdf:m1#3"]);
+		assert.deepEqual(s.items.map((i) => i.page), [3, 10, 7]);
+		assert.equal(s.activeKey, "pdf:m1#3");
+	});
+
+	it("keeps both tabs and the active key through serialisation", () => {
+		let s = panelReducer(emptyPanel, { type: "open", newTab: true, item: cite(3) });
+		s = panelReducer(s, { type: "open", newTab: true, item: cite(10) });
+		const round = parsePanel(serializePanel(s));
+		assert.equal(round.items.length, 2);
+		assert.deepEqual(round.items.map(itemKey), ["pdf:m1#1", "pdf:m1#2"]);
+		assert.equal(round.activeKey, s.activeKey);
+	});
+
+	it("still dedupes a plain open of the same file", () => {
+		let s = panelReducer(emptyPanel, { type: "open", item: base });
+		s = panelReducer(s, { type: "open", item: { ...base, page: 9 } });
+		assert.equal(s.items.length, 1);
+		assert.equal(s.items[0]?.page, 9);
+		assert.equal(s.items[0]?.nonce, 2);
+		assert.equal(s.activeKey, "pdf:m1");
+	});
+});

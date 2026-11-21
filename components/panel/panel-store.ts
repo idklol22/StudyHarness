@@ -9,23 +9,31 @@ export interface PanelItem {
 	page?: number;
 	/** Bumped on every open so a re-open at a new page scrolls an already-open reader. */
 	nonce?: number;
+	/** Distinguishes repeated citation opens of the same file into separate tabs. */
+	instance?: number;
 	caption?: string;
 	/** Figures: the lecture file the crop came from (for "Open page"). */
 	materialId?: string;
 }
 export interface PanelState { items: PanelItem[]; activeKey: string | null }
 export type PanelAction =
-	| { type: "open"; item: PanelItem }
+	| { type: "open"; item: PanelItem; newTab?: true }
 	| { type: "close"; key: string }
 	| { type: "focus"; key: string }
 	| { type: "clear" };
 
 export const emptyPanel: PanelState = { items: [], activeKey: null };
-export const itemKey = (item: Pick<PanelItem, "kind" | "id">) => `${item.kind}:${item.id}`;
+export const itemKey = (item: Pick<PanelItem, "kind" | "id" | "instance">) => `${item.kind}:${item.id}${item.instance != null ? "#" + item.instance : ""}`;
 
 export function panelReducer(state: PanelState, action: PanelAction): PanelState {
 	switch (action.type) {
 		case "open": {
+			if (action.newTab) {
+				const base = `${action.item.kind}:${action.item.id}`;
+				const instance = 1 + state.items.reduce((max, i) => `${i.kind}:${i.id}` === base ? Math.max(max, i.instance ?? 0) : max, 0);
+				const item: PanelItem = { ...action.item, instance, nonce: 1 };
+				return { items: [...state.items, item], activeKey: itemKey(item) };
+			}
 			const key = itemKey(action.item);
 			const existing = state.items.find((i) => itemKey(i) === key);
 			if (!existing) return { items: [...state.items, { ...action.item, nonce: 1 }], activeKey: key };

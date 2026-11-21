@@ -62,21 +62,34 @@ describe("study citation regression", () => {
 
 describe("CitationPill", () => {
 	it("renders a labelled side-panel button with a visible focus ring", () => {
+		const label = "(Lecture 3 - Graphs.pdf, p. 12)";
 		const markup = renderToStaticMarkup(
 			React.createElement(SidePanelProvider, {
 				chatId: "c",
 				subjectId: "s1",
-				children: React.createElement(CitationPill, { materialId: "m1", page: 12, label: "(Lecture 3 - Graphs.pdf, p. 12)" }),
+				children: React.createElement(CitationPill, { materialId: "m1", page: 12, label }),
 			}),
 		);
 		const doc = parseHTML(`<html><body>${markup}</body></html>`).document;
 		const pill = doc.querySelector('[data-testid="citation-pill"]');
 		assert.ok(pill, "rendered pill exists");
-		const action = pill!.getAttribute("aria-label") ?? pill!.getAttribute("title");
-		assert.match(action ?? "", /side panel/i);
+		assert.equal(pill!.tagName, "BUTTON");
+		const action = pill!.getAttribute("aria-label") ?? "";
+		assert.match(action, /side panel/i);
+		assert.ok(action.includes("Lecture 3 - Graphs.pdf, p. 12"), "aria-label contains the label");
+		assert.ok(action.includes("12"), "aria-label contains the page");
+		assert.equal(pill!.getAttribute("title"), action, "title mirrors the aria-label");
 		const classes = pill!.getAttribute("class") ?? "";
 		assert.ok(classes.includes("focus-visible:ring-2"));
 		assert.ok(classes.includes("focus-visible:ring-ring"));
 		assert.match(pill!.textContent ?? "", /Lecture 3 - Graphs\.pdf, p\. 12/);
+	});
+
+	it("keeps the canonical format string verbatim in study instructions", () => {
+		let lib = emptyLibrary();
+		const created = createSubject(lib, "Biology"); lib = created.library;
+		const added = addMaterial(lib, { sha256: "1".padStart(64, "a"), fileName: "a.pdf", pageCount: 3, bytes: 1, scope: { subjectId: created.subject.id } });
+		const text = studyInstructions({ library: added.library, placement: { subjectId: created.subject.id, startMode: "check" }, kind: "teach" });
+		assert.ok(text.includes(STUDY_CITATION_FORMAT));
 	});
 });

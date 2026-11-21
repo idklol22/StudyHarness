@@ -18,7 +18,8 @@ const clip = (text: string, max: number): string => (text.length <= max ? text :
 /** Canonical citation wording, shared verbatim by the study block and the agent prompt (stable for prompt caching). */
 export const STUDY_CITATION_FORMAT =
 	'Cite library facts inline as "(exact file name, p. N)" with the 1-based PDF page, e.g. "(Lecture 3.pdf, p. 12)". ' +
-	'For a range use "(Lecture 3.pdf, pp. 12-14)". Use the file name from the Materials list; never invent a name or page.';
+	'For a range use "(Lecture 3.pdf, pp. 12-14)". Use the file name from the Materials list; never invent a name or page. ' +
+	'Also recognised: <file> page N, file.pdf p.N, bare file.ext and [file.ext].';
 /** Short hint appended as the final line of study_context / study_material tool results. */
 export const STUDY_TOOL_CITE_HINT =
 	'Cite any fact from this output as (exact file name, p. N) using the PDF page shown here.';
