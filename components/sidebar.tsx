@@ -822,10 +822,11 @@ function SessionsSidebar() {
 					</div>
 				</div>
 
-				{/* The context menu (wave 6 + the extraction-UX redesign): the
-				    coverage block above, then exactly two management actions
-				    (owner ruling — no more). MenuShell owns placement/focus/arrow
-				    cycling; the dismissal effect above owns the contract. */}
+				{/* The context menu (wave 6 + extraction UX + T17): the coverage
+				    block above, then four management actions in order — Rename,
+				    Export as Markdown, Open in tile, Delete… (owner ruling).
+				    MenuShell owns placement/focus/arrow cycling; the dismissal
+				    effect above owns the contract. */}
 				{ctxChatId !== null && (
 					<MenuShell onClose={() => { setCtxChatId(null); return "closed"; }}
 						anchorRef={ctxAnchorRef}
@@ -833,12 +834,13 @@ function SessionsSidebar() {
 						preferredSide="down"
 						menuClass="flex w-52 flex-col gap-0.5 rounded-xl border bg-card p-2 text-xs shadow-xl"
 					>
-						{/* The two management actions first, then the extraction block
-						    (owner refinement round, 2026-09-24): Rename/Delete stay at the
-						    top, the coverage numbers + Extract affordance sit below the
-						    hairline — the block is info + a stateful affordance, the
-						    actions above it. Fetched on menu open (the block mounts WITH
-						    the menu); 409 = benign. Renders nothing on a failed read. */}
+						{/* The management actions first, then the extraction block
+						    (owner refinement round, 2026-09-24; T17 adds Open in tile):
+						    Rename/Export/Open in tile/Delete stay at the top, the coverage
+						    numbers + Extract affordance sit below the hairline — the block
+						    is info + a stateful affordance, the actions above it. Fetched on
+						    menu open (the block mounts WITH the menu); 409 = benign. Renders
+						    nothing on a failed read. */}
 						<button
 							type="button"
 							data-testid="ctx-rename"
@@ -871,6 +873,23 @@ function SessionsSidebar() {
 							className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-accent"
 						>
 							Export as Markdown…
+						</button>
+						{/* Tiled chats (T17): open this session beside the others.
+						    On /tiles the live board owns its ids, so it takes the add
+						    through an event (a push would only re-render the server
+						    payload); everywhere else navigate to a fresh one-tile board. */}
+						<button
+							type="button"
+							data-testid="ctx-open-tile"
+							onClick={() => {
+								const id = ctxChatId;
+								setCtxChatId(null);
+								if (pathname === "/tiles") window.dispatchEvent(new CustomEvent("lh:tiles-add", { detail: { id } }));
+								else router.push(`/tiles?ids=${encodeURIComponent(id)}`);
+							}}
+							className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-accent"
+						>
+							Open in tile
 						</button>
 						<button
 							type="button"

@@ -23,7 +23,7 @@ import {
 import { ArrowUpIcon } from "lucide-react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { cn } from "@/lib/utils";
-import { activePromptIndex, promptLabel, promptTickTop, promptTooltipTop, type PromptEntry } from "@/src/core";
+import { activePromptIndex, namespacedId, promptLabel, promptTickTop, promptTooltipTop, type PromptEntry } from "@/src/core";
 import { scrollSessionTarget, type SessionScrollContext } from "@/components/session-navigation";
 
 export interface PromptNavigationValue {
@@ -46,10 +46,13 @@ export function usePromptNavigation(): PromptNavigationValue {
 export function PromptNavigationProvider({
 	entries,
 	scopeRef,
+	idPrefix,
 	children,
 }: {
 	entries: readonly PromptEntry[];
 	scopeRef: RefObject<HTMLElement | null>;
+	/** Tile index prefix for DOM anchors (`tile-<i>-`); empty on a single chat. */
+	idPrefix?: string;
 	children: ReactNode;
 }) {
 	const { scrollRef, stopScroll } = useStickToBottomContext();
@@ -69,7 +72,7 @@ export function PromptNavigationProvider({
 		for (let i = 0; i < entries.length; i++) {
 			const entry = entries[i]!;
 			if (!entry.id) continue; // missing id → no anchor → never active
-			const anchor = document.getElementById(entry.anchorId);
+			const anchor = document.getElementById(namespacedId(idPrefix ?? "", entry.anchorId));
 			if (!anchor || !scroller.contains(anchor)) continue;
 			tops.push(anchor.getBoundingClientRect().top);
 			indexes.push(i);
@@ -80,7 +83,7 @@ export function PromptNavigationProvider({
 		const nextVisible = !!entry && entry.hasReply && !!entry.id && scroller.scrollTop > 8;
 		setActiveIndex((previous) => (previous === nextIndex ? previous : nextIndex));
 		setVisible((previous) => (previous === nextVisible ? previous : nextVisible));
-	}, [entries, scrollRef]);
+	}, [entries, scrollRef, idPrefix]);
 
 	/** Collapse bursts of scroll/resize events into a single frame. */
 	const schedule = useCallback(() => {
@@ -112,11 +115,11 @@ export function PromptNavigationProvider({
 		const entry = entries[index];
 		const scope = scopeRef.current;
 		if (!entry || !entry.id || !scope) return;
-		const anchor = document.getElementById(entry.anchorId);
+		const anchor = document.getElementById(namespacedId(idPrefix ?? "", entry.anchorId));
 		if (!anchor || !scope.contains(anchor)) return;
 		const scroll: SessionScrollContext = { scrollRef, stopScroll };
 		scrollSessionTarget(anchor, scope, scroll);
-	}, [entries, scopeRef, scrollRef, stopScroll]);
+	}, [entries, scopeRef, scrollRef, stopScroll, idPrefix]);
 
 	const value = useMemo<PromptNavigationValue>(
 		() => ({ entries, activeIndex, visible, jumpTo }),

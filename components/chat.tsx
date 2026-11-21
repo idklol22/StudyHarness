@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { usePathname } from "next/navigation";
 import { useChatSession } from "@/components/session";
@@ -58,6 +58,7 @@ import {
 	firstSourceTextParts,
 	cliContextWindowOf,
 	messageAnchorId,
+	namespacedId,
 	promptAnchorId,
 	promptEntriesOf,
 	sideEntryPoints,
@@ -76,7 +77,7 @@ import { PlanMarginalia, planExists } from "@/components/plan-window";
 import { PluginSessionPanels, SessionPanelToggle } from "@/components/plugin-session-panels";
 import { MermaidOverlay, SessionMermaidContext, type SessionImage } from "@/components/session-overlay";
 import { AbortTurnDialog, type AbortMode } from "@/components/abort-turn-dialog";
-import { ArrowRightIcon, BookmarkCheckIcon as SavedIcon, DumbbellIcon, MessageCircleQuestionIcon, WaypointsIcon } from "lucide-react";
+import { ArrowRightIcon, BookmarkCheckIcon as SavedIcon, DumbbellIcon, MessageCircleQuestionIcon, PanelsTopLeftIcon, WaypointsIcon } from "lucide-react";
 import type { PlanBlockData } from "@/src/core";
 import { QuestionDock } from "@/components/question-dock";
 import { PluginQuestionDock } from "./plugin-question-dock";
@@ -279,6 +280,21 @@ function isSubagentSteer(m: LhViewMessage): boolean {
 }
 
 /**
+ * Tiled chats (T17) share ONE side panel, owned by TiledChats and bound to the
+ * focused tile. A tiled Chat therefore renders without its own provider; a
+ * standalone chat keeps the per-chat provider it has always had.
+ */
+function ChatSidePanelScope({ chatId, subjectId, tiled, onSnip, children }: {
+	chatId: string;
+	subjectId?: string;
+	tiled: boolean;
+	onSnip?: (snip: ReaderSnip) => void;
+	children: ReactNode;
+}) {
+	return tiled ? <>{children}</> : <SidePanelProvider chatId={chatId} subjectId={subjectId} onSnip={onSnip}>{children}</SidePanelProvider>;
+}
+
+/**
  * The teaching session. All chat state lives in useChat; the server persists
  * the canonical transcript after every turn.
  *
@@ -300,6 +316,9 @@ export function Chat({
 	startMode,
 	notesHref,
 	placement,
+	tiled,
+	idPrefix,
+	topBarExtra,
 }: {
 	chatId: string;
 	title: string;
@@ -329,7 +348,19 @@ export function Chat({
 	 *  it (BYOK, owner 2026-09-22). The server gate stays the truth; this
 	 *  only decides whether the pill rides the composer. */
 	initialConfigured?: boolean;
+	/** Tiled-chat mode (T17): no own side panel, viewport-height root, focused
+	 *  keyboard seams and plugin surface. `index` is the tile's slot. */
+	tiled?: { index: number; focused: boolean };
+	/** Per-tile DOM id prefix (`tile-<i>-`) so anchors cannot cross tiles. */
+	idPrefix?: string;
+	/** Rendered last inside the TopBar (the close control in a tiled chat). */
+	topBarExtra?: ReactNode;
 }) {
+	// Focus gate for the five window-level keyboard seams: an unfocused tile
+	// must never rename/abort/toggle another session. Non-tiled chats stay open.
+	const focusedRef = useRef(true);
+	focusedRef.current = !tiled || tiled.focused;
+
 	// Reattach plumbing (background-turn runner wave): the hook holds the
 	// settled terminal's callback — a stable ref assigned below, once
 	// syncFromServer exists (refs, not closures: no stale capture).
@@ -347,7 +378,11 @@ export function Chat({
 	const controller = useOptionalInteractionLayers();
 	const sessionFindScopeRef = useRef<HTMLDivElement | null>(null);
 	const pathname = usePathname();
-	const surfaceTarget = usePageSurfaceBoundary({ active: pathname === `/chat/${encodeURIComponent(chatId)}`, viewKey: chatId, bodyRef: sessionFindScopeRef });
+	const surfaceTarget = usePageSurfaceBoundary({
+		active: tiled ? tiled.focused : pathname === `/chat/${encodeURIComponent(chatId)}`,
+		viewKey: tiled ? `tile-${tiled.index}:${chatId}` : chatId,
+		bodyRef: sessionFindScopeRef,
+	});
 	const { manager: pluginManager } = usePlugins();
 	const [, submissionChanged] = useState(0);
 	const [preparationError, setPreparationError] = useState<string>();
@@ -449,6 +484,7 @@ export function Chat({
 	// F2 opens the title rename (the chat header owns the editing state).
 	useEffect(() => {
 		const onRename = () => {
+			if (!focusedRef.current) return;
 			if (!isInteractionScopeEligible(sessionFindScopeRef.current, controller)) return;
 			setTitleDraft(titleText);
 			setRenaming(true);
@@ -463,6 +499,7 @@ export function Chat({
 	// event is the single source of truth; the header is one more listener).
 	useEffect(() => {
 		const onRenamed = (e: Event) => {
+			if (!focusedRef.current) return;
 			const { id, title } = (e as CustomEvent<{ id: string; title: string }>).detail;
 			if (id === chatId) setTitleText((prev) => (title !== prev ? title : prev));
 		};
@@ -506,6 +543,7 @@ export function Chat({
 	const closeAbortAsk = useCallback(() => { pluginAbortTarget.current = null; setAbortAsk(null); }, []);
 	useEffect(() => {
 		const onAbort = () => {
+			if (!focusedRef.current) return;
 			if (!isInteractionScopeEligible(sessionFindScopeRef.current, controller)) return;
 			const pluginQuestion = capturePluginQuestionDismissal(pluginDismissal.current.canonicalMessages);
 			const target = escAbortTarget({
@@ -683,6 +721,7 @@ export function Chat({
 	// first press collapses everything, the second re-expands.
 	useEffect(() => {
 		const onToggle = () => {
+			if (!focusedRef.current) return;
 			if (isInteractionScopeEligible(sessionFindScopeRef.current, controller)) setAllUserThinkingOpen(!currentUserThinkingOpen());
 		};
 		window.addEventListener(kbdEventForChat("toggle-user-thinking"), onToggle);
@@ -1113,6 +1152,7 @@ export function Chat({
 	const collapseFocusedRef = useRef(sideThread.collapseFocused);
 	collapseFocusedRef.current = sideThread.collapseFocused;
 	const toggleQuestionThread = useCallback(() => {
+		if (!focusedRef.current) return;
 		if (!isInteractionScopeEligible(sessionFindScopeRef.current, controller)) return;
 		if (sideThreadOpenRef.current) closeSideThreadRef.current();
 		else openSideThread({ anchor: { kind: "composer" }, questionCallId: pendingRef.current?.toolCallId });
@@ -1660,7 +1700,9 @@ export function Chat({
 		return captured;
 	};
 
-	usePluginShortcutPage(`/chat/${encodeURIComponent(chatId)}`, captureActionContext);
+	// The manager maps shortcut pages by the host's pathname: an empty key is
+	// inert (an unfocused tile), and the focused tile registers under /tiles.
+	usePluginShortcutPage(tiled ? (tiled.focused ? "/tiles" : "") : `/chat/${encodeURIComponent(chatId)}`, captureActionContext);
 
 	// A reader snip is a draft edit only: attach the crop, append its citation
 	// to the composer text, and hand focus back. Never sends a turn.
@@ -1672,7 +1714,7 @@ export function Chat({
 	}, [addSnipImage, applyText]);
 
 	return (
-		<SidePanelProvider chatId={chatId} subjectId={placement?.subjectId} onSnip={onSnip}>
+		<ChatSidePanelScope chatId={chatId} subjectId={placement?.subjectId} tiled={!!tiled} onSnip={onSnip}>
 		<ChatActionsContext.Provider
 			value={{
 				chatId,
@@ -1696,7 +1738,7 @@ export function Chat({
 		    chip) spans from the left sidebar's edge to the panel's edge. The
 		    dock overlays the column bottom (outside the scroller); a spacer in
 		    the transcript reserves its height. */}
-		<div className="flex h-dvh overflow-hidden">
+		<div className={cn("flex overflow-hidden", tiled ? "h-full" : "h-dvh")}>
 			<div className="flex min-h-0 min-w-0 flex-1 flex-col">
 				{/* The top bar is its own block (owner, top-fade round 4): in flow
 				    above the scroller on the plain page background — no gradient. Its
@@ -1837,14 +1879,33 @@ export function Chat({
 					{notesHref && <a href={notesHref} data-testid="chat-notes-link" className="inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs transition-colors hover:bg-accent">Notes</a>}
 					<PluginSessionTopBarActions readContext={actionContext} captureContext={captureActionContext} refreshRef={refreshPluginActions} />
 					<SessionPanelToggle />
+					{/* Tiled chats (T17): a one-click board from a standalone chat.
+					    The board owns the close control via `topBarExtra`, which
+					    always renders LAST so both controls share the same slot. */}
+					{!tiled && (
+						<Hint label="Tile chat">
+							<Button
+								type="button"
+								variant="ghost"
+								size="icon"
+								data-testid="tile-chat"
+								aria-label="Tile chat"
+								className="size-7 hover:bg-accent"
+								onClick={() => router.push(`/tiles?ids=${encodeURIComponent(chatId)}`)}
+							>
+								<PanelsTopLeftIcon className="size-4" aria-hidden />
+							</Button>
+						</Hint>
+					)}
+					{topBarExtra}
 				</TopBar>
 
 				<SessionFind scopeRef={sessionFindScopeRef} scrollContextRef={scrollContextRef} />
 				<div ref={sessionFindScopeRef} className="relative flex min-h-0 flex-1">
 				<Conversation className="h-full min-w-0 flex-1" initial="instant" contextRef={scrollContextRef}>
-					<SessionMessageNavigation />
+					<SessionMessageNavigation idPrefix={idPrefix} />
 					<TranscriptElementReporter onElement={setTranscriptElement} />
-					<PromptNavigationProvider entries={promptEntries} scopeRef={sessionFindScopeRef}>
+					<PromptNavigationProvider entries={promptEntries} scopeRef={sessionFindScopeRef} idPrefix={idPrefix}>
 					<ConversationContent className="min-h-full gap-0 p-0">
 						<StickyPrompt />
 						<div data-session-find-root="" className={`${COLUMN} flex flex-1 flex-col gap-4 pt-4`}>
@@ -1963,7 +2024,7 @@ export function Chat({
 										// Native-id anchor for the sticky prompt (T20). Only the first
 										// row of a legacy duplicate id is in promptByIndex, keeping
 										// the DOM id unique; a missing id gets no anchor at all.
-										id={m.id ? promptByIndex.get(mi)?.anchorId : undefined}
+										id={m.id && promptByIndex.get(mi)?.anchorId ? namespacedId(idPrefix ?? "", promptByIndex.get(mi)!.anchorId) : undefined}
 										data-prompt-id={m.id ? promptByIndex.get(mi)?.id : undefined}
 										/* THE DOCUMENT, ALL-IN (owner rounds two+three, 2026-10-07):
 										    no chat side — the user message is a full-width card-color
@@ -2024,7 +2085,7 @@ export function Chat({
 														const sourceId = textPartMessageId(part.id);
 														const anchor = sourceId && sourceTextParts.get(sourceId) === part.id ? messageAnchorId(sourceId) : undefined;
 														return (
-															<div key={part.id || pi} id={anchor} data-source-message-id={sourceId ?? undefined} className="lh-source-passage">
+															<div key={part.id || pi} id={anchor ? namespacedId(idPrefix ?? "", anchor) : undefined} data-source-message-id={sourceId ?? undefined} className="lh-source-passage">
 																<CitedText text={part.text ?? ""} />
 															</div>
 														);
@@ -2390,7 +2451,7 @@ export function Chat({
 				<AbortTurnDialog mode={abortAsk} onClose={closeAbortAsk} onConfirm={confirmAbort} busy={busy} />
 				</div>
 			</div>
-			<SidePanel />
+			{!tiled && <SidePanel />}
 		</div>
 		</CitationActionsContext.Provider>
 		</JobsContext.Provider>
@@ -2411,7 +2472,7 @@ export function Chat({
 			}}
 		/>
 		</ChatActionsContext.Provider>
-		</SidePanelProvider>
+		</ChatSidePanelScope>
 	);
 }
 
