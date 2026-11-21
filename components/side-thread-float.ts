@@ -1,6 +1,7 @@
 /** Anchored, dragged, and resized floating companion geometry. Only the
  * macOS native-controls corner is excluded; ordinary browser placement
  * and the rest of the desktop's top edge remain available. */
+import { MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH } from "@/src/core";
 import { computeMenuPlacement } from "./menu-shell";
 
 type Rect = { left: number; right: number; top: number; bottom: number };
@@ -29,20 +30,13 @@ function fitHeight(height: number, width: number, viewport: SideThreadViewport):
 	return Math.max(0, Math.min(height, viewport.height - top - EDGE));
 }
 
-export function clampDragged(at: { x: number; y: number }, size: { width: number; height: number }, viewport: SideThreadViewport): { x: number; y: number } {
-	const maxX = Math.max(EDGE, viewport.width - size.width - EDGE);
-	const maxY = Math.max(EDGE, viewport.height - size.height - EDGE);
-	let x = Math.max(EDGE, Math.min(at.x, maxX));
-	let y = Math.max(EDGE, Math.min(at.y, maxY));
-	const corner = viewport.trafficLights;
-	if (corner && x < corner.width && y < corner.height) {
-		// The closest valid edge wins; never reserve an entire top strip.
-		const canRight = corner.width <= maxX;
-		const canBelow = corner.height <= maxY;
-		if (canRight && (!canBelow || corner.width - x < corner.height - y)) x = corner.width;
-		else if (canBelow) y = corner.height;
-	}
-	return { x, y };
+/** T34/T37: a workspace-owned frame is persisted exactly as dropped — a
+ *  window may be larger than the viewport or partly off-screen. This used to
+ *  clamp a dragged frame inside the viewport; it is now the identity. The
+ *  one-time T29 opening placement keeps its own `initialFollowUpFrame` /
+ *  `clampFrame` path in core and is deliberately unaffected. */
+export function clampDragged(at: { x: number; y: number }, _size: { width: number; height: number }, _viewport: SideThreadViewport): { x: number; y: number } {
+	return { x: at.x, y: at.y };
 }
 
 export function fitSideThreadFrame(frame: { x: number; y: number; height: number }, width: number, viewport: SideThreadViewport): { x: number; y: number; height: number } {
@@ -93,10 +87,15 @@ export const SIDE_THREAD_MIN_HEIGHT = 160;
 export type SideThreadFrame = { x: number; y: number; width: number; height: number };
 export type SideThreadResizeEdge = "n" | "ne" | "e" | "se" | "s" | "sw" | "w" | "nw";
 
-/** Viewport bounds win over the preferred minimum in small windows. */
-export function fitResizableSideThreadFrame(frame: SideThreadFrame, viewport: SideThreadViewport): SideThreadFrame {
-	const width = Math.min(Math.max(0, viewport.width - 2 * EDGE), Math.max(SIDE_THREAD_WIDTH, frame.width));
-	return { ...fitSideThreadFrame(frame, width, viewport), width };
+/** T34: the only constraint on a workspace-owned resizable frame is the
+ *  200x120 floor. No viewport cap, no edge clearance, no 416px default — a
+ *  frame wider than the screen (or partly off-screen) is kept verbatim. */
+export function fitResizableSideThreadFrame(frame: SideThreadFrame, _viewport: SideThreadViewport): SideThreadFrame {
+	return {
+		...frame,
+		width: Math.max(MIN_WINDOW_WIDTH, frame.width),
+		height: Math.max(MIN_WINDOW_HEIGHT, frame.height),
+	};
 }
 
 /** Each new follow-up cascades from the last focused window. The step shrinks
@@ -126,17 +125,21 @@ export function arrangeFrames(frames: readonly SideThreadFrame[], viewport: Side
 	}));
 }
 
-/** Each handle keeps its opposite edge fixed, except when window/native
- * control clearance makes that impossible. Pure horizontal resizing leaves
- * the current height alone; vertical resizing retains the 160px minimum. */
+/** Each handle moves only its own edge — the opposite edge stays exactly
+ *  where it was — and stops at the 200x120 minimum. There is no viewport cap
+ *  and no 416px/160px preferred minimum: dragging past the screen enlarges
+ *  the frame, which is persisted and restored as-is. */
 export function resizeSideThread(frame: SideThreadFrame, edge: SideThreadResizeEdge, travel: { x: number; y: number }, viewport: SideThreadViewport): SideThreadFrame {
 	const start = fitResizableSideThreadFrame(frame, viewport);
-	const minWidth = Math.min(SIDE_THREAD_WIDTH, Math.max(0, viewport.width - 2 * EDGE));
-	const minHeight = Math.min(SIDE_THREAD_MIN_HEIGHT, Math.max(0, viewport.height - 2 * EDGE));
 	let left = start.x, right = start.x + start.width, top = start.y, bottom = start.y + start.height;
-	if (edge.includes("w")) left = Math.max(EDGE, Math.min(right - minWidth, left + travel.x));
-	if (edge.includes("e")) right = Math.min(viewport.width - EDGE, Math.max(left + minWidth, right + travel.x));
-	if (edge.includes("n")) top = Math.max(EDGE, Math.min(bottom - minHeight, top + travel.y));
-	if (edge.includes("s")) bottom = Math.min(viewport.height - EDGE, Math.max(top + minHeight, bottom + travel.y));
-	return fitResizableSideThreadFrame({ x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) }, viewport);
+	if (edge.includes("w")) left = Math.min(right - MIN_WINDOW_WIDTH, left + travel.x);
+	if (edge.includes("e")) right = Math.max(left + MIN_WINDOW_WIDTH, right + travel.x);
+	if (edge.includes("n")) top = Math.min(bottom - MIN_WINDOW_HEIGHT, top + travel.y);
+	if (edge.includes("s")) bottom = Math.max(top + MIN_WINDOW_HEIGHT, bottom + travel.y);
+	return {
+		x: left,
+		y: top,
+		width: Math.max(MIN_WINDOW_WIDTH, right - left),
+		height: Math.max(MIN_WINDOW_HEIGHT, bottom - top),
+	};
 }

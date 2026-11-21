@@ -137,20 +137,21 @@ describe("undockWindow", () => {
 });
 
 describe("resizeColumns", () => {
-	it("transfers pixels while preserving the pair's sum", () => {
+	it("grows only the left neighbour — no pair-sum preservation or screen cap", () => {
 		const cols = [column("a", ["chat:a"], 400), column("b", ["chat:b"], 400)];
-		const next = resizeColumns(cols, 0, 120);
-		assert.equal(next[0]?.width, 520);
-		assert.equal(next[1]?.width, 280);
-		assert.equal(next[0]!.width + next[1]!.width, 800);
+		const next = resizeColumns(cols, 0, 1200);
+		assert.equal(next[0]?.width, 1600);
+		assert.equal(next[1]?.width, 400, "the right column is untouched");
+		assert.equal(next[0]!.width + next[1]!.width, 2000, "the pair's sum is free to grow");
 		assert.equal(cols[0]?.width, 400, "input unchanged");
 	});
 
-	it("clamps at MIN_COLUMN_WIDTH in both directions", () => {
+	it("clamps the left neighbour at MIN_COLUMN_WIDTH and ignores invalid dividers", () => {
 		const cols = [column("a", ["chat:a"], 300), column("b", ["chat:b"], 300)];
 		assert.equal(resizeColumns(cols, 0, -500)[0]?.width, MIN_COLUMN_WIDTH);
-		assert.equal(resizeColumns(cols, 0, 500)[1]?.width, MIN_COLUMN_WIDTH);
+		assert.equal(resizeColumns(cols, 0, 500)[1]?.width, 300, "right stays put");
 		assert.deepEqual(resizeColumns(cols, 9, 50).map((c) => c.width), [300, 300]);
+		assert.deepEqual(resizeColumns(cols, 1, 50).map((c) => c.width), [300, 300], "one divider for two columns");
 	});
 });
 

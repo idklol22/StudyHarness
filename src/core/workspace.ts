@@ -14,6 +14,12 @@
  * the id from every slot/floating/auxiliary record before inserting it exactly
  * once. `assertWorkspaceInvariant` (dev/tests + after every parse) guarantees
  * an id is never present twice.
+ *
+ * T35: a slot is a browser-style tab stack. `activeTab` is keyed by the slot's
+ * ANCHOR (its first id, mirrored in `windows[0]`); its value is the member id
+ * currently rendered for that slot. An absent/invalid entry means the anchor
+ * itself is active. Keying by the anchor (rather than by column + index) keeps
+ * the record stable across column reordering and stack reorders.
  */
 
 import { parseSideWindowState } from "./side-thread-windows.ts";
@@ -41,6 +47,8 @@ export interface WorkspaceLayout {
 	collapsed: Record<string, boolean>;
 	sizes?: Record<string, WindowSize>;  // per-window override (04)
 	zOrder?: string[];                   // oldest→newest floating raise (05)
+	/** T35: active tab per stack, keyed by the slot's anchor id (slot[0]). */
+	activeTab?: Record<string, string>;
 }
 
 /** Every workspace mutation is one of these. Later tasks extend this union;
@@ -50,15 +58,20 @@ export type WorkspaceAction =
 	| { type: "move"; id: string; columnId: string; index: number }
 	| { type: "undock"; id: string; frame: Frame }
 	| { type: "stack"; id: string; ontoId: string }
-	| { type: "split"; id: string; columnId?: string; index?: number }
+	| { type: "split"; id: string; mode?: "tile" | "float"; columnId?: string; index?: number; frame?: Frame }
 	| { type: "reorderTab"; id: string; toColumnId: string; toSlot: number; toIndex: number }
 	| { type: "focus"; id: string }
+	| { type: "focusTab"; id: string }
 	| { type: "close"; id: string }
 	| { type: "setFrame"; id: string; frame: Frame }
 	| { type: "resizeColumn"; index: number; dx: number }
 	| { type: "bringToFront"; id: string };
 
 export const MIN_COLUMN_WIDTH = 280;
+/** T34: the smallest any window (docked slot or floating frame) may become.
+ *  Divider drags still stop at MIN_COLUMN_WIDTH; keyboard resize goes to 200. */
+export const MIN_WINDOW_WIDTH = 200;
+export const MIN_WINDOW_HEIGHT = 120;
 export const SNAP_MARGIN = 48;
 /** T37: the narrow snap band used only while dragging a floating window. */
 export const FLOAT_SNAP_MARGIN = 24;
@@ -112,8 +125,11 @@ function parseFrame(raw: unknown): Frame | null {
 }
 
 // Window ids carry a kind prefix and a durable/thread/material id. The suffix
-// permits the colons produced by panel-store's `itemKey` (`pdf:<materialId>`).
-const WINDOW_ID_RE = /^(chat|reader|followup):[A-Za-z0-9_.:-]{1,160}$/;
+// permits the colons produced by panel-store's `itemKey` (`pdf:<materialId>`)
+// and the `#instance` marker used when a citation/material is opened twice
+// (`reader:pdf:<materialId>#2`). Keep those stacked readers distinct from the
+// plain `pdf:<materialId>` id: each instance owns its own page/nonce.
+const WINDOW_ID_RE = /^(chat|reader|followup):[A-Za-z0-9_.#:-]{1,160}$/;
 const COLUMN_ID_RE = /^[A-Za-z0-9_.:-]{1,160}$/;
 
 function validWindowId(id: string, allowed: Set<string> | null): boolean {
@@ -156,6 +172,60 @@ function copyColumns(columns: readonly WorkspaceColumn[]): WorkspaceColumn[] {
 		const slots = slotsOf(column);
 		return { ...column, slots: slots.map((slot) => [...slot]), windows: slots.map((slot) => slot[0]!) };
 	});
+}
+
+/** First slot containing `id`, columns left→right and slots top→bottom. */
+function slotContaining(layout: WorkspaceLayout, id: string): string[] | null {
+	for (const column of layout.columns) {
+		for (const slot of slotsOf(column)) if (slot.includes(id)) return slot;
+	}
+	return null;
+}
+
+/** The tab a slot renders. `activeTab` is keyed by the slot's anchor (slot[0]);
+ *  a stale/foreign value falls back to the anchor, so a legacy layout (or a
+ *  layout whose anchor was just removed) always shows a real member. */
+export function activeTabForSlot(layout: WorkspaceLayout, slot: readonly string[]): string {
+	const anchor = slot[0] ?? "";
+	const active = layout.activeTab?.[anchor];
+	return active && slot.includes(active) ? active : anchor;
+}
+
+/** Rebuild the anchor-keyed active-tab record after any slot change. Entries
+ *  for non-anchors, departed ids and ids no longer in their slot are dropped;
+ *  a valid `focusedId` inside a slot repairs a stale anchor key. Entries for
+ *  the anchor itself are omitted (absence already means "anchor is active"). */
+function normalizeActiveTabs(layout: WorkspaceLayout): WorkspaceLayout {
+	const activeTab: Record<string, string> = {};
+	for (const column of layout.columns) {
+		for (const slot of slotsOf(column)) {
+			const anchor = slot[0]!;
+			const stored = layout.activeTab?.[anchor];
+			const focused = layout.focusedId;
+			const active = stored && slot.includes(stored) ? stored
+				: focused && slot.includes(focused) ? focused
+				: anchor;
+			if (active !== anchor) activeTab[anchor] = active;
+		}
+	}
+	const before = layout.activeTab;
+	if (before && Object.keys(before).length === Object.keys(activeTab).length
+		&& Object.keys(activeTab).every((key) => before[key] === activeTab[key])) return layout;
+	const next = { ...layout };
+	if (Object.keys(activeTab).length) next.activeTab = activeTab;
+	else delete next.activeTab;
+	return next;
+}
+
+/** Mark the tab `id` active in its slot. The anchor of a one-member slot never
+ *  gets an entry — absence is the canonical "anchor active" representation. */
+function withActiveTab(layout: WorkspaceLayout, slot: readonly string[], id: string): WorkspaceLayout {
+	const anchor = slot[0];
+	if (!anchor || !slot.includes(id)) return layout;
+	const activeTab = { ...layout.activeTab };
+	if (id === anchor) delete activeTab[anchor];
+	else activeTab[anchor] = id;
+	return { ...layout, activeTab };
 }
 
 export function emptyWorkspaceLayout(): WorkspaceLayout {
@@ -244,10 +314,17 @@ function checkInvariant(layout: WorkspaceLayout): void {
 	assertWorkspaceInvariant(layout);
 }
 
+type RemoveMode = "split-all" | "split-anchor" | "preserve";
+
 /** The atomic first half of every reducer action: remove `id` from all slots,
  *  floating, collapsed, sizes and zOrder; prune empty slots/columns. Returns
- *  the same reference when `id` was nowhere to be found. */
-export function removeId(layout: WorkspaceLayout, id: string): WorkspaceLayout {
+ *  the same reference when `id` was nowhere to be found.
+ *
+ *  `split-all` is the T38 behaviour (every other member becomes its own slot)
+ *  kept for the exported helper; `split-anchor` does that only when the anchor
+ *  itself is removed (close); `preserve` keeps the surviving tabs in their
+ *  stack (stack/split/reorder/move/…). */
+function removeIdImpl(layout: WorkspaceLayout, id: string, mode: RemoveMode): WorkspaceLayout {
 	let changed = false;
 	const columns: WorkspaceColumn[] = [];
 	for (const column of layout.columns) {
@@ -257,9 +334,16 @@ export function removeId(layout: WorkspaceLayout, id: string): WorkspaceLayout {
 		for (const slot of slots) {
 			if (!slot.includes(id)) { kept.push(slot); continue; }
 			touched = true;
-			// The removed id may have been the stack's anchor: keep every other
-			// member as its own slot so `windows` still mirrors (and renders) it.
-			for (const window of slot) if (window !== id) kept.push([window]);
+			if (mode === "preserve" || (mode === "split-anchor" && slot[0] !== id)) {
+				// T35: a stack tab is filtered out in place, so closing/stacking
+				// a non-anchor member leaves its siblings as one stack.
+				const survivors = slot.filter((window) => window !== id);
+				if (survivors.length) kept.push(survivors);
+			} else {
+				// The removed id was the stack's anchor: keep every other member
+				// as its own slot so `windows` still mirrors (and renders) it.
+				for (const window of slot) if (window !== id) kept.push([window]);
+			}
 		}
 		if (!touched) { columns.push(column); continue; }
 		changed = true;
@@ -275,12 +359,28 @@ export function removeId(layout: WorkspaceLayout, id: string): WorkspaceLayout {
 	if (zOrder && zOrder.includes(id)) { zOrder = zOrder.filter((entry) => entry !== id); changed = true; }
 	const focusedId = layout.focusedId === id ? null : layout.focusedId;
 	if (focusedId !== layout.focusedId) changed = true;
+	let activeTab = layout.activeTab;
+	if (activeTab && (Object.hasOwn(activeTab, id) || Object.values(activeTab).includes(id))) {
+		activeTab = Object.fromEntries(Object.entries(activeTab).filter(([key, value]) => key !== id && value !== id));
+		changed = true;
+	}
 	if (!changed) return layout;
-	return {
+	const next: WorkspaceLayout = {
 		...layout, columns, floating, collapsed, focusedId,
 		...(sizes ? { sizes } : {}),
 		...(zOrder ? { zOrder } : {}),
 	};
+	if (activeTab && activeTab !== layout.activeTab) {
+		if (Object.keys(activeTab).length) next.activeTab = activeTab;
+		else delete next.activeTab;
+	}
+	return next;
+}
+
+/** Exported T38 helper: removes an id from every placement, splitting every
+ *  stack it touched into one-member slots. */
+export function removeId(layout: WorkspaceLayout, id: string): WorkspaceLayout {
+	return removeIdImpl(layout, id, "split-all");
 }
 
 type Placement =
@@ -378,7 +478,7 @@ function insertMove(base: WorkspaceLayout, action: Extract<WorkspaceAction, { ty
 }
 
 function insertStack(base: WorkspaceLayout, action: Extract<WorkspaceAction, { type: "stack" }>): WorkspaceLayout {
-	let inserted = false;
+	let inserted: string[] | null = null;
 	const columns = base.columns.map((column) => {
 		if (inserted) return column;
 		const slots = slotsOf(column);
@@ -386,14 +486,37 @@ function insertStack(base: WorkspaceLayout, action: Extract<WorkspaceAction, { t
 		if (at < 0) return column;
 		const next = slots.map((slot) => [...slot]);
 		next[at] = [...next[at]!, action.id];
-		inserted = true;
+		inserted = next[at]!;
 		return withSlots(column, next);
 	});
 	if (!inserted) return base;
-	return withFocus({ ...base, columns }, action.id);
+	return withFocus(withActiveTab({ ...base, columns }, inserted, action.id), action.id);
 }
 
-function insertSplit(base: WorkspaceLayout, action: Extract<WorkspaceAction, { type: "split" }>, source: Placement): WorkspaceLayout {
+/** T35: the frame a split-out tab floats to — 32 px down/right of the source
+ *  window. A docked source has no stored frame, so the caller's measured
+ *  frame (or the slot anchor's last float) is used when available, otherwise
+ *  a default origin. `measured` is the +32 gesture's anchor: both the pure
+ *  helper and the pointer drag place a float next to the window it left. */
+function splitFrame(source: WorkspaceLayout, id: string, placement: Placement, measured?: Frame): Frame {
+	const anchor = placement.kind === "slot" ? slotsOf(placement.column)[placement.slotIndex]?.[0] : undefined;
+	const origin = source.floating[id]
+		?? (anchor ? source.floating[anchor] : undefined)
+		?? measured
+		?? { x: 80, y: 80, width: DEFAULT_COLUMN_WIDTH, height: 320 };
+	return { x: origin.x + 32, y: origin.y + 32, width: origin.width, height: origin.height };
+}
+
+function insertSplit(
+	base: WorkspaceLayout,
+	action: Extract<WorkspaceAction, { type: "split" }>,
+	source: Placement,
+	frame?: Frame,
+): WorkspaceLayout {
+	if (action.mode === "float") {
+		const at = frame ?? { x: 112, y: 112, width: DEFAULT_COLUMN_WIDTH, height: 320 };
+		return withFocus({ ...base, floating: { ...base.floating, [action.id]: at } }, action.id);
+	}
 	let columns = copyColumns(base.columns);
 	let targetId = action.columnId;
 	let slotIndex = action.index;
@@ -428,10 +551,12 @@ function insertReorderTab(base: WorkspaceLayout, action: Extract<WorkspaceAction
 	slot.splice(clampIndex(action.toIndex, slot.length), 0, action.id);
 	const columns = [...base.columns];
 	const at = columns.findIndex((column) => column.id === original.id);
-	const rebuilt = withSlots(original, target.filter((entry) => entry.length > 0));
+	const kept = target.filter((entry) => entry.length > 0);
+	const rebuilt = withSlots(original, kept);
 	if (at >= 0) columns[at] = rebuilt;
 	else columns.splice(Math.min(targetIndex, columns.length), 0, rebuilt);
-	return withFocus({ ...base, columns }, action.id);
+	const activeSlot = kept.find((entry) => entry.includes(action.id));
+	return withFocus(withActiveTab({ ...base, columns }, activeSlot ?? [], action.id), action.id);
 }
 
 /** The single mutation entry point. Invalid inputs (non-finite geometry,
@@ -443,30 +568,61 @@ export function workspaceReducer(layout: WorkspaceLayout, action: WorkspaceActio
 			const placement = firstPlacement(layout, action.id);
 			if (!placement) return layout;
 			// Repair any duplicate copy while leaving the window where it was.
-			next = withFocus(restorePlacement(removeId(layout, action.id), action.id, placement), action.id);
+			next = withFocus(restorePlacement(removeIdImpl(layout, action.id, "preserve"), action.id, placement), action.id);
 			break;
 		}
 		case "close": {
-			if (!firstPlacement(layout, action.id)) return layout;
-			next = removeId(layout, action.id);
+			const placement = firstPlacement(layout, action.id);
+			if (!placement) return layout;
+			// Closing the active tab focuses the neighbour on the right, else
+			// the one on the left. A hidden (inactive) tab keeps the current
+			// stack selection untouched.
+			let neighbour: string | null = null;
+			if (placement.kind === "slot") {
+				const slot = slotsOf(placement.column)[placement.slotIndex] ?? [];
+				if (activeTabForSlot(layout, slot) === action.id || layout.focusedId === action.id) {
+					const index = slot.indexOf(action.id);
+					neighbour = slot[index + 1] ?? slot[index - 1] ?? null;
+				}
+			}
+			// T38 kept the legacy anchor split on close; T35 keeps a non-anchor
+			// tab's siblings together and focuses the neighbour.
+			const base = removeIdImpl(layout, action.id, "split-anchor");
+			next = base;
+			if (neighbour && firstPlacement(base, neighbour)) {
+				next = withFocus(withActiveTab(base, slotContaining(base, neighbour) ?? [], neighbour), neighbour);
+			}
 			break;
 		}
 		case "resizeColumn": {
 			if (!finite(action.dx) || action.index < 0 || action.index >= layout.columns.length - 1) return layout;
-			const columns = resizeColumns(layout.columns, action.index, action.dx);
+			const target = layout.columns[action.index]!;
+			const anchor = target.windows[0] ?? target.slots?.[0]?.[0] ?? null;
+			const override = anchor ? layout.sizes?.[anchor] : undefined;
+			const overrideWidth = override?.width;
+			// The component renders `sizes[anchor].width ?? column.width`, so a
+			// keyboard override shadows the stored column width. Seed the drag
+			// from the edge the user actually sees and keep the override in
+			// lockstep below, or the divider goes dead after a size nudge.
+			const renderedWidth = finite(overrideWidth) ? overrideWidth : target.width;
+			const seeded = renderedWidth === target.width ? layout.columns
+				: layout.columns.map((column, index) => index === action.index ? { ...column, width: renderedWidth } : column);
+			const columns = resizeColumns(seeded, action.index, action.dx);
 			if (columns.every((column, index) => column.width === layout.columns[index]!.width)) return layout;
-			next = { ...layout, columns };
+			let sizes = layout.sizes;
+			if (anchor) sizes = { ...layout.sizes, [anchor]: { ...override, width: columns[action.index]!.width } };
+			next = { ...layout, columns, ...(sizes !== layout.sizes ? { sizes } : {}) };
 			break;
 		}
 		case "dock": {
 			if (action.width !== undefined && !finite(action.width)) return layout;
-			next = insertDock(removeId(layout, action.id), action);
+			next = insertDock(removeIdImpl(layout, action.id, "preserve"), action);
 			break;
 		}
 		case "move": {
 			const targetIndex = layout.columns.findIndex((column) => column.id === action.columnId);
 			if (targetIndex < 0 || !firstPlacement(layout, action.id)) return layout;
-			next = insertMove(removeId(layout, action.id), action, layout.columns[targetIndex]!, targetIndex);
+			next = insertMove(removeIdImpl(layout, action.id, "preserve"), action, layout.columns[targetIndex]!, targetIndex);
 			break;
 		}
 		case "undock": {
@@ -476,7 +632,7 @@ export function workspaceReducer(layout: WorkspaceLayout, action: WorkspaceActio
 			// duplicates for an id that already has a placement.
 			if (!frame) return layout;
 			const wasFocused = layout.focusedId === action.id;
-			const base = removeId(layout, action.id);
+			const base = removeIdImpl(layout, action.id, "preserve");
 			next = {
 				...base,
 				floating: { ...base.floating, [action.id]: frame },
@@ -489,13 +645,29 @@ export function workspaceReducer(layout: WorkspaceLayout, action: WorkspaceActio
 			if (!firstPlacement(layout, action.id)) return layout;
 			const exists = layout.columns.some((column) => slotsOf(column).some((slot) => slot.includes(action.ontoId)));
 			if (!exists) return layout;
-			next = insertStack(removeId(layout, action.id), action);
+			next = insertStack(removeIdImpl(layout, action.id, "preserve"), action);
 			break;
 		}
 		case "split": {
 			const source = firstPlacement(layout, action.id);
 			if (!source) return layout;
-			next = insertSplit(removeId(layout, action.id), action, source);
+			const mode = action.mode ?? "tile";
+			// A solo tab is already its own slot: a tile split would only leave
+			// an empty slot behind, so it is a no-op.
+			if (mode === "tile" && source.kind === "slot"
+				&& (slotsOf(source.column)[source.slotIndex]?.length ?? 0) === 1) return layout;
+			// Compute the +32 px offset from the ORIGINAL layout (removeId drops
+			// the frame before the float is inserted). A docked source has no
+			// stored frame, so the gesture's measured frame is the fallback.
+			const frame = mode === "float" ? splitFrame(layout, action.id, source, action.frame) : undefined;
+			next = insertSplit(removeIdImpl(layout, action.id, "preserve"), { ...action, mode }, source, frame);
+			break;
+		}
+		case "focusTab": {
+			const placement = firstPlacement(layout, action.id);
+			if (!placement) return layout;
+			const base = restorePlacement(removeIdImpl(layout, action.id, "preserve"), action.id, placement);
+			next = withFocus(withActiveTab(base, slotContaining(base, action.id) ?? [], action.id), action.id);
 			break;
 		}
 		case "reorderTab": {
@@ -503,7 +675,7 @@ export function workspaceReducer(layout: WorkspaceLayout, action: WorkspaceActio
 			const targetIndex = layout.columns.findIndex((column) => column.id === action.toColumnId);
 			const target = targetIndex >= 0 ? layout.columns[targetIndex]! : undefined;
 			if (!target || action.toSlot < 0 || action.toSlot >= slotsOf(target).length) return layout;
-			next = insertReorderTab(removeId(layout, action.id), action, target, targetIndex);
+			next = insertReorderTab(removeIdImpl(layout, action.id, "preserve"), action, target, targetIndex);
 			break;
 		}
 		case "setFrame": {
@@ -512,7 +684,7 @@ export function workspaceReducer(layout: WorkspaceLayout, action: WorkspaceActio
 			// id. Frame validation and `removeId` keep duplicates repaired.
 			if (!frame) return layout;
 			const wasFocused = layout.focusedId === action.id;
-			const base = removeId(layout, action.id);
+			const base = removeIdImpl(layout, action.id, "preserve");
 			next = {
 				...base,
 				floating: { ...base.floating, [action.id]: frame },
@@ -523,7 +695,7 @@ export function workspaceReducer(layout: WorkspaceLayout, action: WorkspaceActio
 		case "bringToFront": {
 			const placement = firstPlacement(layout, action.id);
 			if (!placement) return layout;
-			const base = restorePlacement(removeId(layout, action.id), action.id, placement);
+			const base = restorePlacement(removeIdImpl(layout, action.id, "preserve"), action.id, placement);
 			next = withFocus({
 				...base,
 				zOrder: [...(base.zOrder ?? []).filter((entry) => entry !== action.id), action.id],
@@ -532,9 +704,70 @@ export function workspaceReducer(layout: WorkspaceLayout, action: WorkspaceActio
 			break;
 		}
 	}
+	next = normalizeActiveTabs(next);
 	if (JSON.stringify(next) === JSON.stringify(layout)) return layout;
 	checkInvariant(next);
 	return next;
+}
+
+/** T35: add `id` as a tab of `ontoId`'s stack. The id is removed from every
+ *  old slot/floating frame first (so stacking a floating window drops its
+ *  frame), appended to the target slot, and made that stack's active tab.
+ *  Stacking onto a member of the same slot is just a reorder of that slot. */
+export function stackWindow(layout: WorkspaceLayout, id: string, ontoId: string): WorkspaceLayout {
+	return workspaceReducer(layout, { type: "stack", id, ontoId });
+}
+
+/** T35: pull a tab out of its stack. `tile` inserts it as a neighbour slot;
+ *  `float` gives it its own frame 32 px down/right of the source window. A
+ *  single-member source slot is simply moved (never left empty). `frame` is
+ *  the measured source frame for a docked window, so a float split lands
+ *  next to what the user actually dragged. */
+export function splitTab(
+	layout: WorkspaceLayout,
+	id: string,
+	mode: "tile" | "float" = "tile",
+	targetColumnId?: string,
+	index?: number,
+	frame?: Frame,
+): WorkspaceLayout {
+	return workspaceReducer(layout, {
+		type: "split", id, mode,
+		...(targetColumnId !== undefined ? { columnId: targetColumnId } : {}),
+		...(index !== undefined ? { index } : {}),
+		...(frame ? { frame } : {}),
+	});
+}
+
+/** T35: move a tab to an explicit column/slot/index within the stacks. */
+export function reorderTab(
+	layout: WorkspaceLayout,
+	id: string,
+	toColumnId: string,
+	toSlot: number,
+	toIndex: number,
+): WorkspaceLayout {
+	return workspaceReducer(layout, { type: "reorderTab", id, toColumnId, toSlot, toIndex });
+}
+
+/** T35: focus a tab and make it the active (rendered) member of its stack. */
+export function focusTab(layout: WorkspaceLayout, id: string): WorkspaceLayout {
+	return workspaceReducer(layout, { type: "focusTab", id });
+}
+
+/** T35: the next (dir = 1) or previous (dir = -1) tab in `id`'s stack, wrapping
+ *  at both ends. Pure: it starts from the slot's ACTIVE tab so Alt+[ / Alt+]
+ *  follow what the user sees, and returns null outside a stack (a single tab,
+ *  a floating window, or an unknown id). */
+export function nextTabId(layout: WorkspaceLayout, id: string, dir: number): string | null {
+	const slot = slotContaining(layout, id);
+	if (!slot || slot.length < 2) return null;
+	const active = activeTabForSlot(layout, slot);
+	const current = slot.indexOf(active) >= 0 ? active : id;
+	const index = slot.indexOf(current);
+	if (index < 0) return null;
+	const step = dir < 0 ? -1 : 1;
+	return slot[(index + step + slot.length) % slot.length] ?? null;
 }
 
 /** Dock a window. Left/right add a column; top/bottom insert at the edge of
@@ -563,19 +796,93 @@ export function undockWindow(layout: WorkspaceLayout, id: string, frame: Frame):
 	});
 }
 
-/** Transfer pixels between the two columns a divider touches. The pair's sum
- *  is preserved and neither neighbour drops below MIN_COLUMN_WIDTH. */
+/** T34: a divider drag grows/shrinks ONLY the column on its left. There is no
+ *  pair-sum preservation and no screen-width cap — the tiling row simply
+ *  scrolls when a column is wider than the host. The left neighbour stops at
+ *  MIN_COLUMN_WIDTH (280); every other column keeps its width verbatim. */
 export function resizeColumns(columns: readonly WorkspaceColumn[], dividerIndex: number, dx: number): WorkspaceColumn[] {
 	const next = copyColumns(columns);
 	if (dividerIndex < 0 || dividerIndex >= next.length - 1 || !finite(dx)) return next;
 	const left = next[dividerIndex]!;
-	const right = next[dividerIndex + 1]!;
-	const pair = left.width + right.width;
-	if (pair < MIN_COLUMN_WIDTH * 2) return next;
-	const wanted = left.width + dx;
-	left.width = Math.max(MIN_COLUMN_WIDTH, Math.min(pair - MIN_COLUMN_WIDTH, wanted));
-	right.width = pair - left.width;
+	left.width = Math.max(MIN_COLUMN_WIDTH, left.width + dx);
 	return next;
+}
+
+/** T34: nudge the focused window's width/height by `delta*` (the keyboard
+ *  rows use ±40), clamped at 200×120. Docked windows keep the override in
+ *  `sizes`, keyed by the SLOT'S ANCHOR (its top id) so a tabbed slot resizes
+ *  as one unit: `width` means the column width, `height` that slot's height.
+ *  A pure layout has no slot height, so the DOM-owning caller passes the
+ *  measured height as `slotHeight` for the first nudge; later ones accumulate
+ *  from the stored override. Floating windows change their frame directly — a
+ *  workspace-owned frame is never re-clamped against the viewport. Non-finite
+ *  deltas are a no-op. */
+export function sizeWindow(
+	layout: WorkspaceLayout,
+	id: string,
+	deltaWidth: number,
+	deltaHeight: number,
+	slotHeight?: number,
+): WorkspaceLayout {
+	if (!finite(deltaWidth) || !finite(deltaHeight) || (deltaWidth === 0 && deltaHeight === 0)) return layout;
+
+	const floating = layout.floating[id];
+	if (floating) {
+		const next: Frame = { ...floating };
+		if (deltaWidth !== 0) next.width = Math.max(MIN_WINDOW_WIDTH, floating.width + deltaWidth);
+		if (deltaHeight !== 0) next.height = Math.max(MIN_WINDOW_HEIGHT, floating.height + deltaHeight);
+		if (next.width === floating.width && next.height === floating.height) return layout;
+		return { ...layout, floating: { ...layout.floating, [id]: next } };
+	}
+
+	let anchor: string | null = null;
+	let columnWidth = MIN_COLUMN_WIDTH;
+	for (const column of layout.columns) {
+		for (const slot of slotsOf(column)) {
+			if (!slot.includes(id)) continue;
+			anchor = slot[0]!;
+			columnWidth = column.width;
+			break;
+		}
+		if (anchor) break;
+	}
+	if (!anchor) return layout;
+
+	const previous: WindowSize = layout.sizes?.[anchor] ?? {};
+	const next: WindowSize = { ...previous };
+	if (deltaWidth !== 0) {
+		// The first width nudge establishes the override at the column's
+		// current width; later ones accumulate from the stored value.
+		const oldWidth = finite(previous.width) ? previous.width : columnWidth;
+		next.width = Math.max(MIN_WINDOW_WIDTH, oldWidth + deltaWidth);
+	}
+	if (deltaHeight !== 0) {
+		// Seed the first nudge from the slot's measured height so a normal flex
+		// tile grows from what the user sees instead of collapsing to the floor.
+		const measured = finite(slotHeight) && slotHeight > 0 ? slotHeight : MIN_WINDOW_HEIGHT;
+		const oldHeight = finite(previous.height) ? previous.height : measured;
+		next.height = Math.max(MIN_WINDOW_HEIGHT, oldHeight + deltaHeight);
+	}
+	if (next.width === previous.width && next.height === previous.height) return layout;
+	return { ...layout, sizes: { ...layout.sizes, [anchor]: next } };
+}
+
+/** T34: equal-split reset. Clears every per-window override and gives each
+ *  column `max(280, floor(hostWidth / count))`. Floating frames, focus and
+ *  z-order are untouched; a layout with no columns (or a non-finite host
+ *  width) is returned unchanged. */
+export function resetSizes(layout: WorkspaceLayout, hostWidth: number): WorkspaceLayout {
+	if (!layout.columns.length || !finite(hostWidth)) return layout;
+	const width = Math.max(MIN_COLUMN_WIDTH, Math.floor(hostWidth / layout.columns.length));
+	const columns = layout.columns.map((column) => ({ ...column, width }));
+	return {
+		columns,
+		floating: layout.floating,
+		focusedId: layout.focusedId,
+		collapsed: layout.collapsed,
+		...(layout.zOrder ? { zOrder: layout.zOrder } : {}),
+		...(layout.activeTab ? { activeTab: layout.activeTab } : {}),
+	};
 }
 
 /** Reorder within a column or drop into another one; empty columns are pruned. */
@@ -726,12 +1033,24 @@ export function parseWorkspaceLayout(raw: unknown, knownIds?: readonly string[])
 		}
 		if (order.length) zOrder = order;
 	}
+	let activeTab: Record<string, string> | undefined;
+	if (isRecord(value.activeTab)) {
+		const parsed: Record<string, string> = {};
+		for (const [anchor, active] of Object.entries(value.activeTab)) {
+			if (typeof active !== "string" || Object.hasOwn(parsed, anchor)) continue;
+			const slot = columns.flatMap((column) => slotsOf(column)).find((entry) => entry[0] === anchor);
+			if (!slot || !slot.includes(active) || active === anchor) continue;
+			parsed[anchor] = active;
+		}
+		if (Object.keys(parsed).length) activeTab = parsed;
+	}
 	const focus = value.focusedId;
 	const focusedId = typeof focus === "string" && seenWindows.has(focus) ? focus : null;
 	const result: WorkspaceLayout = {
 		columns, floating, focusedId, collapsed,
 		...(sizes ? { sizes } : {}),
 		...(zOrder ? { zOrder } : {}),
+		...(activeTab ? { activeTab } : {}),
 	};
 	// The dedupe above must leave exactly one slot per window. Defensive load
 	// repair: reject a record that somehow still breaks the invariant rather

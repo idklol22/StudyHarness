@@ -3,7 +3,7 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { ArrowRight, Camera, Columns3, CornerDownLeft, GripVertical, MessageCircleQuestion, Mic, Minus, Paperclip, Pin, PinOff, Square, X } from "lucide-react";
-import { actionForBinding, clampFrame, collectCitations, eventBinding, fallbackProviderLabel, initialFollowUpFrame, SIDE_QUOTE_MAX_CHARS, SIDE_QUESTION_MAX_CHARS, type ChatSettings, type TextSelector, type TutorCitation } from "@/src/core";
+import { actionForBinding, collectCitations, eventBinding, fallbackProviderLabel, initialFollowUpFrame, SIDE_QUOTE_MAX_CHARS, SIDE_QUESTION_MAX_CHARS, type ChatSettings, type TextSelector, type TutorCitation } from "@/src/core";
 import { prettyModel } from "@/components/usage-format";
 import { cn } from "@/lib/utils";
 import { rmsToMeter, type DictationPhase } from "./dictation";
@@ -323,10 +323,10 @@ function sideThreadViewport(): SideThreadViewport {
 }
 
 const RESIZE_HANDLES: { edge: SideThreadResizeEdge; className: string }[] = [
-	{ edge: "n", className: "inset-x-3 top-0 h-2 cursor-ns-resize" },
-	{ edge: "s", className: "inset-x-3 bottom-0 h-2 cursor-ns-resize" },
-	{ edge: "w", className: "inset-y-3 left-0 w-2 cursor-ew-resize" },
-	{ edge: "e", className: "inset-y-3 right-0 w-2 cursor-ew-resize" },
+	{ edge: "n", className: "inset-x-3 top-0 h-3 cursor-ns-resize" },
+	{ edge: "s", className: "inset-x-3 bottom-0 h-3 cursor-ns-resize" },
+	{ edge: "w", className: "inset-y-3 left-0 w-3 cursor-ew-resize" },
+	{ edge: "e", className: "inset-y-3 right-0 w-3 cursor-ew-resize" },
 	{ edge: "nw", className: "left-0 top-0 size-3 cursor-nwse-resize" },
 	{ edge: "ne", className: "right-0 top-0 size-3 cursor-nesw-resize" },
 	{ edge: "sw", className: "bottom-0 left-0 size-3 cursor-nesw-resize" },
@@ -360,7 +360,7 @@ export function FloatWindowShell({ boxRef, frame, focused, dim, testId, zIndex, 
 	return <div ref={boxRef} role="dialog" aria-label={ariaLabel ?? "Floating window"} data-testid={testId} data-focused={focused === true}
 		onPointerDown={onPointerDown ?? onFocus} onFocusCapture={onFocus}
 		style={{ position: "fixed", zIndex: zIndex ?? (focused ? 61 : 60), ...(frame ? { left: frame.x, top: frame.y, width: frame.width, height: frame.height } : {}), ...style }}
-		className={cn("lh-no-drag flex flex-col overflow-hidden rounded-lg border border-border bg-card p-3 text-sm shadow-lg",
+		className={cn("lh-no-drag flex min-h-[120px] min-w-[200px] flex-col overflow-hidden rounded-lg border border-border bg-card p-3 text-sm shadow-lg",
 			faded && "opacity-30 transition-opacity duration-150 motion-reduce:transition-none hover:opacity-100 focus-within:opacity-100", className)}>
 		{children}
 		{RESIZE_HANDLES.map(({ edge, className }) => <div key={edge} aria-hidden="true" data-side-resize={edge}
@@ -411,18 +411,10 @@ export function SideThreadPopover({ state, chatId, composer, frame: externalFram
 		const rect = anchorRect(stateRef.current.anchor, composer);
 		report(initialFollowUpFrame(rect, sideThreadViewport()));
 	}, [composer, report]);
-	// A window resize only re-clamps the frame inside the viewport; it never
-	// re-places it against the anchor.
-	useEffect(() => {
-		const onResize = () => {
-			const frame = frameRef.current;
-			if (!frame) return;
-			const next = clampFrame(frame, sideThreadViewport());
-			if (next.x !== frame.x || next.y !== frame.y || next.width !== frame.width || next.height !== frame.height) report(next);
-		};
-		window.addEventListener("resize", onResize);
-		return () => window.removeEventListener("resize", onResize);
-	}, [report]);
+	// T34: no window.resize clamp for an already-placed frame. A
+	// workspace-owned frame (and an anchored one after its single T29
+	// placement) is persisted exactly as dropped/resized, even when it is
+	// larger than the viewport or partly off-screen.
 	const placed = activeFrame !== null;
 	useEffect(() => {
 		if (placed && isInteractionScopeEligible(boxRef.current, controller)) boxRef.current?.querySelector<HTMLElement>('[data-testid="side-thread-input"]')?.focus({ preventScroll: true });

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { arrangeFrames, cascadeFrame, clampDragged, fitSideThreadFrame, fitResizableSideThreadFrame, placeSideThread, resizeSideThread, SIDE_THREAD_MIN_HEIGHT, SIDE_THREAD_WIDTH, type SideThreadResizeEdge, type SideThreadFrame } from "../components/side-thread-float.ts";
+import { clampFrame, initialFollowUpFrame } from "../src/core/follow-up-frame.ts";
+import { MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH } from "../src/core/workspace.ts";
+import { arrangeFrames, cascadeFrame, clampDragged, fitSideThreadFrame, fitResizableSideThreadFrame, placeSideThread, resizeSideThread, SIDE_THREAD_WIDTH, type SideThreadResizeEdge, type SideThreadFrame } from "../components/side-thread-float.ts";
 
 const viewport = { width: 1400, height: 900 };
 
@@ -28,33 +30,33 @@ describe("placeSideThread", () => {
 });
 
 describe("clampDragged", () => {
-	it("keeps a dragged popover fully inside the window", () => {
-		assert.deepEqual(clampDragged({ x: -50, y: -20 }, { width: 416, height: 300 }, viewport), { x: 8, y: 8 });
-		assert.deepEqual(clampDragged({ x: 1300, y: 800 }, { width: 416, height: 300 }, viewport), { x: 1400 - 416 - 8, y: 900 - 300 - 8 });
-		assert.deepEqual(clampDragged({ x: 200, y: 150 }, { width: 416, height: 300 }, viewport), { x: 200, y: 150 });
+	it("is the identity — a workspace-owned frame is persisted exactly as dropped", () => {
+		for (const at of [{ x: -50, y: -20 }, { x: 1300, y: 800 }, { x: 200, y: 150 }]) {
+			assert.deepEqual(clampDragged(at, { width: 416, height: 300 }, viewport), at);
+		}
 	});
 });
 
 describe("native traffic-light corner", () => {
 	const desktop = { ...viewport, trafficLights: { width: 92, height: 60 } };
-	it("excludes only the corner, using the closest available edge", () => {
-		assert.deepEqual(clampDragged({ x: 80, y: 10 }, { width: 416, height: 300 }, desktop), { x: 92, y: 10 });
-		assert.deepEqual(clampDragged({ x: 8, y: 50 }, { width: 416, height: 300 }, desktop), { x: 8, y: 60 });
-		assert.deepEqual(clampDragged({ x: 200, y: 8 }, { width: 416, height: 300 }, desktop), { x: 200, y: 8 });
+	it("no longer displaces a placed frame, even over the native corner", () => {
+		assert.deepEqual(clampDragged({ x: 80, y: 10 }, { width: 416, height: 300 }, desktop), { x: 80, y: 10 });
+		assert.deepEqual(clampDragged({ x: 8, y: 50 }, { width: 416, height: 300 }, desktop), { x: 8, y: 50 });
 	});
-	it("also protects anchored openings, not just dragged windows", () => {
-		const placed = placeSideThread({ kind: "rect", rect: { left: 8, right: 40, top: 12, bottom: 28 }, viewport: desktop, contentHeight: 300 });
-		assert.ok(placed.style.left >= 92 || (placed.style.top ?? 0) >= 60);
+	it("keeps the T29 one-time opening clamp in core intact", () => {
+		const vp = { width: 1400, height: 900, trafficLights: { width: 92, height: 60 } };
+		const atOpen = initialFollowUpFrame({ left: 8, right: 40, top: 12, bottom: 28 }, vp);
+		assert.ok(atOpen.x >= 92 || atOpen.y >= 60, "the one-time opening still avoids the native corner");
+		assert.deepEqual(clampFrame(atOpen, vp), atOpen);
 	});
-	it("fits resized/full-width frames below the corner across native zoom factors", () => {
+	it("fitSideThreadFrame bounds height but passes the position through", () => {
 		for (const zoom of [0.8, 1, 1.5, 2]) {
 			const vp = { width: 350, height: 300, trafficLights: { width: 92 / zoom, height: 60 / zoom } };
 			for (const width of [200, 334]) for (const height of [160, 900]) for (const x of [-50, 8, 80, 300]) for (const y of [-10, 8, 50, 280]) {
 				const frame = fitSideThreadFrame({ x, y, height }, width, vp);
-				assert.ok(frame.x >= 8 && frame.y >= 8);
-				assert.ok(frame.x + width <= vp.width - 8);
-				assert.ok(frame.y + frame.height <= vp.height - 8);
-				assert.ok(frame.x >= vp.trafficLights.width || frame.y >= vp.trafficLights.height);
+				assert.equal(frame.x, x);
+				assert.equal(frame.y, y);
+				assert.ok(frame.height >= 0 && frame.height <= vp.height, `height ${frame.height}`);
 			}
 		}
 	});
@@ -71,26 +73,27 @@ describe("eight-edge/corner resizing", () => {
 			assert.equal(next.height, edge.includes("n") ? 270 : edge.includes("s") ? 330 : 300, edge);
 		}
 	});
-	it("retains the default width and vertical minimum, with viewport bounds winning", () => {
-		assert.equal(resizeSideThread(frame, "e", { x: -2000, y: 0 }, viewport).width, SIDE_THREAD_WIDTH);
+	it("stops at 200x120 with no viewport cap or 416px minimum", () => {
+		assert.equal(resizeSideThread(frame, "e", { x: -2000, y: 0 }, viewport).width, MIN_WINDOW_WIDTH);
 		const west = resizeSideThread(frame, "w", { x: 2000, y: 0 }, viewport);
-		assert.equal(west.width, SIDE_THREAD_WIDTH); assert.equal(west.x + west.width, frame.x + frame.width);
-		assert.equal(resizeSideThread(frame, "s", { x: 0, y: -2000 }, viewport).height, SIDE_THREAD_MIN_HEIGHT);
-		assert.equal(resizeSideThread(frame, "s", { x: 0, y: 2000 }, viewport).height, 900 - 300 - 8);
-		assert.equal(resizeSideThread(frame, "n", { x: 0, y: 2000 }, viewport).height, SIDE_THREAD_MIN_HEIGHT);
-		assert.equal(resizeSideThread({ ...frame, height: 100 }, "e", { x: 100, y: 0 }, viewport).height, 100, "horizontal changes don't force a taller composer");
+		assert.equal(west.width, MIN_WINDOW_WIDTH); assert.equal(west.x + west.width, frame.x + frame.width);
+		assert.equal(resizeSideThread(frame, "s", { x: 0, y: -2000 }, viewport).height, MIN_WINDOW_HEIGHT);
+		assert.equal(resizeSideThread(frame, "s", { x: 0, y: 2000 }, viewport).height, 2300, "past the viewport bottom");
+		assert.equal(resizeSideThread(frame, "n", { x: 0, y: 2000 }, viewport).height, MIN_WINDOW_HEIGHT);
+		assert.equal(resizeSideThread({ ...frame, height: 100 }, "e", { x: 100, y: 0 }, viewport).height, MIN_WINDOW_HEIGHT, "the floor applies even to a horizontal change");
 		const tiny = fitResizableSideThreadFrame(frame, { width: 300, height: 100 });
-		assert.equal(tiny.width, 284); assert.equal(tiny.height, 84);
+		assert.equal(tiny.width, 600); assert.equal(tiny.height, 300, "a small viewport never shrinks a chosen size");
 	});
-	it("bounds all eight handles at extreme pointer positions and native zooms", () => {
+	it("keeps all eight handles finite and at least 200x120 at extreme pointers", () => {
 		for (const zoom of [0.5, 0.8, 1, 1.5, 2]) for (const windowWidth of [300, 800, 1400]) {
 			const vp = { width: windowWidth, height: 300, trafficLights: { width: 92 / zoom, height: 60 / zoom } };
 			for (const edge of ["n", "ne", "e", "se", "s", "sw", "w", "nw"] as SideThreadResizeEdge[]) for (const travel of [{ x: -5000, y: -5000 }, { x: 5000, y: 5000 }]) {
 				const next = resizeSideThread(frame, edge, travel, vp);
-				assert.ok(next.width >= Math.min(SIDE_THREAD_WIDTH, vp.width - 16));
-				assert.ok(next.x >= 8 && next.y >= 8);
-				assert.ok(next.x + next.width <= vp.width - 8); assert.ok(next.y + next.height <= vp.height - 8);
-				assert.ok(next.x >= vp.trafficLights.width || next.y >= vp.trafficLights.height);
+				assert.ok(next.width >= MIN_WINDOW_WIDTH);
+				assert.ok(next.height >= MIN_WINDOW_HEIGHT);
+				assert.equal(Number.isFinite(next.x) && Number.isFinite(next.y), true);
+				assert.equal(edge.includes("w") ? next.x + next.width : next.x, edge.includes("w") ? frame.x + frame.width : frame.x);
+				assert.equal(edge.includes("n") ? next.y + next.height : next.y, edge.includes("n") ? frame.y + frame.height : frame.y);
 			}
 		}
 	});
@@ -103,11 +106,10 @@ describe("eight-edge/corner resizing", () => {
 
 describe("follow-up cascade", () => {
 	const from: SideThreadFrame = { x: 100, y: 100, width: 416, height: 300 };
-	it("offsets +32/+32 and clamps to the viewport", () => {
+	it("offsets +32/+32 and keeps the frame as-is past the viewport", () => {
 		assert.deepEqual(cascadeFrame(from, viewport), { x: 132, y: 132, width: 416, height: 300 });
 		const corner = cascadeFrame({ x: 1350, y: 850, width: 416, height: 300 }, viewport);
-		assert.equal(corner.x, viewport.width - 416 - 8);
-		assert.equal(corner.y, viewport.height - 300 - 8);
+		assert.deepEqual(corner, { x: 1382, y: 882, width: 416, height: 300 });
 	});
 	it("steps 16px below 640px", () => {
 		assert.deepEqual(cascadeFrame(from, { width: 600, height: 900 }), { x: 116, y: 116, width: 416, height: 300 });
