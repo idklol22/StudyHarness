@@ -95,8 +95,9 @@ import { createCiteAction, type CitationEditTarget } from "@/components/citation
 import { CitationActionsContext, type CitationActions } from "@/components/citation-chip";
 import { CitationCommentPopover } from "@/components/citation-comment-popover";
 import { revealCitationSource } from "@/components/citation-source";
-import { createSideQuestionActions, SideThreadBody, SideThreadPanel, SideThreadPopover } from "@/components/side-thread";
-import { FilesButton, SavedNoteLink, SidePanel, SidePanelProvider } from "@/components/panel/side-panel";
+import { createSideQuestionActions } from "@/components/side-thread";
+import { FilesButton, SavedNoteLink, SidePanelProvider } from "@/components/panel/side-panel";
+import { Workspace, type TiledChatPayload, type WorkspaceFollowup } from "@/components/workspace";
 import { readerSnipDraft, type ReaderSnip } from "@/lib/reader-snip";
 import { CitedText } from "@/components/panel/cited-text";
 import { useSideThread, type SidePassage, type SideThreadAnchor, type SideThreadOpenArgs } from "@/components/use-side-thread";
@@ -281,9 +282,9 @@ function isSubagentSteer(m: LhViewMessage): boolean {
 }
 
 /**
- * Tiled chats (T17) share ONE side panel, owned by TiledChats and bound to the
- * focused tile. A tiled Chat therefore renders without its own provider; a
- * standalone chat keeps the per-chat provider it has always had.
+ * Workspace chat windows (T27) share ONE side-panel context with their host
+ * chat. A tiled Chat therefore renders without its own provider; a standalone
+ * chat keeps the per-chat provider it has always had.
  */
 function ChatSidePanelScope({ chatId, subjectId, tiled, onSnip, children }: {
 	chatId: string;
@@ -320,6 +321,7 @@ export function Chat({
 	tiled,
 	idPrefix,
 	topBarExtra,
+	workspaceChats,
 }: {
 	chatId: string;
 	title: string;
@@ -356,6 +358,9 @@ export function Chat({
 	idPrefix?: string;
 	/** Rendered last inside the TopBar (the close control in a tiled chat). */
 	topBarExtra?: ReactNode;
+	/** T27: the /tiles payload map. The host is this transcript; the other
+	 *  entries become uniform windows in the workspace beside it. */
+	workspaceChats?: Record<string, TiledChatPayload>;
 }) {
 	// Focus gate for the five window-level keyboard seams: an unfocused tile
 	// must never rename/abort/toggle another session. Non-tiled chats stay open.
@@ -1122,7 +1127,6 @@ export function Chat({
 		while (parent && !seen.has(parent)) { seen.add(parent); depth++; parent = parents.get(parent); }
 		return depth;
 	};
-	const dockedSideState = sideThread.state;
 	const goToCurrentSideStep = sideThread.state && sideThread.currentSegmentId && sideThread.state.segmentId !== sideThread.currentSegmentId
 		? () => openSideThread({ sourceMessageId: sideThread.currentSegmentId!, anchor: sideThread.state!.anchor }) : undefined;
 	const sideDictationFor = (id: string) => {
@@ -1133,6 +1137,56 @@ export function Chat({
 			toggle: () => recording.toggleFor({ id: destinationId, append: (text) => sideThread.saveDraft(id, joinDictation(sideThread.draftFor(id), text), true) }),
 			finish: () => recording.finishFor(destinationId) };
 	};
+	// T27: every open follow-up is handed to the workspace as a uniform window.
+	// All existing seams (drafts, dictation, model, nested threads, pill stack)
+	// stay owned here — the workspace only decides where the window is drawn.
+	const workspaceFollowups: WorkspaceFollowup[] = sideWindowList
+		.filter((window) => !sideThread.collapsed[window.threadId])
+		.map((window) => {
+			const id = window.threadId;
+			return {
+				state: window,
+				depth: sideDepthOf(id),
+				frame: sideThread.frames[id] ?? null,
+				focused: sideThread.manager.focusedThreadId === id,
+				arranged: sideThread.arranged,
+				draft: sideThread.draftFor(id),
+				readDraft: () => sideThread.draftFor(id),
+				dictation: sideDictationFor(id),
+				onDraftChange: (text) => sideThread.saveDraft(id, text),
+				composer: () => composerInputRef.current,
+				onAsk: (text, retry, images) => sideThread.ask(text, retry, id, images),
+				onStop: () => sideThread.stop(id),
+				onExpand: sideThread.expand,
+				onFloat: sideThread.float,
+				onClose: () => closeSideWindow(id),
+				onCurrentStep: goToCurrentSideStep,
+				onModelChange: (model) => sideThread.setModel(model, id),
+				openNested,
+				onCollapse: () => sideThread.collapse(id),
+				onArrange: sideThread.toggleArrange,
+				onFocus: () => sideThread.focus(id),
+				onFrame: (frame) => sideThread.setFrame(id, frame),
+			};
+		});
+	const renderWorkspaceChat = (payload: TiledChatPayload, index: number, focused: boolean) => (
+		<Chat
+			key={payload.id}
+			chatId={payload.id}
+			title={payload.title}
+			kind={payload.kind ?? "teach"}
+			startMode={payload.startMode}
+			notesHref={payload.notesHref}
+			placement={payload.placement}
+			initialMessages={payload.initialMessages}
+			initialError={payload.initialError}
+			initiallyInFlight={payload.initiallyInFlight}
+			initiallyCompacting={payload.initiallyCompacting}
+			initialConfigured={payload.initialConfigured}
+			tiled={{ index, focused }}
+			idPrefix={`ws-${index}-`}
+		/>
+	);
 	const renderSideEntry = (sourceMessageId?: string) => {
 		if (!sourceMessageId) return null;
 		const hasHistory = sideThread.threads.some((thread) => thread.anchor.messageId === sourceMessageId && thread.messages.length > 0);
@@ -2351,60 +2405,11 @@ export function Chat({
 					}}
 				/>
 				</Conversation>
-				{dockedSideState && sideThread.manager.mode === "panel" && (
-					<SideThreadPanel>
-						<SideThreadBody
-							key={dockedSideState.threadId}
-							state={dockedSideState}
-							chatId={chatId}
-							draft={sideThread.draftFor(dockedSideState.threadId)}
-							readDraft={() => sideThread.draftFor(dockedSideState.threadId)}
-							dictation={sideDictationFor(dockedSideState.threadId)}
-							onDraftChange={(text) => sideThread.saveDraft(dockedSideState.threadId, text)}
-							onAsk={(text, retry) => sideThread.ask(text, retry, dockedSideState.threadId)}
-							onStop={() => sideThread.stop(dockedSideState.threadId)}
-							onExpand={sideThread.expand}
-							onFloat={sideThread.float}
-							onClose={() => closeSideWindow(dockedSideState.threadId)}
-							onCurrentStep={goToCurrentSideStep}
-							onModelChange={(model) => sideThread.setModel(model, dockedSideState.threadId)}
-							depth={sideDepthOf(dockedSideState.threadId)}
-							openNested={openNested}
-						/>
-					</SideThreadPanel>
-				)}
+				{/* T27: follow-ups, reader items and other chats are now uniform
+				    windows in the Workspace (the transcript's right sibling).
+				    Drafts, dictation, Esc, pills and citation seams stay here. */}
 
 				<PluginSessionPanels sessionId={chatId} sessionKind={kind === "practice" ? "practice" : "teaching"} />
-
-				{sideThread.manager.mode === "popover" && sideWindowList.filter((window) => !sideThread.collapsed[window.threadId]).map((window) => {
-					const id = window.threadId;
-					return <SideThreadPopover
-						key={id}
-						state={window}
-						chatId={chatId}
-						frame={sideThread.frames[id] ?? null}
-						onFrame={(frame) => sideThread.setFrame(id, frame)}
-						focused={sideThread.manager.focusedThreadId === id}
-						arranged={sideThread.arranged}
-						depth={sideDepthOf(id)}
-						openNested={openNested}
-						onCollapse={() => sideThread.collapse(id)}
-						onArrange={sideThread.toggleArrange}
-						onFocus={() => sideThread.focus(id)}
-						draft={sideThread.draftFor(id)}
-						readDraft={() => sideThread.draftFor(id)}
-						dictation={sideDictationFor(id)}
-						onDraftChange={(text) => sideThread.saveDraft(id, text)}
-						composer={() => composerInputRef.current}
-						onAsk={(text, retry, images) => sideThread.ask(text, retry, id, images)}
-						onStop={() => sideThread.stop(id)}
-						onExpand={sideThread.expand}
-						onFloat={sideThread.float}
-						onClose={() => closeSideWindow(id)}
-						onCurrentStep={goToCurrentSideStep}
-						onModelChange={(model) => sideThread.setModel(model, id)}
-					/>;
-				})}
 
 				{/* Collapsed windows stay as a bottom-left pill stack, including
 				    while the focused thread is docked. */}
@@ -2456,7 +2461,7 @@ export function Chat({
 				<AbortTurnDialog mode={abortAsk} onClose={closeAbortAsk} onConfirm={confirmAbort} busy={busy} />
 				</div>
 			</div>
-			{!tiled && <SidePanel />}
+			{!tiled && <Workspace chatId={chatId} workspaceChats={workspaceChats} followups={workspaceFollowups} renderChat={renderWorkspaceChat} />}
 		</div>
 		</CitationActionsContext.Provider>
 		</JobsContext.Provider>

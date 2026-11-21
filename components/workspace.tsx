@@ -1,0 +1,578 @@
+"use client";
+
+/**
+ * T27 — one Windows-snap-style workspace beside the transcript.
+ *
+ * Follow-up threads, reader/file items and other chats are uniform windows.
+ * Drag a title bar to snap into a resizable column, drop over a column to
+ * reorder, or pull outside the board to float. The layout is view state only:
+ * durable threads, drafts and panel items stay where they have always lived;
+ * closing a window just drops it from this record. Persistence is per chat in
+ * `lh:workspace:<chatId>` (debounced), with a one-time migration of the old
+ * `lh:side-windows:<chatId>` follow-up frames into floating windows.
+ */
+
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useRouter } from "next/navigation";
+import { FolderIcon, GripVertical, XIcon } from "lucide-react";
+import { threadPillTitle, type ChatPlacement, type ChatSettings, type LhMessage } from "@/src/core";
+import {
+	DEFAULT_COLUMN_WIDTH, MIN_COLUMN_WIDTH, SNAP_MARGIN,
+	columnAtPoint, dockWindow, emptyWorkspaceLayout, layoutFromSideWindows,
+	moveWindow, parseWorkspaceLayout, previewRect, resizeColumns, serializeWorkspaceLayout,
+	sideWindowsStorageKey, snapEdge, undockWindow, workspaceStorageKey,
+	type Frame, type WorkspaceLayout, type WorkspaceWindow,
+} from "@/src/core";
+import { cn } from "@/lib/utils";
+import { FloatWindowShell, SideThreadBody, SideThreadPopover, type SideThreadHandlers } from "./side-thread";
+import { PanelBody, useSidePanel } from "./panel/side-panel";
+import { clampPanelFraction, itemKey, PANEL_WIDTH_KEY } from "./panel/panel-store";
+import { clampDragged, resizeSideThread, type SideThreadResizeEdge, type SideThreadViewport } from "./side-thread-float";
+import type { SidePassage, SideThreadAnchor, SideThreadState } from "./use-side-thread";
+
+/** Everything a workspace chat window needs, supplied by the /tiles route. */
+export interface TiledChatPayload {
+	id: string;
+	title: string;
+	kind?: "teach" | "practice";
+	startMode?: "scratch" | "check";
+	notesHref?: string;
+	placement?: ChatPlacement;
+	initialMessages: LhMessage[];
+	initialError?: string;
+	initiallyInFlight?: boolean;
+	initiallyCompacting?: boolean;
+	initialConfigured?: boolean;
+}
+
+/** One follow-up window as supplied by Chat's `useSideThread` seam. The public
+ *  shape of `SideThreadPopover`/`SideThreadBody` is unchanged; this only carries
+ *  the handlers through to whichever shell the layout picks. */
+export type WorkspaceFollowup = SideThreadHandlers & {
+	state: SideThreadState;
+	depth: number;
+	frame?: Frame | null;
+	focused?: boolean;
+	arranged?: boolean;
+	onModelChange?: (model?: ChatSettings["model"]) => void;
+	openNested?: (parentThreadId: string, passage: SidePassage, anchor: SideThreadAnchor) => void;
+	onCollapse?: () => void;
+	onArrange?: () => void;
+	onFocus?: () => void;
+	onFrame?: (frame: Frame) => void;
+	composer?: () => HTMLElement | null;
+};
+
+type Drop =
+	| { kind: "dock"; edge: "left" | "right" | "top" | "bottom"; columnId?: string; width: number }
+	| { kind: "move"; columnId: string; index: number }
+	| { kind: "undock"; frame: Frame };
+
+interface DragState {
+	id: string;
+	edge: "left" | "right" | "top" | "bottom" | null;
+	preview: { left: number; top: number; width: number; height: number } | null;
+	insert: { columnId: string; index: number } | null;
+	floatFrame: Frame | null;
+}
+
+const NARROW = 900;
+
+/** Floating frames are clamped against the browser viewport. The macOS native
+ *  corner is already handled by the follow-up popover's own placement. */
+function floatViewport(): SideThreadViewport {
+	return { width: window.innerWidth, height: window.innerHeight };
+}
+
+export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
+	chatId: string;
+	workspaceChats?: Record<string, TiledChatPayload>;
+	followups?: readonly WorkspaceFollowup[];
+	/** Chat supplies its own `<Chat tiled …>` body for chat windows, keeping the
+	 *  heavy session module out of this component's import graph. */
+	renderChat?: (payload: TiledChatPayload, index: number, focused: boolean) => ReactNode;
+}) {
+	const router = useRouter();
+	const panel = useSidePanel();
+	const rootRef = useRef<HTMLElement>(null);
+	const areaRef = useRef<HTMLDivElement>(null);
+	const floatNodes = useRef(new Map<string, HTMLDivElement>());
+	const layoutRef = useRef<WorkspaceLayout>(emptyWorkspaceLayout());
+	const [layout, setLayout] = useState<WorkspaceLayout>(emptyWorkspaceLayout());
+	layoutRef.current = layout;
+	const [loaded, setLoaded] = useState(false);
+	const [narrowOpen, setNarrowOpen] = useState(true);
+	const [total, setTotal] = useState(1400);
+	const [fraction, setFraction] = useState(0.5);
+	const [drag, setDrag] = useState<DragState | null>(null);
+
+	// The registry is derived from the durable sources; it is never itself
+	// persisted. A stale stored id is simply pruned on the next reconcile.
+	const registry = useMemo(() => {
+		const map: Record<string, WorkspaceWindow> = {};
+		for (const followup of followups ?? []) {
+			const threadId = followup.state.threadId;
+			const id = `followup:${threadId}`;
+			map[id] = { id, kind: "followup", refId: threadId,
+				title: threadPillTitle(followup.state.messages.find((message) => message.role === "user")?.text ?? "Follow-up") };
+		}
+		for (const item of panel?.items ?? []) {
+			const refId = itemKey(item);
+			map[`reader:${refId}`] = { id: `reader:${refId}`, kind: "reader", refId, title: item.title || "Reader" };
+		}
+		if (workspaceChats) {
+			for (const [id, payload] of Object.entries(workspaceChats)) {
+				if (id === chatId) continue; // the host is the transcript, not a window
+				map[`chat:${id}`] = { id: `chat:${id}`, kind: "chat", refId: id, title: payload.title || id };
+			}
+		}
+		return map;
+	}, [followups, panel?.items, workspaceChats, chatId]);
+	const registryRef = useRef(registry); registryRef.current = registry;
+	const signature = Object.keys(registry).sort().join("|");
+
+	const followupByThread = useMemo(() => {
+		const map: Record<string, WorkspaceFollowup> = {};
+		for (const followup of followups ?? []) map[followup.state.threadId] = followup;
+		return map;
+	}, [followups]);
+	const followupByThreadRef = useRef(followupByThread); followupByThreadRef.current = followupByThread;
+
+	const chatIndexById = useMemo(() => {
+		const map: Record<string, number> = {};
+		Object.keys(registry).filter((id) => registry[id]!.kind === "chat").forEach((id, index) => { map[id] = index; });
+		return map;
+	}, [registry]);
+
+	const narrow = total < NARROW;
+	// Only the left/right snap zones survive on phone-sized boards.
+	const shortRef = useRef(false);
+	shortRef.current = total < 640;
+
+	// Hydration-safe storage read. The old follow-up record is only consulted
+	// when the new key is absent, and is never written back.
+	useEffect(() => {
+		let parsed: WorkspaceLayout | null = null;
+		let raw: string | null = null;
+		try {
+			raw = window.localStorage.getItem(workspaceStorageKey(chatId));
+			if (raw) parsed = parseWorkspaceLayout(raw);
+			if (!parsed && raw === null) {
+				const old = window.localStorage.getItem(sideWindowsStorageKey(chatId));
+				parsed = layoutFromSideWindows(old);
+			}
+			const stored = Number(window.localStorage.getItem(PANEL_WIDTH_KEY));
+			if (stored > 0 && stored < 1) setFraction(stored);
+		} catch { /* private mode / corrupt record: start empty */ }
+		if (parsed) setLayout(parsed);
+		setLoaded(true);
+	}, [chatId]);
+
+	// Reconcile durable sources with the view layout: add new windows, prune
+	// closed ones. Follow-ups keep their old floating placement; reader/chat
+	// windows arrive docked in a fresh column on the right.
+	useEffect(() => {
+		if (!loaded) return;
+		setLayout((previous) => {
+			const valid = new Set(Object.keys(registryRef.current));
+			let next = parseWorkspaceLayout(serializeWorkspaceLayout(previous), [...valid]) ?? emptyWorkspaceLayout();
+			const present = new Set<string>([
+				...next.columns.flatMap((column) => column.windows),
+				...Object.keys(next.floating),
+			]);
+			for (const id of valid) {
+				if (present.has(id)) continue;
+				const window = registryRef.current[id]!;
+				if (window.kind === "followup") {
+					const frame = followupByThreadRef.current[window.refId]?.frame;
+					next = { ...next,
+						floating: { ...next.floating, [id]: frame ? { ...frame } : { x: 80, y: 80, width: 416, height: 400 } },
+						focusedId: next.focusedId ?? id };
+				} else next = dockWindow(next, id, "right");
+			}
+			return next;
+		});
+	}, [chatId, signature, loaded]);
+
+	useEffect(() => {
+		if (!loaded) return;
+		const timer = setTimeout(() => {
+			try { window.localStorage.setItem(workspaceStorageKey(chatId), serializeWorkspaceLayout(layout)); } catch { /* best effort */ }
+		}, 150);
+		return () => clearTimeout(timer);
+	}, [layout, chatId, loaded]);
+
+	// Measure the host (transcript + workspace) for the width fraction and the
+	// narrow full-screen overlay. Both stay live across window/sidebar resizes.
+	useEffect(() => {
+		const parent = rootRef.current?.parentElement;
+		if (!parent) return;
+		const measure = () => setTotal(Math.max(1, parent.clientWidth));
+		measure();
+		const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+		observer?.observe(parent);
+		return () => observer?.disconnect();
+	}, []);
+
+	const focusWindow = useCallback((id: string) => {
+		setLayout((previous) => previous.focusedId === id ? previous : { ...previous, focusedId: id });
+		followupByThreadRef.current[windowIdToThread(id)]?.onFocus?.();
+	}, []);
+
+	function windowIdToThread(id: string): string {
+		return id.startsWith("followup:") ? id.slice("followup:".length) : "";
+	}
+
+	const removeFromLayout = useCallback((id: string) => {
+		setLayout((previous) => {
+			const floating = { ...previous.floating };
+			delete floating[id];
+			const collapsed = { ...previous.collapsed };
+			delete collapsed[id];
+			return {
+				...previous,
+				columns: previous.columns
+					.map((column) => ({ ...column, windows: column.windows.filter((window) => window !== id) }))
+					.filter((column) => column.windows.length > 0),
+				floating,
+				collapsed,
+				focusedId: previous.focusedId === id ? null : previous.focusedId,
+			};
+		});
+	}, []);
+
+	const closeWindow = useCallback((id: string) => {
+		const window = registryRef.current[id];
+		if (!window) return;
+		removeFromLayout(id);
+		if (window.kind === "followup") followupByThreadRef.current[window.refId]?.onClose?.();
+		else if (window.kind === "reader") panel?.close(window.refId);
+		else {
+			const remaining = Object.keys(registryRef.current)
+				.filter((candidate) => candidate !== id && candidate.startsWith("chat:"))
+				.map((candidate) => candidate.slice("chat:".length));
+			router.replace(`/tiles?ids=${remaining.join(",")}`);
+		}
+	}, [panel, removeFromLayout, router]);
+
+	const setFrame = useCallback((id: string, next: Frame) => {
+		setLayout((previous) => ({ ...previous, floating: { ...previous.floating, [id]: next } }));
+		const followup = followupByThreadRef.current[windowIdToThread(id)];
+		followup?.onFrame?.(next);
+	}, []);
+
+	// /tiles deep links and the sidebar "Open in tile" event keep working:
+	// a known id is focused, an unknown id asks the force-dynamic route for a
+	// fresh payload (which then appears through `workspaceChats`).
+	useEffect(() => {
+		if (!workspaceChats) return;
+		const onAdd = (event: Event) => {
+			const id = (event as CustomEvent<{ id: string }>).detail?.id;
+			if (!id) return;
+			if (Object.hasOwn(workspaceChats, id)) {
+				if (id !== chatId) focusWindow(`chat:${id}`);
+				return;
+			}
+			router.replace(`/tiles?ids=${[...Object.keys(workspaceChats), id].join(",")}`);
+		};
+		window.addEventListener("lh:tiles-add", onAdd);
+		return () => window.removeEventListener("lh:tiles-add", onAdd);
+	}, [workspaceChats, chatId, focusWindow, router]);
+
+	const startHostResize = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+		event.preventDefault();
+		const parent = rootRef.current?.parentElement;
+		if (!parent) return;
+		const rect = parent.getBoundingClientRect();
+		const handle = event.currentTarget;
+		handle.setPointerCapture(event.pointerId);
+		let last = fraction;
+		const move = (e: PointerEvent) => { last = clampPanelFraction((rect.right - e.clientX) / rect.width, rect.width); setFraction(last); };
+		const up = () => {
+			handle.removeEventListener("pointermove", move);
+			handle.removeEventListener("pointerup", up);
+			handle.removeEventListener("pointercancel", up);
+			try { window.localStorage.setItem(PANEL_WIDTH_KEY, String(last)); } catch { /* best effort */ }
+		};
+		handle.addEventListener("pointermove", move);
+		handle.addEventListener("pointerup", up);
+		handle.addEventListener("pointercancel", up);
+	}, [fraction]);
+
+	const startColumnResize = useCallback((index: number) => (event: ReactPointerEvent<HTMLDivElement>) => {
+		event.preventDefault();
+		event.stopPropagation();
+		const original = layoutRef.current.columns;
+		const handle = event.currentTarget;
+		handle.setPointerCapture(event.pointerId);
+		const startX = event.clientX;
+		const move = (e: PointerEvent) => setLayout((previous) => ({ ...previous, columns: resizeColumns(original, index, e.clientX - startX) }));
+		const up = () => {
+			handle.removeEventListener("pointermove", move);
+			handle.removeEventListener("pointerup", up);
+			handle.removeEventListener("pointercancel", up);
+		};
+		handle.addEventListener("pointermove", move);
+		handle.addEventListener("pointerup", up);
+		handle.addEventListener("pointercancel", up);
+	}, []);
+
+	const relativeColumnRect = useCallback((columnId: string | null | undefined) => {
+		if (!columnId || !areaRef.current) return null;
+		const element = areaRef.current.querySelector<HTMLElement>(`[data-testid="workspace-column-${columnId}"]`);
+		const area = areaRef.current.getBoundingClientRect();
+		const rect = element?.getBoundingClientRect();
+		if (!rect) return null;
+		return { left: rect.left - area.left, top: rect.top - area.top, width: rect.width, height: rect.height };
+	}, []);
+
+	const insertionIndex = useCallback((columnId: string, y: number) => {
+		const column = areaRef.current?.querySelector<HTMLElement>(`[data-testid="workspace-column-${columnId}"]`);
+		const children = Array.from(column?.querySelectorAll<HTMLElement>('[data-testid="workspace-window"]') ?? []);
+		for (let i = 0; i < children.length; i++) {
+			const rect = children[i]!.getBoundingClientRect();
+			if (y < rect.top + rect.height / 2) return i;
+		}
+		return children.length;
+	}, []);
+
+	const widthOf = useCallback((id: string, previous: WorkspaceLayout) => {
+		const column = previous.columns.find((candidate) => candidate.windows.includes(id));
+		return column?.width ?? previous.floating[id]?.width ?? DEFAULT_COLUMN_WIDTH;
+	}, []);
+
+	const startDrag = useCallback((id: string) => (event: ReactPointerEvent<HTMLElement>) => {
+		if (event.button !== 0 || (event.target as Element).closest("button")) return;
+		event.preventDefault();
+		const handle = event.currentTarget;
+		handle.setPointerCapture(event.pointerId);
+		const area = areaRef.current;
+		const previous = layoutRef.current;
+		const floating = previous.floating[id];
+		const element = floatNodes.current.get(id)
+			?? area?.querySelector<HTMLElement>(`[data-window-id="${id}"]`);
+		const rect = element?.getBoundingClientRect();
+		const start: Frame = floating ?? { x: rect?.left ?? 0, y: rect?.top ?? 0, width: rect?.width ?? DEFAULT_COLUMN_WIDTH, height: rect?.height ?? 320 };
+		const offsetX = event.clientX - start.x;
+		const offsetY = event.clientY - start.y;
+		let drop: Drop = { kind: "undock", frame: start };
+		setDrag({ id, edge: null, preview: null, insert: null, floatFrame: start });
+
+		const move = (e: PointerEvent) => {
+			const bounds = area?.getBoundingClientRect();
+			if (!bounds) return;
+			const detected = snapEdge(e, bounds, SNAP_MARGIN);
+			const edge = shortRef.current && (detected === "top" || detected === "bottom") ? null : detected;
+			if (edge) {
+				const columnId = edge === "left" || edge === "right" ? null : columnAtPoint(previous.columns, e.clientX, bounds.left);
+				drop = { kind: "dock", edge, columnId: columnId ?? undefined, width: widthOf(id, previous) };
+				const local = previewRect(edge, { left: 0, top: 0, width: bounds.width, height: bounds.height }, relativeColumnRect(columnId));
+				setDrag({ id, edge, preview: local, insert: null, floatFrame: null });
+			} else if (e.clientX >= bounds.left && e.clientX <= bounds.right && e.clientY >= bounds.top && e.clientY <= bounds.bottom) {
+				const columnId = columnAtPoint(previous.columns, e.clientX, bounds.left);
+				if (columnId) {
+					const index = insertionIndex(columnId, e.clientY);
+					drop = { kind: "move", columnId, index };
+					setDrag({ id, edge: null, preview: null, insert: { columnId, index }, floatFrame: null });
+				}
+			} else {
+				const at = clampDragged({ x: e.clientX - offsetX, y: e.clientY - offsetY }, { width: start.width, height: start.height }, floatViewport());
+				const nextFrame: Frame = { ...start, ...at };
+				drop = { kind: "undock", frame: nextFrame };
+				setDrag({ id, edge: null, preview: null, insert: null, floatFrame: nextFrame });
+			}
+		};
+		const end = () => {
+			handle.removeEventListener("pointermove", move);
+			handle.removeEventListener("pointerup", end);
+			handle.removeEventListener("pointercancel", end);
+			setDrag(null);
+			const finalDrop: Drop = drop;
+			if (finalDrop.kind === "dock") setLayout((previous) => dockWindow(previous, id, finalDrop.edge, finalDrop.width, finalDrop.columnId));
+			else if (finalDrop.kind === "move") setLayout((previous) => ({ ...previous, columns: moveWindow(previous.columns, id, finalDrop.columnId, finalDrop.index), focusedId: id }));
+			else setLayout((previous) => undockWindow(previous, id, finalDrop.frame));
+		};
+		handle.addEventListener("pointermove", move);
+		handle.addEventListener("pointerup", end);
+		handle.addEventListener("pointercancel", end);
+	}, [insertionIndex, relativeColumnRect, widthOf]);
+
+	const startResize = useCallback((id: string) => (event: ReactPointerEvent<HTMLElement>, edge: SideThreadResizeEdge) => {
+		if (event.button !== 0) return;
+		event.preventDefault();
+		const handle = event.currentTarget;
+		handle.setPointerCapture(event.pointerId);
+		const start = layoutRef.current.floating[id] ?? { x: 0, y: 0, width: DEFAULT_COLUMN_WIDTH, height: 320 };
+		const origin = { x: event.clientX, y: event.clientY };
+		const move = (e: PointerEvent) => setLayout((previous) => ({
+			...previous,
+			floating: { ...previous.floating, [id]: resizeSideThread(start, edge, { x: e.clientX - origin.x, y: e.clientY - origin.y }, floatViewport()) },
+		}));
+		const up = () => {
+			handle.removeEventListener("pointermove", move);
+			handle.removeEventListener("pointerup", up);
+			handle.removeEventListener("pointercancel", up);
+		};
+		handle.addEventListener("pointermove", move);
+		handle.addEventListener("pointerup", up);
+		handle.addEventListener("pointercancel", up);
+	}, []);
+
+	const renderBody = (window: WorkspaceWindow, chatIndex: number, focused: boolean): ReactNode => {
+		if (window.kind === "followup") {
+			const followup = followupByThread[window.refId];
+			if (!followup) return <Muted>Follow-up could not be opened.</Muted>;
+			return <SideThreadBody key={followup.state.threadId} state={followup.state} chatId={chatId}
+				draft={followup.draft} readDraft={followup.readDraft} dictation={followup.dictation}
+				onDraftChange={followup.onDraftChange} onAsk={followup.onAsk} onStop={followup.onStop}
+				onExpand={followup.onExpand} onFloat={followup.onFloat} onClose={followup.onClose}
+				onCurrentStep={followup.onCurrentStep} onModelChange={followup.onModelChange}
+				depth={followup.depth} openNested={followup.openNested} />;
+		}
+		if (window.kind === "reader") {
+			const item = panel?.items.find((candidate) => itemKey(candidate) === window.refId);
+			return item ? <PanelBody item={item} /> : <Muted>This reader could not be opened.</Muted>;
+		}
+		const payload = workspaceChats?.[window.refId];
+		if (!payload || !renderChat) return <Muted>This chat could not be opened.</Muted>;
+		return <>{renderChat(payload, chatIndex, focused)}</>;
+	};
+
+	const chrome = (id: string, window: WorkspaceWindow, focused: boolean, chatIndex: number): ReactNode => <>
+		<div data-testid="workspace-window-title" onPointerDown={startDrag(id)}
+			className="flex h-8 shrink-0 cursor-grab touch-none select-none items-center gap-2 px-3 active:cursor-grabbing">
+			<GripVertical aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+			<span className="min-w-0 flex-1 truncate font-ui text-[11px] text-muted-foreground">{window.title}</span>
+			<button type="button" data-testid="workspace-window-close" aria-label={`Close ${window.title}`} title="Close"
+				onPointerDown={(event) => event.stopPropagation()}
+				onClick={(event) => { event.stopPropagation(); closeWindow(id); }}
+				className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground">
+				<XIcon aria-hidden="true" className="size-3.5" />
+			</button>
+		</div>
+		<div className="min-h-0 flex-1 overflow-hidden">{renderBody(window, chatIndex, focused)}</div>
+	</>;
+
+	const dockedWindow = (id: string, columnId: string, index: number): ReactNode => {
+		const window = registry[id];
+		if (!window) return null;
+		const focused = layout.focusedId === id;
+		const insertion = drag?.insert;
+		return <Fragment key={id}>
+			{insertion?.columnId === columnId && insertion.index === index && <InsertionLine />}
+			<div data-testid="workspace-window" data-window-id={id}
+				onPointerDown={() => focusWindow(id)} onFocus={() => focusWindow(id)}
+				className={cn("flex min-h-0 flex-1 flex-col rounded-lg border border-border bg-card",
+					focused
+						? "outline outline-1 -outline-offset-1 outline-[var(--lh-accent)]"
+						: "opacity-30 transition-opacity hover:opacity-100 focus-within:opacity-100")}>
+				{chrome(id, window, focused, chatIndexById[id] ?? 0)}
+			</div>
+		</Fragment>;
+	};
+
+	const floatingWindow = (id: string): ReactNode => {
+		const window = registry[id];
+		const frame = layout.floating[id];
+		if (!window || !frame) return null;
+		const focused = layout.focusedId === id;
+		if (window.kind === "followup") {
+			const followup = followupByThread[window.refId];
+			if (!followup) return null;
+			return <div key={id} data-testid="workspace-float" className="contents">
+				<SideThreadPopover state={followup.state} chatId={chatId} composer={followup.composer ?? (() => null)}
+					frame={frame} onFrame={(next) => setFrame(id, next)} focused={focused}
+					arranged={followup.arranged} depth={followup.depth} openNested={followup.openNested}
+					draft={followup.draft} readDraft={followup.readDraft} dictation={followup.dictation}
+					onDraftChange={followup.onDraftChange} onAsk={followup.onAsk} onStop={followup.onStop}
+					onExpand={followup.onExpand} onFloat={followup.onFloat} onClose={() => closeWindow(id)}
+					onCurrentStep={followup.onCurrentStep} onModelChange={followup.onModelChange}
+					onCollapse={followup.onCollapse} onArrange={followup.onArrange} onFocus={() => focusWindow(id)}
+					onDragStart={startDrag(id)} />
+			</div>;
+		}
+		return <FloatWindowShell key={id} boxRef={(node) => {
+				if (node) floatNodes.current.set(id, node); else floatNodes.current.delete(id);
+			}} frame={frame} focused={focused} testId="workspace-float" ariaLabel={window.title}
+			onFocus={() => focusWindow(id)} onResize={startResize(id)} className="p-0">
+			{chrome(id, window, focused, chatIndexById[id] ?? 0)}
+		</FloatWindowShell>;
+	};
+
+	const windowIds = Object.keys(registry);
+	const hasWindows = windowIds.length > 0;
+
+	// The narrow Done control dismisses the full-screen overlay; a small rail
+	// button brings it back so no window (or draft) is lost by dismissing.
+	if (narrow && !narrowOpen) return <button type="button" data-testid="workspace-reopen"
+		aria-label="Open workspace" onClick={() => setNarrowOpen(true)}
+		className="fixed right-4 bottom-4 z-40 rounded-full border border-border bg-card px-3 py-1.5 font-ui text-xs text-muted-foreground shadow-lg hover:text-foreground">
+		Workspace
+	</button>;
+
+	return <>
+		<aside ref={rootRef} aria-label="Workspace" data-testid="workspace-host"
+			style={narrow ? undefined : { width: `${clampPanelFraction(fraction, total) * 100}%` }}
+			className={narrow
+				? "fixed inset-y-0 right-0 z-40 flex min-h-0 w-full min-w-0 flex-col border-l border-border bg-background shadow-lg"
+				: "relative flex h-full min-w-0 shrink-0 flex-col border-l border-border bg-background"}>
+			{!narrow && hasWindows && (
+				<div role="separator" aria-orientation="vertical" aria-label="Resize workspace"
+					data-testid="workspace-divider" onPointerDown={startHostResize}
+					className={cn("absolute inset-y-0 -left-1.5 z-10 w-1.5 cursor-col-resize transition-colors hover:bg-[var(--lh-border-strong)]")} />
+			)}
+			{narrow && (
+				<div className="flex h-11 shrink-0 items-center justify-between border-b border-border px-3">
+					<span className="font-ui text-xs text-muted-foreground">Workspace</span>
+					<button type="button" data-testid="workspace-done" aria-label="Done" onClick={() => setNarrowOpen(false)}
+						className="rounded-md border border-border px-3 py-1 font-ui text-xs hover:bg-accent">Done</button>
+				</div>
+			)}
+			{hasWindows ? (
+				<div ref={areaRef} data-testid="workspace"
+					className="relative flex h-full min-w-0 flex-1 gap-1.5 overflow-x-auto p-1.5">
+					{layout.columns.map((column, index) => <Fragment key={column.id}>
+						<div data-testid={`workspace-column-${column.id}`}
+							style={{ width: column.width, minWidth: MIN_COLUMN_WIDTH, flex: "0 0 auto" }}
+							className="flex flex-col gap-1.5 overflow-y-auto">
+							{column.windows.map((id, at) => dockedWindow(id, column.id, at))}
+							{drag?.insert?.columnId === column.id && drag.insert.index === column.windows.length && <InsertionLine />}
+						</div>
+						{index < layout.columns.length - 1 && (
+							<div role="separator" aria-orientation="vertical" aria-label="Resize workspace column"
+								data-testid={`workspace-divider-${index}`} onPointerDown={startColumnResize(index)}
+								className="w-1.5 shrink-0 cursor-col-resize bg-border hover:bg-[var(--lh-border-strong)]" />
+						)}
+					</Fragment>)}
+					{drag?.preview && (
+						<div data-testid="workspace-snap-preview" aria-hidden="true"
+							style={{ left: drag.preview.left, top: drag.preview.top, width: drag.preview.width, height: drag.preview.height }}
+							className="pointer-events-none absolute z-50 border border-[var(--lh-focus)] bg-[var(--selection)]" />
+					)}
+					{drag?.floatFrame && (
+						<div aria-hidden="true"
+							style={{ left: drag.floatFrame.x, top: drag.floatFrame.y, width: drag.floatFrame.width, height: drag.floatFrame.height }}
+							className="pointer-events-none fixed z-50 rounded-lg border border-dashed border-[var(--lh-focus)]" />
+					)}
+				</div>
+			) : (
+				<div className="flex h-full w-10 flex-col items-center gap-2 py-2">
+					<button type="button" data-testid="workspace-files" aria-label="Open subject files" title="Files"
+						onClick={() => panel?.openFiles()}
+						className="flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground">
+						<FolderIcon aria-hidden="true" className="size-4" />
+					</button>
+				</div>
+			)}
+		</aside>
+		{Object.keys(layout.floating).map(floatingWindow)}
+	</>;
+}
+
+function Muted({ children }: { children: ReactNode }) {
+	return <div className="flex h-full items-center justify-center p-3 font-ui text-[11px] text-muted-foreground">{children}</div>;
+}
+
+function InsertionLine() {
+	return <div aria-hidden="true" className="pointer-events-none h-0.5 shrink-0 rounded bg-[var(--lh-focus)]" />;
+}
