@@ -22,6 +22,7 @@ import { useServerEvent, useServerResync } from "@/components/server-events";
 import { useLibrary } from "@/components/study/subject-tree";
 import { SubjectsPanel } from "@/components/study/subject-panel";
 import { displayOrder, groupChats } from "@/components/study/group-chats";
+import { applyTagFilter } from "@/src/server/chat-tags.ts";
 import type { ChatListItem } from "@/src/core";
 import { kbdEventForAction } from "@/src/core";
 import { notifySettingsSaved } from "@/components/settings-signal";
@@ -39,6 +40,15 @@ import { InteractionLayersProvider, useInteractionLayers, useOptionalInteraction
  */
 
 const STORAGE_KEY = "lh:sidebar-open";
+/** Tag chips filter selection — hydrated after mount like the open pref. */
+const TAG_FILTER_KEY = "lh:chat-tag-filter";
+
+export interface TagFilter {
+	topics: string[];
+	files: string[];
+}
+
+const emptyTagFilter = (): TagFilter => ({ topics: [], files: [] });
 
 /*
  * Narrow-window behavior (owner, 2026-09-17): below SIDEBAR_AUTOCLOSE the
@@ -401,11 +411,98 @@ export function RenameRow({ chat, onCommit, onCancel }: { chat: ChatListItem; on
 	);
 }
 
+/** Tag counts for the chips: case-insensitive keys, first-seen display text,
+ * sorted by count desc then A→Z (locale-insensitive). */
+function tagChipValues(values: ReadonlyArray<string>): Array<{ value: string; count: number }> {
+	const counts = new Map<string, { value: string; count: number }>();
+	for (const raw of values) {
+		if (typeof raw !== "string" || !raw.trim()) continue;
+		const value = raw.trim();
+		const key = value.toLowerCase();
+		const entry = counts.get(key);
+		if (entry) entry.count++;
+		else counts.set(key, { value, count: 1 });
+	}
+	return [...counts.values()].sort((a, b) => {
+		if (b.count !== a.count) return b.count - a.count;
+		const al = a.value.toLowerCase();
+		const bl = b.value.toLowerCase();
+		return al < bl ? -1 : al > bl ? 1 : a.value < b.value ? -1 : a.value > b.value ? 1 : 0;
+	});
+}
+
+const TAG_CHIP_CLASS = "h-6 rounded-md border border-border/60 bg-background px-2 text-[11px] leading-none text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground";
+const TAG_CHIP_SELECTED = "bg-accent text-accent-foreground ring-1 ring-border-strong";
+const TAG_CLEAR_CLASS = "h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground";
+
+export interface TagFilterBarProps {
+	chats: readonly ChatListItem[];
+	filter: TagFilter;
+	onToggle: (kind: "topic" | "file", value: string) => void;
+	onClear: () => void;
+}
+
+/** The topic/file chip bar. Pure: filter state lives in SessionsSidebar, so
+ * this renders statically for the render tests. Returns null when no loaded
+ * chat carries a tag (and the caller withholds it until chats have loaded). */
+export function TagFilterBar({ chats, filter, onToggle, onClear }: TagFilterBarProps) {
+	if (!chats.length) return null;
+	const topics = tagChipValues(chats.flatMap((c) => c.tags?.topics ?? []));
+	const files = tagChipValues(chats.flatMap((c) => c.tags?.files ?? []));
+	if (!topics.length && !files.length) return null;
+
+	const selectedTopics = new Set(filter.topics.map((t) => t.toLowerCase()));
+	const selectedFiles = new Set(filter.files.map((f) => f.toLowerCase()));
+	const active = filter.topics.length > 0 || filter.files.length > 0;
+
+	const chip = (kind: "topic" | "file", value: string) => {
+		const selected = (kind === "topic" ? selectedTopics : selectedFiles).has(value.toLowerCase());
+		return (
+			<button
+				key={`${kind}:${value.toLowerCase()}`}
+				type="button"
+				data-testid="tag-chip"
+				data-kind={kind}
+				aria-pressed={selected}
+				title={`${kind}: ${value}`}
+				onClick={() => onToggle(kind, value)}
+				className={cn(TAG_CHIP_CLASS, selected && TAG_CHIP_SELECTED)}
+			>
+				{kind === "topic" ? `#${value}` : (value.split(/[\\/]/).filter(Boolean).at(-1) ?? value)}
+			</button>
+		);
+	};
+
+	return (
+		<div className="flex flex-wrap items-center gap-1 px-2 pb-2 pt-1 max-h-18 overflow-y-auto">
+			{topics.length > 0 && (
+				<span className="flex flex-wrap items-center gap-1">
+					<span className="text-[10px] uppercase text-faint">TOPICS</span>
+					{topics.map((t) => chip("topic", t.value))}
+				</span>
+			)}
+			{topics.length > 0 && files.length > 0 && <span className="mx-1 h-4 w-px shrink-0 bg-border" />}
+			{files.length > 0 && (
+				<span className="flex flex-wrap items-center gap-1">
+					<span className="text-[10px] uppercase text-faint">FILES</span>
+					{files.map((f) => chip("file", f.value))}
+				</span>
+			)}
+			{active && (
+				<button type="button" data-testid="tag-filter-clear" onClick={onClear} className={TAG_CLEAR_CLASS}>
+					Clear
+				</button>
+			)}
+		</div>
+	);
+}
+
 function SessionsSidebar() {
 	const interactions = useInteractionLayers();
 	const { open, toggle } = useSidebar();
 	const [chats, setChats] = useState<ChatListItem[] | null>(null);
 	const [query, setQuery] = useState("");
+	const [tagFilter, setTagFilter] = useState<TagFilter>(emptyTagFilter);
 	const pathname = usePathname();
 	const router = useRouter();
 	const { open: openSettings } = useSettingsDialog();
@@ -421,13 +518,32 @@ function SessionsSidebar() {
 		const q = query.trim();
 		const list = chats;
 		if (!list) return list;
-		if (!q) return grouped ? displayOrder(grouped) : list;
-		return list
-			.map((c) => ({ c, score: fuzzyScore(q, c.title) }))
-			.filter((r): r is { c: (typeof list)[number]; score: number } => r.score !== null)
-			.sort((a, b) => b.score - a.score)
-			.map((r) => r.c);
-	}, [chats, query, grouped]);
+		// The tag filter runs AFTER the existing query filter: title-only fuzzy
+		// ranking (no tags in the score), then the same AND/OR tag predicate.
+		const ranked = q
+			? list
+				.map((c) => ({ c, score: fuzzyScore(q, c.title) }))
+				.filter((r): r is { c: (typeof list)[number]; score: number } => r.score !== null)
+				.sort((a, b) => b.score - a.score)
+				.map((r) => r.c)
+			: grouped ? displayOrder(grouped) : list;
+		return applyTagFilter(ranked, tagFilter);
+	}, [chats, query, grouped, tagFilter]);
+
+	/* Tag filter persistence: read once after mount (server/client first
+	   render agree on the empty filter, like lh:sidebar-open), then write on
+	   every explicit toggle/clear. */
+	useEffect(() => {
+		try {
+			const raw = localStorage.getItem(TAG_FILTER_KEY);
+			if (!raw) return;
+			const parsed = JSON.parse(raw) as Partial<TagFilter>;
+			setTagFilter({
+				topics: Array.isArray(parsed.topics) ? parsed.topics.filter((t): t is string => typeof t === "string") : [],
+				files: Array.isArray(parsed.files) ? parsed.files.filter((f): f is string => typeof f === "string") : [],
+			});
+		} catch { /* a corrupt selection falls back to empty */ }
+	}, []);
 
 	const refreshInFlightRef = useRef(false);
 	const refresh = useCallback(async () => {
@@ -534,6 +650,27 @@ function SessionsSidebar() {
 	const [kbdIndex, setKbdIndex] = useState<number | null>(null);
 	const searchRef = useRef<HTMLInputElement>(null);
 	const listRef = useRef<HTMLDivElement>(null);
+
+	const applyFilter = useCallback((next: TagFilter) => {
+		setTagFilter(next);
+		setKbdIndex(null); // indices point into `shown`, which just changed
+		try { localStorage.setItem(TAG_FILTER_KEY, JSON.stringify(next)); } catch { /* private mode */ }
+	}, []);
+	const toggleTag = useCallback((kind: "topic" | "file", value: string) => {
+		const key = value.toLowerCase();
+		setTagFilter((prev) => {
+			const field = kind === "topic" ? "topics" : "files";
+			const current = prev[field];
+			const next = current.some((v) => v.toLowerCase() === key)
+				? current.filter((v) => v.toLowerCase() !== key)
+				: [...current, value];
+			const result = { ...prev, [field]: next };
+			try { localStorage.setItem(TAG_FILTER_KEY, JSON.stringify(result)); } catch { /* private mode */ }
+			return result;
+		});
+		setKbdIndex(null);
+	}, []);
+	const clearTags = useCallback(() => applyFilter(emptyTagFilter()), [applyFilter]);
 
 	/* ── Wave 6 chunk A: context menu + inline rename + deletion ──
 	   Right-click a session row → MenuShell: the two management actions
@@ -757,6 +894,12 @@ function SessionsSidebar() {
 					</span>
 					</Hint>
 				</div>
+
+				{/* Topic/file chips sit between the Sessions header and the
+				    scrollable rows; hidden until chats load and when untagged. */}
+				{chats !== null && (
+					<TagFilterBar chats={chats} filter={tagFilter} onToggle={toggleTag} onClear={clearTags} />
+				)}
 
 				<div ref={listRef} className="min-h-0 flex-1 overflow-y-auto p-2">
 					{shown === null ? (

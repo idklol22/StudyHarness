@@ -41,6 +41,8 @@ import { keepContextAfterTurn, studyContributions } from "./study-agent.ts";
 import { digestMaterial } from "./study-digest-job.ts";
 import { adoptAttachments } from "./study-attachments.ts";
 import { titleAfterFirstTurn } from "./chat-title.ts";
+import { tagChat } from "../agent/subagents/study-workers.ts";
+import { tagAfterTurn } from "./chat-tags.ts";
 import { freeHelperEngine } from "./free-helper.ts";
 import { runningNotesAfterTurn } from "./running-notes.ts";
 import { study } from "./study-runtime.ts";
@@ -1033,6 +1035,9 @@ async function handleChatInputInner(
 				}
 				// A descriptive title from the first exchange (never replaces a title the learner set).
 				titleAfterFirstTurn(chatId, { engineFor: resolveEngine });
+				// T18: silent, throttled topic tags + free file tags for the sidebar.
+				// Every chat is tagged, practice included; the 24h topic stamp lives on the chat.
+				tagAfterTurn(chatId, { tagChat, engineFor: () => freeHelperEngine(), now: () => Date.now(), library: () => study.library() });
 				// Free helper: silent, throttled running notes for the subject (never blocks settlement).
 				runningNotesAfterTurn(chatId, { engineFor: () => freeHelperEngine(), now: () => Date.now(), library: () => study.library() });
 				// Study: refresh the topic/subject context document from this exchange (throttled; never blocks or throws).
