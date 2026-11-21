@@ -2,20 +2,29 @@
 
 /**
  * The 3D graph's view sliders (owner 2026-11-19): edge length, centre distance, spacing, gravity, friction, node size,
- * edge width, colour, brightness, glow, when names show while zooming, subject names always, auto-rotate.
- * Saved per device. Pure view state: nothing here changes your subjects.
+ * edge width, colour, brightness, glow, render resolution, when names show while zooming, subject names always,
+ * auto-rotate. Saved per device. Pure view state: nothing here changes your subjects.
  */
 import { RotateCcwIcon, XIcon } from "lucide-react";
 import { DEFAULT_TUNING, type GraphTuning } from "@/components/graph-3d-layout";
+import { clampPixelRatio, defaultPixelRatio } from "@/components/graph-resolution";
 
 export const TUNING_KEY = "lh.knowledge.tuning.v1";
 
 export function readTuning(): GraphTuning {
 	try {
 		const raw = JSON.parse(localStorage.getItem(TUNING_KEY) ?? "null") as Partial<GraphTuning> | null;
-		if (!raw || typeof raw !== "object") return { ...DEFAULT_TUNING };
+		if (!raw || typeof raw !== "object") return { ...DEFAULT_TUNING, pixelRatio: defaultPixelRatio(window.devicePixelRatio || 1) };
 		const out = { ...DEFAULT_TUNING };
+		// pixelRatio is handled here, outside the generic copy loop: an absent (or non-finite) value gets
+		// the device default, a finite one is clamped. The loop would otherwise overwrite it with the raw
+		// value or fill DEFAULT_TUNING.pixelRatio (1) instead of the device default.
+		const stored = raw.pixelRatio;
+		out.pixelRatio = typeof stored === "number" && Number.isFinite(stored)
+			? clampPixelRatio(stored)
+			: defaultPixelRatio(window.devicePixelRatio || 1);
 		for (const k of Object.keys(DEFAULT_TUNING) as Array<keyof GraphTuning>) {
+			if (k === "pixelRatio") continue;
 			const v = raw[k];
 			if (typeof v === typeof DEFAULT_TUNING[k] && (typeof v !== "number" || Number.isFinite(v))) (out as Record<string, unknown>)[k] = v;
 		}
@@ -41,6 +50,7 @@ const SLIDERS: Array<{ group: string; rows: Array<{ key: NumberKey; label: strin
 		{ key: "saturation", label: "Colour", min: 0, max: 0.9, step: 0.01, show: (v) => `${Math.round(v * 100)}%` },
 		{ key: "brightness", label: "Brightness", min: 0.3, max: 0.85, step: 0.01, show: (v) => `${Math.round(v * 100)}%` },
 		{ key: "glow", label: "Glow", min: 0, max: 1, step: 0.01, show: (v) => `${Math.round(v * 100)}%` },
+		{ key: "pixelRatio", label: "Render resolution", min: 0.5, max: 2, step: 0.05, show: (v) => `${v.toFixed(2)}×` },
 	] },
 	{ group: "Names", rows: [
 		{ key: "labels", label: "Show names from", min: 0.3, max: 3, step: 0.05, show: (v) => (v < 0.8 ? "close up" : v > 1.6 ? "far away" : "mid range") },
@@ -54,7 +64,7 @@ export function GraphTuningPanel({ tuning, onChange, onClose }: { tuning: GraphT
 			<div className="mb-2 flex items-center justify-between">
 				<span className="font-medium">View settings</span>
 				<span className="flex items-center gap-1">
-					<button type="button" title="Back to defaults" aria-label="Reset view settings" onClick={() => onChange({ ...DEFAULT_TUNING })} className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"><RotateCcwIcon className="size-3.5" /></button>
+					<button type="button" title="Back to defaults" aria-label="Reset view settings" onClick={() => onChange({ ...DEFAULT_TUNING, pixelRatio: defaultPixelRatio(window.devicePixelRatio || 1) })} className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"><RotateCcwIcon className="size-3.5" /></button>
 					<button type="button" aria-label="Close" onClick={onClose} className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"><XIcon className="size-3.5" /></button>
 				</span>
 			</div>

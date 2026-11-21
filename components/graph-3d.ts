@@ -26,6 +26,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import type { CanvasData, GraphRenderSettings, RendererCallbacks } from "./graph-canvas.ts";
 import { clusterHue } from "./cluster-geometry.ts";
 import { DEFAULT_TUNING, FRAME_FILL, Layout3D, NODE_HUB, NODE_JUNCTION, NODE_ROOT, clusterBounds, fitDistance, focusGroup, focusSet, frameDistance, hash01, hubId, pickNearest3D, placeLabels, screenPixelsToWorld, type GraphTuning, type LabelCandidate } from "./graph-3d-layout.ts";
+import { clampPixelRatio } from "./graph-resolution.ts";
 
 export { FRAME_FILL, clusterBounds, frameDistance, screenPixelsToWorld } from "./graph-3d-layout.ts";
 
@@ -142,10 +143,10 @@ export class Graph3DRenderer {
 	constructor(private canvas: HTMLCanvasElement, private callbacks: Graph3DCallbacks, initialCamera?: Camera3DState | null) {
 		// Throws when WebGL is unavailable: the view catches this and falls back to 2D.
 		// Round 5 responsiveness: high-performance/antialiased contexts are slow to create (and slow to
-		// render on software GL). The quiet node shapes don't need MSAA; cap the pixel ratio as well.
+		// render on software GL). The quiet node shapes don't need MSAA; render at the configured pixel ratio.
 		this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: true, powerPreference: "default", stencil: false });
 		this.renderer.setClearColor(0x000000, 0);
-		this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+		this.renderer.setPixelRatio(this.tune.pixelRatio);
 		this.reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
 		this.camera = new THREE.PerspectiveCamera(FOV, 1, 1, 50_000);
@@ -428,11 +429,16 @@ export class Graph3DRenderer {
 
 	/** Apply the view sliders: layout fields re-place the nodes, look fields redraw. */
 	setTuning(t: GraphTuning): void {
-		this.tune = { ...t };
+		const pixelRatio = clampPixelRatio(t.pixelRatio);
+		const ratioChanged = pixelRatio !== this.tune.pixelRatio;
+		this.tune = { ...t, pixelRatio };
 		this.layout.setTuning(t);
 		if (this.settings) this.radiusScale = RADIUS_PER_SIZE * this.settings.nodeSize * (this.study ? t.nodeSize : 1);
 		if (this.data) this.paletteFor(this.data);
 		this.setRotationLocked(!t.rotate);
+		// Render resolution is live: only touch the drawing buffer when the value actually changed, so
+		// dragging "Glow" (or any other slider) never resizes the canvas.
+		if (ratioChanged) { this.renderer.setPixelRatio(pixelRatio); this.resize(); }
 		this.geometryDirty = this.colorsDirty = this.labelsDirty = this.screenDirty = true;
 		this.kick();
 	}
@@ -758,7 +764,7 @@ export class Graph3DRenderer {
 
 	private resize(): void {
 		const rect = this.canvas.getBoundingClientRect(); if (!rect.width || !rect.height) return;
-		this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+		this.renderer.setPixelRatio(this.tune.pixelRatio);
 		this.renderer.setSize(rect.width, rect.height, false);
 		this.camera.aspect = rect.width / rect.height; this.camera.updateProjectionMatrix();
 		this.screenDirty = this.labelsDirty = true; this.kick();

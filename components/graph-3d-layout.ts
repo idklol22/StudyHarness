@@ -66,13 +66,16 @@ export interface GraphTuning {
 	saturation: number;
 	brightness: number;
 	glow: number;
+	/** Absolute drawing-buffer ratio for the 3D canvas (0.5–2). SSR-safe compile-time default; the
+	 *  real first-run value is resolved from devicePixelRatio when the tuning record is read. */
+	pixelRatio: number;
 	/** When names appear while zooming (higher = they show from further away). */
 	labels: number;
 	/** Name every subject at all times. */
 	subjectNames: boolean;
 	rotate: boolean;
 }
-export const DEFAULT_TUNING: GraphTuning = { edgeLength: 1, centreDistance: 1, topicDistance: 1, ideaDistance: 1, spacing: 1, gravity: 1, friction: 0.4, nodeSize: 1, edgeWidth: 1, saturation: 0.26, brightness: 0.56, glow: 0.35, labels: 1, subjectNames: false, rotate: true };
+export const DEFAULT_TUNING: GraphTuning = { edgeLength: 1, centreDistance: 1, topicDistance: 1, ideaDistance: 1, spacing: 1, gravity: 1, friction: 0.4, nodeSize: 1, edgeWidth: 1, saturation: 0.26, brightness: 0.56, glow: 0.35, pixelRatio: 1, labels: 1, subjectNames: false, rotate: true };
 /** The virtual centre every topic hangs from. */
 export const ROOT_ID = "__lh_root__";
 /** The virtual hub of one topic group. */

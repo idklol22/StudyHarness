@@ -19,7 +19,7 @@ import { IdeaCard } from "./idea-card";
 import { knowledgeCardPlacement } from "./knowledge-card-placement";
 import { GraphTuningPanel, readTuning, saveTuning } from "./graph-tuning-panel";
 import { SubjectColor } from "./subject-color";
-import { DEFAULT_TUNING, hubId, type GraphTuning } from "@/components/graph-3d-layout";
+import { hubId, type GraphTuning } from "@/components/graph-3d-layout";
 import type { PlacementState } from "./placement-picker";
 import { SubjectMap } from "./subject-map";
 
@@ -43,7 +43,9 @@ export function Knowledge3D({ placement }: { placement?: PlacementState }) {
 	/** The subject the graph is narrowed to ("" = all). */
 	const [only, setOnly] = useState("");
 	const lastOnly = useRef("");
-	const [tuning, setTuning] = useState<GraphTuning>(DEFAULT_TUNING);
+	// Read once at mount (SSR-safe: readTuning falls back to DEFAULT_TUNING without window/localStorage).
+	// A lazy initializer avoids the one-frame 1× flash the old load effect caused.
+	const [tuning, setTuning] = useState<GraphTuning>(() => readTuning());
 	const tuningRef = useRef(tuning);
 	tuningRef.current = tuning;
 	const [tuningOpen, setTuningOpen] = useState(false);
@@ -90,7 +92,6 @@ export function Knowledge3D({ placement }: { placement?: PlacementState }) {
 		maxHeight: cardGeometry.maxHeight,
 		overflowY: "auto",
 	};
-	useEffect(() => { setTuning(readTuning()); }, []);
 	useEffect(() => { rendererRef.current?.setTuning(tuning); }, [tuning, rendererReady]);
 	const changeTuning = (t: GraphTuning) => { setTuning(t); saveTuning(t); };
 	const toggleCentre = () => {
