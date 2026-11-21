@@ -95,6 +95,8 @@ export * from "./session-find.ts";
 export * from "./session-navigation.ts";
 export * from "./prompt-navigation.ts";
 export * from "./tiles.ts";
+// T27 snap workspace: pure layout types/geometry + defensive persistence.
+export * from "./workspace.ts";
 // auth-keys.ts (auth-keys wave, 2026-09-19): the curated key catalog +
 // shape rules + masking — pure, browser-safe (the auth page binds to the
 // /api/keys routes built on it).
@@ -113,6 +115,8 @@ export * from "./side-chat.ts";
 // side-thread-windows.ts (floating follow-up layout): pure localStorage
 // shape/key and defensive parse/serialize. Browser-safe.
 export * from "./side-thread-windows.ts";
+// T29: pure, scroll-independent follow-up window geometry. Browser-safe.
+export * from "./follow-up-frame.ts";
 export * from "./plugins.ts";
 export * from "./plugin-questions.ts";
 export * from "./plugin-problems.ts";
