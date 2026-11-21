@@ -626,8 +626,11 @@ describe("the compaction service", () => {
 	it("effectiveThresholdTokens: the setting rules big windows; the window rule binds small ones", () => {
 		assert.equal(effectiveThresholdTokens(150_000, 200_000), 150_000);
 		assert.equal(effectiveThresholdTokens(150_000, 100_000), 100_000 - 16_384);
-		assert.equal(effectiveThresholdTokens(undefined, 200_000), 150_000);
-		assert.equal(effectiveThresholdTokens(undefined, undefined), 150_000);
+		// An absent setting falls back to the service's 90k default; a big
+		// window cannot raise it (only the explicit setting or window−reserve
+		// can bind).
+		assert.equal(effectiveThresholdTokens(undefined, 200_000), 90_000);
+		assert.equal(effectiveThresholdTokens(undefined, undefined), 90_000);
 	});
 
 	it("kickCompaction: fire-and-forget, registry-set, over-threshold only", async () => {
@@ -700,6 +703,39 @@ describe("the compaction service", () => {
 		await ensureCompacted(depsOf(chatId, 40_000), chatId);
 		assert.ok(activeCompactionOf(chatStore.getChat(chatId)!.messages));
 		assert.equal(summarizeCalls, before + 1);
+	});
+
+	it("optional onComplete fires once after the marker is persisted and the running=false event", async () => {
+		const chatId = overThresholdChat("compact: onComplete success");
+		const events: string[] = [];
+		let calls = 0;
+		let markerAtHook: string | undefined;
+		const off = subscribe((e) => {
+			const { chatId: c, running } = e as { chatId?: string; running?: boolean };
+			if (e.type === "compaction-changed" && c === chatId) events.push(`${running}`);
+		});
+		await ensureCompacted({
+			...depsOf(chatId, 40_000),
+			onComplete: () => {
+				calls++;
+				events.push("complete");
+				markerAtHook = activeCompactionOf(chatStore.getChat(chatId)!.messages)?.id;
+			},
+		}, chatId);
+		off();
+		const marker = activeCompactionOf(chatStore.getChat(chatId)!.messages);
+		assert.ok(marker, "the marker landed");
+		assert.equal(calls, 1, "fired exactly once");
+		assert.equal(markerAtHook, marker!.id, "the hook sees the marker already saved");
+		assert.deepEqual(events, ["true", "false", "complete"], "after compaction-changed false");
+	});
+
+	it("onComplete is not called when compaction is skipped", async () => {
+		const chatId = overThresholdChat("compact: onComplete skip");
+		let calls = 0;
+		await ensureCompacted({ ...depsOf(chatId, 10_000_000), onComplete: () => { calls++; } }, chatId);
+		assert.equal(calls, 0, "under threshold → no run → no hook");
+		assert.equal(activeCompactionOf(chatStore.getChat(chatId)!.messages), null);
 	});
 });
 

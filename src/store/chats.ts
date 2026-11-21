@@ -209,10 +209,10 @@ function renameChat(id: string, title: string): ChatRecord {
 
 /** Persist topic/file tags. Same discipline as renameChat: not conversation
  *  activity, so updatedAt stays put and sidebar order never churns. The
- *  topicsAt stamp is stored on the chat (the rolling 24h survives app
- *  restarts). A byte-identical tags object is a true no-op — no write, no
- *  event — so a failed/skipped topic pass that re-saves the old topics
- *  stays silent. */
+ *  topicsAt stamp plus T54's topicIds/lastTaggedMessageId/taggedUserTurns
+ *  live on the chat (the watermark survives app restarts). A byte-identical
+ *  tags object is a true no-op — no write, no event — so a failed/skipped
+ *  topic pass that re-saves the old tags stays silent. */
 function saveTags(id: string, tags: ChatTags): void {
 	const record = getChat(id);
 	if (!record) throw new Error(`Chat not found: ${id}`);
@@ -220,6 +220,9 @@ function saveTags(id: string, tags: ChatTags): void {
 		topics: tags.topics,
 		files: tags.files,
 		...(tags.topicsAt ? { topicsAt: tags.topicsAt } : {}),
+		...(tags.topicIds ? { topicIds: tags.topicIds } : {}),
+		...(tags.lastTaggedMessageId ? { lastTaggedMessageId: tags.lastTaggedMessageId } : {}),
+		...(typeof tags.taggedUserTurns === "number" ? { taggedUserTurns: tags.taggedUserTurns } : {}),
 	};
 	if (JSON.stringify(next) === JSON.stringify(record.tags ?? null)) return;
 	record.tags = next;

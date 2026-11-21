@@ -189,19 +189,21 @@ describe("tagAfterTurn", () => {
 		assert.deepEqual(tagged.tags!.files, ["Lecture.pdf", "Notes.md"]);
 		assert.equal(tagged.tags!.topicsAt, new Date(nowMs).toISOString());
 		assert.equal(seen.title, "Tag integration");
-		assert.ok(seen.opening.includes("Lecture.pdf"));
-		assert.equal(seen.reply, "Sure, here is the answer.");
+		assert.match(seen.recent, /^Learner: Look at `\/tmp\/Lecture\.pdf` please$/m, "the capped new-only segment carries the Learner line");
+		assert.match(seen.recent, /^Tutor: Sure, here is the answer\.$/m, "and the Tutor line");
+		assert.equal(seen.opening, undefined, "the old opening/reply input is gone");
+		assert.equal(seen.reply, undefined);
 		assert.deepEqual(seen.files, ["Lecture.pdf", "Notes.md"]);
 		assert.deepEqual(seen.topics, []);
 		assert.equal(seen.place, "no subject");
 
-		// Still inside the rolling 24h: a second settle must not call the worker.
+		// Still inside the six-turn window: a second settle must not call the worker.
 		tagAfterTurn(chat.id, {
 			tagChat: (async () => { calls++; return { topics: ["should-not-land"] }; }) as any,
 			engineFor: () => ({} as any), now: () => nowMs + 1000, library: () => library(),
 		});
 		await new Promise((resolve) => setTimeout(resolve, 20));
-		assert.equal(calls, 1, "at most once per rolling 24h");
+		assert.equal(calls, 1, "at most once per six-turn window");
 		assert.deepEqual(chatStore.getChat(chat.id)!.tags!.topics, ["alpha", "beta"]);
 		chatStore.deleteChat(chat.id);
 	});

@@ -513,6 +513,10 @@ async function handleChatInputInner(
 					throw error;
 				}
 			},
+			// T54: a compaction that lands in the turn-start gate can make the
+			// chat due for tagging before the six-turn cadence. Fire-and-forget
+			// — tagAfterTurn has its own per-chat single-flight map.
+			onComplete: () => tagAfterTurn(chatId, { tagChat, engineFor: () => freeHelperEngine(), now: () => Date.now(), library: () => study.library() }),
 		},
 		chatId,
 	);
@@ -1128,6 +1132,9 @@ async function handleChatInputInner(
 							systemPromptTokens: Math.ceil((freshPlainStudy
 								? composeStudyChatInstructions()
 								: composeInstructions(freshRecord.kind === "practice" ? "practice" : "teacher")).length / 4),
+							// T54: retag after the settle kick lands a marker (the
+							// marker sits after the watermark → topicTagDue fires).
+							onComplete: () => tagAfterTurn(chatId, { tagChat, engineFor: () => freeHelperEngine(), now: () => Date.now(), library: () => study.library() }),
 						};
 					}, chatId);
 			},

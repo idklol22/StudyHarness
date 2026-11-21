@@ -123,6 +123,10 @@ export interface CompactionDeps {
 	projectMessages?: (record: ChatRecord) => readonly LhMessage[];
 	/** Injectable summarizer (tests); default = the sub-agent one-shot. */
 	summarize?: Summarizer;
+	/** Additive post-run hook: fired once after a run finishes (the marker is
+	 *  persisted on success) and after the running=false event. Never called
+	 *  when compaction is skipped (under threshold, live owner, no cut). */
+	onComplete?: () => void;
 }
 
 // ─── the registry (module-global on globalThis, jobs.ts's pattern) ─────────
@@ -291,6 +295,10 @@ async function compact(deps: CompactionDeps, chatId: string): Promise<void> {
 		console.error(`[chat ${chatId}] compaction failed:`, err);
 	} finally {
 		emit("compaction-changed", { chatId, running: false });
+		// T54: a landed compaction can change what a chat should be tagged
+		// with, so let the host fire an incremental tag pass now. Additive —
+		// called after the status event and never on a skipped compaction.
+		deps.onComplete?.();
 	}
 }
 

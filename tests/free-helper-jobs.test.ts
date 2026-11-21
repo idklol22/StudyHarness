@@ -133,7 +133,7 @@ describe("usage labels and background", () => {
 		const engine = submitEngine("submit_topics_for_chat", { topics: ["one"] }, () => {
 			seen = currentUsageContext();
 		});
-		const result = await tagChat({ title: "T", opening: "hello", reply: "hi", files: [], topics: [], place: "S" }, { engine });
+		const result = await tagChat({ title: "T", files: [], topics: [], place: "S", recent: "Learner: hello\nTutor: hi" }, { engine });
 		assert.deepEqual(result.topics, ["one"]);
 		assert.ok(seen);
 		assert.equal(seen!.task, "tags");
@@ -261,19 +261,18 @@ describe("runningNotesAfterTurn", () => {
 });
 
 describe("helper workers (injected engines only)", () => {
-	it("tagChat sanitizes, de-duplicates, caps and prefers supplied Study topic names", async () => {
+	it("tagChat snaps supplied Study topic names and drops new phrases when one fits", async () => {
 		const submitted = [
 			"Dynamic Programming", "DYNAMIC PROGRAMMING", "brand new topic",
 			"some very long phrase that exceeds the allowed maximum length of characters",
 			"a b c d e f g", "!weird!",
 		];
 		const result = await tagChat(
-			{ title: "A chat", opening: "learner", reply: "tutor", files: ["notes.pdf"], topics: ["dynamic programming"], place: "Algorithms" },
+			{ title: "A chat", files: ["notes.pdf"], topics: ["dynamic programming"], place: "Algorithms", recent: "Learner: explain dynamic programming\nTutor: sure" },
 			{ engine: submitEngine("submit_topics_for_chat", { topics: submitted }) },
 		);
-		assert.deepEqual(result.topics, [
-			"dynamic programming", "brand new topic", "some very long phrase", "a b c d", "weird",
-		]);
+		// A supplied name fits → submit ONLY that name, snapped back verbatim.
+		assert.deepEqual(result.topics, ["dynamic programming"]);
 		assert.ok(result.topics.every((t) => t === t.toLowerCase() && t.split(" ").length <= 4 && t.length <= 32));
 	});
 
