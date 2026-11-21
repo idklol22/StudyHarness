@@ -53,7 +53,9 @@ import {
 	resolveConversationSpec,
 	resolveRoleSpec,
 	resolveRoleSpecRouted,
+	type EffectiveModelSpec,
 } from "../core/settings-resolution.ts";
+import { fallbackSpecFor, withFallbackStream } from "./model-fallback.ts";
 import { modelsNotConfigured, providerKeyMissing as providerKeyMissingEnvelope, ROLE_SLOT, type ModelSlotName, type ProviderKeyMissing } from "../core/settings.ts";
 import { beginTurn, endTurn, isTurnRunning } from "./turn-liveness.ts";
 import { claimPreparingTurn, type TurnPreparation } from "./turn-preparation.ts";
@@ -318,12 +320,21 @@ async function handleChatInputInner(
 	// write-ahead persist (nothing durable changes), and every downstream
 	// resolution (jobs/extraction gate per-need on their own tiers).
 	const effective = effectiveSettings();
-	const conversation = resolveConversationSpec(record.settings, effective.models.strong);
+	let conversation = resolveConversationSpec(record.settings, effective.models.strong);
 	if (!conversation) {
 		const envelope = modelsNotConfigured(["strong"]);
 		console.info(`[chat ${chatId}] turn refused — ${JSON.stringify(envelope)}`);
 		return Response.json(envelope, { status: 503 });
 	}
+	// T14: resolve the OpenRouter fallback BEFORE the key gate. The small-task
+	// route is the only candidate, and it needs no new setting — the caller
+	// reports key presence. `effectiveSpec` is the one mutable conversation
+	// identity; engine builds, model stamps and compaction thresholds all
+	// derive from it, so a stream-time switch updates every downstream stamp.
+	const settingsRecord = stores.settingsStore.readSettings();
+	const fallbackSpec = fallbackSpecFor(conversation, settingsRecord, providerKeyPresent("openrouter"));
+	let effectiveSpec = conversation;
+	let usedFallback = false;
 
 	// THE KEY-PRESENCE GATE (provider-key interlude, owner, 2026-09-25): a
 	// pinned model is not enough — its PROVIDER's key must be present, or
@@ -341,9 +352,18 @@ async function handleChatInputInner(
 		}
 	}
 	if (!providerKeyPresent(conversation.provider)) {
-		const envelope = providerKeyMissingEnvelope(conversation.provider, ["strong"]);
-		console.info(`[chat ${chatId}] turn refused — ${JSON.stringify(envelope)}`);
-		return Response.json(envelope, { status: 503 });
+		// T14: Claude Code can be unavailable by opt-in/installation. When the
+		// OpenRouter small-task route is live, take it instead of refusing —
+		// still BEFORE beginTurn and the write-ahead persist. Non-Claude
+		// providers keep the honest refusal unchanged.
+		if (fallbackSpec && conversation.provider === CLAUDE_CODE_PROVIDER) {
+			effectiveSpec = fallbackSpec;
+			usedFallback = true;
+		} else {
+			const envelope = providerKeyMissingEnvelope(conversation.provider, ["strong"]);
+			console.info(`[chat ${chatId}] turn refused — ${JSON.stringify(envelope)}`);
+			return Response.json(envelope, { status: 503 });
+		}
 	}
 
 	// THE COMPACTION GATE (owner round 14, 2026-10-05 — the structural
@@ -369,12 +389,25 @@ async function handleChatInputInner(
 	let conversationEngine: PiEngine;
 	let compactionEngine: PiEngine;
 	try {
-		conversationEngine = piEngineForSpec(conversation, () => callPurpose.background, lifecycle, retentionForSlot("strong"), "chat");
-		compactionEngine = piEngineForSpec(conversation, true, undefined, retentionForSlot("strong"), "compaction");
+		conversationEngine = piEngineForSpec(effectiveSpec, () => callPurpose.background, lifecycle, retentionForSlot("strong"), "chat");
+		compactionEngine = piEngineForSpec(effectiveSpec, true, undefined, retentionForSlot("strong"), "compaction");
 	}
-	catch { return Response.json({ error: conversation.provider === "chatgpt" ? chatGPTStreamError("model catalog") : isSubscriptionProvider(conversation.provider) ? nativeSubscriptionError(conversation.provider, "model catalog") : "The selected model is unavailable." }, { status: 503 }); }
+	catch {
+		// T14: a Claude Code catalog miss (e.g. a stale pinned id) is the same
+		// pre-stream failure — rebuild both engines from the fallback spec.
+		if (fallbackSpec && effectiveSpec.provider === CLAUDE_CODE_PROVIDER) {
+			effectiveSpec = fallbackSpec;
+			usedFallback = true;
+			try {
+				conversationEngine = piEngineForSpec(effectiveSpec, () => callPurpose.background, lifecycle, retentionForSlot("strong"), "chat");
+				compactionEngine = piEngineForSpec(effectiveSpec, true, undefined, retentionForSlot("strong"), "compaction");
+			} catch { return Response.json({ error: "The selected model is unavailable." }, { status: 503 }); }
+		} else return Response.json({ error: conversation.provider === "chatgpt" ? chatGPTStreamError("model catalog") : isSubscriptionProvider(conversation.provider) ? nativeSubscriptionError(conversation.provider, "model catalog") : "The selected model is unavailable." }, { status: 503 });
+	}
 	const capturedPolicy = submissionImagePolicyKey(conversationEngine);
-	const capturedConversation = JSON.stringify(conversation);
+	// T14: the submission was admitted against the EFFECTIVE model (which may
+	// already be the OpenRouter fallback), not merely the chat's pinned primary.
+	const capturedConversation = JSON.stringify(effectiveSpec);
 	try {
 		switch (input.type) {
 			case "text": case "thinking":
@@ -394,9 +427,11 @@ async function handleChatInputInner(
 		if (err instanceof ChatInputError) return Response.json({ error: err.message }, { status: 400 });
 		throw err;
 	}
-	const modelIdForCompaction = `${conversationEngine.model.provider}:${conversationEngine.model.id}`;
-	const contextWindow = catalogContextLimits().get(modelIdForCompaction);
-	const thresholdTokens = effectiveThresholdTokens(effective.compaction?.thresholdTokens, contextWindow);
+	// T14: derived from the mutable effective spec, not a captured engine, so
+	// a stream-time fallback restamps compaction/threshold before settlement.
+	let modelIdForCompaction = `${effectiveSpec.provider}:${effectiveSpec.id}`;
+	let contextWindow = catalogContextLimits().get(modelIdForCompaction);
+	let thresholdTokens = effectiveThresholdTokens(effective.compaction?.thresholdTokens, contextWindow);
 	const systemPromptTokens = Math.ceil((plainStudy
 		? composeStudyChatInstructions()
 		: composeInstructions(record.kind === "practice" ? "practice" : "teacher")).length / 4);
@@ -498,12 +533,23 @@ async function handleChatInputInner(
 	// the SAME conversation chain, never a parallel role catalog. No await
 	// may intervene before the save-only write or beginTurn/write below.
 	const staleSubmission = () => Response.json({ code: "submission-stale", error: "The submission target or selected model changed. Your input has been kept." }, { status: 412 });
+	// T14: re-resolve with the SAME fallback decision admission used. Without
+	// this, a Claude Code primary that was replaced by OpenRouter would look
+	// changed mid-flight and every fresh submission would get a false 412.
+	const effectiveSpecForCurrent = (spec: EffectiveModelSpec): EffectiveModelSpec => {
+		const currentFallback = fallbackSpecFor(spec, stores.settingsStore.readSettings(), providerKeyPresent("openrouter"));
+		if (!currentFallback) return spec;
+		if (!providerKeyPresent(spec.provider)) return currentFallback;
+		try { piEngineForSpec(spec, () => callPurpose.background, lifecycle, retentionForSlot("strong"), "chat"); return spec; }
+		catch { return currentFallback; }
+	};
 	const submissionIsCurrent = (checkModel = true) => {
 		if (!freshSubmission) return true;
 		if (record.createdAt !== capturedSession.createdAt || record.kind !== capturedSession.kind) return false;
 		try {
 			if (checkModel) {
-				const spec = resolveConversationSpec(record.settings, effectiveSettings().models.strong);
+				const resolved = resolveConversationSpec(record.settings, effectiveSettings().models.strong);
+				const spec = resolved ? effectiveSpecForCurrent(resolved) : undefined;
 				if (!spec || JSON.stringify(spec) !== capturedConversation) return false;
 				const checked = piEngineForSpec(spec, () => callPurpose.background, lifecycle, retentionForSlot("strong"), "chat");
 				if (submissionImagePolicyKey(checked) !== capturedPolicy || checked.level !== conversationEngine.level) return false;
@@ -707,10 +753,29 @@ async function handleChatInputInner(
 	// turn gate above (chat.model override → strong slot → refused) — the
 	// engine build is pure from here; thinking levels clamp natively.
 	// (Built once above the compaction gate; reused verbatim.)
-	const engine = conversationEngine;
+	let engine = conversationEngine;
 	// Provider-qualified stamp (model slots wave): matches the price table's
-	// provider:id keys.
-	const modelId = `${engine.model.provider}:${engine.model.id}`;
+	// provider:id keys. Mutable because a stream-time OpenRouter fallback
+	// restamps the turn before onFinish persists usage and messages.
+	let modelId = `${engine.model.provider}:${engine.model.id}`;
+	// T14: wrap the conversation stream only. Images were already prepared for
+	// the primary engine; the replay reuses those messages as-is and surfaces
+	// an OpenRouter rejection exactly as today (no second retry).
+	if (fallbackSpec && effectiveSpec.provider === CLAUDE_CODE_PROVIDER) {
+		let fallbackEngine: PiEngine | undefined;
+		try { fallbackEngine = piEngineForSpec(fallbackSpec, true, undefined, retentionForSlot("strong"), "chat"); }
+		catch { /* no catalog entry: keep the primary's honest failure */ }
+		if (fallbackEngine) engine = withFallbackStream(engine, fallbackEngine, () => {
+			if (usedFallback) return;
+			usedFallback = true;
+			effectiveSpec = fallbackSpec;
+			modelId = `${fallbackSpec.provider}:${fallbackSpec.id}`;
+			modelIdForCompaction = modelId;
+			contextWindow = catalogContextLimits().get(modelIdForCompaction);
+			thresholdTokens = effectiveThresholdTokens(effective.compaction?.thresholdTokens, contextWindow);
+			compactionEngine = fallbackEngine;
+		});
+	}
 	// Tests inject a factory: the agent is stateless per turn, so each
 	// request builds a fresh one off the record — the factory mirrors that
 	// seam exactly. Wave B: the record IS the agent state (native messages;
@@ -939,7 +1004,16 @@ async function handleChatInputInner(
 				// Unadmitted reference entries cannot become delivery watermarks
 				// merely because a local/provider refusal settled the running turn.
 				const admittedMessages = turnMessages.filter((message) => !tentativeSideIds.has((message as LhMessage).id) || admittedSideIds.has((message as LhMessage).id));
-				const stamped = persistTurn(stores.chatStore, chatId, persistBaseCount, admittedMessages, isAborted);
+				// T14: the persisted marker travels on the assistant messages
+				// (never overload `model`: it stays openrouter:<id> from the
+				// engine that actually answered). Stamp BEFORE the canonical
+				// write so replay and the view projection both see it.
+				const markedMessages = usedFallback
+					? admittedMessages.map((message) => (message as { role?: string }).role === "assistant"
+						? { ...message, lhFallback: "openrouter" as const }
+						: message)
+					: admittedMessages;
+				const stamped = persistTurn(stores.chatStore, chatId, persistBaseCount, markedMessages, isAborted);
 				noteSteersDurable(chatId, stores.chatStore.getChat(chatId)?.messages ?? stamped);
 				// usage log append (idempotent per turn id) — the stats bar
 				// refolds this on the client after the turn settles. The

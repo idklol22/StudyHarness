@@ -13,7 +13,9 @@ import {
 } from "../core/side-chat.ts";
 import { collectCitations } from "../core/citations.ts";
 import { COMPACTION_RESERVE_TOKENS } from "../core/compaction.ts";
-import { resolveFollowUpSpec } from "../core/settings-resolution.ts";
+import { resolveFollowUpSpec, type EffectiveModelSpec } from "../core/settings-resolution.ts";
+import { fallbackSpecFor } from "./model-fallback.ts";
+import { CLAUDE_CODE_PROVIDER } from "../core/contracts/claude-code.ts";
 import { modelsNotConfigured, providerKeyMissing as providerKeyMissingEnvelope } from "../core/settings.ts";
 import { piEngineForSpec, type PiEngine } from "../agent/models.ts";
 import { prepareSubmissionImages } from "./submission-images.ts";
@@ -32,7 +34,15 @@ export type SideStreamEvent =
 	| { type: "text"; text: string }
 	| { type: "done"; thread: SideChatThread }
 	| { type: "error"; error: string };
-type SideEngine = PiEngine & { sideUsageAdmitted?: () => boolean };
+export type SideEngine = PiEngine & {
+	sideUsageAdmitted?: () => boolean;
+	/** T14: the OpenRouter engine used to replay a Claude Code answer that
+	 *  failed before delivering any text, plus its persisted model id. */
+	fallback?: { engine: PiEngine; modelId: string };
+	/** T14: the admission/engine-build fallback already happened — stamp the
+	 *  answer without a second stream retry. */
+	lhFallback?: "openrouter";
+};
 export interface SideChatDeps {
 	chatStore: ChatStore;
 	/** The optional model is the explicit follow-up-header choice (or the
@@ -222,12 +232,22 @@ export function createSideChatService(deps: SideChatDeps): SideChatService {
 		run.settled = (async () => {
 			let settledThread: SideChatThread | undefined;
 			try {
-				const result = await streamSideAnswer({ engine, instructions, turns, signal: run.controller.signal, chatId, runId: run.answerId,
-					onText: (text) => { run.text = text; run.updatedAt = new Date().toISOString(); broadcast({ type: "text", text }); },
-				});
+				const onText = (text: string) => { run.text = text; run.updatedAt = new Date().toISOString(); broadcast({ type: "text", text }); };
+				let result = await streamSideAnswer({ engine, instructions, turns, signal: run.controller.signal, chatId, runId: run.answerId, onText });
+				let usedFallback = engine.lhFallback === "openrouter";
+				// T14: replay ONLY a Claude Code failure that delivered no text,
+				// between the stream and answer/usage construction. The prepared
+				// turns, signal and id are reused; set the model id before the
+				// answer and usage are stamped from `run.model`.
+				if (engine.fallback && result.outcome === "error" && result.text.length === 0) {
+					run.model = engine.fallback.modelId;
+					usedFallback = true;
+					result = await streamSideAnswer({ engine: engine.fallback.engine, instructions, turns, signal: run.controller.signal, chatId, runId: run.answerId, onText });
+				}
 				const at = new Date().toISOString();
 				const answer: SideChatMessage = {
 					id: run.answerId, role: "assistant", text: result.text, at, model: run.model, requestId: input.requestId,
+					...(usedFallback ? { lhFallback: "openrouter" as const } : {}),
 					...(result.outcome === "aborted" ? { stopped: true } : {}),
 					...(result.outcome === "error" ? { error: result.errorMessage ?? "The model call failed." } : {}),
 				};
@@ -290,17 +310,45 @@ export function createSideChatService(deps: SideChatDeps): SideChatService {
 		settled: (chatId, threadId) => runs.get(runKey(chatId, threadId))?.settled ?? Promise.resolve() };
 }
 
-async function productionEngineFor(record: ChatRecord, model?: ChatSettings["model"]): Promise<SideEngine | Response> {
-	const spec = resolveFollowUpSpec(model, record.settings, stores.settingsStore.readSettings(), providerKeyPresent("openrouter"));
+export async function productionEngineFor(record: ChatRecord, model?: ChatSettings["model"]): Promise<SideEngine | Response> {
+	const settings = stores.settingsStore.readSettings();
+	const spec = resolveFollowUpSpec(model, record.settings, settings, providerKeyPresent("openrouter"));
 	if (!spec) return Response.json(modelsNotConfigured(["strong"]), { status: 503 });
 	if (isSubscriptionProvider(spec.provider)) await refreshConnectionCatalog(spec.provider);
-	if (!providerKeyPresent(spec.provider)) return Response.json(providerKeyMissingEnvelope(spec.provider, ["strong"]), { status: 503 });
+	// T14: the same small-task OpenRouter route as the main chat, resolved
+	// before the key gate. A Claude Code answer that cannot start (or fails
+	// before any text) is replayed there. Non-Claude providers are unchanged.
+	const fallbackSpec = fallbackSpecFor(spec, settings, providerKeyPresent("openrouter"));
+	let effective: EffectiveModelSpec = spec;
+	let usedFallback = false;
+	if (!providerKeyPresent(spec.provider)) {
+		if (fallbackSpec && spec.provider === CLAUDE_CODE_PROVIDER) { effective = fallbackSpec; usedFallback = true; }
+		else return Response.json(providerKeyMissingEnvelope(spec.provider, ["strong"]), { status: 503 });
+	}
+	let denied = false;
+	const lifecycle = { captured() {}, beforeDispatch() {}, noDispatch() { denied = true; } };
+	const retention = () => stores.settingsStore.readSettings()?.models?.strong?.cacheRetention;
 	try {
-		let denied = false;
-		const engine = piEngineForSpec(spec, false, { captured() {}, beforeDispatch() {}, noDispatch() { denied = true; } },
-			() => stores.settingsStore.readSettings()?.models?.strong?.cacheRetention, "follow-up");
-		return { ...engine, sideUsageAdmitted: () => !denied };
-	} catch { return Response.json({ error: "The selected model is unavailable." }, { status: 503 }); }
+		const engine = piEngineForSpec(effective, false, lifecycle, retention, "follow-up");
+		const decorated: SideEngine = { ...engine, sideUsageAdmitted: () => !denied, ...(usedFallback ? { lhFallback: "openrouter" as const } : {}) };
+		if (!usedFallback && fallbackSpec && effective.provider === CLAUDE_CODE_PROVIDER) {
+			try {
+				// The replay's ledger usage lands under the fallback engine's
+				// spec (background true, per T14), not the failed Claude attempt.
+				const fallbackEngine = piEngineForSpec(fallbackSpec, true, undefined, retention, "follow-up");
+				decorated.fallback = { engine: fallbackEngine, modelId: `${fallbackSpec.provider}:${fallbackSpec.id}` };
+			} catch { /* no catalog entry: keep the primary's honest failure */ }
+		}
+		return decorated;
+	} catch {
+		if (fallbackSpec && effective.provider === CLAUDE_CODE_PROVIDER && !usedFallback) {
+			try {
+				const engine = piEngineForSpec(fallbackSpec, true, undefined, retention, "follow-up");
+				return { ...engine, sideUsageAdmitted: () => !denied, lhFallback: "openrouter" };
+			} catch { /* fall through to the honest refusal */ }
+		}
+		return Response.json({ error: "The selected model is unavailable." }, { status: 503 });
+	}
 }
 interface SideChatGlobal { __lhSideChatService?: SideChatService }
 export const sideChats: SideChatService = ((globalThis as typeof globalThis & SideChatGlobal).__lhSideChatService ??= createSideChatService({

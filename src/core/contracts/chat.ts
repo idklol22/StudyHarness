@@ -152,6 +152,9 @@ export interface SideChatMessage {
 	pending?: boolean;
 	/** assistant only: the call failed; `text` is whatever arrived. */
 	error?: string;
+	/** assistant only: T14 — answered by the OpenRouter small-tasks fallback
+	 *  after a Claude Code attempt failed before delivering text. UI-only. */
+	lhFallback?: "openrouter";
 }
 
 /** One side thread per explanation and associated question, displayed in

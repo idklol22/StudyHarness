@@ -157,6 +157,7 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 						{message.quotes?.map((quote, index) => <Passage key={index} text={quote} citation={collectCitations(message.quoteCitations?.[index] ?? "")[0]?.citation} />)}
 						{message.role === "user" ? <p className="whitespace-pre-wrap font-medium">{message.text}</p> : <>
 							{message.role === "assistant" && message.model && <span data-testid="side-model-label" title={message.model} className="font-ui text-[11px] leading-[1.4] text-muted-foreground">{prettyModel(message.model!, true)}</span>}
+							{message.role === "assistant" && message.lhFallback === "openrouter" && <span data-testid="side-fallback-label" className="font-ui text-[11px] leading-4 text-muted-foreground">via OpenRouter fallback</span>}
 							<MessageResponse>{message.text}</MessageResponse>
 						</>}
 						{message.role === "user" && <SubmittedImages images={message.images} />}
