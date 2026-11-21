@@ -47,6 +47,10 @@ export type KeyAction =
 	| "ws-restore"
 	| "ws-col-prev"
 	| "ws-col-next"
+	// T33 — page the horizontal tiling row one window width (no focused tile
+	// required); the mounted workspace scrolls areaRef directly.
+	| "ws-scroll-prev"
+	| "ws-scroll-next"
 	| "ws-focus-1"
 	| "ws-focus-2"
 	| "ws-focus-3"
@@ -116,6 +120,8 @@ export const KEYBOARD_ACTIONS: readonly KeyActionDef[] = [
 	{ id: "ws-restore", label: "Restore layout", scope: "workspace", binding: "mod+alt+arrowdown" },
 	{ id: "ws-col-prev", label: "Move to previous column", scope: "workspace", binding: "mod+alt+shift+arrowleft" },
 	{ id: "ws-col-next", label: "Move to next column", scope: "workspace", binding: "mod+alt+shift+arrowright" },
+	{ id: "ws-scroll-prev", label: "Scroll row left", scope: "workspace", binding: "mod+alt+pageup" },
+	{ id: "ws-scroll-next", label: "Scroll row right", scope: "workspace", binding: "mod+alt+pagedown" },
 	{ id: "ws-focus-1", label: "Focus window 1", scope: "workspace", binding: "mod+alt+1" },
 	{ id: "ws-focus-2", label: "Focus window 2", scope: "workspace", binding: "mod+alt+2" },
 	{ id: "ws-focus-3", label: "Focus window 3", scope: "workspace", binding: "mod+alt+3" },

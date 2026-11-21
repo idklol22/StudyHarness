@@ -572,6 +572,13 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 					return;
 				}
 			}
+			// Alt+←/→ page the focused reader and suppress the browser's
+			// back/forward. Bare arrows keep their existing behaviour below.
+			if (event.altKey && !mod && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+				event.preventDefault();
+				goToPage(currentRef.current + (event.key === "ArrowRight" ? 1 : -1));
+				return;
+			}
 			if (event.key === "ArrowRight" || event.key === "PageDown") { event.preventDefault(); goToPage(currentRef.current + 1); }
 			else if (event.key === "ArrowLeft" || event.key === "PageUp") { event.preventDefault(); goToPage(currentRef.current - 1); }
 		};
@@ -784,7 +791,8 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 							</ul>
 						</aside>
 					)}
-					<div ref={scrollBox} onScroll={onScroll} data-testid="reader-pages" className="relative min-w-0 flex-1 overflow-auto overscroll-contain">
+					<div ref={scrollBox} onScroll={onScroll} data-testid="reader-pages" data-swipe-x="reader-pages"
+						className="relative min-w-0 flex-1 touch-pan-y overflow-auto overscroll-contain overscroll-x-contain">
 						<div className={`flex min-h-full min-w-max flex-col items-center gap-4 ${compact ? "px-2 py-2" : "px-4 py-4"}`}>
 							{Array.from({ length: total }, (_, i) => i + 1).map((n) => {
 								const size = sizes[n - 1];

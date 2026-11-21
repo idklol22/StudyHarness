@@ -152,6 +152,8 @@ describe("cheat sheet and Settings rows — pure table check", () => {
 		"ws-restore": "mod+alt+arrowdown",
 		"ws-col-prev": "mod+alt+shift+arrowleft",
 		"ws-col-next": "mod+alt+shift+arrowright",
+		"ws-scroll-prev": "mod+alt+pageup",
+		"ws-scroll-next": "mod+alt+pagedown",
 		"ws-focus-1": "mod+alt+1",
 		"ws-focus-2": "mod+alt+2",
 		"ws-focus-3": "mod+alt+3",

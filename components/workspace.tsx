@@ -18,11 +18,14 @@ import { FolderIcon, GripVertical, XIcon } from "lucide-react";
 import { threadPillTitle, type ChatPlacement, type ChatSettings, type LhMessage } from "@/src/core";
 import {
 	DEFAULT_COLUMN_WIDTH, KEYBOARD_ACTIONS, MIN_COLUMN_WIDTH, SNAP_MARGIN,
+	axisLock, createWheelRouterState, normalizeWheelDelta, pickHorizontalTarget,
+	routeHorizontalWheel, rowPageScroll,
 	columnAtPoint, emptyWorkspaceLayout, kbdEventForAction, layoutFromSideWindows,
 	parseWorkspaceLayout, previewRect, serializeWorkspaceLayout,
 	sideWindowsStorageKey, snapEdge, workspaceFocusOrder, workspaceReducer,
 	workspaceStorageKey,
-	type Frame, type KeyAction, type WorkspaceLayout, type WorkspaceWindow,
+	type Frame, type KeyAction, type ScrollableRect, type WheelRouterState,
+	type WorkspaceLayout, type WorkspaceWindow,
 } from "@/src/core";
 import { cn } from "@/lib/utils";
 import { FloatWindowShell, SideThreadBody, SideThreadPopover, type SideThreadHandlers } from "./side-thread";
@@ -109,6 +112,15 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	const [total, setTotal] = useState(1400);
 	const [fraction, setFraction] = useState(0.5);
 	const [drag, setDrag] = useState<DragState | null>(null);
+
+	// T33 — the one horizontal wheel router. Every piece of mutable gesture
+	// state is a ref so the single host listener never re-subscribes.
+	const wheelStateRef = useRef<WheelRouterState>(createWheelRouterState());
+	const wheelTargetRef = useRef("row");
+	const wheelNodesRef = useRef(new Map<string, HTMLElement>());
+	const wheelPendingRef = useRef<{ targetId: string; dx: number } | null>(null);
+	const wheelRafRef = useRef<number | null>(null);
+	const wheelIdleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
 	// The registry is derived from the durable sources; it is never itself
 	// persisted. A stale stored id is simply pruned on the next reconcile.
@@ -354,6 +366,17 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	}
 
 	const handleWorkspaceKey = (action: KeyAction) => {
+		// Row paging needs no focused tile: measure the first slot's width and
+		// move one window along the horizontal tiling row, clamped to its bounds.
+		if (action === "ws-scroll-prev" || action === "ws-scroll-next") {
+			const area = areaRef.current;
+			if (!area) return;
+			const slot = area.querySelector<HTMLElement>('[data-testid^="workspace-column-"]');
+			const windowWidth = slot?.getBoundingClientRect().width ?? area.clientWidth;
+			area.scrollLeft = rowPageScroll(area.scrollLeft, area.scrollWidth, area.clientWidth,
+				windowWidth, action === "ws-scroll-next" ? 1 : -1);
+			return;
+		}
 		const current = layoutRef.current;
 		const id = current.focusedId;
 		if (!id) return;
@@ -445,6 +468,94 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			for (const [action, handler] of handlers) window.removeEventListener(kbdEventForAction(action), handler);
 		};
 	}, []);
+
+	// ── T33 wheel router. ONE non-passive listener on the workspace host (not
+	// window): dialogs and the composer keep their own wheel handling, and the
+	// reader's ctrl/meta zoom listener runs first and leaves these events alone.
+	useEffect(() => {
+		const host = rootRef.current;
+		if (!host) return;
+		const onWheel = (event: WheelEvent) => {
+			if (event.ctrlKey || event.metaKey) return; // reader zoom / pinch
+			const area = areaRef.current;
+			if (!area) return;
+			const width = area.clientWidth;
+			const dx = normalizeWheelDelta(event.deltaX, event.deltaMode, width);
+			const dy = normalizeWheelDelta(event.deltaY, event.deltaMode, width);
+			if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+			if (dx === 0 && dy === 0) return;
+
+			// A modal/listbox stacked over the workspace owns the wheel.
+			const topmost = document.elementFromPoint(event.clientX, event.clientY);
+			if (topmost?.closest('[role="dialog"],[role="listbox"],[aria-modal="true"]')) return;
+
+			// Commit the axis first; a y-locked gesture is left to native scroll.
+			const axis = axisLock(dx, dy, wheelStateRef.current);
+			let state: WheelRouterState = { ...wheelStateRef.current, axis };
+			if (axis === "y") { wheelStateRef.current = state; return; }
+
+			// Gather [data-swipe-x] boxes under the pointer, topmost first.
+			const pointer = { x: event.clientX, y: event.clientY };
+			const map = new Map<string, HTMLElement>();
+			const candidates: ScrollableRect[] = [];
+			for (const node of document.elementsFromPoint(pointer.x, pointer.y)) {
+				if (!(node instanceof HTMLElement)) continue;
+				const id = node.getAttribute("data-swipe-x");
+				if (!id) continue;
+				map.set(id, node);
+				const rect = node.getBoundingClientRect();
+				candidates.push({
+					id,
+					rect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
+					scrollLeft: node.scrollLeft,
+					scrollWidth: node.scrollWidth,
+					clientWidth: node.clientWidth,
+				});
+			}
+			wheelNodesRef.current = map;
+
+			// Carry belongs to one target: a different target starts fresh, and a
+			// title bar/gap (no candidate) routes to the row the same way.
+			const targetId = pickHorizontalTarget(candidates, pointer, dx);
+			if (targetId !== wheelTargetRef.current) {
+				state = { ...state, carryX: 0 };
+				wheelTargetRef.current = targetId;
+			}
+			const routed = routeHorizontalWheel(candidates, pointer, dx, state);
+			if (!routed) return;
+
+			event.preventDefault();
+			wheelStateRef.current = routed.state;
+			// One rAF applies the whole accumulated gesture; a later wheel event
+			// replaces the pending amount (carry already includes it).
+			wheelPendingRef.current = { targetId: routed.targetId, dx: routed.dx };
+			if (wheelRafRef.current === null) {
+				wheelRafRef.current = requestAnimationFrame(() => {
+					wheelRafRef.current = null;
+					const pending = wheelPendingRef.current;
+					wheelPendingRef.current = null;
+					if (pending) {
+						const el = pending.targetId === "row" ? areaRef.current : wheelNodesRef.current.get(pending.targetId);
+						if (el) el.scrollLeft += pending.dx;
+					}
+					wheelStateRef.current = { ...wheelStateRef.current, carryX: 0, carryY: 0 };
+				});
+			}
+			if (wheelIdleRef.current !== null) clearTimeout(wheelIdleRef.current);
+			wheelIdleRef.current = setTimeout(() => {
+				wheelIdleRef.current = null;
+				wheelStateRef.current = { ...wheelStateRef.current, carryX: 0, carryY: 0 };
+			}, 180);
+		};
+		host.addEventListener("wheel", onWheel, { passive: false });
+		return () => {
+			host.removeEventListener("wheel", onWheel);
+			if (wheelRafRef.current !== null) cancelAnimationFrame(wheelRafRef.current);
+			if (wheelIdleRef.current !== null) clearTimeout(wheelIdleRef.current);
+		};
+		// The host is conditionally mounted on narrow screens ("Done"/reopen),
+		// so follow it; there is still only ever one listener attached.
+	}, [narrow, narrowOpen]);
 
 	const startDrag = useCallback((id: string) => (event: ReactPointerEvent<HTMLElement>) => {
 		if (event.button !== 0 || (event.target as Element).closest("button")) return;
@@ -635,7 +746,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			)}
 			{hasWindows ? (
 				<div ref={areaRef} data-testid="workspace"
-					className="relative flex h-full min-w-0 flex-1 gap-1.5 overflow-x-auto p-1.5">
+					className="relative flex h-full min-w-0 flex-1 gap-1.5 touch-pan-y overflow-x-auto overscroll-x-contain p-1.5">
 					{layout.columns.map((column, index) => <Fragment key={column.id}>
 						<div data-testid={`workspace-column-${column.id}`}
 							style={{ width: column.width, minWidth: MIN_COLUMN_WIDTH, flex: "0 0 auto" }}

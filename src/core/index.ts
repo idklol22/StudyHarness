@@ -99,6 +99,9 @@ export * from "./tiles.ts";
 // T38 adds the atomic workspaceReducer, the duplicate invariant/helpers and
 // slot-shaped columns — all re-exported by this same barrel.
 export * from "./workspace.ts";
+// T33: the single two-finger horizontal wheel router (axis lock, pointer-target
+// picking, carry accumulation) + the wheel/keyboard scroll amount helpers.
+export * from "./wheel-router.ts";
 // auth-keys.ts (auth-keys wave, 2026-09-19): the curated key catalog +
 // shape rules + masking — pure, browser-safe (the auth page binds to the
 // /api/keys routes built on it).

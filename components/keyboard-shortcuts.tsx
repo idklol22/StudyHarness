@@ -163,6 +163,8 @@ export function KeyboardShortcuts() {
 					break;
 				default:
 					if (action.startsWith("ws-")) {
+						// Includes T33's ws-scroll-prev/next: page the tiling row
+						// one window width via the same window-event seam.
 						// Claim the chord so browser/Electron defaults (arrow
 						// scrolling, Ctrl+W closing a tab, …) never fire too.
 						// A modal/leaf owner's stopPropagation means the bubble
