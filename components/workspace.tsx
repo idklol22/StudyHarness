@@ -822,14 +822,22 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			width: measured?.width ?? DEFAULT_COLUMN_WIDTH, height: measured?.height ?? 320 };
 		const offsetX = event.clientX - start.x;
 		const offsetY = event.clientY - start.y;
-		let drop: Drop = { kind: "undock", frame: start };
+		const originX = event.clientX;
+		const originY = event.clientY;
+		// T43 — a plain click has no placement to commit. There is no seeded
+		// `undock` any more: `moved` gates the DOM stack/reorder/split branches
+		// and every preview update until the pointer leaves the 4 px threshold.
+		let moved = false;
+		let drop: Drop | null = null;
 		const clearDrag = (extra: Partial<DragState> = {}): DragState => ({
 			id, edge: null, preview: null, insert: null, floatFrame: null,
 			stackLine: null, tabInsert: null, ...extra,
 		});
-		setDrag(clearDrag({ floatFrame: start }));
+		setDrag(clearDrag());
 
 		const move = (e: PointerEvent) => {
+			if (!moved && Math.abs(e.clientX - originX) + Math.abs(e.clientY - originY) < 4) return;
+			moved = true;
 			const bounds = area?.getBoundingClientRect();
 			if (!bounds) return;
 
@@ -917,7 +925,9 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 				index: columnId ? insertionIndex(columnId, e.clientY) : undefined,
 				width: widthOf(id, previous),
 				shortAxis: shortRef.current,
+				moved,
 			});
+			if (!decision) return;
 			if (decision.kind === "dock") {
 				drop = decision;
 				const local = previewRect(decision.edge, { left: 0, top: 0, width: bounds.width, height: bounds.height }, relativeColumnRect(decision.columnId));
@@ -935,7 +945,8 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			handle.removeEventListener("pointerup", up);
 			handle.removeEventListener("pointercancel", cancel);
 			setDrag(null);
-			const finalDrop: Drop = drop;
+			const finalDrop: Drop | null = drop;
+			if (!finalDrop) return; // click / cancel: no committed placement
 			if (finalDrop.kind === "dock") setLayout((previous) => workspaceReducer(previous, { type: "dock", id, edge: finalDrop.edge, width: finalDrop.width, columnId: finalDrop.columnId }));
 			else if (finalDrop.kind === "move") setLayout((previous) => workspaceReducer(previous, { type: "move", id, columnId: finalDrop.columnId, index: finalDrop.index }));
 			else if (finalDrop.kind === "stack") setLayout((previous) => workspaceReducer(previous, { type: "stack", id, ontoId: finalDrop.ontoId }));
