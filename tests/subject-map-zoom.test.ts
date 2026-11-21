@@ -5,7 +5,11 @@
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { describe, it } from "node:test";
+import { registerHooks } from "node:module";
+import { after, afterEach, before, beforeEach, describe, it } from "node:test";
+import { act, createElement } from "react";
+import type { Root } from "react-dom/client";
+import { parseHTML } from "linkedom";
 import { ZOOM_MAX } from "../components/pan-zoom.ts";
 import {
 	MAP_ZOOM_MIN,
@@ -206,9 +210,8 @@ describe("constants", () => {
 	});
 });
 
-// The force-graph-backed component cannot be rendered under node:test (it
-// imports canvas/d3 at runtime and needs a real layout), so assert its wiring
-// against the source instead. This project uses source-smoke assertions elsewhere.
+// Static wiring checks complement the mounted smoke below: they pin the exact
+// handlers/testids/classes the rendered assertions exercise through the UI.
 describe("component wiring (source smoke)", () => {
 	const source = readFileSync(new URL("../components/study/subject-map.tsx", import.meta.url), "utf8");
 
@@ -254,5 +257,273 @@ describe("component wiring (source smoke)", () => {
 			"isContentEditable", "/^(INPUT|TEXTAREA|SELECT)$/", "e.metaKey || e.ctrlKey || e.altKey",
 			"ZOOM_STEP", "fitRef.current()", "zoomStep(key === \"+\" || key === \"=\" ? 1 : -1)",
 		]) assert.ok(source.includes(token), token);
+	});
+});
+
+/** Mounted smoke: real React handlers, with force-graph (and therefore canvas)
+ *  and next/navigation replaced by tiny stubs. The stub fires the same onZoom
+ *  event force-graph emits for both programmatic writes and d3 pans, so the
+ *  repaint/userAdjusted regression is observable through a resize, not just a
+ *  source-string check. Same linkedom + act pattern as backdrop-dismiss.test.ts. */
+interface GraphStub {
+	handlers: Record<string, (...args: unknown[]) => void>;
+	zoomValue: number;
+	center: { x: number; y: number };
+}
+
+interface StubState {
+	instances: GraphStub[];
+	zoomCalls: number[];
+	centerCalls: Array<[number, number]>;
+	bbox: { x: [number, number]; y: [number, number] };
+	size: MapSize;
+}
+
+const forceGraphStub = `
+export default class ForceGraphStub {
+	constructor() {
+		globalThis.__mapStub.instances.push(this);
+		this.handlers = {};
+		this.zoomValue = 1;
+		this.center = { x: 0, y: 0 };
+		this.forces = {};
+	}
+	width() { return this; } height() { return this; } backgroundColor() { return this; }
+	nodeId() { return this; } nodeVal() { return this; } nodeCanvasObjectMode() { return this; }
+	nodeCanvasObject() { return this; } nodePointerAreaPaint() { return this; }
+	linkCanvasObjectMode() { return this; } linkCanvasObject() { return this; }
+	onRenderFramePre() { return this; } enableZoomInteraction() { return this; }
+	enablePanInteraction() { return this; } enableNodeDrag() { return this; }
+	d3Force(name, force) {
+		if (force !== undefined) { this.forces[name] = force; return this; }
+		return this.forces[name] ?? { id() { return this; }, distance() { return this; }, strength() { return this; } };
+	}
+	d3AlphaDecay() { return this; } d3VelocityDecay() { return this; }
+	cooldownTime() { return this; } warmupTicks() { return this; } cooldownTicks() { return this; }
+	graphData(data) { if (data === undefined) return this.data; this.data = data; return this; }
+	getGraphBbox() { return globalThis.__mapStub.bbox; }
+	onZoom(cb) { this.handlers.zoom = cb; return this; }
+	onZoomEnd() { return this; } onNodeHover(cb) { this.handlers.hover = cb; return this; }
+	onNodeClick() { return this; } onNodeDragEnd() { return this; } onBackgroundClick() { return this; }
+	onEngineTick() { return this; } onEngineStop() { return this; }
+	zoom(k) {
+		if (k === undefined) return this.zoomValue;
+		this.zoomValue = k;
+		globalThis.__mapStub.zoomCalls.push(k);
+		if (this.handlers.zoom) this.handlers.zoom({ k });
+		return this;
+	}
+	centerAt(x, y) {
+		if (typeof x !== 'number') return { ...this.center };
+		this.center = { x, y };
+		globalThis.__mapStub.centerCalls.push([x, y]);
+		if (this.handlers.zoom) this.handlers.zoom({ k: this.zoomValue });
+		return this;
+	}
+	minZoom() { return this; } maxZoom() { return this; }
+	_destructor() { return this; }
+}
+`;
+
+// registerHooks works under plain `tsx --test` (no experimental flags) and is
+// installed before the component's dynamic force-graph import is evaluated.
+registerHooks({
+	resolve(specifier, context, nextResolve) {
+		if (specifier === "force-graph") return { url: "stub:force-graph", shortCircuit: true };
+		if (specifier === "next/navigation") return { url: "stub:next-navigation", shortCircuit: true };
+		return nextResolve(specifier, context);
+	},
+	load(url, context, nextLoad) {
+		if (url === "stub:force-graph") return { format: "module", source: forceGraphStub, shortCircuit: true };
+		if (url === "stub:next-navigation") return {
+			format: "module",
+			source: [
+				"export const useRouter = () => ({ push() {}, replace() {}, refresh() {}, back() {}, forward() {}, prefetch() {} });",
+				"export const usePathname = () => '/study';",
+				"export const useSearchParams = () => new URLSearchParams();",
+				"export const redirect = () => {};",
+				"export const notFound = () => {};",
+			].join("\n"),
+			shortCircuit: true,
+		};
+		return nextLoad(url, context);
+	},
+});
+
+describe("mounted subject-map zoom controls", () => {
+	let dom: ReturnType<typeof parseHTML>;
+	let root: Root;
+	let host: Element;
+	let SubjectMap: typeof import("../components/study/subject-map").SubjectMap;
+	let ServerEventsProvider: typeof import("../components/server-events").ServerEventsProvider;
+	let createRoot: typeof import("react-dom/client").createRoot;
+	let state: StubState;
+	const previous = new Map<string, PropertyDescriptor | undefined>();
+	const resizeCallbacks: Array<() => void> = [];
+
+	before(async () => {
+		dom = parseHTML("<!doctype html><html><body></body></html>");
+		const globals = globalThis as Record<string, unknown>;
+		for (const [key, value] of Object.entries({
+			window: dom.window,
+			document: dom.document,
+			navigator: globals.navigator ?? { userAgent: "", platform: "" },
+			HTMLElement: dom.window.HTMLElement,
+			IS_REACT_ACT_ENVIRONMENT: true,
+		})) {
+			previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+			Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+		}
+		state = {
+			instances: [],
+			zoomCalls: [],
+			centerCalls: [],
+			bbox: { x: [-100, 100], y: [-100, 100] },
+			size: { w: 1000, h: 800 },
+		};
+		(globalThis as unknown as { __mapStub: StubState }).__mapStub = state;
+		Object.defineProperty(dom.window.HTMLElement.prototype, "clientWidth", { configurable: true, get: () => state.size.w });
+		Object.defineProperty(dom.window.HTMLElement.prototype, "clientHeight", { configurable: true, get: () => state.size.h });
+		Object.assign(dom.window.HTMLElement.prototype, {
+			getBoundingClientRect: () => ({
+				left: 0, top: 0, width: state.size.w, height: state.size.h,
+				right: state.size.w, bottom: state.size.h,
+			}),
+		});
+		Object.assign(globalThis, {
+			// Reduced motion keeps button/keyboard zoom instant (no RAF animation).
+			matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
+			getComputedStyle: () => ({ fontFamily: "system-ui", getPropertyValue: () => "#888888" }),
+			ResizeObserver: class {
+				constructor(cb: () => void) { resizeCallbacks.push(cb); }
+				observe() {}
+				disconnect() {}
+			},
+			requestAnimationFrame: (cb: FrameRequestCallback) => { cb(performance.now()); return 1; },
+			cancelAnimationFrame: () => {},
+			fetch: async () => ({
+				ok: true,
+				json: async () => ({
+					map: { subjects: [{ id: "s", name: "Subject", href: "/study/s", topics: [], ideas: [] }], links: [] },
+				}),
+			}),
+		});
+		({ SubjectMap } = await import("../components/study/subject-map"));
+		({ ServerEventsProvider } = await import("../components/server-events"));
+		({ createRoot } = await import("react-dom/client"));
+	});
+
+	after(() => {
+		for (const [key, descriptor] of previous) {
+			if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+			else delete (globalThis as Record<string, unknown>)[key];
+		}
+	});
+
+	beforeEach(async () => {
+		state.zoomCalls.length = 0;
+		state.centerCalls.length = 0;
+		state.bbox = { x: [-100, 100], y: [-100, 100] };
+		state.size = { w: 1000, h: 800 };
+		host = document.createElement("div");
+		document.body.append(host);
+		root = createRoot(host);
+		await act(async () => {
+			root.render(createElement(ServerEventsProvider, {
+				connect: () => ({ close() {}, onOpen() {}, onEvent() {} }),
+				children: createElement(SubjectMap),
+			}));
+		});
+		// Let the async force-graph import and the initial fetch land.
+		await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+	});
+
+	afterEach(() => {
+		act(() => { root.unmount(); });
+		host.remove();
+	});
+
+	function element(id: string): HTMLElement {
+		const found = document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+		assert.ok(found, id);
+		return found;
+	}
+
+	function click(id: string): void {
+		act(() => { element(id).dispatchEvent(new dom.window.Event("click", { bubbles: true, cancelable: true })); });
+	}
+
+	function key(target: EventTarget, value: string, extra: Record<string, unknown> = {}) {
+		const event = new dom.window.Event("keydown", { bubbles: true, cancelable: true });
+		Object.assign(event, { key: value }, extra);
+		act(() => { target.dispatchEvent(event); });
+		return event;
+	}
+
+	it("zoom in/out and fit buttons reach the graph camera", () => {
+		assert.ok(state.instances.length >= 1, "the stubbed graph was created");
+		click("subject-map-fit");
+		const fitted = state.zoomCalls.at(-1)!;
+		close(fitted, 1.5); // fitView caps the stub's 200×200 bbox at FIT_ZOOM_MAX
+		assert.deepEqual(state.centerCalls.at(-1), [0, 0]);
+		click("subject-map-zoom-in");
+		const zoomedIn = state.zoomCalls.at(-1)!;
+		close(zoomedIn, fitted * ZOOM_STEP);
+		click("subject-map-zoom-out");
+		close(state.zoomCalls.at(-1)!, zoomedIn / ZOOM_STEP);
+		click("subject-map-fit");
+		close(state.zoomCalls.at(-1)!, fitted);
+	});
+
+	it("keyboard routes +, =, -, _, 0 and f but ignores typing targets and modifiers", () => {
+		click("subject-map-fit");
+		const beforeKeys = state.zoomCalls.length;
+		for (const value of ["+", "=", "-", "_"]) key(window, value);
+		assert.equal(state.zoomCalls.length, beforeKeys + 4);
+		const beforeFit = state.centerCalls.length;
+		for (const value of ["0", "f"]) key(window, value);
+		assert.equal(state.centerCalls.length, beforeFit + 2);
+		const input = document.createElement("input");
+		document.body.append(input);
+		const beforeTyping = state.zoomCalls.length;
+		key(input, "+");
+		key(input, "f", { metaKey: true });
+		assert.equal(state.zoomCalls.length, beforeTyping, "typing never zooms the map");
+		input.remove();
+	});
+
+	it("a hover repaint does not mark the view adjusted, so a resize re-fits", async () => {
+		click("subject-map-fit");
+		// Outside the programmatic-write suppression window: a redraw must still
+		// be ignored as a user gesture.
+		await act(async () => { await new Promise((resolve) => setTimeout(resolve, 130)); });
+		state.zoomCalls.length = 0;
+		state.centerCalls.length = 0;
+		act(() => { state.instances.at(-1)!.handlers.hover?.({ id: "s" }, null); });
+		assert.equal(state.centerCalls.length, 0, "a repaint does not move the camera");
+		state.bbox = { x: [0, 200], y: [-50, 150] };
+		state.size = { w: 900, h: 700 };
+		act(() => { for (const cb of resizeCallbacks) cb(); });
+		await act(async () => { await new Promise((resolve) => setTimeout(resolve, 120)); });
+		assert.deepEqual(state.centerCalls.at(-1), [100, 50], "resize re-fits the shifted bbox");
+	});
+
+	it("pinch with one finger on the idea card leaves the map alone", () => {
+		const box = element("subject-map");
+		const card = document.createElement("div");
+		card.setAttribute("data-testid", "map-idea-card");
+		box.append(card);
+		state.zoomCalls.length = 0;
+		for (const type of ["touchstart", "touchmove"]) {
+			const event = new dom.window.Event(type, { bubbles: true, cancelable: true });
+			Object.assign(event, { touches: [
+				{ target: box, clientX: 100, clientY: 100 },
+				{ target: card, clientX: 200, clientY: 200 },
+			] });
+			act(() => { box.dispatchEvent(event); });
+			assert.equal(event.defaultPrevented, false, `${type} stays with the card`);
+		}
+		assert.equal(state.zoomCalls.length, 0, "no map zoom from a pinch over the card");
+		card.remove();
 	});
 });

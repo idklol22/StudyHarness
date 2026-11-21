@@ -185,6 +185,9 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 	// Programmatic camera writes also fire d3's onZoom; suppress those so only
 	// a genuine user gesture marks the view as adjusted.
 	const programmaticUntil = useRef(0);
+	// `redraw()` repaints via a no-op `g.zoom(g.zoom())`, which dispatches the same
+	// zoom event as a user pan. Guard it separately: a repaint is not a gesture.
+	const repainting = useRef(false);
 	const pinch = useRef<{ distance: number; mid: MapPoint } | null>(null);
 	const resizeFrom = useRef<MapSize>({ w: 0, h: 0 });
 	const reducedRef = useRef(false);
@@ -223,7 +226,12 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 
 	const redraw = useCallback(() => {
 		const g = graph.current;
-		if (g) g.zoom(g.zoom()); // force-graph redraws on a (no-op) zoom setter; hover/selection live in refs
+		if (!g) return;
+		// force-graph redraws on a (no-op) zoom setter; hover/selection live in refs.
+		// That setter still fires onZoom, so mark the window as a repaint to keep it
+		// from being mistaken for a user pan (which would disable resize re-fitting).
+		repainting.current = true;
+		try { g.zoom(g.zoom()); } finally { repainting.current = false; }
 	}, []);
 
 	const cancelWheelAnimation = useCallback(() => {
@@ -486,7 +494,8 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 					const center = g.centerAt();
 					cameraRef.current = { zoom: g.zoom(), centerX: center.x, centerY: center.y };
 					// d3 pan reaches us here too; only a user gesture marks the view adjusted.
-					if (performance.now() > programmaticUntil.current) userAdjusted.current = true;
+					// Not a repaint (no-op zoom setter), nor a programmatic camera write.
+					if (!repainting.current && performance.now() > programmaticUntil.current) userAdjusted.current = true;
 				})
 				.onNodeHover((n) => {
 					focus.current = focusFor(n?.id ?? null, adjacency.current);
@@ -647,8 +656,11 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 				mid: { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 },
 			};
 		};
+		// A two-finger gesture reports whichever finger hit `e.target`. With one
+		// finger on the card and one on the map that is the map, so inspect every
+		// active touch: the card keeps the gesture instead of the map zooming.
 		const onCard = (e: TouchEvent) =>
-			Boolean((e.target as HTMLElement | null)?.closest('[data-testid="map-idea-card"]'));
+			Array.from(e.touches).some((t) => (t.target as HTMLElement | null)?.closest('[data-testid="map-idea-card"]'));
 		const onStart = (e: TouchEvent) => {
 			if (onCard(e) || e.touches.length !== 2) return;
 			e.stopPropagation();
