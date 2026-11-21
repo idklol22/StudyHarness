@@ -312,6 +312,27 @@ export function selectedTopicIds(lib: Library, p: { subjectId: string } & Placem
 	return placementTopicIds(p).filter((id) => topicOf(lib, id)?.subjectId === p.subjectId);
 }
 
+/** The tag shape shared by chat records and the pure map/grouping inputs. */
+export interface ChatTopicTags {
+	topicIds?: string[];
+	topics?: string[];
+}
+
+/**
+ * Resolve a chat's tag topics against the library: valid ids first, then
+ * case-insensitive `topics` name matches (old records had names only). Deduped by
+ * id and returned in library topic order; unknown ids and free-text names with
+ * no Study topic are ignored, never created.
+ */
+export function taggedTopicIds(library: Library, tags: ChatTopicTags | undefined): Array<{ id: string; name: string }> {
+	if (!tags) return [];
+	const ids = new Set((Array.isArray(tags.topicIds) ? tags.topicIds : []).filter((id): id is string => typeof id === "string" && id.length > 0));
+	const names = new Set((Array.isArray(tags.topics) ? tags.topics : []).filter((name): name is string => typeof name === "string" && name.trim().length > 0).map((name) => name.trim().toLowerCase()));
+	return library.topics
+		.filter((topic) => ids.has(topic.id) || names.has(topic.name.toLowerCase()))
+		.map(({ id, name }) => ({ id, name }));
+}
+
 /** The single physical scope a chat writes into. Several topics read as a union but write subject-wide. */
 export function placementWriteScope(p: { subjectId: string } & PlacementTopics): StudyScope {
 	const ids = placementTopicIds(p);

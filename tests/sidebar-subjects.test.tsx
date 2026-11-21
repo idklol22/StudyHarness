@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createSubject, createTopic, emptyLibrary, type Library, type Material } from "../src/core/study/model.ts";
-import { groupChats } from "../components/study/group-chats.ts";
+import { groupChats, type ChatLike } from "../components/study/group-chats.ts";
 import {
 	formatSubjectMeta,
 	subjectCounts,
@@ -39,7 +39,12 @@ function fixture(): { lib: Library; ml: string; dp: string; rl: string; alg: str
 	return { lib, ml: ml.subject.id, dp: dp.topic.id, rl: rl.topic.id, alg: alg.subject.id };
 }
 
-const chat = (id: string, at: string, placement?: { subjectId: string; topicId?: string }) => ({ id, updatedAt: at, placement });
+const chat = (
+	id: string,
+	at: string,
+	placement?: { subjectId: string; topicId?: string },
+	tags?: { topicIds?: string[]; topics?: string[] },
+): ChatLike => ({ id, updatedAt: at, placement, tags });
 
 function rows(): { lib: Library; ml: string; dp: string; alg: string; data: SubjectRowData[] } {
 	const { lib, ml, dp, alg } = fixture();
@@ -94,6 +99,17 @@ describe("subject row counts and label formatting", () => {
 		assert.equal(mlRow.topics.find((t) => t.topic.id === dp)!.chatCount, 2);
 	});
 
+	it("chat counts include tag-filed chats, once per subject and once per matching topic", () => {
+		const { lib, ml, dp, rl, alg } = fixture();
+		const byName = chat("tag-name", "2026-11-01T00:00:00Z", undefined, { topics: ["Dynamic Programming", "Reinforcement learning"] });
+		const byId = chat("tag-id", "2026-11-02T00:00:00Z", { subjectId: ml }, { topicIds: [dp] });
+		const grouped = groupChats(lib, [byName, byId]);
+		assert.deepEqual(subjectCounts(lib, grouped, ml), { files: 1, topics: 2, chats: 2 });
+		assert.deepEqual(subjectCounts(lib, grouped, alg), { files: 0, topics: 0, chats: 0 });
+		const mlRow = subjectRows(lib, grouped).find((r) => r.subject.id === ml)!;
+		assert.deepEqual(mlRow.topics.map((t) => [t.topic.id, t.chatCount]), [[dp, 2], [rl, 1]]);
+	});
+
 	it("the quiet meta pluralizes each count", () => {
 		assert.equal(formatSubjectMeta({ files: 1, topics: 2, chats: 3 }), "1 file · 2 topics · 3 chats");
 		assert.equal(formatSubjectMeta({ files: 0, topics: 0, chats: 0 }), "0 files · 0 topics · 0 chats");
@@ -116,6 +132,8 @@ describe("Subjects panel markup", () => {
 		assert.match(html, /text-sm/, "14px names");
 		assert.match(html, /1 file · 2 topics · 3 chats/, "quiet counts");
 		assert.match(html, /hsl\(\d+ 26% var\(--lh-subject-l, 58%\)\)/, "the colour dot uses the shared subject colour");
+		assert.doesNotMatch(html, /data-kind="topic"/, "no topic chips in the subjects panel");
+		assert.doesNotMatch(html, />TOPICS</, "no topic-only filter UI");
 	});
 
 	it("quick actions are in the markup without any hover state", () => {

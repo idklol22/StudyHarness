@@ -15,7 +15,7 @@ import { CLUSTER_LIGHTNESS } from "@/components/graph-canvas";
 import { Graph3DRenderer } from "@/components/graph-3d";
 import { tokenHex } from "@/components/graph-view";
 import { DEFAULT_RENDER_SETTINGS, findMapIdea, knowledgeGraph, subjectColor, type StudyMap } from "@/src/core";
-import { IdeaCard } from "./idea-card";
+import { IdeaCard, TopicChats } from "./idea-card";
 import { knowledgeCardPlacement } from "./knowledge-card-placement";
 import { GraphTuningPanel, readTuning, saveTuning } from "./graph-tuning-panel";
 import { SubjectColor } from "./subject-color";
@@ -324,6 +324,7 @@ export function Knowledge3D({ placement }: { placement?: PlacementState }) {
 						<button type="button" aria-label="Close details" onClick={() => setSelected(null)} className="rounded-md px-2 py-1 text-muted-foreground hover:bg-accent hover:text-foreground">×</button>
 					</div>
 					<p className="mb-3 leading-relaxed text-muted-foreground">{scopeCard.line}</p>
+					{pickedTopic && <TopicChats chats={pickedTopic.t.chats} />}
 					<div className="flex items-center gap-2">
 						<button type="button" onClick={() => routerRef.current.push(scopeCard.href)} className="inline-flex h-8 items-center gap-1 rounded-md border px-3 hover:bg-accent">Open<ArrowUpRightIcon className="size-3.5" /></button>
 						<span className="text-xs text-muted-foreground">or double-click the node</span>

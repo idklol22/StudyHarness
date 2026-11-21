@@ -8,7 +8,7 @@ export function studyMapView(): StudyMap {
 	const snapshot = graphView();
 	return buildStudyMap({
 		library: study.library(),
-		chats: stores.chatStore.listChats().map((c) => ({ id: c.id, title: c.title, placement: c.placement })),
+		chats: stores.chatStore.listChats().map((c) => ({ id: c.id, title: c.title, updatedAt: c.updatedAt, placement: c.placement, tags: c.tags })),
 		graph: { propositions: snapshot.propositions, logicalEdges: snapshot.logicalEdges, nodeSessions: snapshot.nodeSessions, nodeScope: snapshot.nodeScope },
 	});
 }

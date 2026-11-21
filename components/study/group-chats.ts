@@ -1,12 +1,18 @@
 /**
  * Group the session list by the Study library (Study overhaul, owner 2026-11-19): Subject → Topic → chats,
- * plus a "Not filed" bucket for chats with no (or a stale) placement. A multi-topic chat appears under every
- * selected topic; `displayOrder` dedupes it so the sidebar's keyboard walk still visits it once.
- * Pure, so the sidebar tree and its keyboard walk share one display order.
+ * plus a "Not filed" bucket for chats with no (or a stale) placement. A chat is filed under EVERY topic it
+ * draws on: placement topics and tag topics resolved against the library. `displayOrder` dedupes it so the
+ * sidebar's keyboard walk still visits it once. Pure, so the sidebar tree and its keyboard walk share one order.
  */
-import { placementTopicIds, topicsOf, type Library, type Subject, type Topic } from "@/src/core";
+import { placementTopicIds, taggedTopicIds, topicsOf, type Library, type Subject, type Topic } from "@/src/core";
 
-export interface ChatLike { id: string; updatedAt: string; placement?: { subjectId: string; topicId?: string; topicIds?: string[] } }
+export interface ChatLike {
+	id: string;
+	updatedAt: string;
+	placement?: { subjectId: string; topicId?: string; topicIds?: string[] };
+	/** T54 tag topics: ids first, old name-only records still resolve case-insensitively. */
+	tags?: { topicIds?: string[]; topics?: string[] };
+}
 
 export interface TopicGroup<C> { topic: Topic; chats: C[] }
 export interface SubjectGroup<C> {
@@ -27,16 +33,37 @@ export function groupChats<C extends ChatLike>(library: Library, chats: readonly
 		topics: topicsOf(library, subject.id).map((topic) => ({ topic, chats: [] })),
 	}));
 	const bySubject = new Map(subjects.map((g) => [g.subject.id, g]));
+	const byTopic = new Map(subjects.flatMap((g) => g.topics.map((t) => [t.topic.id, t] as const)));
 	const unfiled: C[] = [];
 	for (const chat of [...chats].sort(newest)) {
-		const group = chat.placement ? bySubject.get(chat.placement.subjectId) : undefined;
-		if (!group) { unfiled.push(chat); continue; }
-		const ids = placementTopicIds(chat.placement!);
-		// A deleted topic: never guess a home. Several topics must ALL still exist under this subject.
-		const targets = ids.map((id) => group.topics.find((t) => t.topic.id === id));
-		if (targets.some((t) => !t)) { unfiled.push(chat); continue; }
-		if (!targets.length) group.chats.push(chat);
-		else for (const topic of targets) topic!.chats.push(chat);
+		const placement = chat.placement;
+		const group = placement ? bySubject.get(placement.subjectId) : undefined;
+		const targets: Array<TopicGroup<C>> = [];
+		const seen = new Set<string>();
+		const addTopic = (id: string, subjectId?: string) => {
+			const target = byTopic.get(id);
+			if (!target || (subjectId !== undefined && target.topic.subjectId !== subjectId) || seen.has(id)) return;
+			seen.add(id);
+			targets.push(target);
+		};
+		if (placement && !group) { unfiled.push(chat); continue; }
+		if (group) {
+			const ids = placementTopicIds(placement!);
+			// A deleted topic: never guess a home. Several topics must ALL still exist under this subject.
+			if (ids.some((id) => byTopic.get(id)?.topic.subjectId !== group.subject.id)) { unfiled.push(chat); continue; }
+			for (const id of ids) addTopic(id, group.subject.id);
+			// A valid placement keeps the chat in its subject: a tag topic from another subject is ignored.
+			for (const t of taggedTopicIds(library, chat.tags)) addTopic(t.id, group.subject.id);
+		} else {
+			// No placement: each resolved tag topic supplies its own subject.
+			for (const t of taggedTopicIds(library, chat.tags)) addTopic(t.id);
+		}
+		if (!targets.length) {
+			if (group) group.chats.push(chat);
+			else unfiled.push(chat);
+			continue;
+		}
+		for (const topic of targets) topic.chats.push(chat);
 	}
 	return { subjects, unfiled };
 }

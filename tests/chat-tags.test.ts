@@ -250,23 +250,23 @@ describe("TagFilterBar", () => {
 		...(tags ? { tags } : {}),
 	});
 
-	it("renders exact testids, aria-pressed, theme classes, selected style and clear", () => {
+	it("renders file chips only — no TOPICS label, topic chips or separator; selected style and Clear still render", () => {
 		const html = renderToStaticMarkup(React.createElement(TagFilterBar, {
 			chats: [
 				item("a", { topics: ["alpha", "beta"], files: ["one.pdf"] }),
 				item("b", { topics: ["beta"], files: ["dir/Two.PDF"] }),
 			],
-			filter: { topics: ["beta"], files: [] },
+			filter: { topics: ["beta"], files: ["one.pdf"] },
 			onToggle: () => {},
 			onClear: () => {},
 		}) as any);
 		assert.match(html, /data-testid="tag-chip"/);
-		assert.match(html, /data-kind="topic"/);
+		assert.doesNotMatch(html, /data-kind="topic"/);
 		assert.match(html, /data-kind="file"/);
 		assert.match(html, /aria-pressed="true"/);
 		assert.match(html, /aria-pressed="false"/);
-		assert.match(html, /title="topic: beta"/);
-		assert.match(html, /#beta/);
+		assert.doesNotMatch(html, /title="topic: beta"/);
+		assert.doesNotMatch(html, /#beta/);
 		assert.match(html, /title="file: dir\/Two.PDF"/);
 		assert.match(html, />Two.PDF</, "file chips show the basename");
 		assert.match(html, /border-border\/60/);
@@ -275,11 +275,23 @@ describe("TagFilterBar", () => {
 		assert.match(html, /ring-border-strong/);
 		assert.match(html, /text-accent-foreground/);
 		assert.match(html, /text-faint/);
-		assert.match(html, />TOPICS</);
+		assert.doesNotMatch(html, />TOPICS</);
 		assert.match(html, />FILES</);
-		assert.match(html, /bg-border/, "the groups separator");
+		assert.doesNotMatch(html, /bg-border/, "no separator that existed only for topics");
 		assert.match(html, /data-testid="tag-filter-clear"/);
 		assert.ok(!html.includes("style="), "theme tokens only, no inline colours");
+	});
+
+	it("a topic-only filter from an old session shows no topic UI but can still be cleared", () => {
+		const html = renderToStaticMarkup(React.createElement(TagFilterBar, {
+			chats: [item("a", { topics: ["alpha"] })],
+			filter: { topics: ["alpha"], files: [] },
+			onToggle: () => {},
+			onClear: () => {},
+		}) as any);
+		assert.doesNotMatch(html, /data-kind="topic"/);
+		assert.doesNotMatch(html, /TOPICS/);
+		assert.match(html, /data-testid="tag-filter-clear"/);
 	});
 
 	it("renders nothing when no loaded chat has tags", () => {
