@@ -18,6 +18,9 @@ import { useAppearance } from "@/components/settings/appearance";
 import { findMapIdea, layoutStudyMap, subjectColor, type MapLayout, type StudyMap } from "@/src/core";
 import { IdeaCard } from "./idea-card";
 import {
+	collideRadius,
+	edgeOpacity,
+	IDEA_REVEAL_ZOOM,
 	nodeColor,
 	nodeRadius,
 	selectVisibleLabels,
@@ -25,6 +28,12 @@ import {
 	type LabelCandidate,
 } from "./subject-map-graph";
 import { fitView } from "./subject-map-fit";
+import {
+	visibleGraph,
+	type MoreChip,
+	type VisibleGraph,
+	type VisibilityLink,
+} from "./subject-map-visibility";
 import {
 	MAP_ZOOM_MIN,
 	ZOOM_STEP,
@@ -146,7 +155,7 @@ function applyForces(graph: GraphInstance, d3: D3Force, reduced: boolean): void 
 	// -120 for an idea, scaled up for the bigger hubs; gentle cooling so it settles instead of snapping.
 	graph.d3Force("charge", d3.forceManyBody<GraphNode>().strength((n) => -120 * (n.r / LEAF_R)));
 	graph.d3Force("center", d3.forceCenter(0, 0));
-	graph.d3Force("collide", d3.forceCollide<GraphNode>().radius((n) => n.r + 4).strength(0.8));
+	graph.d3Force("collide", d3.forceCollide<GraphNode>().radius((n) => collideRadius(n)).strength(0.9));
 	graph.d3AlphaDecay(reduced ? 0.08 : 0.012);
 	graph.d3VelocityDecay(0.62);
 	graph.cooldownTime(Infinity);
@@ -166,6 +175,9 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 	const [hoverId, setHoverId] = useState<string | null>(null);
 	const [selected, setSelected] = useState<string | null>(null);
 	const [ready, setReady] = useState(false);
+	// Topic expansion: single click reveals a topic's ideas, "+N more" lifts its cap.
+	const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+	const [expandedAll, setExpandedAll] = useState<Set<string>>(() => new Set());
 
 	const box = useRef<HTMLDivElement>(null);
 	const host = useRef<HTMLDivElement>(null);
@@ -175,7 +187,7 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 	const adjacency = useRef(new Map<string, Set<string>>());
 	const focus = useRef<Focus>(NO_FOCUS);
 	const labels = useRef(new Map<string, number>());
-	const theme = useRef({ label: "#888888", bright: "#dddddd", edge: "#666666", bg: "#000000", font: "system-ui" });
+	const theme = useRef({ label: "#888888", bright: "#dddddd", edge: "#666666", bg: "#000000", ring: "#888888", font: "system-ui" });
 	const selectedRef = useRef<string | null>(null);
 	// Single source of truth for the force-graph camera. `onZoom` mirrors d3's
 	// pan/zoom back into it; every programmatic change goes through applyCamera.
@@ -203,6 +215,14 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 	const lastBackgroundClick = useRef({ t: 0, x: 0, y: 0 });
 	const wheelAnimation = useRef<number | null>(null);
 	const fitRef = useRef<(animated?: boolean) => boolean>(() => false);
+	// Semantic visibility (T58): the memo's latest result plus per-frame refresh.
+	const expandedRef = useRef<ReadonlySet<string>>(new Set());
+	const expandedAllRef = useRef<ReadonlySet<string>>(new Set());
+	const visibleRef = useRef<VisibleGraph>({ nodeIds: new Set(), linkIds: new Set(), more: [] });
+	const chipsRef = useRef<readonly MoreChip[]>([]);
+	// A lone topic click expands after 300 ms; a second click within that window
+	// cancels the timer and navigates instead.
+	const topicClick = useRef<{ id: string; at: number; timer: ReturnType<typeof setTimeout> } | null>(null);
 
 	const load = useCallback(async () => {
 		try {
@@ -221,8 +241,62 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 	useServerEvent("chats-changed", () => { void load(); });
 	useServerEvent("activity-changed", () => { void load(); });
 
+	// A subject/compact switch is a new scope: expansions are per-topic state and
+	// never carry over to a different subject's graph.
+	useEffect(() => {
+		expandedRef.current = new Set();
+		expandedAllRef.current = new Set();
+		setExpanded(new Set());
+		setExpandedAll(new Set());
+	}, [subjectId, compact]);
+
 	const layout = useMemo(() => (map ? layoutStudyMap(map) : null), [map]);
 	const graphData = useMemo(() => (map && layout ? buildGraphData(layout, map) : null), [map, layout]);
+
+	/**
+	 * Semantic visibility. The memo is keyed by `loadedKey` so a stale `graphData`
+	 * observed mid subject-switch cannot be combined with the new scope's zoom /
+	 * expansions (and vice versa). Before the graph exists everything is visible,
+	 * so `fit()` and the floor see all hubs exactly as before.
+	 *
+	 * `zoom` / viewport are read from refs (not React state) so every zoom frame
+	 * and hover repaint recomputes this without re-rendering the component; the
+	 * result is mirrored into `visibleRef` for the force-graph accessors.
+	 */
+	const computeVisible = useCallback((): VisibleGraph => {
+		const all = (): VisibleGraph => ({
+			nodeIds: new Set((graphData?.nodes ?? []).map((n) => n.id)),
+			linkIds: new Set((graphData?.links ?? []).map((l) => l.id)),
+			more: [],
+		});
+		const key = `${subjectId ?? ""}\u0000${compact}`;
+		const g = graph.current;
+		if (!graphData || !g || g.graphData() !== graphData || loadedKey.current !== key) return all();
+		const t0 = g.screen2GraphCoords(0, 0);
+		const t1 = g.screen2GraphCoords(size.current.w, size.current.h);
+		const MARGIN = 100; // graph units of slack so ideas just off-screen still count as local
+		return visibleGraph(
+			graphData.nodes.map((n) => ({
+				id: n.id, kind: n.kind, ...(n.parentId ? { parentId: n.parentId } : {}),
+				x: n.x ?? 0, y: n.y ?? 0, r: n.r,
+			})),
+			graphData.links.map((l) => ({ id: l.id, from: endpointId(l.source), to: endpointId(l.target), kind: l.kind })),
+			{
+				expanded: expandedRef.current,
+				expandedAll: expandedAllRef.current,
+				focusIds: focus.current.ids,
+				zoom: cameraRef.current.zoom,
+				viewport: {
+					x: [Math.min(t0.x, t1.x) - MARGIN, Math.max(t0.x, t1.x) + MARGIN],
+					y: [Math.min(t0.y, t1.y) - MARGIN, Math.max(t0.y, t1.y) + MARGIN],
+				},
+			},
+		);
+	}, [graphData, subjectId, compact]);
+
+	const visible = useMemo(() => computeVisible(), [computeVisible, hoverId, expanded, expandedAll]);
+	visibleRef.current = visible;
+	chipsRef.current = visible.more;
 
 	const redraw = useCallback(() => {
 		const g = graph.current;
@@ -252,12 +326,13 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 		cameraRef.current = next;
 	}, []);
 
-	// Before lane T58 ships a visibility filter, every node participates in the fit.
+	// Hidden ideas must not blow up the fit: frame only the semantic hubs/visible ideas.
 	const computeFloor = useCallback((): number => {
 		const g = graph.current;
 		if (!g) return MAP_ZOOM_MIN;
 		const { w, h } = size.current;
-		return fitView(g.getGraphBbox(() => true), w, h, compact ? 18 : 28)?.zoom ?? MAP_ZOOM_MIN;
+		const visibleIds = visibleRef.current.nodeIds;
+		return fitView(g.getGraphBbox((n) => visibleIds.has(n.id)), w, h, compact ? 18 : 28)?.zoom ?? MAP_ZOOM_MIN;
 	}, [compact]);
 
 	/** Data refresh / resize: recompute the floor and clamp the camera to it,
@@ -288,8 +363,9 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 		if (!g) return false;
 		const { w, h } = size.current;
 		// getGraphBbox() is the POST-warmup box: layoutStudyMap normalises nodes into
-		// the positive quadrant, but applyForces re-centres them on (0,0).
-		const view = fitView(g.getGraphBbox(() => true), w, h, compact ? 18 : 28);
+		// the positive quadrant, but applyForces re-centres them on (0,0). Frame only
+		// the visible hubs so hidden ideas never blow up the fit.
+		const view = fitView(g.getGraphBbox((n) => visibleRef.current.nodeIds.has(n.id)), w, h, compact ? 18 : 28);
 		if (!view) return false; // bbox/size not ready — the caller keeps its one-shot guard
 		cancelWheelAnimation();
 		pinch.current = null;
@@ -307,6 +383,15 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 		return true;
 	}, [compact, cancelWheelAnimation]);
 	fitRef.current = fit;
+
+	// Expanding/collapsing a topic changes the hub-only bbox, hence the fit floor.
+	// Recompute and clamp to it, but never re-fit: an already-adjusted camera keeps
+	// its centre and only its zoom is raised if the new floor demands it.
+	const firstExpansion = useRef(true);
+	useEffect(() => {
+		if (firstExpansion.current) { firstExpansion.current = false; return; }
+		refreshFloor();
+	}, [expanded, expandedAll, refreshFloor]);
 
 	useEffect(() => {
 		const el = box.current;
@@ -370,6 +455,7 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 			bright: tokenHex("--foreground"),
 			edge: tokenHex("--border"),
 			bg: tokenHex("--background"),
+			ring: tokenHex("--ring"),
 			font: getComputedStyle(document.body).fontFamily || "system-ui",
 		};
 		redraw();
@@ -394,6 +480,11 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 				.backgroundColor("rgba(0,0,0,0)")
 				.nodeId("id")
 				.nodeVal((n) => (nodeRadius(n.kind) ** 2) / 16)
+				// Semantic visibility drives both painting and pointer hits: hidden
+				// ideas cannot be hovered/clicked (force-graph paints the shadow canvas
+				// through the same filter), and hidden leaf links are not drawn.
+				.nodeVisibility((n) => visibleRef.current.nodeIds.has(n.id))
+				.linkVisibility((l) => visibleRef.current.linkIds.has(l.id))
 				.nodeCanvasObjectMode(() => "replace")
 				.nodeCanvasObject((n, ctx, scale) => {
 					const x = n.x ?? 0, y = n.y ?? 0;
@@ -417,6 +508,17 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 					if (n.kind !== "idea" || chosen) {
 						ctx.strokeStyle = focused.id && focused.ids.has(n.id) ? theme.current.bright : n.color;
 						ctx.lineWidth = (chosen ? 2 : 1.5) / scale;
+						ctx.stroke();
+					}
+					// An expanded topic wears a two-pixel --ring ring so the toggle
+					// reads in both light and dark themes. Screen-space width keeps
+					// it constant as the graph zooms.
+					if (n.kind === "topic" && (expandedRef.current.has(n.id) || expandedAllRef.current.has(n.id))) {
+						ctx.globalAlpha = nodeOpacity;
+						ctx.strokeStyle = theme.current.ring;
+						ctx.lineWidth = 2 / scale;
+						ctx.beginPath();
+						ctx.arc(x, y, n.r + 3 / scale, 0, 2 * Math.PI);
 						ctx.stroke();
 					}
 					const labelOpacity = labels.current.get(n.id);
@@ -446,7 +548,7 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 					if (!a || !b) return;
 					const focused = focus.current;
 					const lit = focused.id !== null && (a.id === focused.id || b.id === focused.id);
-					const opacity = focused.id ? (lit ? 1 : 0.15) : l.kind === "cross" ? 0.35 : 0.55;
+					const opacity = focused.id ? (lit ? 1 : 0.15) : edgeOpacity(l.kind, scale);
 					ctx.save();
 					ctx.globalAlpha = opacity;
 					ctx.strokeStyle = lit ? theme.current.bright : l.kind === "cross" ? theme.current.edge : theme.current.label;
@@ -456,7 +558,7 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 					ctx.moveTo(a.x ?? 0, a.y ?? 0);
 					ctx.lineTo(b.x ?? 0, b.y ?? 0);
 					ctx.stroke();
-					if (l.kind === "cross" && lit) {
+					if (l.kind === "cross" && lit && scale >= IDEA_REVEAL_ZOOM) {
 						ctx.setLineDash([]);
 						ctx.font = `${11 / scale}px ${theme.current.font}`;
 						ctx.textAlign = "center";
@@ -471,19 +573,41 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 					}
 					ctx.restore();
 				})
+				// Recompute visibility from the LIVE camera each frame: zoom / pan move the
+				// viewport, so which topics' ideas are local changes without a React render.
 				.onRenderFramePre((_ctx, scale) => {
-					const candidates: LabelCandidate[] = g.graphData().nodes.map((n) => ({
-						id: n.id,
-						kind: n.kind,
-						label: n.label,
-						x: n.x ?? 0,
-						y: n.y ?? 0,
-						r: n.r,
-						...(n.parentId ? { parentId: n.parentId } : {}),
-					}));
+					const vis = computeVisible();
+					visibleRef.current = vis;
+					chipsRef.current = vis.more;
+					const candidates: LabelCandidate[] = g.graphData().nodes
+						.filter((n) => vis.nodeIds.has(n.id))
+						.map((n) => ({
+							id: n.id,
+							kind: n.kind,
+							label: n.label,
+							x: n.x ?? 0,
+							y: n.y ?? 0,
+							r: n.r,
+							...(n.parentId ? { parentId: n.parentId } : {}),
+						}));
 					labels.current = new Map(
 						selectVisibleLabels(candidates, scale, focus.current.ids).map((l) => [l.id, l.opacity]),
 					);
+				})
+				.onRenderFramePost((ctx, scale) => {
+					// "+N more" chips are canvas text at the topic's graph position — no DOM overlay.
+					ctx.save();
+					ctx.font = `${10 / scale}px ${theme.current.font}`;
+					ctx.textAlign = "center";
+					ctx.textBaseline = "middle";
+					ctx.lineWidth = 3 / scale;
+					ctx.strokeStyle = theme.current.bg;
+					ctx.fillStyle = theme.current.label;
+					for (const chip of chipsRef.current) {
+						ctx.strokeText(chip.label, chip.x, chip.y);
+						ctx.fillText(chip.label, chip.x, chip.y);
+					}
+					ctx.restore();
 				})
 				.enableZoomInteraction(false) // wheel is handled below, with preventDefault on a non-passive listener
 				.enablePanInteraction(true)
@@ -493,6 +617,11 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 					if (!g) return;
 					const center = g.centerAt();
 					cameraRef.current = { zoom: g.zoom(), centerX: center.x, centerY: center.y };
+					// Semantic zoom (idea reveal / cross-link fade) depends on the camera.
+					// Programmatic writes and their no-op repaint already schedule a frame;
+					// only a genuine user gesture needs an extra repaint here. The no-op
+					// zoom inside redraw() re-enters with `repainting` set: skip it too.
+					if (!repainting.current && performance.now() > programmaticUntil.current) redraw();
 					// d3 pan reaches us here too; only a user gesture marks the view adjusted.
 					// Not a repaint (no-op zoom setter), nor a programmatic camera write.
 					if (!repainting.current && performance.now() > programmaticUntil.current) userAdjusted.current = true;
@@ -508,13 +637,57 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 						selectedRef.current = n.id;
 						setSelected(n.id);
 						redraw();
-					} else routerRef.current.push(n.href);
+						return;
+					}
+					if (n.kind === "subject") {
+						routerRef.current.push(n.href);
+						return;
+					}
+					// Topic: a second click within 300 ms cancels the pending expand
+					// and navigates; a lone click expands after the delay.
+					const now = Date.now();
+					const pending = topicClick.current;
+					if (pending && pending.id === n.id && now - pending.at <= 300) {
+						if (pending.timer !== null) clearTimeout(pending.timer);
+						topicClick.current = null;
+						routerRef.current.push(n.href);
+						return;
+					}
+					if (pending && pending.timer !== null) clearTimeout(pending.timer);
+					const next = new Set(expandedRef.current);
+					if (next.has(n.id)) next.delete(n.id);
+					else next.add(n.id);
+					const timer = setTimeout(() => {
+						topicClick.current = null;
+						expandedRef.current = next;
+						setExpanded(next);
+						redraw();
+					}, 300);
+					topicClick.current = { id: n.id, at: now, timer };
 				})
 				.onNodeDragEnd(() => {
 					draggedAt.current = Date.now();
 					graph.current?.d3ReheatSimulation();
 				})
 				.onBackgroundClick((e) => {
+					// A "+N more" chip is canvas text, so its hit area lives here. The
+					// chip rect is 64×16 screen px centred on its graph position.
+					const g = graph.current;
+					if (g) {
+						const rect = box.current?.getBoundingClientRect();
+						const px = e.clientX - (rect?.left ?? 0), py = e.clientY - (rect?.top ?? 0);
+						for (const chip of chipsRef.current) {
+							const s = g.graph2ScreenCoords(chip.x, chip.y);
+							if (Math.abs(px - s.x) <= 32 && Math.abs(py - s.y) <= 8) {
+								const next = new Set(expandedAllRef.current);
+								next.add(chip.topicId);
+								expandedAllRef.current = next;
+								setExpandedAll(next);
+								redraw();
+								return;
+							}
+						}
+					}
 					const now = Date.now();
 					const prev = lastBackgroundClick.current;
 					if (now - prev.t < 350 && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 24) {
@@ -529,6 +702,8 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 		})();
 		return () => {
 			cancelled = true;
+			if (topicClick.current?.timer !== null && topicClick.current?.timer !== undefined) clearTimeout(topicClick.current.timer);
+			topicClick.current = null;
 			instance?._destructor();
 			graph.current = null;
 			fitted.current = false; // a remount (incl. React dev double-mount) must re-fit
@@ -733,6 +908,10 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 			l.kind === "cross" && hoverId && (endpointId(l.source) === hoverId || endpointId(l.target) === hoverId)),
 		[graphData, hoverId],
 	);
+	const hiddenCount = visible.more.reduce((sum, chip) => sum + chip.count, 0);
+	const mapLabel = hiddenCount > 0
+		? `Your subjects, topics and ideas; ${hiddenCount} ideas hidden; click to show all`
+		: "Your subjects, topics and ideas";
 	const closeCard = () => {
 		selectedRef.current = null;
 		setSelected(null);
@@ -750,7 +929,7 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 	if (failed && !map) return <div className="flex h-full items-center justify-center text-sm text-muted-foreground" role="status">Could not load your subjects.</div>;
 	return (
 		<div ref={box} data-testid="subject-map" className="absolute inset-0 touch-none select-none overflow-hidden">
-			<div ref={host} className="absolute inset-0" role="img" aria-label="Your subjects, topics and ideas" />
+			<div ref={host} className="absolute inset-0" role="img" aria-label={mapLabel} />
 			{map && !map.subjects.length && (
 				<div className="absolute inset-0 flex items-center justify-center px-6 text-center text-sm text-muted-foreground" data-testid="subject-map-empty">
 					<p className="max-w-lg rounded-lg px-4 py-3 [html:not([data-scene=none])_&]:border [html:not([data-scene=none])_&]:border-border [html:not([data-scene=none])_&]:bg-card/80 [html:not([data-scene=none])_&]:backdrop-blur">Nothing here yet. Start a chat below and pick “New subject”, or add files to a subject: each subject becomes a hub with its topics and their key ideas around it.</p>

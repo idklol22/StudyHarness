@@ -7,6 +7,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
 	IDEA_LABEL_ZOOM,
+	collideRadius,
+	edgeOpacity,
 	nodeColor,
 	nodeRadius,
 	selectVisibleLabels,
@@ -81,5 +83,29 @@ describe("selectVisibleLabels", () => {
 			{ id: "t3", kind: "topic", label: "Elsewhere", x: 600, y: 10, r: 18 },
 		];
 		assert.deepEqual(selectVisibleLabels(crowded, 1).map((l) => l.id), ["t1", "t3"]);
+	});
+});
+
+describe("collideRadius", () => {
+	it("gives hubs a wider collision ring than ideas", () => {
+		const node = (kind: "subject" | "topic" | "idea", r: number) => ({ kind, r });
+		assert.equal(collideRadius(node("subject", 34)), 42);
+		assert.equal(collideRadius(node("topic", 18)), 30);
+		assert.equal(collideRadius(node("idea", 7)), 11);
+		assert.ok(collideRadius(node("subject", 34)) > collideRadius(node("topic", 18)));
+		assert.ok(collideRadius(node("topic", 18)) > collideRadius(node("idea", 7)));
+	});
+});
+
+describe("edgeOpacity", () => {
+	it("fades cross links in past the reveal zoom; hub and hub links settle at their values", () => {
+		assert.equal(edgeOpacity("hub", 1), 0.65);
+		assert.equal(edgeOpacity("hub", 2), 0.65);
+		assert.equal(edgeOpacity("leaf", 1), 0.7);
+		assert.equal(edgeOpacity("leaf", 2), 0.7);
+		assert.equal(edgeOpacity("cross", 1), 0.22);
+		assert.equal(edgeOpacity("cross", IDEA_LABEL_ZOOM - 0.1), 0.22);
+		assert.equal(edgeOpacity("cross", IDEA_LABEL_ZOOM), 0.32);
+		assert.equal(edgeOpacity("cross", 2), 0.32);
 	});
 });

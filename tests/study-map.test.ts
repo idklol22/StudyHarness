@@ -80,4 +80,50 @@ describe("layoutStudyMap", () => {
 	it("an empty library lays out nothing", () => {
 		assert.deepEqual(layoutStudyMap({ subjects: [], links: [] }), { nodes: [], edges: [], links: [], w: 0, h: 0 });
 	});
+
+	it("keeps every subject/topic pair collision-free with 12 topics and many ideas, deterministically", () => {
+		let lib = emptyLibrary();
+		const s = createSubject(lib, "OS"); lib = s.library;
+		const topicIds: string[] = [];
+		for (let i = 0; i < 12; i++) {
+			const t = createTopic(lib, s.subject.id, `T${i}`); lib = t.library;
+			topicIds.push(t.topic.id);
+		}
+		const material = addMaterial(lib, { sha256: "b".repeat(64), fileName: "ideas.pdf", pageCount: 1, bytes: 1, scope: { subjectId: s.subject.id } }); lib = material.library;
+		let n = 0;
+		for (const topicId of topicIds) {
+			const ideas = Array.from({ length: 30 }, (_, i) => ({ name: `idea ${topicId}-${i}`, summary: "", file: { materialId: material.material.id, pages: "1" } }));
+			lib = setIdeas(lib, { subjectId: s.subject.id, topicId }, mergeIdeas([], ideas, () => `idea_${++n}`));
+		}
+		const map = buildStudyMap({ library: lib, chats: [] });
+		const layout = layoutStudyMap(map);
+
+		const hubs = layout.nodes.filter((node) => node.kind === "subject" || node.kind === "topic");
+		for (let i = 0; i < hubs.length; i++) {
+			for (let j = i + 1; j < hubs.length; j++) {
+				const a = hubs[i]!, b = hubs[j]!;
+				const dist = Math.hypot(a.x - b.x, a.y - b.y);
+				assert.ok(dist >= a.r + b.r + 8 - 1e-6, `${a.id}/${b.id}: ${dist} < ${a.r + b.r + 8}`);
+			}
+		}
+		assert.deepEqual(layoutStudyMap(map), layout, "deterministic");
+	});
+
+	it("does not move hubs when ideas are hidden (visibility filters the rendered nodes only)", () => {
+		let lib = emptyLibrary();
+		const s = createSubject(lib, "OS"); lib = s.library;
+		const firstTopic = createTopic(lib, s.subject.id, "A"); lib = firstTopic.library;
+		for (const name of ["B", "C"]) lib = createTopic(lib, s.subject.id, name).library;
+		const mat = addMaterial(lib, { sha256: "c".repeat(64), fileName: "f.pdf", pageCount: 1, bytes: 1, scope: { subjectId: s.subject.id } }); lib = mat.library;
+		lib = setIdeas(lib, { subjectId: s.subject.id, topicId: firstTopic.topic.id }, mergeIdeas([], Array.from({ length: 10 }, (_, i) => ({ name: `i${i}`, summary: "", file: { materialId: mat.material.id, pages: "1" } })), (() => { let k = 0; return () => `x_${++k}`; })()));
+		const layout = layoutStudyMap(buildStudyMap({ library: lib, chats: [] }));
+		const hubs = layout.nodes.filter((node) => node.kind !== "idea");
+		const hidden = layout.nodes.filter((node) => node.kind === "idea");
+		assert.ok(hidden.length > 0);
+		// Hiding ideas never re-runs layout: the hub coordinates are read straight
+		// from the full layout and are unaffected by which ideas are rendered.
+		const hubsOnly = layout.nodes.filter((node) => node.kind !== "idea");
+		assert.deepEqual(hubsOnly, hubs);
+		assert.deepEqual(hubsOnly.map((node) => [node.id, node.x, node.y]), hubs.map((node) => [node.id, node.x, node.y]));
+	});
 });

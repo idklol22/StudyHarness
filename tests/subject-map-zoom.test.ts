@@ -290,9 +290,11 @@ export default class ForceGraphStub {
 	}
 	width() { return this; } height() { return this; } backgroundColor() { return this; }
 	nodeId() { return this; } nodeVal() { return this; } nodeCanvasObjectMode() { return this; }
+	nodeVisibility() { return this; } linkVisibility() { return this; }
 	nodeCanvasObject() { return this; } nodePointerAreaPaint() { return this; }
 	linkCanvasObjectMode() { return this; } linkCanvasObject() { return this; }
-	onRenderFramePre() { return this; } enableZoomInteraction() { return this; }
+	onRenderFramePre() { return this; } onRenderFramePost() { return this; }
+	enableZoomInteraction() { return this; }
 	enablePanInteraction() { return this; } enableNodeDrag() { return this; }
 	d3Force(name, force) {
 		if (force !== undefined) { this.forces[name] = force; return this; }
@@ -302,6 +304,8 @@ export default class ForceGraphStub {
 	cooldownTime() { return this; } warmupTicks() { return this; } cooldownTicks() { return this; }
 	graphData(data) { if (data === undefined) return this.data; this.data = data; return this; }
 	getGraphBbox() { return globalThis.__mapStub.bbox; }
+	screen2GraphCoords(x, y) { return { x: x - globalThis.__mapStub.size.w / 2, y: y - globalThis.__mapStub.size.h / 2 }; }
+	graph2ScreenCoords(x, y) { return { x: x + globalThis.__mapStub.size.w / 2, y: y + globalThis.__mapStub.size.h / 2 }; }
 	onZoom(cb) { this.handlers.zoom = cb; return this; }
 	onZoomEnd() { return this; } onNodeHover(cb) { this.handlers.hover = cb; return this; }
 	onNodeClick() { return this; } onNodeDragEnd() { return this; } onBackgroundClick() { return this; }
