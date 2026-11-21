@@ -50,36 +50,54 @@ export function axisLock(dx: number, dy: number, state: WheelRouterState): "x" |
 	return state.axis;
 }
 
-/** The topmost `[data-swipe-x]` candidate that contains the pointer and still
- *  has spare room in the delta direction. `candidates` arrive in
- *  `elementsFromPoint` order (topmost first), so the first hit is the
- *  innermost/topmost eligible box. Falls back to the tiling row. */
+/** The index of the topmost `[data-swipe-x]` candidate that contains the
+ *  pointer and still has spare room in the delta direction. `candidates`
+ *  arrive in `elementsFromPoint` order (topmost first), so the first hit is
+ *  the innermost/topmost eligible box. `-1` means the tiling row.
+ *
+ *  Callers that apply the scroll must resolve the element from THIS index, not
+ *  from the candidate's `id`: compact readers share `data-swipe-x="reader-pages"`,
+ *  so looking the id up again can land on the bottom-most overlapping reader. */
+export function pickHorizontalIndex(
+	candidates: readonly ScrollableRect[],
+	pointer: { x: number; y: number },
+	deltaX: number,
+): number {
+	for (let i = 0; i < candidates.length; i++) {
+		const candidate = candidates[i]!;
+		const { left, top, right, bottom } = candidate.rect;
+		if (pointer.x < left || pointer.x > right || pointer.y < top || pointer.y > bottom) continue;
+		const maxScroll = candidate.scrollWidth - candidate.clientWidth;
+		const spare = deltaX > 0 ? candidate.scrollLeft < maxScroll : candidate.scrollLeft > 0;
+		if (!spare) continue;
+		return i;
+	}
+	return -1;
+}
+
+/** Id-based view of `pickHorizontalIndex` for pure callers/tests. */
 export function pickHorizontalTarget(
 	candidates: readonly ScrollableRect[],
 	pointer: { x: number; y: number },
 	deltaX: number,
 	rowId = "row",
 ): string {
-	for (const candidate of candidates) {
-		const { left, top, right, bottom } = candidate.rect;
-		if (pointer.x < left || pointer.x > right || pointer.y < top || pointer.y > bottom) continue;
-		const maxScroll = candidate.scrollWidth - candidate.clientWidth;
-		const spare = deltaX > 0 ? candidate.scrollLeft < maxScroll : candidate.scrollLeft > 0;
-		if (!spare) continue;
-		return candidate.id;
-	}
-	return rowId;
+	const index = pickHorizontalIndex(candidates, pointer, deltaX);
+	return index < 0 ? rowId : candidates[index]!.id;
 }
 
 /**
- * Route one horizontal wheel step. A y-locked gesture returns `null` so the
- * browser keeps its native vertical scroll; an x-locked gesture uses only
- * `deltaX`.
+ * Route one horizontal wheel step. Only a gesture already locked to `x` is
+ * claimed; `y`-locked gestures keep their native vertical scroll, and an
+ * uncommitted (`none`) gesture is left alone until the 2:1 / 4 px thresholds
+ * commit an axis. This is what stops a stale axis latch (or a mostly-vertical
+ * noisy delta) from swallowing a later vertical scroll.
  *
  * `dx` is the accumulated `carryX + deltaX` so the caller can apply the whole
  * gesture in a single rAF. The returned state carries that same value forward
  * as `carryX`; the caller zeroes it after applying, on a target switch, and
- * after 180 ms idle.
+ * resets the whole state (including `axis`) after 180 ms idle — the gesture
+ * boundary.
  */
 export function routeHorizontalWheel(
 	candidates: readonly ScrollableRect[],
@@ -88,7 +106,7 @@ export function routeHorizontalWheel(
 	state: WheelRouterState,
 	rowId = "row",
 ): WheelRoute | null {
-	if (state.axis === "y") return null;
+	if (state.axis !== "x") return null;
 	if (!Number.isFinite(deltaX) || deltaX === 0) return null;
 	const targetId = pickHorizontalTarget(candidates, pointer, deltaX, rowId);
 	const dx = state.carryX + deltaX;

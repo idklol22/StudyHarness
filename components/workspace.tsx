@@ -18,7 +18,7 @@ import { FolderIcon, GripVertical, XIcon } from "lucide-react";
 import { threadPillTitle, type ChatPlacement, type ChatSettings, type LhMessage } from "@/src/core";
 import {
 	DEFAULT_COLUMN_WIDTH, KEYBOARD_ACTIONS, MIN_COLUMN_WIDTH, SNAP_MARGIN,
-	axisLock, createWheelRouterState, normalizeWheelDelta, pickHorizontalTarget,
+	axisLock, createWheelRouterState, normalizeWheelDelta, pickHorizontalIndex,
 	routeHorizontalWheel, rowPageScroll,
 	columnAtPoint, emptyWorkspaceLayout, kbdEventForAction, layoutFromSideWindows,
 	parseWorkspaceLayout, previewRect, serializeWorkspaceLayout,
@@ -116,9 +116,11 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	// T33 — the one horizontal wheel router. Every piece of mutable gesture
 	// state is a ref so the single host listener never re-subscribes.
 	const wheelStateRef = useRef<WheelRouterState>(createWheelRouterState());
-	const wheelTargetRef = useRef("row");
-	const wheelNodesRef = useRef(new Map<string, HTMLElement>());
-	const wheelPendingRef = useRef<{ targetId: string; dx: number } | null>(null);
+	// Element identity, not `data-swipe-x` id: compact readers share
+	// "reader-pages", so an id lookup can scroll the wrong (bottom-most) one.
+	// `null` means the tiling row.
+	const wheelTargetRef = useRef<HTMLElement | null>(null);
+	const wheelPendingRef = useRef<{ element: HTMLElement | null; dx: number } | null>(null);
 	const wheelRafRef = useRef<number | null>(null);
 	const wheelIdleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -494,16 +496,18 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			let state: WheelRouterState = { ...wheelStateRef.current, axis };
 			if (axis === "y") { wheelStateRef.current = state; return; }
 
-			// Gather [data-swipe-x] boxes under the pointer, topmost first.
+			// Gather [data-swipe-x] boxes under the pointer, topmost first. Keep a
+			// parallel element list so the chosen candidate is scrolled by
+			// identity, even when several readers share the same data attribute.
 			const pointer = { x: event.clientX, y: event.clientY };
-			const map = new Map<string, HTMLElement>();
+			const nodes: HTMLElement[] = [];
 			const candidates: ScrollableRect[] = [];
 			for (const node of document.elementsFromPoint(pointer.x, pointer.y)) {
 				if (!(node instanceof HTMLElement)) continue;
 				const id = node.getAttribute("data-swipe-x");
 				if (!id) continue;
-				map.set(id, node);
 				const rect = node.getBoundingClientRect();
+				nodes.push(node);
 				candidates.push({
 					id,
 					rect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
@@ -512,14 +516,14 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 					clientWidth: node.clientWidth,
 				});
 			}
-			wheelNodesRef.current = map;
 
 			// Carry belongs to one target: a different target starts fresh, and a
 			// title bar/gap (no candidate) routes to the row the same way.
-			const targetId = pickHorizontalTarget(candidates, pointer, dx);
-			if (targetId !== wheelTargetRef.current) {
+			const chosen = pickHorizontalIndex(candidates, pointer, dx);
+			const targetEl = chosen < 0 ? null : nodes[chosen] ?? null;
+			if (targetEl !== wheelTargetRef.current) {
 				state = { ...state, carryX: 0 };
-				wheelTargetRef.current = targetId;
+				wheelTargetRef.current = targetEl;
 			}
 			const routed = routeHorizontalWheel(candidates, pointer, dx, state);
 			if (!routed) return;
@@ -528,14 +532,14 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			wheelStateRef.current = routed.state;
 			// One rAF applies the whole accumulated gesture; a later wheel event
 			// replaces the pending amount (carry already includes it).
-			wheelPendingRef.current = { targetId: routed.targetId, dx: routed.dx };
+			wheelPendingRef.current = { element: targetEl, dx: routed.dx };
 			if (wheelRafRef.current === null) {
 				wheelRafRef.current = requestAnimationFrame(() => {
 					wheelRafRef.current = null;
 					const pending = wheelPendingRef.current;
 					wheelPendingRef.current = null;
 					if (pending) {
-						const el = pending.targetId === "row" ? areaRef.current : wheelNodesRef.current.get(pending.targetId);
+						const el = pending.element ?? areaRef.current;
 						if (el) el.scrollLeft += pending.dx;
 					}
 					wheelStateRef.current = { ...wheelStateRef.current, carryX: 0, carryY: 0 };
@@ -544,7 +548,9 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			if (wheelIdleRef.current !== null) clearTimeout(wheelIdleRef.current);
 			wheelIdleRef.current = setTimeout(() => {
 				wheelIdleRef.current = null;
-				wheelStateRef.current = { ...wheelStateRef.current, carryX: 0, carryY: 0 };
+				// The 180 ms idle IS the gesture boundary: release the axis too,
+				// or a stale x/y latch hijacks every later scroll.
+				wheelStateRef.current = { axis: "none", carryX: 0, carryY: 0 };
 			}, 180);
 		};
 		host.addEventListener("wheel", onWheel, { passive: false });
