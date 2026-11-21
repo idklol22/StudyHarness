@@ -365,9 +365,20 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 				break;
 			}
 			case "ws-maximize": {
-				maximizeSnapshotRef.current = current;
+				// The first press snapshots the live layout; a second press is a
+				// visual no-op and must NOT replace that snapshot with the already
+				// maximized record (otherwise restore appears to do nothing).
+				if (!maximizeSnapshotRef.current
+					&& !(current.columns.length === 1 && Object.keys(current.floating).length === 0))
+					maximizeSnapshotRef.current = current;
 				const hostWidth = Math.max(MIN_COLUMN_WIDTH, Math.round(areaRef.current?.clientWidth ?? total));
-				const empty = { ...current, columns: [], floating: {}, focusedId: null } satisfies WorkspaceLayout;
+				// Empty the auxiliary records too: the ids they name just lost
+				// their slot/float placements and would otherwise survive until
+				// the next parse prunes them.
+				const empty = {
+					...current, columns: [], floating: {}, focusedId: null,
+					collapsed: {}, sizes: {}, zOrder: [],
+				} satisfies WorkspaceLayout;
 				setLayout(workspaceReducer(empty, { type: "dock", id, edge: "left", width: hostWidth }));
 				break;
 			}
@@ -402,7 +413,15 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 				const focus = /^ws-focus-(\d)$/.exec(action);
 				if (!focus) return;
 				const target = workspaceFocusOrder(current)[Number(focus[1]) - 1];
-				if (target) focusWindow(target);
+				if (!target) return;
+				// A slot renders only its top id (the `windows` mirror). Focusing
+				// a hidden stack member would leave no tile with the accent
+				// outline — resolve to the rendered top so the outline follows,
+				// while the stacked-tab UI keeps owning its active-tab state.
+				const top = current.columns
+					.flatMap((column) => column.slots ?? column.windows.map((window) => [window]))
+					.find((slot) => slot.includes(target))?.[0] ?? target;
+				focusWindow(top);
 				break;
 			}
 		}

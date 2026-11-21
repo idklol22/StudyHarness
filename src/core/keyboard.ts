@@ -229,13 +229,17 @@ export function eventBinding(e: KeyboardEvent): string {
 }
 
 /** The key part of a modified binding. A non-ASCII `key` (the layout's own
- *  letter) falls back to `code` — KeyK → "k", Comma → "," — the only keys the
- *  registry binds by character. */
+ *  letter, or an ⌥/AltGr-shifted digit) falls back to `code` — KeyK → "k",
+ *  Comma → ",", Digit1/Numpad1 → "1" — the only keys the registry binds by
+ *  character. Without the digit fallback, ⌘⌥1 on macOS produces `key: "¡"`
+ *  with `code: "Digit1"` and never matches `mod+alt+1`. */
 function modifiedKey(e: KeyboardEvent): string {
 	const key = e.key.toLowerCase();
 	// Inspect the reported character: lowercasing can expand it (İ → i̇).
 	if (e.key.length !== 1 || e.key <= "\x7f" || !(e.metaKey || e.ctrlKey || e.altKey)) return key;
 	if (e.code === "Comma") return ",";
+	const digit = /^(?:Digit|Numpad)([0-9])$/.exec(e.code);
+	if (digit) return digit[1]!;
 	const letter = /^Key([A-Z])$/.exec(e.code);
 	return letter?.[1] ? letter[1].toLowerCase() : key;
 }

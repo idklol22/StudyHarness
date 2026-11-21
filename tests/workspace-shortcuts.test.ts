@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
-import { CHEAT_SHEET_SCOPES } from "../components/keyboard-shortcuts.tsx";
+import { afterEach, describe, it } from "node:test";
+import React, { act, createElement } from "react";
+(globalThis as Record<string, unknown>).React = React;
+import { createRoot, type Root } from "react-dom/client";
+import { parseHTML } from "linkedom";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime.js";
+import { CHEAT_SHEET_SCOPES, KeyboardShortcuts } from "../components/keyboard-shortcuts.tsx";
 import { SCOPES } from "../components/settings/keyboard-section.tsx";
+import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
+import { Workspace } from "../components/workspace.tsx";
 import {
 	actionForBinding,
 	eventBinding,
@@ -9,9 +16,13 @@ import {
 	KEYBOARD_ACTIONS,
 	workspaceActionForBinding,
 	workspaceFocusOrder,
+	type KeyAction,
 	type KeymapOverrides,
 } from "../src/core/keyboard.ts";
-import type { WorkspaceLayout } from "../src/core/workspace.ts";
+import {
+	serializeWorkspaceLayout, workspaceStorageKey,
+	type WorkspaceColumn, type WorkspaceLayout,
+} from "../src/core/workspace.ts";
 
 function press(init: { key: string; code: string; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean; shiftKey?: boolean }): KeyboardEvent {
 	return { ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...init } as KeyboardEvent;
@@ -44,6 +55,28 @@ describe("workspace chords — binding → action → event", () => {
 		assert.equal(meta, "mod+alt+arrowleft");
 		assert.equal(actionForBinding(ctrl), "ws-snap-left");
 		assert.equal(actionForBinding(meta), "ws-snap-left");
+	});
+
+	it("Ctrl+Alt+1 and Meta+Alt+1 both normalize to mod+alt+1 and resolve to ws-focus-1", () => {
+		const ctrl = eventBinding(press({ key: "1", code: "Digit1", ctrlKey: true, altKey: true }));
+		const meta = eventBinding(press({ key: "1", code: "Digit1", metaKey: true, altKey: true }));
+		assert.equal(ctrl, "mod+alt+1");
+		assert.equal(meta, "mod+alt+1");
+		assert.equal(actionForBinding(ctrl), "ws-focus-1");
+		assert.equal(actionForBinding(meta), "ws-focus-1");
+	});
+
+	it("⌥/AltGr digits fall back to e.code so the focus chords work on macOS and non-US layouts", () => {
+		const cases: [key: string, code: string, action: KeyAction][] = [
+			["¡", "Digit1", "ws-focus-1"],  // ⌥1 on a US Mac
+			["²", "Digit2", "ws-focus-2"],  // AltGr+2
+			["¹", "Numpad1", "ws-focus-1"], // numpad key with numlock off
+		];
+		for (const [key, code, action] of cases) {
+			const binding = eventBinding(press({ key, code, ctrlKey: true, altKey: true }));
+			assert.equal(binding, `mod+alt+${code.slice(-1)}`, `${key}/${code}`);
+			assert.equal(actionForBinding(binding), action, `${key}/${code}`);
+		}
 	});
 
 	it("actionForBinding maps every dispatchable default, including every workspace default", () => {
@@ -142,5 +175,229 @@ describe("cheat sheet and Settings rows — pure table check", () => {
 		}
 		assert.ok(CHEAT_SHEET_SCOPES.includes("workspace"));
 		assert.ok(SCOPES.some((entry) => entry.scope === "workspace" && entry.label === "Workspace"));
+	});
+});
+
+// ── Mounted behavior ────────────────────────────────────────────────────────
+// The registry table alone cannot catch a listener that never reaches the
+// reducer. These mount the real Workspace on a linkedom host, seed the layout
+// through `lh:workspace:fixture`, and dispatch the same window events the
+// dispatcher emits.
+interface MountedFixture {
+	dom: ReturnType<typeof parseHTML>;
+	root: Root;
+	replaced: string[];
+	fire(action: KeyAction): void;
+	firePrevented(action: KeyAction): void;
+	keydown(target: HTMLElement, key: string, extra?: Record<string, unknown>): Event;
+	dispose(): Promise<void>;
+}
+
+const column = (id: string, slots: string[][], width = 480): WorkspaceColumn => ({
+	id, width, slots, windows: slots.map((slot) => slot[0]!),
+});
+const tiles = () => document.querySelectorAll<HTMLElement>('[data-testid="workspace-window"]');
+const columns = () => document.querySelectorAll('[data-testid^="workspace-column-"]').length;
+
+let pendingUnmount: (() => Promise<void>) | undefined;
+afterEach(async () => {
+	const dispose = pendingUnmount;
+	pendingUnmount = undefined;
+	if (dispose) await dispose();
+});
+
+async function mountWorkspace(start: WorkspaceLayout, withShortcuts = false): Promise<MountedFixture> {
+	const dom = parseHTML("<!doctype html><html><head></head><body><div id='root'></div></body></html>");
+	const store = new Map<string, string>([[workspaceStorageKey("fixture"), serializeWorkspaceLayout(start)]]);
+	Object.defineProperty(dom.window, "localStorage", {
+		configurable: true,
+		value: {
+			getItem: (key: string) => store.get(key) ?? null,
+			setItem: (key: string, value: string) => { store.set(key, value); },
+			removeItem: (key: string) => { store.delete(key); },
+		},
+	});
+	Object.assign(dom.window, { innerWidth: 1200, innerHeight: 800 });
+	// linkedom has no layout engine: a missing clientWidth turns the maximize
+	// host-width math into NaN, which the reducer (correctly) rejects.
+	const widthDescriptor = Object.getOwnPropertyDescriptor(dom.window.HTMLElement.prototype, "clientWidth");
+	Object.defineProperty(dom.window.HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 1400 });
+	const globals: Record<string, unknown> = {
+		window: dom.window,
+		document: dom.document,
+		navigator: globalThis.navigator ?? { userAgent: "", platform: "" },
+		HTMLElement: dom.window.HTMLElement,
+		Element: dom.window.Element,
+		Node: dom.window.Node,
+		Event: dom.window.Event,
+		CustomEvent: dom.window.CustomEvent,
+		MutationObserver: dom.window.MutationObserver,
+		IS_REACT_ACT_ENVIRONMENT: true,
+	};
+	const saved = new Map(Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+	for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+	const restoreGlobals = () => {
+		if (widthDescriptor) Object.defineProperty(dom.window.HTMLElement.prototype, "clientWidth", widthDescriptor);
+		else Reflect.deleteProperty(dom.window.HTMLElement.prototype, "clientWidth");
+		for (const [key, descriptor] of saved) {
+			if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+			else Reflect.deleteProperty(globalThis, key);
+		}
+	};
+
+	const replaced: string[] = [];
+	const router = {
+		bfcacheId: "workspace-shortcuts-fixture",
+		push() {}, refresh() {}, back() {}, forward() {}, prefetch() {},
+		replace(path: string) { replaced.push(path); },
+	};
+	const chatIds = [...start.columns.flatMap((c) => c.slots ?? c.windows.map((id) => [id])).flat(), ...Object.keys(start.floating)]
+		.filter((id) => id.startsWith("chat:"))
+		.map((id) => id.slice("chat:".length));
+	const workspaceChats = Object.fromEntries(chatIds.map((id) => [id, { id, title: id, initialMessages: [] }]));
+	const root = createRoot(dom.document.querySelector<HTMLElement>("#root")!);
+	await act(async () => {
+		root.render(createElement(AppRouterContext.Provider, { value: router },
+			createElement(InteractionLayersProvider, null,
+				withShortcuts ? createElement(KeyboardShortcuts) : null,
+				createElement(Workspace, { chatId: "fixture", workspaceChats, renderChat: () => null }),
+			)));
+	});
+	pendingUnmount = async () => { await act(async () => root.unmount()); restoreGlobals(); };
+	return {
+		dom, root, replaced,
+		fire(action) {
+			act(() => { window.dispatchEvent(new CustomEvent(kbdEventForAction(action))); });
+		},
+		firePrevented(action) {
+			const event = new CustomEvent(kbdEventForAction(action), { cancelable: true });
+			event.preventDefault();
+			act(() => { window.dispatchEvent(event); });
+		},
+		keydown(target, key, extra = {}) {
+			const event = new Event("keydown", { bubbles: true, cancelable: true });
+			Object.assign(event, { key, ...extra });
+			act(() => { target.dispatchEvent(event); });
+			return event;
+		},
+		async dispose() {
+			const dispose = pendingUnmount;
+			pendingUnmount = undefined;
+			if (dispose) await dispose();
+		},
+	};
+}
+
+describe("workspace chords — dispatched reducer actions", () => {
+	it("maximize → maximize → restore returns the original layout (snapshot not overwritten)", async () => {
+		const original: WorkspaceLayout = {
+			columns: [column("a", [["chat:a"]]), column("b", [["chat:b"]])],
+			floating: {}, focusedId: "chat:a", collapsed: {},
+		};
+		const f = await mountWorkspace(original);
+		try {
+			assert.equal(tiles().length, 2);
+			f.fire("ws-maximize");
+			assert.equal(tiles().length, 1, "one maximized column");
+			f.fire("ws-maximize");
+			assert.equal(tiles().length, 1, "second press is a visual no-op");
+			f.fire("ws-restore");
+			assert.equal(tiles().length, 2, "restores the pre-maximize two-column layout");
+			assert.equal(columns(), 2);
+		} finally { await f.dispose(); }
+	});
+
+	it("ws-focus-1 on a stacked slot outlines the rendered top tile", async () => {
+		const stacked: WorkspaceLayout = {
+			columns: [column("a", [["chat:a", "chat:b"]])],
+			floating: {}, focusedId: "chat:b", collapsed: {},
+		};
+		const f = await mountWorkspace(stacked);
+		try {
+			assert.equal(tiles().length, 1, "a slot renders only its top id");
+			assert.equal(tiles()[0]!.getAttribute("data-window-id"), "chat:a");
+			assert.equal(tiles()[0]!.className.includes("outline"), false, "hidden tab leaves no outline initially");
+			f.fire("ws-focus-1");
+			assert.ok(tiles()[0]!.className.includes("outline"), "outline follows the rendered slot top");
+		} finally { await f.dispose(); }
+	});
+
+	it("ws-col-prev/ws-col-next move one column and no-op at the ends", async () => {
+		const original: WorkspaceLayout = {
+			columns: [column("a", [["chat:a"]]), column("b", [["chat:b"]])],
+			floating: {}, focusedId: "chat:a", collapsed: {},
+		};
+		const f = await mountWorkspace(original);
+		try {
+			assert.equal(columns(), 2);
+			f.fire("ws-col-prev");
+			assert.equal(columns(), 2, "no-op at the first column");
+			f.fire("ws-col-next");
+			assert.equal(columns(), 1, "focused window moved into the next column; empty one pruned");
+			f.fire("ws-col-next");
+			assert.equal(columns(), 1, "no-op at the last column");
+		} finally { await f.dispose(); }
+	});
+
+	it("ws-toggle-float floats a docked window and docks it again", async () => {
+		const original: WorkspaceLayout = {
+			columns: [column("a", [["chat:a"]])], floating: {}, focusedId: "chat:a", collapsed: {},
+		};
+		const f = await mountWorkspace(original);
+		try {
+			assert.equal(tiles().length, 1);
+			f.fire("ws-toggle-float");
+			assert.equal(tiles().length, 0);
+			assert.ok(document.querySelector('[data-testid="workspace-float"]'), "centred floating frame");
+			f.fire("ws-toggle-float");
+			assert.equal(tiles().length, 1, "docked back into a column");
+		} finally { await f.dispose(); }
+	});
+
+	it("ws-close goes through closeWindow's cleanup and ignores an already-claimed event", async () => {
+		const original: WorkspaceLayout = {
+			columns: [column("a", [["chat:a"]]), column("b", [["chat:b"]])],
+			floating: {}, focusedId: "chat:a", collapsed: {},
+		};
+		const f = await mountWorkspace(original);
+		try {
+			f.firePrevented("ws-close");
+			assert.deepEqual(f.replaced, [], "defaultPrevented keeps the event out of the workspace");
+			assert.equal(tiles().length, 2);
+			f.fire("ws-close");
+			assert.deepEqual(f.replaced, ["/tiles?ids=b"], "chat cleanup navigates to the remaining tile");
+			assert.equal(tiles().length, 1);
+		} finally { await f.dispose(); }
+	});
+
+	it("KeyboardShortcuts claims a chord with preventDefault, but a leaf stopPropagation still wins", async () => {
+		const original: WorkspaceLayout = {
+			columns: [column("a", [["chat:a"]]), column("b", [["chat:b"]])],
+			floating: {}, focusedId: "chat:a", collapsed: {},
+		};
+		const f = await mountWorkspace(original, true);
+		let dispatches = 0;
+		const onSnap = () => { dispatches++; };
+		window.addEventListener(kbdEventForAction("ws-snap-left"), onSnap);
+		try {
+			const leaf = f.dom.document.createElement("div");
+			f.dom.document.body.append(leaf);
+			leaf.addEventListener("keydown", (event: Event) => event.stopPropagation());
+			const firstColumn = () => document.querySelector('[data-testid^="workspace-column-"]')!.getAttribute("data-testid");
+			const before = firstColumn();
+			const chord = { code: "ArrowLeft", ctrlKey: true, altKey: true };
+
+			const claimed = f.keydown(f.dom.document.body, "ArrowLeft", chord);
+			assert.equal(claimed.defaultPrevented, true, "browser/Electron defaults are claimed");
+			assert.equal(dispatches, 1);
+			assert.notEqual(firstColumn(), before, "the mounted workspace answered the event");
+
+			const stopped = f.keydown(leaf, "ArrowLeft", chord);
+			assert.equal(stopped.defaultPrevented, false, "a leaf owner's stopPropagation keeps its chord");
+			assert.equal(dispatches, 1, "no dispatch reached the window bubble listener");
+		} finally {
+			window.removeEventListener(kbdEventForAction("ws-snap-left"), onSnap);
+			await f.dispose();
+		}
 	});
 });
