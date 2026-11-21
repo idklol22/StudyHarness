@@ -184,9 +184,9 @@ export interface SideChatThread {
 	/** Compatibility snapshot retained when reading records that use a one-shot
 	 * context cutoff. Current delivery uses immutable native update entries. */
 	contextSnapshot?: SideChatMessage[];
-	/** Explicit model picked in the follow-up header for the NEXT ask. Absence
-	 * means "resolve from Settings as today"; existing answers keep their own
-	 * recorded model. Same shape as ChatSettings.model. */
+	/** Explicit model picked in the follow-up header for THIS follow-up thread.
+	 * Sent with every ask in the thread; absence means "resolve from Settings".
+	 * Existing answers keep their own recorded model. Same shape as ChatSettings.model. */
 	model?: { provider: string; id: string };
 	/** A nested follow-up branches from this thread. Walking the parent chain
 	 * gives its depth; root threads have no parent. Optional so records written

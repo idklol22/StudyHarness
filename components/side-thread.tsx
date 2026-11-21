@@ -73,7 +73,7 @@ export interface SideThreadHandlers {
 	onFloat: () => void;
 	onClose: () => void;
 	onCurrentStep?: () => void;
-	/** The header picker's choice for the NEXT ask in this thread. */
+	/** The header picker's choice for this follow-up thread. */
 	onModelChange?: (model?: ChatSettings["model"]) => void;
 }
 function Passage({ text, chatId, sourceMessageId, selector, citation: savedCitation, parentThreadId }: { text: string; chatId?: string; sourceMessageId?: string; selector?: Omit<TextSelector, "text">; citation?: TutorCitation; parentThreadId?: string }) {

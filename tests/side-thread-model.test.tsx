@@ -54,7 +54,7 @@ describe("follow-up model label and picker", () => {
 		assert.ok(picker, "the picker sits between the title and the Pin button");
 		assert.equal(picker.tagName.toLowerCase(), "button");
 		assert.equal(picker.getAttribute("draggable"), null);
-		assert.equal(picker.getAttribute("title"), "Follow-up model — applies to the next answer");
+		assert.equal(picker.getAttribute("title"), "Model — applies to this follow-up thread");
 		assert.equal(picker.getAttribute("aria-label"), "Follow-up model");
 		assert.equal(picker.getAttribute("aria-haspopup"), "menu");
 		assert.equal(picker.getAttribute("aria-expanded"), "false");
