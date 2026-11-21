@@ -17,7 +17,7 @@ import { useRouter } from "next/navigation";
 import { FolderIcon, GripVertical, LayoutGridIcon, XIcon } from "lucide-react";
 import { threadPillTitle, type ChatPlacement, type ChatSettings, type LhMessage } from "@/src/core";
 import {
-	activeTabForSlot, axisLock, bindingForAction, columnAtPoint, createWheelRouterState, DEFAULT_COLUMN_WIDTH, dragDecisionFor, emptyWorkspaceLayout, eventBinding, focusTab, isDoubleTap, kbdEventForAction, KEYBOARD_ACTIONS, KEYMAP_CHANGED_EVENT, layoutFromSideWindows, MIN_COLUMN_WIDTH, MIN_WINDOW_WIDTH, nextTabId, normalizeWheelDelta, openNestedFollowup, overviewDropAction, parseWorkspaceLayout, pickHorizontalIndex, previewRect, resetSizes, routeHorizontalWheel, rowPageScroll, serializeWorkspaceLayout, sideWindowsStorageKey, sizeWindow, SNAP_MARGIN, snapEdge, workspaceFocusOrder, workspaceReducer, workspaceStorageKey,
+	activeTabForSlot, axisLock, bindingForAction, columnAtPoint, createWheelRouterState, DEFAULT_COLUMN_WIDTH, dragDecisionFor, emptyWorkspaceLayout, eventBinding, focusTab, isDoubleTap, kbdEventForAction, KEYBOARD_ACTIONS, KEYMAP_CHANGED_EVENT, layoutFromSideWindows, MIN_COLUMN_WIDTH, MIN_WINDOW_WIDTH, nextTabId, normalizeWheelDelta, openNestedFollowup, overviewDropAction, parseWorkspaceLayout, pickHorizontalIndex, previewRect, resetSizes, routeHorizontalWheel, rowPageScroll, serializeWorkspaceLayout, sideWindowsStorageKey, sizeWindow, SNAP_MARGIN, snapEdge, stackTargetForFocus, workspaceFocusOrder, workspaceReducer, workspaceStorageKey,
 	type Frame, type KeyAction, type OverviewDropTarget, type PreviewRect, type ScrollableRect, type SnapEdge, type WheelRouterState, type WorkspaceAction,
 	type WorkspaceColumn, type WorkspaceLayout, type WorkspaceWindow,
 } from "@/src/core";
@@ -630,6 +630,17 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 				break;
 			case "ws-reset-size":
 				setLayout((previous) => resetSizes(previous, areaRef.current?.clientWidth ?? total));
+				break;
+			// T40 — stack the focused window as a tab onto its nearest distinct
+			// predecessor in focus order; split pulls the active tab back out
+			// into a fresh neighbour slot. Both reuse the existing reducer actions.
+			case "ws-stack": {
+				const onto = stackTargetForFocus(current, id);
+				if (onto) setLayout((previous) => workspaceReducer(previous, { type: "stack", id, ontoId: onto }));
+				break;
+			}
+			case "ws-split-tab":
+				setLayout((previous) => workspaceReducer(previous, { type: "split", id, mode: "tile" }));
 				break;
 			default: {
 				const focus = /^ws-focus-(\d)$/.exec(action);

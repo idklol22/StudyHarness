@@ -870,6 +870,48 @@ export function nextTabId(layout: WorkspaceLayout, id: string, dir: number): str
 	return slot[(index + step + slot.length) % slot.length] ?? null;
 }
 
+/**
+ * T40 — the window `ws-stack` should stack onto: the nearest predecessor of
+ * `focusedId` in focus order that lives in a DIFFERENT slot. A sibling tab is
+ * skipped (the reducer would only reorder that same stack), so a window whose
+ * only predecessors are in its own stack has no target.
+ *
+ * The local `focusSequence` mirrors `workspaceFocusOrder` (keyboard.ts) line
+ * for line — docked columns left→right, slots top→bottom with the focused tab
+ * first, then floats in zOrder (or floating key order). It stays here rather
+ * than importing keyboard.ts, which already imports this module. Pure: no DOM,
+ * no mutation, and `focusedId` unknown or first in the order returns null.
+ */
+export function stackTargetForFocus(layout: WorkspaceLayout, focusedId: string): string | null {
+	const order: string[] = [];
+	const seen = new Set<string>();
+	const push = (id: string) => {
+		if (seen.has(id)) return;
+		seen.add(id);
+		order.push(id);
+	};
+	for (const column of layout.columns) {
+		const slots = slotsOf(column);
+		for (const slot of slots) {
+			if (layout.focusedId && slot.includes(layout.focusedId)) push(layout.focusedId);
+			for (const id of slot) push(id);
+		}
+	}
+	const floatingIds = layout.zOrder?.length ? layout.zOrder : Object.keys(layout.floating);
+	for (const id of floatingIds) if (id in layout.floating) push(id);
+
+	const index = order.indexOf(focusedId);
+	if (index <= 0) return null; // unknown id or first in focus order
+	const focusedSlot = slotContaining(layout, focusedId);
+	for (let i = index - 1; i >= 0; i--) {
+		const candidate = order[i]!;
+		const candidateSlot = slotContaining(layout, candidate);
+		if (focusedSlot && candidateSlot && candidateSlot.includes(focusedId)) continue;
+		return candidate;
+	}
+	return null;
+}
+
 /** Dock a window. Left/right add a column; top/bottom insert at the edge of
  *  the target column (first/last when no target is supplied). Re-docking an
  *  already docked id moves it instead of duplicating it. */

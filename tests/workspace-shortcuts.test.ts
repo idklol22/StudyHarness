@@ -173,6 +173,8 @@ describe("cheat sheet and Settings rows — pure table check", () => {
 		"ws-prev-tab": "alt+bracketleft",
 		"ws-next-tab": "alt+bracketright",
 		"ws-overview": "mod+alt+o",
+		"ws-stack": "mod+alt+s",
+		"ws-split-tab": "mod+alt+shift+s",
 	};
 
 	it("both surfaces register a Workspace group holding every workspace action", () => {
