@@ -369,8 +369,8 @@ export function FloatWindowShell({ boxRef, frame, focused, testId, zIndex, style
 }) {
 	return <div ref={boxRef} role="dialog" aria-label={ariaLabel ?? "Floating window"} data-testid={testId} data-focused={focused === true}
 		onPointerDown={onPointerDown ?? onFocus} onFocusCapture={onFocusCapture ?? onFocus} onBlurCapture={onBlurCapture} onPointerEnter={onPointerEnter} onPointerLeave={onPointerLeave}
-		style={{ position: "fixed", zIndex: zIndex ?? (focused ? 61 : 60), opacity, transition: "opacity 120ms ease-out", ...(frame ? { left: frame.x, top: frame.y, width: frame.width, height: frame.height } : {}), ...style }}
-		className={cn("lh-no-drag flex min-h-[120px] min-w-[200px] flex-col overflow-hidden rounded-lg border border-border bg-card p-3 text-sm shadow-lg motion-reduce:transition-none",
+		style={{ position: "fixed", zIndex: zIndex ?? (focused ? 61 : 60), opacity, ...(frame ? { left: frame.x, top: frame.y, width: frame.width, height: frame.height } : {}), ...style }}
+		className={cn("lh-no-drag lh-float-fade flex min-h-[120px] min-w-[200px] flex-col overflow-hidden rounded-lg border border-border bg-card p-3 text-sm shadow-lg",
 			windowFocusClass(focused === true), className)}>
 		{children}
 		{RESIZE_HANDLES.map(({ edge, className }) => <div key={edge} aria-hidden="true" data-side-resize={edge}
@@ -385,7 +385,7 @@ export function FloatWindowShell({ boxRef, frame, focused, testId, zIndex, style
  * scrolling never moves it (T29). Render as native session content, not a
  * body portal: whole-session surfaces must cover/inactivate this companion
  * without closing it or losing its draft. */
-export function SideThreadPopover({ state, chatId, composer, frame: externalFrame, onFrame, focused, arranged, depth, openNested, onCollapse, onArrange, onFocus, onFocusCapture, onPointerEnter, onPointerLeave, onBlurCapture, opacity, onDragStart: externalDrag, ...handlers }: {
+export function SideThreadPopover({ state, chatId, composer, frame: externalFrame, onFrame, focused, arranged, depth, openNested, onCollapse, onArrange, onFocus, onFocusCapture, onPointerEnter, onPointerLeave, onBlurCapture, opacity, onActiveChange, onDragStart: externalDrag, ...handlers }: {
 	state: SideThreadState; chatId: string; composer: () => HTMLElement | null;
 	/** Managed by the multi-window hook: cascaded, dragged or arranged. Absent
 	 *  on the first window, which uses the original anchored placement. */
@@ -408,6 +408,9 @@ export function SideThreadPopover({ state, chatId, composer, frame: externalFram
 	onBlurCapture?: () => void;
 	/** T52: computed idle opacity (default 1 in the shell). */
 	opacity?: number;
+	/** T52: report the start/end of a local resize so the workspace can hold
+	 *  this float opaque for the whole gesture (including all eight handles). */
+	onActiveChange?: (active: boolean) => void;
 	/** T27: the workspace supplies its snap-aware drag for floating windows. */
 	onDragStart?: (event: React.PointerEvent<HTMLElement>) => void;
 } & SideThreadHandlers) {
@@ -451,12 +454,17 @@ export function SideThreadPopover({ state, chatId, composer, frame: externalFram
 		report(start);
 		const handle = event.currentTarget;
 		handle.setPointerCapture(event.pointerId);
+		// T52: mark this float active for the whole gesture so it stays opaque
+		// even if the pointer leaves the frame (hover is not enough). Cleared on
+		// pointerup AND pointercancel; the resize math is untouched.
+		onActiveChange?.(true);
 		const onMove = (move: PointerEvent) => report(resizeSideThread(start, edge,
 			{ x: move.clientX - origin.x, y: move.clientY - origin.y }, sideThreadViewport()));
 		const end = () => {
 			handle.removeEventListener("pointermove", onMove);
 			handle.removeEventListener("pointerup", end);
 			handle.removeEventListener("pointercancel", end);
+			onActiveChange?.(false);
 		};
 		handle.addEventListener("pointermove", onMove);
 		handle.addEventListener("pointerup", end);

@@ -199,6 +199,8 @@ interface MountedWorkspace {
 	pointer(type: string, x: number, y: number, shiftKey?: boolean, buttons?: number): void;
 	header(): HTMLElement;
 	float(): HTMLElement | null;
+	/** T52: compare only the frame properties of an inline style string. */
+	frameStyle(style: string): Record<string, string>;
 	frames: Frame[];
 	dispose(): Promise<void>;
 }
@@ -244,9 +246,18 @@ async function mountFollowupWorkspace(): Promise<MountedWorkspace> {
 		found.setPointerCapture = () => {};
 		return found;
 	};
+	/** T52: the idle fade writes inline opacity on the float root. The drag
+	 *  guarantee is about the FRAME, so compare only those properties instead
+	 *  of pinning the whole style string. */
+	const frameStyle = (style: string): Record<string, string> => Object.fromEntries(
+		style.split(";").map((part) => part.trim()).filter(Boolean)
+			.filter((part) => /^(left|top|width|height)\s*:/.test(part))
+			.map((part) => { const at = part.indexOf(":"); return [part.slice(0, at).trim(), part.slice(at + 1).trim()]; }),
+	);
 	return {
 		frames,
 		header,
+		frameStyle,
 		float() { return document.querySelector<HTMLElement>('[data-testid="side-thread-popover"]'); },
 		pointer(type, x, y, shiftKey = false,
 			buttons = type === "pointerup" || type === "pointercancel" ? 0 : 1) {
@@ -274,7 +285,7 @@ describe("mounted follow-up header uses the single snap-aware drag path", () => 
 			f.pointer("pointermove", 500, 10);             // 10 px from the top bar → dock
 			assert.ok(document.querySelector('[data-testid="workspace-snap-preview"]'), "the shared 24 px preview shows");
 			assert.equal(f.frames.length, 0, "no local frame move before pointerup");
-			assert.equal(f.float()!.getAttribute("style"), before, "the float has not moved yet");
+			assert.deepEqual(f.frameStyle(f.float()!.getAttribute("style") ?? ""), f.frameStyle(before), "the float frame has not moved yet");
 
 			f.pointer("pointerup", 500, 10);
 			assert.equal(f.float(), null, "the float is gone after the drop");
@@ -293,7 +304,7 @@ describe("mounted follow-up header uses the single snap-aware drag path", () => 
 			f.pointer("pointermove", 500, 10, true);       // inside the top band, but Shift → free
 			assert.equal(document.querySelector('[data-testid="workspace-snap-preview"]'), null, "no snap preview with Shift");
 			assert.equal(f.frames.length, 0, "no local frame move before pointerup");
-			assert.equal(f.float()!.getAttribute("style"), before);
+			assert.deepEqual(f.frameStyle(f.float()!.getAttribute("style") ?? ""), f.frameStyle(before), "the float frame has not moved yet");
 
 			f.pointer("pointerup", 500, 10, true);
 			assert.ok(f.float(), "still floating");
@@ -314,7 +325,7 @@ describe("mounted follow-up header uses the single snap-aware drag path", () => 
 			f.pointer("pointermove", 130, 300);             // inside the board, outside the top band
 			assert.equal(document.querySelector('[data-testid="workspace-snap-preview"]'), null, "no preview away from the top");
 			assert.equal(f.frames.length, 0);
-			assert.equal(f.float()!.getAttribute("style"), before);
+			assert.deepEqual(f.frameStyle(f.float()!.getAttribute("style") ?? ""), f.frameStyle(before));
 			f.pointer("pointerup", 130, 300);
 			assert.ok(f.float(), "a floating window never docks outside the top band");
 			const style = f.float()!.getAttribute("style")!;

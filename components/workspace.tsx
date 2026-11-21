@@ -394,6 +394,18 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 		return () => window.removeEventListener(IDLE_FADE_EVENT, readIdleFade);
 	}, [readIdleFade]);
 
+	// T52 — clear per-window interaction ids when their window leaves the
+	// floating registry (close, dock-on-drop or reconcile prune). React does
+	// not reliably fire pointerleave/blur on unmount, and a reopened follow-up
+	// reuses its `followup:<threadId>` id, so a stale id would wrongly keep the
+	// fresh window opaque until the next real pointer/focus event.
+	const floatingIds = useMemo(() => new Set(Object.keys(layout.floating)), [layout.floating]);
+	useEffect(() => {
+		if (hoveredFloatId !== null && !floatingIds.has(hoveredFloatId)) setHoveredFloatId(null);
+		if (keyboardFloatId !== null && !floatingIds.has(keyboardFloatId)) setKeyboardFloatId(null);
+		if (activeFloatId !== null && !floatingIds.has(activeFloatId)) setActiveFloatId(null);
+	}, [floatingIds, hoveredFloatId, keyboardFloatId, activeFloatId]);
+
 	const hoverFocus = useCallback((id: string) => {
 		if (!focusFollowsMouseRef.current) return;
 		if (isTypingElement(document.activeElement)) return;
@@ -1308,6 +1320,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 					frame={frame} onFrame={(next) => setFrame(id, next)} focused={focused}
 					opacity={opacity} onPointerEnter={onPointerEnter} onPointerLeave={onPointerLeave}
 					onFocusCapture={onFocusCapture} onBlurCapture={onBlurCapture}
+					onActiveChange={(active) => setActiveFloatId(active ? id : null)}
 					arranged={followup.arranged} depth={followup.depth} openNested={followup.openNested}
 					draft={followup.draft} readDraft={followup.readDraft} dictation={followup.dictation}
 					onDraftChange={followup.onDraftChange} onAsk={followup.onAsk} onStop={followup.onStop}
