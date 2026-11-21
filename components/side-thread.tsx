@@ -17,7 +17,7 @@ import { isImageFile } from "@/src/core/chat-images";
 import { BrailleSpinner } from "./braille-spinner";
 import { Button } from "./ui/button";
 import { Textarea } from "./ui/textarea";
-import { fitResizableSideThreadFrame, resizeSideThread, type SideThreadFrame, type SideThreadResizeEdge, type SideThreadViewport } from "./side-thread-float";
+import { resizeSideThread, type SideThreadFrame, type SideThreadResizeEdge, type SideThreadViewport } from "./side-thread-float";
 import { SelectionToolbar, type SelectionAction } from "./selection-toolbar";
 import type { SidePassage, SideThreadAnchor, SideThreadOpenArgs, SideThreadState } from "./use-side-thread";
 import { useOptionalInteractionLayers } from "./interaction-layers";
@@ -419,29 +419,35 @@ export function SideThreadPopover({ state, chatId, composer, frame: externalFram
 	useEffect(() => {
 		if (placed && isInteractionScopeEligible(boxRef.current, controller)) boxRef.current?.querySelector<HTMLElement>('[data-testid="side-thread-input"]')?.focus({ preventScroll: true });
 	}, [placed, controller]);
-	const track = (event: React.PointerEvent<HTMLElement>, onMove: (event: PointerEvent) => void) => {
-		const handle = event.currentTarget; handle.setPointerCapture(event.pointerId);
-		const end = () => { handle.removeEventListener("pointermove", onMove); handle.removeEventListener("pointerup", end); handle.removeEventListener("pointercancel", end); };
-		handle.addEventListener("pointermove", onMove); handle.addEventListener("pointerup", end); handle.addEventListener("pointercancel", end);
-	};
-	const currentFrame = (): SideThreadFrame => { const rect = boxRef.current!.getBoundingClientRect(); return frameRef.current ?? { x: rect.left, y: rect.top, width: rect.width, height: rect.height }; };
-	const startDrag = (event: React.PointerEvent<HTMLElement>) => {
-		if (event.button !== 0 || (event.target as Element).closest("button") || !boxRef.current) return;
-		event.preventDefault(); const start = currentFrame();
-		const dx = event.clientX - start.x; const dy = event.clientY - start.y; report(start);
-		track(event, (move) => report(fitResizableSideThreadFrame({ ...start, x: move.clientX - dx, y: move.clientY - dy }, sideThreadViewport())));
-	};
+	// Resize is the only local frame writer left: the workspace owns the
+	// single snap-aware drag path (passed in as `onDragStart`), so this shell
+	// no longer tracks a header gesture of its own.
 	const startResize = (event: React.PointerEvent<HTMLElement>, edge: SideThreadResizeEdge) => {
 		if (event.button !== 0 || !boxRef.current) return;
-		event.preventDefault(); const start = currentFrame(); const origin = { x: event.clientX, y: event.clientY }; report(start);
-		track(event, (move) => report(resizeSideThread(start, edge, { x: move.clientX - origin.x, y: move.clientY - origin.y }, sideThreadViewport())));
+		event.preventDefault();
+		const rect = boxRef.current.getBoundingClientRect();
+		const start: SideThreadFrame = frameRef.current ?? { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
+		const origin = { x: event.clientX, y: event.clientY };
+		report(start);
+		const handle = event.currentTarget;
+		handle.setPointerCapture(event.pointerId);
+		const onMove = (move: PointerEvent) => report(resizeSideThread(start, edge,
+			{ x: move.clientX - origin.x, y: move.clientY - origin.y }, sideThreadViewport()));
+		const end = () => {
+			handle.removeEventListener("pointermove", onMove);
+			handle.removeEventListener("pointerup", end);
+			handle.removeEventListener("pointercancel", end);
+		};
+		handle.addEventListener("pointermove", onMove);
+		handle.addEventListener("pointerup", end);
+		handle.addEventListener("pointercancel", end);
 	};
 	// The window is hidden only for the instant before its one-time frame is
 	// measured; after that its pixel frame is the single source of truth.
 	const style: React.CSSProperties = activeFrame ? {} : { left: 0, top: 0, visibility: "hidden" };
 	return <FloatWindowShell boxRef={boxRef} frame={activeFrame} focused={focused} testId="side-thread-popover"
 		ariaLabel="Follow-up" style={style} onFocus={onFocus} onResize={startResize}>
-		<SideThreadBody key={state.threadId} state={state} chatId={chatId} {...handlers} onDragStart={externalDrag ?? startDrag}
+		<SideThreadBody key={state.threadId} state={state} chatId={chatId} {...handlers} onDragStart={externalDrag}
 			onCollapse={onCollapse} onArrange={onArrange} arranged={arranged} depth={depth} openNested={openNested} showSource />
 	</FloatWindowShell>;
 }

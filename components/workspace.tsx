@@ -17,7 +17,7 @@ import { useRouter } from "next/navigation";
 import { FolderIcon, GripVertical, LayoutGridIcon, XIcon } from "lucide-react";
 import { threadPillTitle, type ChatPlacement, type ChatSettings, type LhMessage } from "@/src/core";
 import {
-	activeTabForSlot, axisLock, bindingForAction, columnAtPoint, createWheelRouterState, DEFAULT_COLUMN_WIDTH, emptyWorkspaceLayout, eventBinding, FLOAT_SNAP_MARGIN, focusTab, isDoubleTap, kbdEventForAction, KEYBOARD_ACTIONS, KEYMAP_CHANGED_EVENT, layoutFromSideWindows, MIN_COLUMN_WIDTH, MIN_WINDOW_WIDTH, nextTabId, normalizeWheelDelta, openNestedFollowup, overviewDropAction, parseWorkspaceLayout, pickHorizontalIndex, previewRect, resetSizes, routeHorizontalWheel, rowPageScroll, serializeWorkspaceLayout, sideWindowsStorageKey, sizeWindow, SNAP_MARGIN, snapEdge, snapEdgeForDrag, workspaceFocusOrder, workspaceReducer, workspaceStorageKey,
+	activeTabForSlot, axisLock, bindingForAction, columnAtPoint, createWheelRouterState, DEFAULT_COLUMN_WIDTH, dragDecisionFor, emptyWorkspaceLayout, eventBinding, focusTab, isDoubleTap, kbdEventForAction, KEYBOARD_ACTIONS, KEYMAP_CHANGED_EVENT, layoutFromSideWindows, MIN_COLUMN_WIDTH, MIN_WINDOW_WIDTH, nextTabId, normalizeWheelDelta, openNestedFollowup, overviewDropAction, parseWorkspaceLayout, pickHorizontalIndex, previewRect, resetSizes, routeHorizontalWheel, rowPageScroll, serializeWorkspaceLayout, sideWindowsStorageKey, sizeWindow, SNAP_MARGIN, snapEdge, workspaceFocusOrder, workspaceReducer, workspaceStorageKey,
 	type Frame, type KeyAction, type OverviewDropTarget, type PreviewRect, type ScrollableRect, type SnapEdge, type WheelRouterState, type WorkspaceAction,
 	type WorkspaceColumn, type WorkspaceLayout, type WorkspaceWindow,
 } from "@/src/core";
@@ -856,33 +856,33 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			}
 
 			// Shift is re-read on every move: pressed or released mid-drag, the
-			// last evaluation wins and forces an exact free placement.
-			const detected = snapEdgeForDrag(e, bounds, e.shiftKey, FLOAT_SNAP_MARGIN);
-			const edge = shortRef.current && (detected === "top" || detected === "bottom") ? null : detected;
-			if (edge) {
-				const columnId = edge === "left" || edge === "right" ? null : columnAtPoint(previous.columns, e.clientX, bounds.left);
-				drop = { kind: "dock", edge, columnId: columnId ?? undefined, width: widthOf(id, previous) };
-				const local = previewRect(edge, { left: 0, top: 0, width: bounds.width, height: bounds.height }, relativeColumnRect(columnId));
-				setDrag(clearDrag({ edge, preview: local }));
-			} else if (!e.shiftKey && e.clientX >= bounds.left && e.clientX <= bounds.right && e.clientY >= bounds.top && e.clientY <= bounds.bottom) {
-				const columnId = columnAtPoint(previous.columns, e.clientX, bounds.left);
-				if (columnId) {
-					const index = insertionIndex(columnId, e.clientY);
-					drop = { kind: "move", columnId, index };
-					setDrag(clearDrag({ insert: { columnId, index } }));
-				}
+			// last evaluation wins and forces an exact free placement. The pure
+			// seam resolves snap/move/free from measured geometry; everything
+			// above (stack/reorder/tab-split) needs the live DOM and stays here.
+			const inside = e.clientX >= bounds.left && e.clientX <= bounds.right
+				&& e.clientY >= bounds.top && e.clientY <= bounds.bottom;
+			const columnId = columnAtPoint(previous.columns, e.clientX, bounds.left);
+			const decision = dragDecisionFor({
+				pointer: { x: e.clientX, y: e.clientY, shiftKey: e.shiftKey },
+				bounds,
+				start,
+				offset: { x: offsetX, y: offsetY },
+				inside,
+				columnId: columnId ?? undefined,
+				index: columnId ? insertionIndex(columnId, e.clientY) : undefined,
+				width: widthOf(id, previous),
+				shortAxis: shortRef.current,
+			});
+			if (decision.kind === "dock") {
+				drop = decision;
+				const local = previewRect(decision.edge, { left: 0, top: 0, width: bounds.width, height: bounds.height }, relativeColumnRect(decision.columnId));
+				setDrag(clearDrag({ edge: decision.edge, preview: local }));
+			} else if (decision.kind === "move") {
+				drop = decision;
+				setDrag(clearDrag({ insert: { columnId: decision.columnId, index: decision.index } }));
 			} else {
-				// Outside the board, or Shift held: land exactly where dropped.
-				// No viewport clamp and no rounding — even a negative x or a
-				// frame wider than the viewport survives as dropped (04).
-				const nextFrame: Frame = {
-					x: e.clientX - offsetX,
-					y: e.clientY - offsetY,
-					width: start.width,
-					height: start.height,
-				};
-				drop = { kind: "undock", frame: nextFrame };
-				setDrag(clearDrag({ floatFrame: nextFrame }));
+				drop = decision;
+				setDrag(clearDrag({ floatFrame: decision.frame }));
 			}
 		};
 		const up = () => {

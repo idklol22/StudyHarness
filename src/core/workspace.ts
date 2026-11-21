@@ -266,6 +266,52 @@ export function snapEdgeForDrag(pointer: WorkspacePoint, area: WorkspaceRect, sh
 	return snapEdge(pointer, area, margin);
 }
 
+/**
+ * T39 — the single, pure snap/move/free decision behind every workspace drag,
+ * including floating follow-ups. The DOM-owning caller detects stack/reorder/
+ * tab-split targets and passes the already-measured geometry in; this helper
+ * only resolves the three placement outcomes. No DOM, no React, no mutation,
+ * and no viewport clamp — an exact free frame survives verbatim (04).
+ */
+export interface DragDecisionInput {
+	pointer: { x: number; y: number; shiftKey: boolean };
+	/** Workspace area rect, in the same coordinate space as `pointer`. */
+	bounds: WorkspaceRect;
+	/** `layout.floating[id]` for a float; measured DOM frame for a docked tile. */
+	start: Frame;
+	/** Grab offset (pointer minus frame origin) captured on pointerdown. */
+	offset: { x: number; y: number };
+	/** Pointer inside the board rect — gates `move` (columnAtPoint clamps x). */
+	inside: boolean;
+	/** Column under the pointer, used by `move` and top/bottom `dock`. */
+	columnId?: string;
+	/** Insertion index inside that column, used by `move`. */
+	index?: number;
+	/** Dock width from the caller's `widthOf()`. */
+	width: number;
+	/** Suppress only top/bottom snap (phone-sized boards keep left/right). */
+	shortAxis?: boolean;
+}
+
+export type DragDecision =
+	| { kind: "dock"; edge: SnapEdge; columnId?: string; width: number }
+	| { kind: "move"; columnId: string; index: number }
+	| { kind: "undock"; frame: Frame };
+
+export function dragDecisionFor(input: DragDecisionInput): DragDecision {
+	const { pointer, bounds, start, offset, inside, columnId, index, width, shortAxis } = input;
+	const detected = snapEdgeForDrag(pointer, bounds, pointer.shiftKey, FLOAT_SNAP_MARGIN);
+	const edge = shortAxis && (detected === "top" || detected === "bottom") ? null : detected;
+	if (edge) return { kind: "dock", edge, columnId, width };
+	if (!pointer.shiftKey && inside && columnId) return { kind: "move", columnId, index: index ?? 0 };
+	return { kind: "undock", frame: {
+		x: pointer.x - offset.x,
+		y: pointer.y - offset.y,
+		width: start.width,
+		height: start.height,
+	} };
+}
+
 /** The translucent drop target. Left/right take 40% of the whole board;
  *  top/bottom take 40% of the hovered column (or the board when none given). */
 export function previewRect(edge: SnapEdge, area: WorkspaceRect, columnRect?: WorkspaceRect | null): PreviewRect {
