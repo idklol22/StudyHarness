@@ -31,6 +31,10 @@
  *   (theme wave, 2026-11-04): main sets nativeTheme.themeSource and
  *   repaints the native window background / control overlay to match.
  *
+ *   window.lh.onPowerState(cb) / getPowerState() — T24: "battery" | "power"
+ *   from Electron's powerMonitor, pushed on on-battery/on-ac with a snapshot
+ *   for late subscribers. The renderer trims graph work while on battery.
+ *
  * Channel names are mirrored in electron/main.cjs — keep them in sync.
  */
 const { contextBridge, ipcRenderer, webUtils } = require("electron");
@@ -91,6 +95,14 @@ contextBridge.exposeInMainWorld("lh", {
 		return () => ipcRenderer.removeListener("lh:zoom", listener);
 	},
 	getZoom: () => ipcRenderer.invoke("lh:zoom:get"),
+	// T24: power state ("battery" | "power") — the push plus a snapshot for
+	// late subscribers. Renderer-only builds have no bridge and use getBattery.
+	onPowerState: (cb) => {
+		const listener = (_event, state) => cb(state);
+		ipcRenderer.on("lh:power-state", listener);
+		return () => ipcRenderer.removeListener("lh:power-state", listener);
+	},
+	getPowerState: () => ipcRenderer.invoke("lh:power:get"),
 	onUpdateStatus: (cb) => {
 		const listener = (_event, status) => cb(status);
 		ipcRenderer.on("lh:update-status", listener);

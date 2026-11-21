@@ -14,8 +14,8 @@ const mainSource = readFileSync(mainFile, "utf8");
 const mainRequire = createRequire(mainFile);
 
 export function createElectronFixture({
-	platform = "darwin", packaged = true, updaterMissing = false,
-}: { platform?: string; packaged?: boolean; updaterMissing?: boolean } = {}) {
+	platform = "darwin", packaged = true, updaterMissing = false, powerMonitorMissing = false,
+}: { platform?: string; packaged?: boolean; updaterMissing?: boolean; powerMonitorMissing?: boolean } = {}) {
 	let settings: string | Error = JSON.stringify({ version: 1, general: { autoUpdate: true } });
 	const settingsReads: string[] = [];
 	const order: string[] = [];
@@ -24,6 +24,9 @@ export function createElectronFixture({
 	const windows: FakeWindow[] = [];
 	const loginCalls: object[] = [];
 	const writes: string[] = [];
+	/** T24: power-state signal writes are internal, not user records — kept
+	 *  apart so existing "no settings write" assertions stay meaningful. */
+	const powerWrites: { file: string; text: string }[] = [];
 	const logLines: string[] = [];
 	let openAtLogin = false;
 	let mirrorSet = true;
@@ -47,6 +50,12 @@ export function createElectronFixture({
 		quitAndInstall() { order.push("install"); }
 	}
 	const updater = new FakeUpdater();
+
+	class FakePowerMonitor extends EventEmitter {
+		onBattery = false;
+		isOnBatteryPower() { return this.onBattery; }
+	}
+	const powerMonitor = new FakePowerMonitor();
 
 	class FakeWebContents extends EventEmitter {
 		mainFrame = { url: "http://127.0.0.1:9000/" };
@@ -96,6 +105,7 @@ export function createElectronFixture({
 	});
 	const electron = {
 		app, BrowserWindow: FakeWindow,
+		...(powerMonitorMissing ? {} : { powerMonitor }),
 		Menu: {
 			buildFromTemplate: (value: typeof menu) => value,
 			setApplicationMenu: (value: typeof menu) => { menu = value; },
@@ -125,7 +135,10 @@ export function createElectronFixture({
 				},
 				mkdirSync() {},
 				appendFileSync: (_file: string, line: string) => logLines.push(line),
-				writeFileSync: (file: string) => writes.push(file),
+				writeFileSync: (file: string, text?: string) => {
+					if (file.endsWith("power-state.json")) powerWrites.push({ file, text: String(text) });
+					else writes.push(file);
+				},
 				existsSync: () => false,
 			};
 			return mainRequire(id);
@@ -140,7 +153,7 @@ export function createElectronFixture({
 	const run = (code: string) => runInContext(code, context);
 	return {
 		run, updater, windows, intervals, handles, settingsReads, order, app,
-		loginCalls, writes, logLines,
+		loginCalls, writes, powerWrites, logLines, powerMonitor,
 		setSettings: (value: unknown) => { settings = JSON.stringify(value); },
 		setSettingsFailure: (value: string | Error) => { settings = value; },
 		setEnumerationFailure: (value: boolean) => { enumerationFails = value; },
