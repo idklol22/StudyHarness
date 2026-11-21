@@ -15,7 +15,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { FolderIcon, GripVertical, LayoutGridIcon, XIcon } from "lucide-react";
-import { followupRegistryIds, followupRenderableIds, isTypingElement, resolveSettings, sanitizeUserSettings, threadPillTitle, type ChatPlacement, type ChatSettings, type FollowupWindowRef, type LhMessage } from "@/src/core";
+import { followupRegistryIds, followupRenderableIds, IDLE_FADE_EVENT, IDLE_FADE_STORAGE_KEY, idleFadeEnabled, isTypingElement, resolveSettings, sanitizeUserSettings, threadPillTitle, followUpOpacity, type ChatPlacement, type ChatSettings, type FollowupWindowRef, type LhMessage } from "@/src/core";
 import {
 	activeTabForSlot, axisLock, beginDragGesture, bindingForAction, columnAtPoint, createWheelRouterState, DEFAULT_COLUMN_WIDTH, dragDecisionFor, dragMoveState, emptyWorkspaceLayout, endDragGesture, eventBinding, focusTab, isDoubleTap, kbdEventForAction, KEYBOARD_ACTIONS, KEYMAP_CHANGED_EVENT, layoutFromSideWindows, MIN_COLUMN_WIDTH, MIN_WINDOW_WIDTH, newWindowAction, nextTabId, normalizeWheelDelta, openNestedFollowup, overviewDropAction, parseWorkspaceLayout, pickHorizontalIndex, previewRect, resetSizes, routeHorizontalWheel, rowPageScroll, serializeWorkspaceLayout, setWindowCollapsed, sideWindowsStorageKey, sizeWindow, SNAP_MARGIN, snapEdge, stackTargetForFocus, windowFocusClass, workspaceFocusOrder, workspaceReducer, workspaceStorageKey,
 	type DragGesture, type Frame, type KeyAction, type OverviewDropTarget, type PreviewRect, type ScrollableRect, type SnapEdge, type WheelRouterState, type WorkspaceAction,
@@ -148,6 +148,15 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	const [total, setTotal] = useState(1400);
 	const [fraction, setFraction] = useState(0.5);
 	const [drag, setDrag] = useState<DragState | null>(null);
+
+	// T52 — idle fade state for floating follow-ups. Hover and keyboard focus
+	// are tracked per window id; `activeFloatId` covers an in-flight drag or
+	// resize (including all eight resize handles). None of these ever call
+	// DOM .focus(): they only feed the pure followUpOpacity decision.
+	const [hoveredFloatId, setHoveredFloatId] = useState<string | null>(null);
+	const [keyboardFloatId, setKeyboardFloatId] = useState<string | null>(null);
+	const [activeFloatId, setActiveFloatId] = useState<string | null>(null);
+	const [idleFadeOn, setIdleFadeOn] = useState(true);
 
 	// T36 — one boolean for the shortcut, the double-↑ gesture and the button.
 	// The ref mirrors it so the document Esc listener always sees the current
@@ -370,6 +379,20 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	}, []);
 	useEffect(() => { void readFocusFollowsMouse(); }, [readFocusFollowsMouse]);
 	useSettingsSaved((section) => { if (section === "general") void readFocusFollowsMouse(); });
+
+	// T52 — device-local opt-out. Absent/junk storage and a failing
+	// localStorage both mean enabled; an event from Settings updates open
+	// windows without a reload. No /api/settings round trip or schema change.
+	const readIdleFade = useCallback(() => {
+		let raw: string | null = null;
+		try { raw = window.localStorage.getItem(IDLE_FADE_STORAGE_KEY); } catch { /* private mode: default on */ }
+		setIdleFadeOn(idleFadeEnabled(raw));
+	}, []);
+	useEffect(() => {
+		readIdleFade();
+		window.addEventListener(IDLE_FADE_EVENT, readIdleFade);
+		return () => window.removeEventListener(IDLE_FADE_EVENT, readIdleFade);
+	}, [readIdleFade]);
 
 	const hoverFocus = useCallback((id: string) => {
 		if (!focusFollowsMouseRef.current) return;
@@ -878,6 +901,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			id, edge: null, preview: null, insert: null, floatFrame: null,
 			stackLine: null, tabInsert: null, ...extra,
 		});
+		setActiveFloatId(id);
 		setDrag(clearDrag());
 
 		const move = (e: PointerEvent) => {
@@ -894,6 +918,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 					handle.removeEventListener("pointercancel", cancel);
 					drop = null;
 					setDrag(null);
+					setActiveFloatId(null);
 				}
 				return;
 			}
@@ -1006,6 +1031,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			handle.removeEventListener("pointerup", up);
 			handle.removeEventListener("pointercancel", cancel);
 			setDrag(null);
+			setActiveFloatId(null);
 			const finalDrop: Drop | null = drop;
 			if (!finalDrop) return; // click / cancel: no committed placement
 			if (finalDrop.kind === "dock") setLayout((previous) => workspaceReducer(previous, { type: "dock", id, edge: finalDrop.edge, width: finalDrop.width, columnId: finalDrop.columnId }));
@@ -1026,6 +1052,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			handle.removeEventListener("pointerup", up);
 			handle.removeEventListener("pointercancel", cancel);
 			setDrag(null);
+			setActiveFloatId(null);
 		};
 		handle.addEventListener("pointermove", move);
 		handle.addEventListener("pointerup", up);
@@ -1115,6 +1142,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 		event.preventDefault();
 		const handle = event.currentTarget;
 		handle.setPointerCapture(event.pointerId);
+		setActiveFloatId(id);
 		const start = layoutRef.current.floating[id] ?? { x: 0, y: 0, width: DEFAULT_COLUMN_WIDTH, height: 320 };
 		const origin = { x: event.clientX, y: event.clientY };
 		const move = (e: PointerEvent) => setLayout((previous) => workspaceReducer(previous, {
@@ -1125,6 +1153,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			handle.removeEventListener("pointermove", move);
 			handle.removeEventListener("pointerup", up);
 			handle.removeEventListener("pointercancel", up);
+			setActiveFloatId(null);
 		};
 		handle.addEventListener("pointermove", move);
 		handle.addEventListener("pointerup", up);
@@ -1236,6 +1265,21 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 		</Fragment>;
 	};
 
+	/** T52 — the idle fade is scoped to floating follow-ups. Hover, DOM focus
+	 *  inside the shell, or a drag/resize gesture keeps a window opaque; the
+	 *  layout's `focusedId` alone is NOT a dim signal (T44). A docked or other
+	 *  kind of window always computes to 1. */
+	const floatOpacity = useCallback((id: string, window: WorkspaceWindow): number => followUpOpacity({
+		kind: window.kind,
+		floating: Object.hasOwn(layout.floating, id),
+		enabled: idleFadeOn,
+		hovering: hoveredFloatId === id,
+		// DOM keyboard focus inside the shell: focus (both flags) keeps it opaque.
+		focused: keyboardFloatId === id,
+		keyboardInside: keyboardFloatId === id,
+		dragging: drag?.id === id || activeFloatId === id,
+	}), [idleFadeOn, hoveredFloatId, keyboardFloatId, drag?.id, activeFloatId, layout.floating]);
+
 	const floatingWindow = (id: string): ReactNode => {
 		const window = renderRegistry[id];
 		const frame = layout.floating[id];
@@ -1243,25 +1287,44 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 		// float. The pill stack in Chat is its only visible surface.
 		if (!window || !frame) return null;
 		const focused = layout.focusedId === id;
+		const opacity = floatOpacity(id, window);
+		const onPointerEnter = () => {
+			setHoveredFloatId(id);
+			hoverFocus(id);
+		};
+		const onPointerLeave = () => setHoveredFloatId((current) => current === id ? null : current);
+		const onFocusCapture = () => {
+			setKeyboardFloatId(id);
+			// Preserve the prior focus-raises-the-window behaviour (z-order is
+			// out of scope for T52): DOM focus used to flow to `onFocus` here.
+			bringToFrontWindow(id);
+		};
+		const onBlurCapture = () => setKeyboardFloatId((current) => current === id ? null : current);
 		if (window.kind === "followup") {
 			const followup = followupByThread[window.refId];
 			if (!followup) return null;
 			return <div key={id} data-testid="workspace-float" className="contents">
 				<SideThreadPopover state={followup.state} chatId={chatId} composer={followup.composer ?? (() => null)}
 					frame={frame} onFrame={(next) => setFrame(id, next)} focused={focused}
+					opacity={opacity} onPointerEnter={onPointerEnter} onPointerLeave={onPointerLeave}
+					onFocusCapture={onFocusCapture} onBlurCapture={onBlurCapture}
 					arranged={followup.arranged} depth={followup.depth} openNested={followup.openNested}
 					draft={followup.draft} readDraft={followup.readDraft} dictation={followup.dictation}
 					onDraftChange={followup.onDraftChange} onAsk={followup.onAsk} onStop={followup.onStop}
 					onExpand={followup.onExpand} onFloat={followup.onFloat} onClose={() => closeWindow(id)}
 					onCurrentStep={followup.onCurrentStep} onModelChange={followup.onModelChange}
 					onCollapse={followup.onCollapse} onArrange={followup.onArrange} onFocus={() => bringToFrontWindow(id)}
-					onPointerEnter={() => hoverFocus(id)} onDragStart={startDrag(id)} />
+					onDragStart={startDrag(id)} />
 			</div>;
 		}
 		return <FloatWindowShell key={id} boxRef={(node) => {
 				if (node) floatNodes.current.set(id, node); else floatNodes.current.delete(id);
-			}} frame={frame} focused={focused} testId="workspace-float" ariaLabel={window.title}
-			onFocus={() => bringToFrontWindow(id)} onPointerEnter={() => hoverFocus(id)} onResize={startResize(id)} className="p-0">
+			}} frame={frame} focused={focused} testId="workspace-float" ariaLabel={window.title} opacity={floatOpacity(id, window)}
+			onFocus={() => bringToFrontWindow(id)}
+			onPointerEnter={() => { setHoveredFloatId(id); hoverFocus(id); }}
+			onPointerLeave={() => setHoveredFloatId((current) => current === id ? null : current)}
+			onBlurCapture={() => setKeyboardFloatId((current) => current === id ? null : current)}
+			onResize={startResize(id)} className="p-0">
 			{chrome(id, window, focused, chatIndexById[id] ?? 0)}
 		</FloatWindowShell>;
 	};
