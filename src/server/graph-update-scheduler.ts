@@ -11,14 +11,17 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { PATHS } from "../../config.ts";
+import { shouldDeferBackgroundWork, type PowerState } from "../core/power.ts";
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
 import { effectiveSettings } from "./stores.ts";
-import { graphUpdateInFlight, updateGraphNow, type GraphUpdateResult } from "./graph-update.ts";
+import { graphUpdateInFlight, updateGraphNow, type GraphUpdateDeps, type GraphUpdateResult } from "./graph-update.ts";
 
 export const GRAPH_UPDATE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const HOURLY_MS = 60 * 60 * 1000;
 
 export const LAST_UPDATE_FILE = path.join(PATHS.graph, "last-update.json");
+/** T24: written best-effort by Electron main into the same runtime data dir. */
+export const POWER_STATE_FILE = path.join(PATHS.data, "power-state.json");
 
 /** The pure 24h decision (exported for tests): due / not due / disabled /
  *  manual mode. An absent, unparsable or non-positive stamp means "due" —
@@ -44,22 +47,42 @@ export function readLastGraphUpdate(file: string = LAST_UPDATE_FILE): number | n
 	}
 }
 
+/** Read the power signal strictly: only the two known strings count. Missing,
+ *  corrupt or foreign files give null — never a throw, never a false "battery". */
+export function readPowerState(file: string = POWER_STATE_FILE): PowerState | null {
+	try {
+		const raw = JSON.parse(fs.readFileSync(file, "utf8")) as { state?: unknown };
+		return raw?.state === "battery" || raw?.state === "power" ? raw.state : null;
+	} catch {
+		return null;
+	}
+}
+
 /** Persist the stamp atomically (crash-safe, the app's store discipline). */
 export function writeLastGraphUpdate(at: number, file: string = LAST_UPDATE_FILE): void {
 	fs.mkdirSync(path.dirname(file), { recursive: true });
 	writeFileAtomicSync(file, `${JSON.stringify({ lastGraphUpdate: new Date(at).toISOString() }, null, "\t")}\n`, { allowInPlaceFallback: true });
 }
 
+/** Test seams: `powerFile` points at the power signal, `deps` at the pipeline.
+ *  Production callers use the defaults (see startGraphUpdateScheduler). */
+export interface DailyGraphUpdateOptions {
+	powerFile?: string;
+	deps?: GraphUpdateDeps;
+}
+
 /** One scheduled check. Returns the result when a pass ran, null when it was
- *  not due / disabled, or (on error) rethrows to the caller's catch. The
- *  stamp is written only after a successful pass — a failure retries on the
- *  next hourly tick. */
-export async function runDailyGraphUpdate(now: number = Date.now()): Promise<GraphUpdateResult | null> {
+ *  not due / disabled / deferred on battery, or (on error) rethrows to the
+ *  caller's catch. The stamp is written only after a successful pass — a
+ *  failure (or a deferral) retries on the next hourly tick, so the first tick
+ *  after AC reconnection runs the overdue pass. */
+export async function runDailyGraphUpdate(now: number = Date.now(), opts: DailyGraphUpdateOptions = {}): Promise<GraphUpdateResult | null> {
 	const graph = effectiveSettings().graph;
 	if (!graphUpdateDue(graph, readLastGraphUpdate(), now)) return null;
+	if (shouldDeferBackgroundWork(readPowerState(opts.powerFile))) return null;
 	// Another trigger already running? Its result is this tick's result too;
 	// stamp once, after the shared pass settles.
-	const result = await updateGraphNow();
+	const result = await updateGraphNow({}, { deps: opts.deps });
 	writeLastGraphUpdate(now);
 	return result;
 }

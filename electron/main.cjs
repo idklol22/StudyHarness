@@ -24,7 +24,7 @@
  *     would shadow every settings-page key change until restart.
  */
 
-const { app, BrowserWindow, Menu, ipcMain, nativeTheme, session, shell, dialog, desktopCapturer, screen } = require("electron");
+const { app, BrowserWindow, Menu, ipcMain, nativeTheme, session, shell, dialog, desktopCapturer, screen, powerMonitor } = require("electron");
 const { pickAttachmentPath } = require("./attachment-picker.cjs");
 const { createChatGPT, fileStore } = require("./chatgpt.cjs");
 const { attachChatGPTChild, trustedSender, chatGPTControl } = require("./chatgpt-ipc.cjs");
@@ -155,6 +155,12 @@ let subscriptionChild = null;
 // Per-launch request capability, never OAuth tokens and never renderer state.
 let desktopAPISecret = null;
 let reopenWindow = null;
+// T24: the current power truth. "power" is the safe default when Electron's
+// powerMonitor is absent (tests, browser-only dev) — behaviour is unchanged.
+let powerState = "power";
+/** Resolved once in main() from the same seam appearance uses; shared with
+ *  the server via LH_DATA_DIR/config.PATHS.data, so no HTTP route is needed. */
+let runtimeDataDir = null;
 const trustedAppWindows = new Set();
 
 // A GUI shell must never die to a stray exception (EPIPE dialogs, a race
@@ -209,6 +215,36 @@ function log(line) {
 	} catch {
 		/* best effort */
 	}
+}
+
+/** T24: best-effort signal for the server's daily scheduler. The dir is the
+ *  already-resolved runtime data dir (recursion-safe mkdir), never the .app
+ *  bundle. A failed write is a log line, never a boot-breaking exception. */
+function writePowerState(state) {
+	if (!runtimeDataDir) return;
+	try {
+		fs.mkdirSync(runtimeDataDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(runtimeDataDir, "power-state.json"),
+			`${JSON.stringify({ state, at: new Date().toISOString() }, null, "\t")}\n`,
+			"utf8",
+		);
+	} catch (error) {
+		log(`power state file write failed: ${error?.message ?? error}`);
+	}
+}
+
+/** Update the snapshot, push to every window (a closing one can throw), and
+ *  persist it. Last event wins on rapid AC↔battery flips. */
+function publishPowerState(state) {
+	const changed = powerState !== state;
+	powerState = state;
+	for (const win of BrowserWindow.getAllWindows()) {
+		try { win.webContents.send("lh:power-state", state); }
+		catch { /* window destroyed mid-broadcast */ }
+	}
+	writePowerState(state);
+	if (changed) log(`power state: ${state}`);
 }
 
 function startServer(port) {
@@ -411,6 +447,8 @@ function createWindow(url) {
 	// two applies any given zoom keypress.
 	win.webContents.on("did-finish-load", () => {
 		win.webContents.send("lh:zoom", win.webContents.getZoomFactor());
+		// Late loads (reload, reopen) get the current power state too.
+		win.webContents.send("lh:power-state", powerState);
 	});
 	win.webContents.on("before-input-event", (event, input) => {
 		if (input.type !== "keyDown" || !(input.meta || input.control)) return;
@@ -680,11 +718,26 @@ async function main() {
 
 	// Read the same record/custom theme the server uses before constructing
 	// any native window, including the external development shell.
-	appearance = readAppearance(serverDataDir({
+	runtimeDataDir = serverDataDir({
 		devUrl: process.env.LH_DEV_URL, env: process.env,
 		packagedDataDir: DATA_DIR(), repoRoot: path.join(__dirname, ".."),
-	}));
+	});
+	appearance = readAppearance(runtimeDataDir);
 	nativeTheme.themeSource = themeSourceFor(appearance.mode);
+
+	// T24: seed the snapshot from powerMonitor, persist it for the server's
+	// daily scheduler, then follow on-battery/on-ac. Optional-chained so a
+	// missing API (test fixture, older Electron) is simply a no-op at full power.
+	try {
+		powerState = typeof powerMonitor?.isOnBatteryPower === "function" && powerMonitor.isOnBatteryPower() === true ? "battery" : "power";
+		writePowerState(powerState);
+		if (typeof powerMonitor?.on === "function") {
+			powerMonitor.on("on-battery", () => publishPowerState("battery"));
+			powerMonitor.on("on-ac", () => publishPowerState("power"));
+		}
+	} catch (error) {
+		log(`power monitor setup failed: ${error?.message ?? error}`);
+	}
 
 	// Dev mode: point at a running `next dev` server (LH_DEV_URL) — no
 	// spawn, no packaging, full HMR. The rest of this shell still applies
@@ -788,6 +841,22 @@ async function main() {
 
 	installMenu();
 
+	// Open at login (T05a): the OS login item is the single source of truth
+	// (Task Manager can change it behind our back), so there is no mirror in
+	// settings.json. Never touch it at boot — that is the user's OS choice.
+	ipcMain.handle("lh:login-item:get", (event) => {
+		if (!trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, new URL(url).origin, BrowserWindow)) throw new Error("Untrusted desktop request.");
+		return process.platform === "linux" ? false : app.getLoginItemSettings().openAtLogin;
+	});
+	ipcMain.handle("lh:login-item:set", (event, enabled) => {
+		if (!trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, new URL(url).origin, BrowserWindow)) throw new Error("Untrusted desktop request.");
+		if (typeof enabled !== "boolean") throw new Error("Invalid login-item setting.");
+		if (process.platform === "linux") return false;
+		app.setLoginItemSettings({ openAtLogin: enabled });
+		log(`login item: ${enabled ? "on" : "off"}`);
+		return app.getLoginItemSettings().openAtLogin;
+	});
+
 	// Auto-update (Wave C): wire the updater before the window so the
 	// banner channel is live from first paint; the first check and the 24h
 	// interval fire after it below. setupAutoUpdater's contract: failures
@@ -811,6 +880,11 @@ async function main() {
 	// The renderer's first paint can race did-finish-load — it asks for
 	// the current factor itself (mirrors "lh:zoom" pushes).
 	ipcMain.handle("lh:zoom:get", (event) => BrowserWindow.fromWebContents(event.sender)?.webContents.getZoomFactor() ?? 1);
+	// Power snapshot for a renderer that subscribed after the last push.
+	ipcMain.handle("lh:power:get", (event) => {
+		if (!trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, new URL(url).origin, BrowserWindow)) throw new Error("Untrusted desktop request.");
+		return powerState;
+	});
 	ipcMain.on("lh:expand-window", (event) => {
 		const win = BrowserWindow.fromWebContents(event.sender);
 		if (!win) return;

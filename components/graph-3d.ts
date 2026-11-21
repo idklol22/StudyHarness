@@ -23,8 +23,10 @@
  */
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { effectiveGraphPixelRatio, type PowerState } from "@/src/core";
 import type { CanvasData, GraphRenderSettings, RendererCallbacks } from "./graph-canvas.ts";
 import { clusterHue } from "./cluster-geometry.ts";
+import { subscribePowerState } from "./power-mode.ts";
 import { DEFAULT_TUNING, FRAME_FILL, Layout3D, NODE_HUB, NODE_JUNCTION, NODE_ROOT, clusterBounds, fitDistance, focusGroup, focusSet, frameDistance, hash01, hubId, pickNearest3D, placeLabels, screenPixelsToWorld, type GraphTuning, type LabelCandidate } from "./graph-3d-layout.ts";
 import { clampPixelRatio } from "./graph-resolution.ts";
 
@@ -129,6 +131,8 @@ export class Graph3DRenderer {
 	/** Re-frame once the layout settles even after the learner moved the camera (centre toggled). */
 	private refitForce = false;
 	private reducedMotion: boolean;
+	/** T24: full power by default; the renderer subscribes in the constructor. */
+	private powerState: PowerState = "power";
 	private fitDist = 400;
 	private down: { x: number; y: number; t: number; button: number } | null = null;
 	private radiusScale = RADIUS_PER_SIZE * 2;
@@ -146,7 +150,7 @@ export class Graph3DRenderer {
 		// render on software GL). The quiet node shapes don't need MSAA; render at the configured pixel ratio.
 		this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: true, powerPreference: "default", stencil: false });
 		this.renderer.setClearColor(0x000000, 0);
-		this.renderer.setPixelRatio(this.tune.pixelRatio);
+		this.applyPixelRatio();
 		this.reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
 		this.camera = new THREE.PerspectiveCamera(FOV, 1, 1, 50_000);
@@ -214,6 +218,9 @@ export class Graph3DRenderer {
 		this.cleanup.push(() => { this.controls.removeEventListener("start", controlsStart); this.controls.removeEventListener("end", controlsEnd); this.controls.removeEventListener("change", controlsChange); });
 		const onVisibility = () => { if (!document.hidden) this.kick(); };
 		document.addEventListener("visibilitychange", onVisibility); this.cleanup.push(() => document.removeEventListener("visibilitychange", onVisibility));
+		// Both call sites (graph view + study/knowledge-3d) get power awareness
+		// from here; destroy() runs the unsubscribe with the rest of cleanup.
+		this.cleanup.push(subscribePowerState((state) => this.setPowerState(state)));
 
 		this.resizeObserver = new ResizeObserver(() => this.resize());
 		this.resizeObserver.observe(canvas);
@@ -318,6 +325,21 @@ export class Graph3DRenderer {
 		// An explicit "fit everything" supersedes a selection restore.
 		this.selectionCamera = null;
 		this.interacted = true; this.tweenToFit(); this.kick();
+	}
+
+	/** T24: lower resolution and stop idle rotation on battery; restore on AC.
+	 *  The persisted resolution slider is the user ratio; battery still caps it at 1.
+	 *  One frame is kicked so the change is visible even when the graph is idle. */
+	setPowerState(state: PowerState): void {
+		this.powerState = state;
+		this.applyPixelRatio();
+		this.screenDirty = true;
+		this.kick();
+	}
+
+	/** Compose the view's render-resolution slider with T24's power budget. */
+	private applyPixelRatio(): void {
+		this.renderer.setPixelRatio(effectiveGraphPixelRatio(window.devicePixelRatio || 1, this.powerState, this.tune.pixelRatio));
 	}
 
 	destroy(): void {
@@ -438,7 +460,7 @@ export class Graph3DRenderer {
 		this.setRotationLocked(!t.rotate);
 		// Render resolution is live: only touch the drawing buffer when the value actually changed, so
 		// dragging "Glow" (or any other slider) never resizes the canvas.
-		if (ratioChanged) { this.renderer.setPixelRatio(pixelRatio); this.resize(); }
+		if (ratioChanged) this.resize();
 		this.geometryDirty = this.colorsDirty = this.labelsDirty = this.screenDirty = true;
 		this.kick();
 	}
@@ -764,7 +786,7 @@ export class Graph3DRenderer {
 
 	private resize(): void {
 		const rect = this.canvas.getBoundingClientRect(); if (!rect.width || !rect.height) return;
-		this.renderer.setPixelRatio(this.tune.pixelRatio);
+		this.applyPixelRatio();
 		this.renderer.setSize(rect.width, rect.height, false);
 		this.camera.aspect = rect.width / rect.height; this.camera.updateProjectionMatrix();
 		this.screenDirty = this.labelsDirty = true; this.kick();
@@ -877,7 +899,7 @@ export class Graph3DRenderer {
 
 		// A gentle idle rotation: unless locked, while nothing is selected or hovered and nothing is being dragged; it
 		// resumes a few seconds after the last interaction. Never with reduced motion.
-		const canRotate = !this.rotationLocked && !this.selectedId && this.hoverIdx < 0 && !this.reducedMotion && !this.userInteracting && !this.tween;
+		const canRotate = !this.rotationLocked && !this.selectedId && this.hoverIdx < 0 && !this.reducedMotion && this.powerState !== "battery" && !this.userInteracting && !this.tween;
 		const idle = canRotate && now - this.idleSince > IDLE_RESUME_MS;
 		if (canRotate && !idle && !this.resumeTimer) {
 			this.resumeTimer = setTimeout(() => { this.resumeTimer = null; this.kick(); }, Math.max(50, IDLE_RESUME_MS - (now - this.idleSince) + 20));
