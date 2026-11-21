@@ -183,14 +183,16 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 					title={arranged ? "Restore follow-up windows" : "Arrange follow-up windows"} aria-pressed={arranged === true}
 					className="h-[22px] text-muted-foreground hover:bg-accent hover:text-foreground" onClick={onArrange}><Columns3 aria-hidden="true" /></Button>}
 				<Button type="button" size="icon-xs" variant="ghost" aria-label={state.mode === "popover" ? "Dock side conversation" : "Float side conversation"}
-					title={state.mode === "popover" ? "Pin to side" : "Unpin to float"} onClick={state.mode === "popover" ? onExpand : onFloat}>
+					title={state.mode === "popover" ? "Pin to side" : "Unpin to float"} onClick={state.mode === "popover" ? onExpand : onFloat}
+					className="h-[22px] text-muted-foreground hover:bg-accent hover:text-foreground">
 					{state.mode === "popover" ? <Pin aria-hidden="true" /> : <PinOff aria-hidden="true" />}
 				</Button>
-				<Button type="button" size="icon-xs" variant="ghost" aria-label="Close side conversation" title="Close" onClick={onClose}><X aria-hidden="true" /></Button>
+				<Button type="button" size="icon-xs" variant="ghost" aria-label="Close side conversation" title="Close" onClick={onClose}
+					className="h-[22px] text-muted-foreground hover:bg-accent hover:text-foreground"><X aria-hidden="true" /></Button>
 			</div>
 			<div ref={scrollRef} data-side-scroll="" className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto font-prose">
 				{state.messages.map((message) => (
-					<div key={message.id} data-testid={message.role === "user" ? "side-learner-message" : "side-helper-message"} className={message.role === "user" ? "ml-auto flex w-fit max-w-[70%] flex-col gap-1.5 rounded-xl bg-muted px-3 py-2 text-sm [overflow-wrap:anywhere]" : "flex flex-col gap-1.5 text-sm"}>
+					<div key={message.id} data-testid={message.role === "user" ? "side-learner-message" : "side-helper-message"} data-source-message-id={message.id} className={message.role === "user" ? "ml-auto flex w-fit max-w-[70%] flex-col gap-1.5 rounded-xl bg-muted px-3 py-2 text-sm [overflow-wrap:anywhere]" : "flex flex-col gap-1.5 text-sm"}>
 						{message.quotes?.map((quote, index) => <Passage key={index} text={quote} citation={collectCitations(message.quoteCitations?.[index] ?? "")[0]?.citation} />)}
 						{message.role === "user" ? <p className="whitespace-pre-wrap font-medium">{message.text}</p> : <>
 							{message.role === "assistant" && message.model && <span data-testid="side-model-label" title={message.model} className="font-ui text-[11px] leading-[1.4] text-muted-foreground">{prettyModel(message.model!, true)}</span>}
@@ -273,7 +275,7 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 			</div>
 			{/* Scoped to this window's scroll area: selecting an answer here can
 			    branch a nested follow-up, never touch teacher prose. */}
-			<SelectionToolbar viewport={scrollEl} actions={nestedActions} />
+			<SelectionToolbar viewport={scrollEl} actions={nestedActions} zClass="z-[70]" />
 			{cropSource && <ScreenCropOverlay src={cropSource}
 				onCancel={() => setCropSource(null)}
 				onConfirm={(image) => { attachments.addContent(image); setCropSource(null); }} />}

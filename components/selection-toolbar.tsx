@@ -106,8 +106,10 @@ function selectionVisible(range: Range, viewport: HTMLElement): boolean {
 	return false;
 }
 
-/** The floating toolbar over a tutor-text selection inside `viewport`. */
-export function SelectionToolbar({ viewport, actions }: { viewport: HTMLElement | null; actions: readonly SelectionAction[] }) {
+/** The floating toolbar over a tutor-text selection inside `viewport`.
+ *  `zClass` overrides the default z-50 so a side-window toolbar can paint
+ *  above the 60/61 follow-up popovers; the transcript keeps the default. */
+export function SelectionToolbar({ viewport, actions, zClass = "z-50" }: { viewport: HTMLElement | null; actions: readonly SelectionAction[]; zClass?: string }) {
 	const controller = useOptionalInteractionLayers();
 	const [state, setState] = useState<{ capture: CapturedSelection; position: SelectionActionPoint } | null>(null);
 	const toolbarRef = useRef<HTMLDivElement>(null);
@@ -190,7 +192,7 @@ export function SelectionToolbar({ viewport, actions }: { viewport: HTMLElement 
 			role="toolbar"
 			aria-label="Selection actions"
 			data-testid="selection-toolbar"
-			className="fixed z-50 flex max-w-[calc(100vw-1rem)] gap-1"
+			className={`fixed ${zClass} flex max-w-[calc(100vw-1rem)] gap-1`}
 			style={{ left: state.position.x, top: state.position.y }}
 			onKeyDown={(event) => {
 				event.stopPropagation();

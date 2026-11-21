@@ -397,8 +397,8 @@ export function useSideThread(chatId: string, messages: readonly LhMessage[], ge
 			const existing = threadsRef.current.some((thread) => thread.id === current.threadId);
 			const working = current.segmentId === sideSegmentId(messagesRef.current) ? workingRef.current?.() : undefined;
 			const chosen = current.model;
-			const identity = current.parentThreadId ? { threadId: current.threadId, parentThreadId: current.parentThreadId }
-				: existing ? { threadId: current.threadId } : { anchor: {
+			const identity = existing ? { threadId: current.threadId }
+				: current.parentThreadId ? { threadId: current.threadId, parentThreadId: current.parentThreadId } : { anchor: {
 					messageId: current.segmentId, partId: `${current.segmentId}-t0`, blockIndex: 0, blockText: "This teaching segment and its question.",
 				} };
 			const response = await fetch(`/api/chats/${chatId}/side-chats`, {
