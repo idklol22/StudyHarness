@@ -121,6 +121,9 @@ export * from "./side-chat.ts";
 // side-thread-windows.ts (floating follow-up layout): pure localStorage
 // shape/key and defensive parse/serialize. Browser-safe.
 export * from "./side-thread-windows.ts";
+// T50: the pure registry/renderable id seam. Collapsed follow-ups stay in the
+// workspace registry (so their layout survives) but are never drawn as windows.
+export * from "./follow-up-windows.ts";
 // T29: pure, scroll-independent follow-up window geometry. Browser-safe.
 export * from "./follow-up-frame.ts";
 export * from "./plugins.ts";

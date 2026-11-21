@@ -127,7 +127,9 @@ function streamWindow(window: SideThreadState, action: SideStreamAction): SideTh
 }
 
 /** Multi-window reducer. Stream actions are keyed by threadId so a stale
- *  stream can never overwrite a different (or closed) window. */
+ *  stream can never overwrite a different (or closed) window. Opening is
+ *  additive (T50): a spawn only ever writes its OWN window/frame/collapse
+ *  entry. No other threadId is closed, replaced or relocated by it. */
 export function sideThreadReducer(state: SideThreadManagerState = emptySideThreadManager, action: SideThreadAction): SideThreadManagerState {
 	switch (action.type) {
 		case "open": {
@@ -363,6 +365,8 @@ export function useSideThread(chatId: string, messages: readonly LhMessage[], ge
 		else detach(threadId);
 	}, [attach, cascadeFromFocused, detach]);
 	const openNested = useCallback((parentThreadId: string, passage: SidePassage, anchor: SideThreadAnchor) => {
+		// T50: a child is an independent window with its own id; the parent stays
+		// open at its own frame and keeps its own draft/model.
 		const parent = managerRef.current.windows[parentThreadId];
 		if (!parent || !canNestFollowUp(parentThreadId, threadsRef.current)) return;
 		const viewport = viewportSize();

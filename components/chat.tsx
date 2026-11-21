@@ -1137,15 +1137,19 @@ export function Chat({
 			toggle: () => recording.toggleFor({ id: destinationId, append: (text) => sideThread.saveDraft(id, joinDictation(sideThread.draftFor(id), text), true) }),
 			finish: () => recording.finishFor(destinationId) };
 	};
-	// T27: every open follow-up is handed to the workspace as a uniform window.
-	// All existing seams (drafts, dictation, model, nested threads, pill stack)
-	// stay owned here — the workspace only decides where the window is drawn.
+	// T27/T50: every managed follow-up is handed to the workspace as a uniform
+	// window — including collapsed ones. The workspace keeps all of them in its
+	// registry (so a closed-in-view window keeps its slot/frame and a nested
+	// child can still find its parent) and simply does not draw the collapsed
+	// ones. All other seams (drafts, dictation, model, pill stack) stay owned
+	// here; the workspace only decides where a window is drawn.
 	const workspaceFollowups: WorkspaceFollowup[] = sideWindowList
-		.filter((window) => !sideThread.collapsed[window.threadId])
 		.map((window) => {
 			const id = window.threadId;
 			return {
 				state: window,
+				collapsed: sideThread.collapsed[id] === true,
+				parentThreadId: window.parentThreadId,
 				depth: sideDepthOf(id),
 				frame: sideThread.frames[id] ?? null,
 				focused: sideThread.manager.focusedThreadId === id,

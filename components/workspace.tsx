@@ -15,7 +15,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { FolderIcon, GripVertical, LayoutGridIcon, XIcon } from "lucide-react";
-import { isTypingElement, resolveSettings, sanitizeUserSettings, threadPillTitle, type ChatPlacement, type ChatSettings, type LhMessage } from "@/src/core";
+import { followupRegistryIds, followupRenderableIds, isTypingElement, resolveSettings, sanitizeUserSettings, threadPillTitle, type ChatPlacement, type ChatSettings, type FollowupWindowRef, type LhMessage } from "@/src/core";
 import {
 	activeTabForSlot, axisLock, beginDragGesture, bindingForAction, columnAtPoint, createWheelRouterState, DEFAULT_COLUMN_WIDTH, dragDecisionFor, dragMoveState, emptyWorkspaceLayout, endDragGesture, eventBinding, focusTab, isDoubleTap, kbdEventForAction, KEYBOARD_ACTIONS, KEYMAP_CHANGED_EVENT, layoutFromSideWindows, MIN_COLUMN_WIDTH, MIN_WINDOW_WIDTH, newWindowAction, nextTabId, normalizeWheelDelta, openNestedFollowup, overviewDropAction, parseWorkspaceLayout, pickHorizontalIndex, previewRect, resetSizes, routeHorizontalWheel, rowPageScroll, serializeWorkspaceLayout, sideWindowsStorageKey, sizeWindow, SNAP_MARGIN, snapEdge, stackTargetForFocus, windowFocusClass, workspaceFocusOrder, workspaceReducer, workspaceStorageKey,
 	type DragGesture, type Frame, type KeyAction, type OverviewDropTarget, type PreviewRect, type ScrollableRect, type SnapEdge, type WheelRouterState, type WorkspaceAction,
@@ -50,6 +50,10 @@ export interface TiledChatPayload {
 export type WorkspaceFollowup = SideThreadHandlers & {
 	state: SideThreadState;
 	depth: number;
+	/** T50: collapsed follow-ups stay in the registry but are never drawn here;
+	 *  Chat renders their bottom-left pill instead. */
+	collapsed?: boolean;
+	parentThreadId?: string;
 	frame?: Frame | null;
 	focused?: boolean;
 	arranged?: boolean;
@@ -166,14 +170,32 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	const wheelRafRef = useRef<number | null>(null);
 	const wheelIdleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+	const followupByThread = useMemo(() => {
+		const map: Record<string, WorkspaceFollowup> = {};
+		for (const followup of followups ?? []) map[followup.state.threadId] = followup;
+		return map;
+	}, [followups]);
+	const followupByThreadRef = useRef(followupByThread); followupByThreadRef.current = followupByThread;
+
+	// T50: the registry keeps EVERY managed follow-up, collapsed ones included.
+	// That is what preserves a pill's stored slot/frame through reconcile and
+	// lets a nested child resolve a collapsed parent. Only the renderable subset
+	// is drawn; Chat owns the bottom-left pills for the rest.
+	const followupRefs = useMemo<FollowupWindowRef[]>(() => (followups ?? []).map((followup) => ({
+		threadId: followup.state.threadId,
+		collapsed: followup.collapsed,
+		parentThreadId: followup.parentThreadId ?? followup.state.parentThreadId,
+	})), [followups]);
+	const followupIds = useMemo(() => followupRegistryIds(followupRefs), [followupRefs]);
+	const renderableIds = useMemo(() => new Set(followupRenderableIds(followupRefs)), [followupRefs]);
+
 	// The registry is derived from the durable sources; it is never itself
 	// persisted. A stale stored id is simply pruned on the next reconcile.
 	const registry = useMemo(() => {
 		const map: Record<string, WorkspaceWindow> = {};
-		for (const followup of followups ?? []) {
-			const threadId = followup.state.threadId;
-			const id = `followup:${threadId}`;
-			map[id] = { id, kind: "followup", refId: threadId,
+		for (const id of followupIds) {
+			const followup = followupByThread[id.slice("followup:".length)]!;
+			map[id] = { id, kind: "followup", refId: followup.state.threadId,
 				title: threadPillTitle(followup.state.messages.find((message) => message.role === "user")?.text ?? "Follow-up") };
 		}
 		for (const item of panel?.items ?? []) {
@@ -192,16 +214,21 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			}
 		}
 		return map;
-	}, [followups, panel?.items, workspaceChats, chatId]);
+	}, [followupIds, followupByThread, panel?.items, workspaceChats, chatId]);
 	const registryRef = useRef(registry); registryRef.current = registry;
 	const signature = Object.keys(registry).sort().join("|");
 
-	const followupByThread = useMemo(() => {
-		const map: Record<string, WorkspaceFollowup> = {};
-		for (const followup of followups ?? []) map[followup.state.threadId] = followup;
+	// Render-only projection. Collapsed follow-ups have no tile, tab, float,
+	// popover or overview card — but their registry entry (and layout record)
+	// above is deliberately left untouched.
+	const renderRegistry = useMemo(() => {
+		const map: Record<string, WorkspaceWindow> = {};
+		for (const [id, window] of Object.entries(registry)) {
+			if (window.kind === "followup" && !renderableIds.has(id)) continue;
+			map[id] = window;
+		}
 		return map;
-	}, [followups]);
-	const followupByThreadRef = useRef(followupByThread); followupByThreadRef.current = followupByThread;
+	}, [registry, renderableIds]);
 
 	const chatIndexById = useMemo(() => {
 		const map: Record<string, number> = {};
@@ -1108,13 +1135,15 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	/** T35: a 28 px browser-style strip for a multi-tab slot. Tabs scroll
 	 *  horizontally (96 px minimum) on narrow screens. */
 	const tabStrip = (slot: string[], columnId: string, slotIndex: number): ReactNode => {
-		const activeId = activeTabForSlot(layout, slot);
+		// A collapsed follow-up keeps its slot record but gets no tab.
+		const tabs = slot.filter((id) => renderRegistry[id]);
+		const activeId = activeTabForSlot(layout, tabs);
 		return <div data-testid="workspace-tab-strip" data-sw-stack-target={activeId}
 			data-sw-stack-slot={`${columnId}:${slotIndex}`}
 			role="tablist" aria-label="Window tabs"
 			className="flex h-7 min-w-0 shrink-0 items-stretch overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-			{slot.map((tabId) => {
-				const item = registry[tabId];
+			{tabs.map((tabId) => {
+				const item = renderRegistry[tabId];
 				if (!item) return null;
 				const active = tabId === activeId;
 				return <div key={tabId} data-testid="workspace-tab" data-window-id={tabId}
@@ -1161,8 +1190,12 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	 *  byte-for-byte the old chrome: a 32 px title bar and no strip. */
 	const dockedSlot = (slot: string[], column: WorkspaceColumn, at: number): ReactNode => {
 		const anchor = slot[0]!;
-		const id = activeTabForSlot(layout, slot);
-		const window = registry[id] ?? registry[anchor];
+		// T50: hide only collapsed follow-ups at render time. The slot, its
+		// height override and its place in the column stay exactly as stored.
+		const tabs = slot.filter((id) => renderRegistry[id]);
+		if (!tabs.length) return null;
+		const id = activeTabForSlot(layout, tabs);
+		const window = renderRegistry[id];
 		if (!window) return null;
 		const focused = layout.focusedId === id;
 		const insertion = drag?.insert;
@@ -1178,14 +1211,16 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 				className={cn("flex min-h-[120px] min-w-[200px] flex-col rounded-lg border border-border bg-card",
 					height === undefined ? "flex-1" : "shrink-0",
 					windowFocusClass(focused))}>
-				{chrome(id, window, focused, chatIndexById[id] ?? 0, { slot, columnId: column.id, slotIndex: at }, true)}
+				{chrome(id, window, focused, chatIndexById[id] ?? 0, { slot: tabs, columnId: column.id, slotIndex: at }, true)}
 			</div>
 		</Fragment>;
 	};
 
 	const floatingWindow = (id: string): ReactNode => {
-		const window = registry[id];
+		const window = renderRegistry[id];
 		const frame = layout.floating[id];
+		// T50: a collapsed follow-up keeps its frame in the layout but draws no
+		// float. The pill stack in Chat is its only visible surface.
 		if (!window || !frame) return null;
 		const focused = layout.focusedId === id;
 		if (window.kind === "followup") {
@@ -1211,11 +1246,12 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 		</FloatWindowShell>;
 	};
 
-	const windowIds = Object.keys(registry);
+	const windowIds = Object.keys(renderRegistry);
 	const hasWindows = windowIds.length > 0;
 	// T36: card order is exactly the focus order (stacks show every tab, floats
 	// follow z-order). Derived, never stored, so reconcile adds/removes cards.
-	const overviewIds = useMemo(() => workspaceFocusOrder(layout), [layout]);
+	// T50: collapsed follow-ups have a layout record but no overview card.
+	const overviewIds = useMemo(() => workspaceFocusOrder(layout).filter((id) => renderRegistry[id]), [layout, renderRegistry]);
 	const overviewButton = <button type="button" data-testid="workspace-overview-button" aria-label="Overview"
 		onClick={toggleOverview}
 		className="flex size-6 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground hover:bg-accent hover:text-foreground">
@@ -1325,7 +1361,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 							className={cn("grid gap-2 overflow-y-auto",
 								narrow ? "grid-cols-2" : "grid-cols-[repeat(auto-fill,minmax(180px,1fr))]")}>
 							{overviewIds.map((id, index) => {
-								const item = registry[id];
+								const item = renderRegistry[id];
 								if (!item) return null;
 								const focused = layout.focusedId === id;
 								return <div key={id} data-testid="workspace-overview-card" data-overview-card
