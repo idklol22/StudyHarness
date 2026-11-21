@@ -129,7 +129,9 @@ function pointer(f: WheelFixture, element: HTMLElement, type: string,
 	at: { x: number; y: number; alt?: boolean; shift?: boolean }): void {
 	const event = new f.dom.window.Event(type, { bubbles: true, cancelable: true });
 	Object.assign(event, {
-		pointerId: 1, button: 0, clientX: at.x, clientY: at.y,
+		pointerId: 1, button: 0,
+		buttons: type === "pointerup" || type === "pointercancel" ? 0 : 1,
+		clientX: at.x, clientY: at.y,
 		altKey: at.alt === true, shiftKey: at.shift === true,
 	});
 	act(() => { element.dispatchEvent(event); });

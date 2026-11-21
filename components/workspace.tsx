@@ -17,8 +17,8 @@ import { useRouter } from "next/navigation";
 import { FolderIcon, GripVertical, LayoutGridIcon, XIcon } from "lucide-react";
 import { isTypingElement, resolveSettings, sanitizeUserSettings, threadPillTitle, type ChatPlacement, type ChatSettings, type LhMessage } from "@/src/core";
 import {
-	activeTabForSlot, axisLock, bindingForAction, columnAtPoint, createWheelRouterState, DEFAULT_COLUMN_WIDTH, dragDecisionFor, emptyWorkspaceLayout, eventBinding, focusTab, isDoubleTap, kbdEventForAction, KEYBOARD_ACTIONS, KEYMAP_CHANGED_EVENT, layoutFromSideWindows, MIN_COLUMN_WIDTH, MIN_WINDOW_WIDTH, newWindowAction, nextTabId, normalizeWheelDelta, openNestedFollowup, overviewDropAction, parseWorkspaceLayout, pickHorizontalIndex, previewRect, resetSizes, routeHorizontalWheel, rowPageScroll, serializeWorkspaceLayout, sideWindowsStorageKey, sizeWindow, SNAP_MARGIN, snapEdge, stackTargetForFocus, workspaceFocusOrder, workspaceReducer, workspaceStorageKey,
-	type Frame, type KeyAction, type OverviewDropTarget, type PreviewRect, type ScrollableRect, type SnapEdge, type WheelRouterState, type WorkspaceAction,
+	activeTabForSlot, axisLock, beginDragGesture, bindingForAction, columnAtPoint, createWheelRouterState, DEFAULT_COLUMN_WIDTH, dragDecisionFor, dragMoveState, emptyWorkspaceLayout, endDragGesture, eventBinding, focusTab, isDoubleTap, kbdEventForAction, KEYBOARD_ACTIONS, KEYMAP_CHANGED_EVENT, layoutFromSideWindows, MIN_COLUMN_WIDTH, MIN_WINDOW_WIDTH, newWindowAction, nextTabId, normalizeWheelDelta, openNestedFollowup, overviewDropAction, parseWorkspaceLayout, pickHorizontalIndex, previewRect, resetSizes, routeHorizontalWheel, rowPageScroll, serializeWorkspaceLayout, sideWindowsStorageKey, sizeWindow, SNAP_MARGIN, snapEdge, stackTargetForFocus, windowFocusClass, workspaceFocusOrder, workspaceReducer, workspaceStorageKey,
+	type DragGesture, type Frame, type KeyAction, type OverviewDropTarget, type PreviewRect, type ScrollableRect, type SnapEdge, type WheelRouterState, type WorkspaceAction,
 	type WorkspaceColumn, type WorkspaceLayout, type WorkspaceWindow,
 } from "@/src/core";
 import { cn } from "@/lib/utils";
@@ -822,12 +822,11 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			width: measured?.width ?? DEFAULT_COLUMN_WIDTH, height: measured?.height ?? 320 };
 		const offsetX = event.clientX - start.x;
 		const offsetY = event.clientY - start.y;
-		const originX = event.clientX;
-		const originY = event.clientY;
-		// T43 — a plain click has no placement to commit. There is no seeded
-		// `undock` any more: `moved` gates the DOM stack/reorder/split branches
-		// and every preview update until the pointer leaves the 4 px threshold.
-		let moved = false;
+		// T43 — a plain click has no placement to commit. T45 — the gesture is
+		// armed by pointerdown and only accepted once the pointer travels past
+		// the threshold WITH the primary button held. `gesture.started` gates
+		// the DOM stack/reorder/split branches and every preview update.
+		let gesture: DragGesture | null = beginDragGesture({ x: event.clientX, y: event.clientY });
 		let drop: Drop | null = null;
 		const clearDrag = (extra: Partial<DragState> = {}): DragState => ({
 			id, edge: null, preview: null, insert: null, floatFrame: null,
@@ -836,8 +835,22 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 		setDrag(clearDrag());
 
 		const move = (e: PointerEvent) => {
-			if (!moved && Math.abs(e.clientX - originX) + Math.abs(e.clientY - originY) < 4) return;
-			moved = true;
+			const next = dragMoveState(gesture, { x: e.clientX, y: e.clientY, buttons: e.buttons });
+			gesture = next.gesture;
+			if (!next.accepted) {
+				// A buttonless move cancels an armed-but-abandoned session (a
+				// missed pointerup followed by a hover): detach every listener,
+				// drop the stale decision and clear the overlay so no later
+				// "up" can commit a snap the user never performed.
+				if (gesture === null) {
+					handle.removeEventListener("pointermove", move);
+					handle.removeEventListener("pointerup", up);
+					handle.removeEventListener("pointercancel", cancel);
+					drop = null;
+					setDrag(null);
+				}
+				return;
+			}
 			const bounds = area?.getBoundingClientRect();
 			if (!bounds) return;
 
@@ -925,7 +938,8 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 				index: columnId ? insertionIndex(columnId, e.clientY) : undefined,
 				width: widthOf(id, previous),
 				shortAxis: shortRef.current,
-				moved,
+				floating: !!floating,
+				moved: gesture?.started ?? false,
 			});
 			if (!decision) return;
 			if (decision.kind === "dock") {
@@ -941,6 +955,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			}
 		};
 		const up = () => {
+			gesture = endDragGesture();
 			handle.removeEventListener("pointermove", move);
 			handle.removeEventListener("pointerup", up);
 			handle.removeEventListener("pointercancel", cancel);
@@ -960,6 +975,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			else setLayout((previous) => workspaceReducer(previous, { type: "undock", id, frame: finalDrop.frame }));
 		};
 		const cancel = () => {
+			gesture = endDragGesture();
 			handle.removeEventListener("pointermove", move);
 			handle.removeEventListener("pointerup", up);
 			handle.removeEventListener("pointercancel", cancel);
@@ -980,14 +996,20 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 		const handle = event.currentTarget;
 		handle.setPointerCapture?.(event.pointerId);
 		const cardRect = handle.getBoundingClientRect();
-		const startX = event.clientX;
-		const startY = event.clientY;
+		let gesture: DragGesture | null = beginDragGesture({ x: event.clientX, y: event.clientY });
 		let state: OverviewDragState = { id, moved: false, target: null, action: null, preview: null };
 		overviewDragRef.current = state;
 		setOverviewDrag(state);
 
 		const move = (e: PointerEvent) => {
-			if (!state.moved && Math.abs(e.clientX - startX) + Math.abs(e.clientY - startY) < 4) return;
+			const next = dragMoveState(gesture, { x: e.clientX, y: e.clientY, buttons: e.buttons });
+			gesture = next.gesture;
+			if (!next.accepted) {
+				// A buttonless move after a missed pointerup abandons the card
+				// gesture immediately instead of leaving a stale drop armed.
+				if (gesture === null) clear();
+				return;
+			}
 			const under = document.elementFromPoint?.(e.clientX, e.clientY) ?? null;
 			const card = under?.closest<HTMLElement>("[data-overview-card]") ?? null;
 			const overId = card?.getAttribute("data-window-id") ?? null;
@@ -1016,6 +1038,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			setOverviewDrag(state);
 		};
 		const clear = () => {
+			gesture = endDragGesture();
 			handle.removeEventListener("pointermove", move);
 			handle.removeEventListener("pointerup", up);
 			handle.removeEventListener("pointercancel", cancel);
@@ -1154,9 +1177,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 				style={height !== undefined ? { height } : undefined}
 				className={cn("flex min-h-[120px] min-w-[200px] flex-col rounded-lg border border-border bg-card",
 					height === undefined ? "flex-1" : "shrink-0",
-					focused
-						? "outline outline-1 -outline-offset-1 outline-[var(--lh-accent)]"
-						: "opacity-30 transition-opacity hover:opacity-100 focus-within:opacity-100")}>
+					windowFocusClass(focused))}>
 				{chrome(id, window, focused, chatIndexById[id] ?? 0, { slot, columnId: column.id, slotIndex: at }, true)}
 			</div>
 		</Fragment>;

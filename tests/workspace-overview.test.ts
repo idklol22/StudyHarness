@@ -158,7 +158,11 @@ function click(f: WheelFixture, element: Element): void {
 
 function pointer(f: WheelFixture, element: Element, type: string, at: { x: number; y: number }): void {
 	const event = new f.dom.window.Event(type, { bubbles: true, cancelable: true });
-	Object.assign(event, { pointerId: 1, button: 0, clientX: at.x, clientY: at.y });
+	Object.assign(event, {
+		pointerId: 1, button: 0,
+		buttons: type === "pointerup" || type === "pointercancel" ? 0 : 1,
+		clientX: at.x, clientY: at.y,
+	});
 	act(() => { element.dispatchEvent(event); });
 }
 

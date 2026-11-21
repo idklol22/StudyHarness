@@ -3,7 +3,7 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { ArrowRight, Camera, Columns3, CornerDownLeft, GripVertical, MessageCircleQuestion, Mic, Minus, Paperclip, Pin, PinOff, Square, X } from "lucide-react";
-import { actionForBinding, collectCitations, eventBinding, fallbackProviderLabel, initialFollowUpFrame, SIDE_QUOTE_MAX_CHARS, SIDE_QUESTION_MAX_CHARS, type ChatSettings, type TextSelector, type TutorCitation } from "@/src/core";
+import { actionForBinding, collectCitations, eventBinding, fallbackProviderLabel, initialFollowUpFrame, SIDE_QUOTE_MAX_CHARS, SIDE_QUESTION_MAX_CHARS, windowFocusClass, type ChatSettings, type TextSelector, type TutorCitation } from "@/src/core";
 import { prettyModel } from "@/components/usage-format";
 import { cn } from "@/lib/utils";
 import { rmsToMeter, type DictationPhase } from "./dictation";
@@ -337,15 +337,14 @@ const RESIZE_HANDLES: { edge: SideThreadResizeEdge; className: string }[] = [
  * T27 shared floating shell. One fixed-frame chrome for every floating window
  * in the workspace — follow-ups (`SideThreadPopover`), reader items and chats —
  * so a follow-up pulled out of a column looks exactly like one that was never
- * docked. The eight border/corner handles and the 30% unfocused opacity live
- * here once; callers only supply content and a resize callback. Docked windows
+ * docked. The eight border/corner handles and the focus outline live here
+ * once; callers only supply content and a resize callback. Docked windows
  * borrow the same title typography through `SideThreadBody`.
  */
-export function FloatWindowShell({ boxRef, frame, focused, dim, testId, zIndex, style, className, children, onFocus, onPointerDown, onPointerEnter, onResize, ariaLabel }: {
+export function FloatWindowShell({ boxRef, frame, focused, testId, zIndex, style, className, children, onFocus, onPointerDown, onPointerEnter, onResize, ariaLabel }: {
 	boxRef: React.Ref<HTMLDivElement>;
 	frame: SideThreadFrame | null;
 	focused?: boolean;
-	dim?: boolean;
 	testId?: string;
 	zIndex?: number;
 	style?: React.CSSProperties;
@@ -358,12 +357,11 @@ export function FloatWindowShell({ boxRef, frame, focused, dim, testId, zIndex, 
 	onResize: (event: React.PointerEvent<HTMLElement>, edge: SideThreadResizeEdge) => void;
 	ariaLabel?: string;
 }) {
-	const faded = dim ?? !focused;
 	return <div ref={boxRef} role="dialog" aria-label={ariaLabel ?? "Floating window"} data-testid={testId} data-focused={focused === true}
 		onPointerDown={onPointerDown ?? onFocus} onFocusCapture={onFocus} onPointerEnter={onPointerEnter}
 		style={{ position: "fixed", zIndex: zIndex ?? (focused ? 61 : 60), ...(frame ? { left: frame.x, top: frame.y, width: frame.width, height: frame.height } : {}), ...style }}
 		className={cn("lh-no-drag flex min-h-[120px] min-w-[200px] flex-col overflow-hidden rounded-lg border border-border bg-card p-3 text-sm shadow-lg",
-			faded && "opacity-30 transition-opacity duration-150 motion-reduce:transition-none hover:opacity-100 focus-within:opacity-100", className)}>
+			windowFocusClass(focused === true), className)}>
 		{children}
 		{RESIZE_HANDLES.map(({ edge, className }) => <div key={edge} aria-hidden="true" data-side-resize={edge}
 			data-testid={edge === "s" ? "side-thread-resize" : `side-thread-resize-${edge}`}

@@ -196,7 +196,7 @@ after(() => {
 });
 
 interface MountedWorkspace {
-	pointer(type: string, x: number, y: number, shiftKey?: boolean): void;
+	pointer(type: string, x: number, y: number, shiftKey?: boolean, buttons?: number): void;
 	header(): HTMLElement;
 	float(): HTMLElement | null;
 	frames: Frame[];
@@ -248,9 +248,10 @@ async function mountFollowupWorkspace(): Promise<MountedWorkspace> {
 		frames,
 		header,
 		float() { return document.querySelector<HTMLElement>('[data-testid="side-thread-popover"]'); },
-		pointer(type, x, y, shiftKey = false) {
+		pointer(type, x, y, shiftKey = false,
+			buttons = type === "pointerup" || type === "pointercancel" ? 0 : 1) {
 			const event = new dom.window.Event(type, { bubbles: true, cancelable: true });
-			Object.assign(event, { pointerId: 1, button: 0, clientX: x, clientY: y, shiftKey });
+			Object.assign(event, { pointerId: 1, button: 0, buttons, clientX: x, clientY: y, shiftKey });
 			act(() => { header().dispatchEvent(event); });
 		},
 		async dispose() {
@@ -261,7 +262,7 @@ async function mountFollowupWorkspace(): Promise<MountedWorkspace> {
 }
 
 describe("mounted follow-up header uses the single snap-aware drag path", () => {
-	it("pointerdown → move into the snap band → up docks it, with no earlier frame write", async () => {
+	it("pointerdown → move into the top snap band → up docks it, with no earlier frame write", async () => {
 		const f = await mountFollowupWorkspace();
 		try {
 			assert.deepEqual(JSON.parse(store.get(workspaceStorageKey("fixture"))!), mountedLayout);
@@ -270,12 +271,12 @@ describe("mounted follow-up header uses the single snap-aware drag path", () => 
 			assert.match(before, /top:\s*100px/);
 
 			f.pointer("pointerdown", 700, 110);             // grab offset (100, 10)
-			f.pointer("pointermove", 10, 300);             // 10 px from the left edge → dock
+			f.pointer("pointermove", 500, 10);             // 10 px from the top bar → dock
 			assert.ok(document.querySelector('[data-testid="workspace-snap-preview"]'), "the shared 24 px preview shows");
 			assert.equal(f.frames.length, 0, "no local frame move before pointerup");
 			assert.equal(f.float()!.getAttribute("style"), before, "the float has not moved yet");
 
-			f.pointer("pointerup", 10, 300);
+			f.pointer("pointerup", 500, 10);
 			assert.equal(f.float(), null, "the float is gone after the drop");
 			const docked = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="workspace-window"]'))
 				.some((node) => node.getAttribute("data-window-id") === id);
@@ -289,33 +290,77 @@ describe("mounted follow-up header uses the single snap-aware drag path", () => 
 		try {
 			const before = f.float()!.getAttribute("style")!;
 			f.pointer("pointerdown", 700, 110);
-			f.pointer("pointermove", 10, 300, true);       // inside the band, but Shift → free
+			f.pointer("pointermove", 500, 10, true);       // inside the top band, but Shift → free
 			assert.equal(document.querySelector('[data-testid="workspace-snap-preview"]'), null, "no snap preview with Shift");
 			assert.equal(f.frames.length, 0, "no local frame move before pointerup");
 			assert.equal(f.float()!.getAttribute("style"), before);
 
-			f.pointer("pointerup", 10, 300, true);
+			f.pointer("pointerup", 500, 10, true);
 			assert.ok(f.float(), "still floating");
 			// The drop goes straight through workspaceReducer (undock), not
 			// through the popover's resize-only onFrame mirror.
 			const style = f.float()!.getAttribute("style")!;
-			assert.match(style, /left:\s*-90px/);
-			assert.match(style, /top:\s*290px/);
+			assert.match(style, /left:\s*400px/);  // 500 - grab offset 100
+			assert.match(style, /top:\s*0(?:px)?;/); // 10 - grab offset 10
 			assert.deepEqual(f.frames, [], "the drag itself still wrote no frame via onFrame");
 		} finally { await f.dispose(); }
 	});
 
-	it("a few pixels inside the board but outside the band still docks via move", async () => {
+	it("a drop inside the board outside the top band keeps the exact free frame", async () => {
 		const f = await mountFollowupWorkspace();
 		try {
 			const before = f.float()!.getAttribute("style")!;
 			f.pointer("pointerdown", 700, 110);
-			f.pointer("pointermove", 130, 300);             // well inside the board, outside the 24 px band
+			f.pointer("pointermove", 130, 300);             // inside the board, outside the top band
+			assert.equal(document.querySelector('[data-testid="workspace-snap-preview"]'), null, "no preview away from the top");
 			assert.equal(f.frames.length, 0);
 			assert.equal(f.float()!.getAttribute("style"), before);
 			f.pointer("pointerup", 130, 300);
-			assert.equal(f.float(), null, "docked as a column move, not a free drop");
-			assert.ok(document.querySelector('[data-testid="workspace-column-col-a"]'));
+			assert.ok(f.float(), "a floating window never docks outside the top band");
+			const style = f.float()!.getAttribute("style")!;
+			assert.match(style, /left:\s*30px/);   // 130 - grab offset 100
+			assert.match(style, /top:\s*290px/);   // 300 - grab offset 10
+			assert.deepEqual(f.frames, []);
+			assert.ok(document.querySelector('[data-testid="workspace-column-col-a"]'), "the docked column is untouched");
+		} finally { await f.dispose(); }
+	});
+});
+
+describe("mounted follow-up header — T45 held-button reproducer", () => {
+	it("hover with no pointerdown never previews, writes a frame or persists a layout", async () => {
+		const f = await mountFollowupWorkspace();
+		try {
+			const before = f.float()!.getAttribute("style")!;
+			const beforeStore = store.get(workspaceStorageKey("fixture"));
+			f.pointer("pointermove", 10, 300, false, 0);  // left edge, no button, no pointerdown
+			f.pointer("pointermove", 500, 10, false, 0);  // top edge, still no button
+			assert.equal(document.querySelector('[data-testid="workspace-snap-preview"]'), null, "no snap preview on hover");
+			assert.equal(f.frames.length, 0);
+			assert.equal(f.float()!.getAttribute("style"), before, "no frame write");
+			assert.equal(store.get(workspaceStorageKey("fixture")), beforeStore, "no persisted layout change");
+		} finally { await f.dispose(); }
+	});
+
+	it("a stale armed session is cancelled by a buttonless hover so no later up can dock", async () => {
+		const f = await mountFollowupWorkspace();
+		try {
+			const before = f.float()!.getAttribute("style")!;
+			const beforeStore = store.get(workspaceStorageKey("fixture"));
+
+			f.pointer("pointerdown", 700, 110, false, 1);  // arm the gesture
+			f.pointer("pointermove", 10, 300, false, 0);   // lost pointerup, then a hover with no button
+			assert.equal(document.querySelector('[data-testid="workspace-snap-preview"]'), null,
+				"no preview: the old code docked here on an ordinary hover");
+			assert.equal(f.float()!.getAttribute("style"), before);
+
+			// The listeners were detached, so neither event can commit a snap.
+			f.pointer("pointermove", 10, 300, false, 1);
+			f.pointer("pointerup", 10, 300, false, 1);
+			assert.ok(f.float(), "still floating — no dock from the cancelled session");
+			assert.equal(f.float()!.getAttribute("style"), before, "the original frame is unchanged");
+			assert.equal(document.querySelector('[data-testid="workspace-snap-preview"]'), null);
+			assert.equal(f.frames.length, 0);
+			assert.equal(store.get(workspaceStorageKey("fixture")), beforeStore);
 		} finally { await f.dispose(); }
 	});
 });
