@@ -14,6 +14,10 @@ const norm = (s: string) => s.toLowerCase().replace(EXT, "").replace(/[\s_]+/g, 
 const PAGE_MARKER = /^[ \t,;]*(?:pages?|pp?\.?)\s*(\d{1,5})(?:\s*[-–]\s*\d{1,5})?/i;
 const OPEN_WRAP = /[([{"'“‘*_`]/;
 const CLOSE_WRAP = /[)\]}"'”’*_`]/;
+/** Wrapper chars that stay in the chip label (brackets/quotes); emphasis runs do not. */
+const LABEL_WRAP = /[([{"'“‘`)\]}"'”’]/;
+/** Emphasis markers are wrappers, not word chars, but never part of the label. */
+const EMPHASIS = /[*_]/;
 const NAME_TAIL = /[A-Za-z0-9_-]/;
 const FENCE = /```[\s\S]*?(?:```|$)/g;
 const LH_CITE = /`lh-cite\|[^`]*`/g;
@@ -39,7 +43,7 @@ function ignoredRanges(text: string): Range[] {
 }
 const overlaps = (start: number, end: number, ranges: readonly Range[]) => ranges.some(([a, b]) => start < b && end > a);
 
-interface Candidate { start: number; end: number; material: CitationMaterial; page?: number }
+interface Candidate { start: number; end: number; material: CitationMaterial; page?: number; labelStart: number; labelEnd: number }
 
 export function findCitations(text: string, materials: readonly CitationMaterial[]): CitationMatch[] {
 	if (!materials.length) return [];
@@ -68,9 +72,15 @@ export function findCitations(text: string, materials: readonly CitationMaterial
 				if (i < 0) break;
 				from = i + 1;
 				const nameEnd = i + target.length;
-				// Word boundaries: a name must not be a slice of a longer word.
-				if (i > 0 && /[A-Za-z0-9_.-]/.test(text[i - 1] ?? "")) continue;
-				if (nameEnd < text.length && NAME_TAIL.test(text[nameEnd] ?? "")) continue;
+				// Word boundaries: a name must not be a slice of a longer word. A run of
+				// emphasis markers (`*`/`_`) touching the name is a wrapper, not a word
+				// char — but a single `_` attached to a word (e.g. `A_name.pdf`) still is.
+				let lead = i - 1;
+				while (lead >= 0 && EMPHASIS.test(text[lead] ?? "")) lead--;
+				if (lead >= 0 && /[A-Za-z0-9_.-]/.test(text[lead] ?? "")) continue;
+				let trail = nameEnd;
+				while (trail < text.length && EMPHASIS.test(text[trail] ?? "")) trail++;
+				if (trail < text.length && NAME_TAIL.test(text[trail] ?? "")) continue;
 				// An extension-less alias followed by a real extension is handled by
 				// the with-extension alias (and must not dodge page validation).
 				if (!hasExt && EXT_AFTER.test(text.slice(nameEnd))) continue;
@@ -86,20 +96,30 @@ export function findCitations(text: string, materials: readonly CitationMaterial
 					page = n;
 					end = nameEnd + pm[0].length;
 				}
+				// `[label](url)` is a markdown link, not a bare bracketed name.
+				if (text[end] === "]" && text[end + 1] === "(") continue;
+				// Greedy, paired wrapper consumption: expand over the FULL run on each
+				// side so markdown emphasis is swallowed by the match, never rendered.
+				let closeEnd = end;
+				while (closeEnd < text.length && CLOSE_WRAP.test(text[closeEnd] ?? "")) closeEnd++;
+				let openStart = i;
+				while (openStart > 0 && OPEN_WRAP.test(text[openStart - 1] ?? "")) openStart--;
+
 				let start = i;
-				const close = text[end] ?? "";
-				if (CLOSE_WRAP.test(close)) {
-					// `[label](url)` is a markdown link, not a bare bracketed name.
-					if (close === "]" && text[end + 1] === "(") continue;
-					end += 1;
-					const open = text[start - 1] ?? "";
-					if (start > 0 && OPEN_WRAP.test(open)) start -= 1;
+				let labelStart = i;
+				let labelEnd = end;
+				if (closeEnd > end && openStart < i) {
+					start = openStart;
+					end = closeEnd;
+					// The chip label keeps brackets/quotes but drops emphasis markers.
+					while (labelStart > openStart && LABEL_WRAP.test(text[labelStart - 1] ?? "")) labelStart--;
+					while (labelEnd < closeEnd && LABEL_WRAP.test(text[labelEnd] ?? "")) labelEnd++;
 				}
 				if (overlaps(start, end, ranges)) continue;
 				const key = `${start}:${end}:${material.id}:${page ?? ""}`;
 				if (seen.has(key)) continue;
 				seen.add(key);
-				candidates.push({ start, end, material, page });
+				candidates.push({ start, end, material, page, labelStart, labelEnd });
 			}
 		}
 	}
@@ -110,7 +130,7 @@ export function findCitations(text: string, materials: readonly CitationMaterial
 	let cursor = 0;
 	for (const c of candidates) {
 		if (c.start < cursor) continue;
-		out.push({ start: c.start, end: c.end, materialId: c.material.id, ...(c.page !== undefined ? { page: c.page } : {}), text: text.slice(c.start, c.end) });
+		out.push({ start: c.start, end: c.end, materialId: c.material.id, ...(c.page !== undefined ? { page: c.page } : {}), text: text.slice(c.labelStart, c.labelEnd) });
 		cursor = c.end;
 	}
 	return out;
