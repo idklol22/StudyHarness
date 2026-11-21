@@ -108,7 +108,16 @@ export function withFallbackStream(primary: PiEngine, fallback: PiEngine, onFall
 				buffer.length = 0;
 				delivered = true;
 			};
+			/** An abort is terminal: surface the already-buffered thinking/text
+			 *  exactly as today, but never replay it on the fallback engine. */
+			const abortTerminal = () => {
+				flush();
+				if (!terminal) push({ type: "error", reason: "aborted", error: errorAssistant(model, "The stream was aborted.", true) });
+			};
 			const replay = async () => {
+				// Re-check: an abort signalled between the caller's guard and here
+				// must stay terminal (aborts never fall back).
+				if (signal?.aborted) { abortTerminal(); return; }
 				switched = true;
 				onFallback();
 				try {
@@ -141,7 +150,7 @@ export function withFallbackStream(primary: PiEngine, fallback: PiEngine, onFall
 						else buffer.push(event);
 					}
 					// A stream that simply stops without `done` produced no answer.
-					if (!delivered && !sawDone) { void replay(); return; }
+					if (!delivered && !sawDone) { if (signal?.aborted) abortTerminal(); else void replay(); return; }
 					if (!delivered) flush();
 					if (!terminal) out.end(lastPartial ?? errorAssistant(model, "The model stream ended without a result.", false));
 				} catch (error) {

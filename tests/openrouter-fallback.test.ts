@@ -163,6 +163,17 @@ describe("withFallbackStream", () => {
 		assert.equal(calls, 0);
 	});
 
+	it("a silently closing stream that was aborted never falls back", async () => {
+		let calls = 0;
+		const controller = new AbortController();
+		controller.abort();
+		const primary = engineOf(() => streamOf([start(), thinking()], fauxAssistantMessage([])));
+		const out: AssistantMessageEvent[] = [];
+		for await (const event of withFallbackStream(primary, fallbackEngine(), () => { calls++; }).streamFn(wrapModel, normalizeContext({ messages: [] }), { signal: controller.signal })) out.push(event);
+		assert.deepEqual(typesOf(out), ["start", "thinking_delta", "error"]);
+		assert.equal((out.at(-1) as { reason: string }).reason, "aborted");
+		assert.equal(calls, 0);
+	});
 	it("a synchronous throw before text → fallback", async () => {
 		let calls = 0;
 		const events = await collect(withFallbackStream(throwingEngine(), fallbackEngine(), () => { calls++; }));

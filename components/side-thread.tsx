@@ -156,8 +156,8 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 					<div key={message.id} data-testid={message.role === "user" ? "side-learner-message" : "side-helper-message"} className={message.role === "user" ? "ml-auto flex w-fit max-w-[70%] flex-col gap-1.5 rounded-xl bg-muted px-3 py-2 text-sm [overflow-wrap:anywhere]" : "flex flex-col gap-1.5 text-sm"}>
 						{message.quotes?.map((quote, index) => <Passage key={index} text={quote} citation={collectCitations(message.quoteCitations?.[index] ?? "")[0]?.citation} />)}
 						{message.role === "user" ? <p className="whitespace-pre-wrap font-medium">{message.text}</p> : <>
-							{message.role === "assistant" && message.model && <span data-testid="side-model-label" title={message.model} className="font-ui text-[11px] leading-[1.4] text-muted-foreground">{prettyModel(message.model!, true)}</span>}
-							{message.role === "assistant" && message.lhFallback === "openrouter" && <span data-testid="side-fallback-label" className="font-ui text-[11px] leading-4 text-muted-foreground">via OpenRouter fallback</span>}
+							{message.role === "assistant" && (message.model || message.lhFallback === "openrouter") && <span className="flex flex-wrap items-baseline gap-1">{message.model && <span data-testid="side-model-label" title={message.model} className="font-ui text-[11px] leading-[1.4] text-muted-foreground">{prettyModel(message.model!, true)}</span>}
+							{message.lhFallback === "openrouter" && <span data-testid="side-fallback-label" className="font-ui text-[11px] leading-4 text-muted-foreground">via OpenRouter fallback</span>}</span>}
 							<MessageResponse>{message.text}</MessageResponse>
 						</>}
 						{message.role === "user" && <SubmittedImages images={message.images} />}
