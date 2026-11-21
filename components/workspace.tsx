@@ -14,17 +14,19 @@
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
-import { FolderIcon, GripVertical, XIcon } from "lucide-react";
+import { FolderIcon, GripVertical, LayoutGridIcon, XIcon } from "lucide-react";
 import { threadPillTitle, type ChatPlacement, type ChatSettings, type LhMessage } from "@/src/core";
 import {
-	DEFAULT_COLUMN_WIDTH, KEYBOARD_ACTIONS, MIN_COLUMN_WIDTH, MIN_WINDOW_WIDTH,
-	SNAP_MARGIN, axisLock, createWheelRouterState, normalizeWheelDelta,
+	DEFAULT_COLUMN_WIDTH, KEYBOARD_ACTIONS, KEYMAP_CHANGED_EVENT, MIN_COLUMN_WIDTH,
+	MIN_WINDOW_WIDTH, SNAP_MARGIN, axisLock, bindingForAction, createWheelRouterState,
+	eventBinding, isDoubleTap, normalizeWheelDelta, overviewDropAction,
 	pickHorizontalIndex, resetSizes, routeHorizontalWheel, rowPageScroll, sizeWindow,
 	columnAtPoint, emptyWorkspaceLayout, kbdEventForAction, layoutFromSideWindows,
 	parseWorkspaceLayout, previewRect, serializeWorkspaceLayout,
 	sideWindowsStorageKey, snapEdge, workspaceFocusOrder, workspaceReducer,
 	workspaceStorageKey, activeTabForSlot, focusTab, nextTabId,
-	type Frame, type KeyAction, type ScrollableRect, type WheelRouterState,
+	type Frame, type KeyAction, type OverviewDropTarget, type PreviewRect,
+	type ScrollableRect, type SnapEdge, type WheelRouterState, type WorkspaceAction,
 	type WorkspaceColumn, type WorkspaceLayout, type WorkspaceWindow,
 } from "@/src/core";
 import { cn } from "@/lib/utils";
@@ -87,6 +89,20 @@ interface DragState {
 	tabInsert: { left: number; top: number; height: number } | null;
 }
 
+/** T36 overview card drag. `action` is resolved on every move by the pure
+ *  helper; `moved` separates a click (focus + exit) from a drop (stay open). */
+interface OverviewDragState {
+	id: string;
+	moved: boolean;
+	target: OverviewDropTarget | null;
+	action: WorkspaceAction | null;
+	preview: PreviewRect | null;
+}
+
+/** T36 — double-↑ and the 24 px overview snap band. */
+const MAXIMIZE_DOUBLE_TAP_MS = 400;
+const OVERVIEW_SNAP_MARGIN = 24;
+
 /** Which slot (if any) holds `id`, with its stable column/slot indices. */
 function slotOf(layout: WorkspaceLayout, id: string): {
 	column: WorkspaceColumn; slots: string[][]; slotIndex: number; slot: string[];
@@ -133,6 +149,18 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	const [total, setTotal] = useState(1400);
 	const [fraction, setFraction] = useState(0.5);
 	const [drag, setDrag] = useState<DragState | null>(null);
+
+	// T36 — one boolean for the shortcut, the double-↑ gesture and the button.
+	// The ref mirrors it so the document Esc listener always sees the current
+	// value (including a second Esc in the same tick as a drag cancel).
+	const [overview, setOverview] = useState(false);
+	const overviewRef = useRef(false);
+	const [overviewDrag, setOverviewDrag] = useState<OverviewDragState | null>(null);
+	const overviewDragRef = useRef<OverviewDragState | null>(null);
+	const overviewDragCancelRef = useRef<(() => void) | null>(null);
+	const overviewNodeRef = useRef<HTMLDivElement>(null);
+	const maximizeTapRef = useRef<number | null>(null);
+	const maximizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
 	// T33 — the one horizontal wheel router. Every piece of mutable gesture
 	// state is a ref so the single host listener never re-subscribes.
@@ -403,6 +431,80 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 		return height !== undefined && Number.isFinite(height) && height > 0 ? height : undefined;
 	}, []);
 
+	// ── T36 overview control. One boolean shared by the chord, the double-↑
+	// gesture and the toolbar button. The ref mirrors state so the document
+	// Esc listener sees the current value even within one tick.
+	const setOverviewOpen = useCallback((open: boolean) => {
+		overviewRef.current = open;
+		setOverview(open);
+	}, []);
+	const toggleOverview = useCallback(() => setOverviewOpen(!overviewRef.current), [setOverviewOpen]);
+
+	const resetMaximizeTap = useCallback(() => {
+		if (maximizeTimerRef.current !== null) {
+			clearTimeout(maximizeTimerRef.current);
+			maximizeTimerRef.current = null;
+		}
+		maximizeTapRef.current = null;
+	}, []);
+
+	const noteMaximizePress = useCallback(() => {
+		const now = Date.now();
+		if (isDoubleTap(maximizeTapRef.current, now, MAXIMIZE_DOUBLE_TAP_MS)) {
+			resetMaximizeTap(); // the state resets after firing
+			toggleOverview();
+			return;
+		}
+		maximizeTapRef.current = now;
+		if (maximizeTimerRef.current !== null) clearTimeout(maximizeTimerRef.current);
+		maximizeTimerRef.current = setTimeout(() => {
+			maximizeTimerRef.current = null;
+			maximizeTapRef.current = null;
+		}, MAXIMIZE_DOUBLE_TAP_MS);
+	}, [resetMaximizeTap, toggleOverview]);
+
+	useEffect(() => {
+		const onKeyDown = (event: KeyboardEvent) => {
+			// Any other key restores the no-pending-press state. Comparing
+			// against the LIVE binding means a rebind resets it as well.
+			if (eventBinding(event) !== bindingForAction("ws-maximize")) resetMaximizeTap();
+		};
+		window.addEventListener("keydown", onKeyDown);
+		window.addEventListener("blur", resetMaximizeTap);
+		window.addEventListener(KEYMAP_CHANGED_EVENT, resetMaximizeTap);
+		return () => {
+			window.removeEventListener("keydown", onKeyDown);
+			window.removeEventListener("blur", resetMaximizeTap);
+			window.removeEventListener(KEYMAP_CHANGED_EVENT, resetMaximizeTap);
+			if (maximizeTimerRef.current !== null) clearTimeout(maximizeTimerRef.current);
+		};
+	}, [resetMaximizeTap]);
+
+	useEffect(() => {
+		const onEscape = (event: KeyboardEvent) => {
+			if (event.key !== "Escape") return;
+			event.preventDefault();
+			event.stopPropagation();
+			event.stopImmediatePropagation();
+			// One Esc, one layer: cancel a card drag first, then exit.
+			if (overviewDragRef.current || overviewDragCancelRef.current) {
+				overviewDragCancelRef.current?.();
+				overviewDragRef.current = null;
+				setOverviewDrag(null);
+				return;
+			}
+			setOverviewOpen(false);
+		};
+		document.addEventListener("keydown", onEscape);
+		return () => document.removeEventListener("keydown", onEscape);
+	}, [setOverviewOpen]);
+
+	useEffect(() => {
+		const onOverview = () => toggleOverview();
+		window.addEventListener(kbdEventForAction("ws-overview"), onOverview);
+		return () => window.removeEventListener(kbdEventForAction("ws-overview"), onOverview);
+	}, [toggleOverview]);
+
 	// ── T32 keyboard control. One window listener per workspace chord; the
 	// listener map is built once and delegates to a ref so every press sees
 	// the current layout/registry/callbacks without re-subscribing.
@@ -420,6 +522,10 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	}
 
 	const handleWorkspaceKey = (action: KeyAction) => {
+		// T36: the first ↑ maximizes (02 behavior, unchanged); a matching second
+		// press inside the window toggles the overview behind that maximized
+		// layout. A non-matching key resets the pending press via keydown.
+		if (action === "ws-maximize") noteMaximizePress();
 		// Row paging needs no focused tile: measure the first slot's width and
 		// move one window along the horizontal tiling row, clamped to its bounds.
 		if (action === "ws-scroll-prev" || action === "ws-scroll-next") {
@@ -780,6 +886,77 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 		handle.addEventListener("pointercancel", end);
 	}, [insertionIndex, relativeColumnRect, tabInsertionIndex, widthOf]);
 
+	/** T36 — an overview card is a lightweight proxy for a real window, so its
+	 *  drag resolves straight to an 01/06 action instead of touching a DOM
+	 *  clone. A click (no movement) focuses and exits; a drop stays in the
+	 *  overview so the arrangement can be checked at a glance. */
+	const startOverviewDrag = useCallback((id: string) => (event: ReactPointerEvent<HTMLElement>) => {
+		if (event.button !== 0 || (event.target as Element).closest("button")) return;
+		event.preventDefault();
+		const handle = event.currentTarget;
+		handle.setPointerCapture?.(event.pointerId);
+		const cardRect = handle.getBoundingClientRect();
+		const startX = event.clientX;
+		const startY = event.clientY;
+		let state: OverviewDragState = { id, moved: false, target: null, action: null, preview: null };
+		overviewDragRef.current = state;
+		setOverviewDrag(state);
+
+		const move = (e: PointerEvent) => {
+			if (!state.moved && Math.abs(e.clientX - startX) + Math.abs(e.clientY - startY) < 4) return;
+			const under = document.elementFromPoint?.(e.clientX, e.clientY) ?? null;
+			const card = under?.closest<HTMLElement>("[data-overview-card]") ?? null;
+			const overId = card?.getAttribute("data-window-id") ?? null;
+			let target: OverviewDropTarget | null = null;
+			let preview: PreviewRect | null = null;
+			if (overId) {
+				if (overId === id) {
+					target = { kind: "card", id }; // self-drop resolves to null
+				} else {
+					const source = slotOf(layoutRef.current, id);
+					const dest = slotOf(layoutRef.current, overId);
+					target = source && dest && source.column.id === dest.column.id
+						? { kind: "card", id: overId, move: { columnId: source.column.id, index: dest.slotIndex } }
+						: { kind: "card", id: overId };
+				}
+			} else {
+				const area = overviewNodeRef.current?.getBoundingClientRect();
+				const edge: SnapEdge | null = area ? snapEdge(e, area, OVERVIEW_SNAP_MARGIN) : null;
+				if (edge && area) {
+					target = { kind: "edge", edge };
+					preview = previewRect(edge, { left: 0, top: 0, width: area.width, height: area.height });
+				}
+			}
+			state = { id, moved: true, target, action: overviewDropAction(id, e, cardRect, target), preview };
+			overviewDragRef.current = state;
+			setOverviewDrag(state);
+		};
+		const clear = () => {
+			handle.removeEventListener("pointermove", move);
+			handle.removeEventListener("pointerup", up);
+			handle.removeEventListener("pointercancel", cancel);
+			overviewDragCancelRef.current = null;
+			overviewDragRef.current = null;
+			setOverviewDrag(null);
+		};
+		const up = () => {
+			const final = overviewDragRef.current;
+			clear();
+			if (!final) return; // Esc/pointercancel already claimed the gesture
+			if (!final.moved) {
+				focusWindow(id);
+				setOverviewOpen(false);
+				return;
+			}
+			if (final.action) setLayout((previous) => workspaceReducer(previous, final.action!));
+		};
+		overviewDragCancelRef.current = clear;
+		const cancel = () => { clear(); };
+		handle.addEventListener("pointermove", move);
+		handle.addEventListener("pointerup", up);
+		handle.addEventListener("pointercancel", cancel);
+	}, [focusWindow, setOverviewOpen]);
+
 	const startResize = useCallback((id: string) => (event: ReactPointerEvent<HTMLElement>, edge: SideThreadResizeEdge) => {
 		if (event.button !== 0) return;
 		event.preventDefault();
@@ -929,6 +1106,14 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 
 	const windowIds = Object.keys(registry);
 	const hasWindows = windowIds.length > 0;
+	// T36: card order is exactly the focus order (stacks show every tab, floats
+	// follow z-order). Derived, never stored, so reconcile adds/removes cards.
+	const overviewIds = useMemo(() => workspaceFocusOrder(layout), [layout]);
+	const overviewButton = <button type="button" data-testid="workspace-overview-button" aria-label="Overview"
+		onClick={toggleOverview}
+		className="flex size-6 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground hover:bg-accent hover:text-foreground">
+		<LayoutGridIcon aria-hidden="true" className="size-4" />
+	</button>;
 
 	// The narrow Done control dismisses the full-screen overlay; a small rail
 	// button brings it back so no window (or draft) is lost by dismissing.
@@ -940,20 +1125,30 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 
 	return <>
 		<aside ref={rootRef} aria-label="Workspace" data-testid="workspace-host"
-			style={narrow ? undefined : { width: `${clampPanelFraction(fraction, total) * 100}%` }}
+			style={narrow ? { zIndex: overview ? 70 : undefined }
+				: { width: `${clampPanelFraction(fraction, total) * 100}%`, zIndex: overview ? 70 : undefined }}
 			className={narrow
 				? "fixed inset-y-0 right-0 z-40 flex min-h-0 w-full min-w-0 flex-col border-l border-border bg-background shadow-lg"
 				: "relative flex h-full min-w-0 shrink-0 flex-col border-l border-border bg-background"}>
 			{!narrow && hasWindows && (
-				<div role="separator" aria-orientation="vertical" aria-label="Resize workspace"
-					data-testid="workspace-divider" onPointerDown={startHostResize}
-					className={cn("absolute inset-y-0 -left-1.5 z-10 w-1.5 cursor-col-resize transition-colors hover:bg-[var(--lh-border-strong)]")} />
+				<>
+					<div role="separator" aria-orientation="vertical" aria-label="Resize workspace"
+						data-testid="workspace-divider" onPointerDown={startHostResize}
+						className={cn("absolute inset-y-0 -left-1.5 z-10 w-1.5 cursor-col-resize transition-colors hover:bg-[var(--lh-border-strong)]")} />
+					{/* T36: wide mode had no header — one 28 px row, button right. */}
+					<div className={cn("flex h-7 shrink-0 items-center justify-end border-b border-border px-1.5", overview && "relative z-[71]")}>
+						{overviewButton}
+					</div>
+				</>
 			)}
 			{narrow && (
-				<div className="flex h-11 shrink-0 items-center justify-between border-b border-border px-3">
+				<div className={cn("flex h-11 shrink-0 items-center justify-between border-b border-border px-3", overview && "relative z-[71]")}>
 					<span className="font-ui text-xs text-muted-foreground">Workspace</span>
-					<button type="button" data-testid="workspace-done" aria-label="Done" onClick={() => setNarrowOpen(false)}
-						className="rounded-md border border-border px-3 py-1 font-ui text-xs hover:bg-accent">Done</button>
+					<span className="flex items-center gap-2">
+						{overviewButton}
+						<button type="button" data-testid="workspace-done" aria-label="Done" onClick={() => setNarrowOpen(false)}
+							className="rounded-md border border-border px-3 py-1 font-ui text-xs hover:bg-accent">Done</button>
+					</span>
 				</div>
 			)}
 			{hasWindows ? (
@@ -1008,6 +1203,48 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 						className="flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground">
 						<FolderIcon aria-hidden="true" className="size-4" />
 					</button>
+				</div>
+			)}
+			{overview && (
+				<div ref={overviewNodeRef} data-testid="workspace-overview" aria-label="Window overview"
+					className="absolute inset-0 z-[70] flex flex-col overflow-hidden bg-background p-3">
+					{overviewIds.length === 0 ? (
+						<div className="flex h-full items-center justify-center font-ui text-[11px] text-muted-foreground">No windows open</div>
+					) : (
+						<div data-testid="workspace-overview-grid"
+							className={cn("grid gap-2 overflow-y-auto",
+								narrow ? "grid-cols-2" : "grid-cols-[repeat(auto-fill,minmax(180px,1fr))]")}>
+							{overviewIds.map((id, index) => {
+								const item = registry[id];
+								if (!item) return null;
+								const focused = layout.focusedId === id;
+								return <div key={id} data-testid="workspace-overview-card" data-overview-card
+									data-window-id={id} data-overview-index={index}
+									onPointerDown={startOverviewDrag(id)}
+									className={cn("relative flex h-[104px] cursor-grab select-none flex-col gap-1 rounded-md border border-border bg-card p-2",
+										focused && "outline outline-1 outline-[var(--lh-accent)]")}>
+									<button type="button" data-testid="workspace-overview-close" aria-label={`Close ${item.title}`}
+										onPointerDown={(event) => event.stopPropagation()}
+										onClick={(event) => { event.stopPropagation(); closeWindow(id); }}
+										className="absolute right-1 top-1 flex size-4 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground">
+										<XIcon aria-hidden="true" className="size-4" />
+									</button>
+									<span className="font-ui text-[11px] text-muted-foreground">{item.kind}</span>
+									<span className="line-clamp-2 pr-4 font-ui text-[11px]">{item.title}</span>
+									<div className="mt-auto rounded border border-border bg-background p-1">
+										<div className="truncate font-ui text-[11px]">{item.title}</div>
+										<div className="truncate font-ui text-[10px] text-muted-foreground">{item.refId}</div>
+									</div>
+								</div>;
+							})}
+						</div>
+					)}
+					{overviewDrag?.preview && (
+						<div data-testid="workspace-snap-preview" aria-hidden="true"
+							style={{ left: overviewDrag.preview.left, top: overviewDrag.preview.top,
+								width: overviewDrag.preview.width, height: overviewDrag.preview.height }}
+							className="pointer-events-none absolute z-50 border border-[var(--lh-focus)] bg-[var(--selection)]" />
+					)}
 				</div>
 			)}
 		</aside>

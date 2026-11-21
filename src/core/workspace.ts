@@ -267,6 +267,60 @@ export function previewRect(edge: SnapEdge, area: WorkspaceRect, columnRect?: Wo
 	return { left: target.left, top: target.top + target.height * 0.6, width: target.width, height: target.height * 0.4 };
 }
 
+/**
+ * T36 — pure seams for the zoomed-out overview. The overview is only a view
+ * over the 01 layout: dropping a card never invents a new record, it resolves
+ * to one of the existing 01/06 reducer actions.
+ */
+
+/** True only for the second press inside `windowMs`. The caller owns the
+ *  state (and clears it after any other key, blur, rebind and unmount). */
+export function isDoubleTap(lastAt: number | null, now: number, windowMs = 400): boolean {
+	if (lastAt === null || !Number.isFinite(lastAt) || !Number.isFinite(now)) return false;
+	const elapsed = now - lastAt;
+	return elapsed >= 0 && elapsed < windowMs;
+}
+
+/** A card target may carry the underlying row position when the drop is a
+ *  same-column reorder; otherwise a card drop stacks as a tab. */
+export type OverviewDropTarget =
+	| { kind: "card"; id: string; move?: { columnId: string; index: number } }
+	| { kind: "edge"; edge: SnapEdge };
+
+/** Resolve an overview drop to the single 01/06 action to dispatch.
+ *  - card (other window) → `stack`, or `move` for a same-column reorder;
+ *  - card (the dragged window itself) → null (self-drop);
+ *  - edge → `dock` on that edge;
+ *  - empty space → `undock` with the card's current centre under the pointer.
+ *
+ *  The dragged `id` is explicit: the action union carries it and self-drop
+ *  is an identity check, so it cannot be recovered from pointer + rect alone.
+ */
+export function overviewDropAction(
+	id: string,
+	pointer: WorkspacePoint,
+	cardRect: WorkspaceRect,
+	target?: OverviewDropTarget | null,
+): WorkspaceAction | null {
+	if (target?.kind === "card") {
+		if (target.id === id) return null;
+		if (target.move) return { type: "move", id, columnId: target.move.columnId, index: target.move.index };
+		return { type: "stack", id, ontoId: target.id };
+	}
+	if (target?.kind === "edge") return { type: "dock", id, edge: target.edge };
+	const rect = origin(cardRect);
+	const at = point(pointer);
+	return {
+		type: "undock", id,
+		frame: {
+			x: at.x - rect.width / 2,
+			y: at.y - rect.height / 2,
+			width: rect.width,
+			height: rect.height,
+		},
+	};
+}
+
 /** Which column is under an x coordinate. A boundary belongs to the column on
  *  its right; points past the row clamp to the last column. */
 export function columnAtPoint(columns: readonly WorkspaceColumn[], x: number, areaLeft: number): string | null {

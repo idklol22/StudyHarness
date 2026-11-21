@@ -71,7 +71,10 @@ export type KeyAction =
 	// T35 — cycle the active tab of the focused stack. Bare Alt chords, so
 	// the typing guard rejects them while a field owns the keypress.
 	| "ws-prev-tab"
-	| "ws-next-tab";
+	| "ws-next-tab"
+	// T36 — zoomed-out Activities-style overview. A second ws-maximize press
+	// inside the double-tap window toggles the same boolean.
+	| "ws-overview";
 
 /** Where the cheat sheet groups an action (display only — dispatch is
  *  global; a seam that isn't mounted simply no-ops). */
@@ -155,6 +158,10 @@ export const KEYBOARD_ACTIONS: readonly KeyActionDef[] = [
 	// accepts the printed-character aliases too.
 	{ id: "ws-prev-tab", label: "Previous tab in stack", scope: "workspace", binding: "alt+bracketleft" },
 	{ id: "ws-next-tab", label: "Next tab in stack", scope: "workspace", binding: "alt+bracketright" },
+	// T36 — the overview chord (and the matching toolbar button) toggle one
+	// boolean. mod+alt stays typing-safe; double-↑ is handled by the mounted
+	// workspace on the ws-maximize event, with this binding as its reset key.
+	{ id: "ws-overview", label: "Toggle window overview", scope: "workspace", binding: "mod+alt+o" },
 ];
 
 export type KeymapAction = KeyAction | `plugin:${string}:${string}`;
