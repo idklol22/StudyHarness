@@ -15,6 +15,15 @@ describe("study chat prompt: questions outside course theory", () => {
 		assert.doesNotMatch(prompt, /answer normally/);
 	});
 
+	it("names every accepted citation form on the citation line", () => {
+		const line3 = prompt.split(/\r?\n/)[2] ?? "";
+		for (const form of ["page N", "p.N", "[file.ext]"]) {
+			assert.ok(line3.includes(form), `line 3 must name ${form}`);
+		}
+		assert.ok(line3.includes("Cite them exactly as `(exact file name, p. N)`."));
+		assert.ok(line3.includes("Never invent a citation."));
+	});
+
 	it("keeps the unchanged instructions intact", () => {
 		for (const invariant of [
 			"study_context",

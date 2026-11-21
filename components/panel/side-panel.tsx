@@ -25,6 +25,8 @@ export interface SidePanelApi {
 	open: (item: PanelItem) => void;
 	/** Opens a library file (PDF reader, or the text reader for notes) at a page. */
 	openMaterial: (materialId: string, page?: number) => void;
+	/** Opens a cited file in a NEW tab at the right end of the strip, leaving existing tabs untouched. */
+	openCitation: (materialId: string, page?: number) => void;
 	openFiles: () => void;
 	close: (key: string) => void;
 	focus: (key: string) => void;
@@ -66,6 +68,14 @@ export function SidePanelProvider({ chatId, subjectId, onSnip, children }: { cha
 		const m = materialsRef.current.find((x) => x.id === materialId);
 		dispatch({ type: "open", item: { kind: m?.text ? "note" : "pdf", id: materialId, title: m?.title ?? m?.fileName ?? "File", subjectId: m?.subjectId ?? subjectId, page } });
 	}, [subjectId]);
+	const openCitation = useCallback((materialId: string, page?: number) => {
+		const m = materialsRef.current.find((x) => x.id === materialId);
+		dispatch({
+			type: "open",
+			newTab: true,
+			item: { kind: m?.text ? "note" : "pdf", id: materialId, title: `${m?.title ?? m?.fileName ?? "File"} · p.${page ?? 1}`, subjectId: m?.subjectId ?? subjectId, page: page ?? 1 },
+		});
+	}, [subjectId]);
 	const api = useMemo<SidePanelApi>(() => ({
 		items: state.items,
 		activeKey: state.activeKey,
@@ -74,20 +84,22 @@ export function SidePanelProvider({ chatId, subjectId, onSnip, children }: { cha
 		attachSnip: onSnip,
 		open,
 		openMaterial,
+		openCitation,
 		openFiles: () => open({ kind: "files", id: "files", title: "Files", subjectId }),
 		close: (key) => dispatch({ type: "close", key }),
 		focus: (key) => dispatch({ type: "focus", key }),
 		clear: () => dispatch({ type: "clear" }),
-	}), [state, materials, subjectId, onSnip, open, openMaterial]);
+	}), [state, materials, subjectId, onSnip, open, openMaterial, openCitation]);
 	return <SidePanelContext.Provider value={api}>{children}</SidePanelContext.Provider>;
 }
 
-/** A clickable "(file, p. N)" chip; plain text when no panel is available. */
-export function CitationPill({ materialId, page, label }: { materialId: string; page: number; label: string }) {
+/** A clickable subject-file citation chip; plain text when no panel is available. */
+export function CitationPill({ materialId, page, label }: { materialId: string; page?: number; label: string }) {
 	const panel = useSidePanel();
 	if (!panel) return <span>{label}</span>;
+	const title = `Open in side panel — ${label} · p.${page ?? 1}`;
 	return (
-		<button type="button" data-testid="citation-pill" title="Open in side panel" aria-label="Open in side panel" onClick={() => panel.openMaterial(materialId, page)}
+		<button type="button" data-testid="citation-pill" title={title} aria-label={title} onClick={() => panel.openCitation(materialId, page)}
 			className="mx-0.5 inline-flex items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 align-baseline text-xs text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
 			<FileTextIcon className="size-3 text-muted-foreground" aria-hidden />{label.replace(/^\(|\)$/g, "")}
 		</button>
