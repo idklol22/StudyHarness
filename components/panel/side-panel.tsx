@@ -206,7 +206,7 @@ export function SidePanel() {
 	);
 }
 
-function PanelBody({ item }: { item: PanelItem }) {
+export function PanelBody({ item }: { item: PanelItem }) {
 	const panel = useSidePanel();
 	if (item.kind === "files") return <FilesPicker />;
 	if (item.kind === "figure") return <FigureView item={item} />;

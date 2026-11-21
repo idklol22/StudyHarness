@@ -1,14 +1,16 @@
 import { redirect } from "next/navigation";
-import { TiledChats, type TiledChatPayload } from "@/components/tiled-chats";
+import { Chat } from "@/components/chat";
+import type { TiledChatPayload } from "@/components/workspace";
 import { parseTileIds, placementTopicIds, slotsConfigured } from "@/src/core";
 import { compactionInFlight, getChat, isTurnRunning, readSettingsRecord, turnFailure } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
 /**
- * Tiled board (T17). Server-renders every tile's full Chat props from the same
- * sources as /chat/[id]; the client owns ids/focus after this first flush.
- * Next 16: searchParams is a Promise and may arrive as a repeated-param array.
+ * Tiled board (T17 → T27). Server-renders every chat's full props from the same
+ * sources as /chat/[id]; the first valid id hosts the transcript and the rest
+ * become windows in its snap workspace. Next 16: searchParams is a Promise and
+ * may arrive as a repeated-param array.
  */
 export default async function TilesPage({
 	searchParams,
@@ -41,5 +43,19 @@ export default async function TilesPage({
 	}
 	const validIds = ids.filter(id => !!chats[id]);
 	if (validIds.length === 0) redirect("/");
-	return <TiledChats initialIds={validIds} chats={chats} />;
+	const host = chats[validIds[0]!]!;
+	return <Chat
+		chatId={host.id}
+		title={host.title}
+		kind={host.kind ?? "teach"}
+		startMode={host.startMode}
+		notesHref={host.notesHref}
+		placement={host.placement}
+		initialMessages={host.initialMessages}
+		initialError={host.initialError}
+		initiallyInFlight={host.initiallyInFlight}
+		initiallyCompacting={host.initiallyCompacting}
+		initialConfigured={host.initialConfigured}
+		workspaceChats={chats}
+	/>;
 }

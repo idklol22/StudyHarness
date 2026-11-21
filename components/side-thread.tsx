@@ -5,6 +5,7 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import { ArrowRight, Camera, Columns3, CornerDownLeft, GripVertical, MessageCircleQuestion, Mic, Minus, Paperclip, Pin, PinOff, Square, X } from "lucide-react";
 import { actionForBinding, collectCitations, eventBinding, fallbackProviderLabel, SIDE_QUOTE_MAX_CHARS, SIDE_QUESTION_MAX_CHARS, type ChatSettings, type TextSelector, type TutorCitation } from "@/src/core";
 import { prettyModel } from "@/components/usage-format";
+import { cn } from "@/lib/utils";
 import { rmsToMeter, type DictationPhase } from "./dictation";
 import { CitationActionsContext } from "./citation-chip";
 import { MessageResponse } from "./ai-elements/message";
@@ -318,11 +319,48 @@ const RESIZE_HANDLES: { edge: SideThreadResizeEdge; className: string }[] = [
 	{ edge: "se", className: "bottom-0 right-0 size-3 cursor-nwse-resize" },
 ];
 
+/**
+ * T27 shared floating shell. One fixed-frame chrome for every floating window
+ * in the workspace — follow-ups (`SideThreadPopover`), reader items and chats —
+ * so a follow-up pulled out of a column looks exactly like one that was never
+ * docked. The eight border/corner handles and the 30% unfocused opacity live
+ * here once; callers only supply content and a resize callback. Docked windows
+ * borrow the same title typography through `SideThreadBody`.
+ */
+export function FloatWindowShell({ boxRef, frame, focused, dim, testId, zIndex, style, className, children, onFocus, onPointerDown, onResize, ariaLabel }: {
+	boxRef: React.Ref<HTMLDivElement>;
+	frame: SideThreadFrame | null;
+	focused?: boolean;
+	dim?: boolean;
+	testId?: string;
+	zIndex?: number;
+	style?: React.CSSProperties;
+	className?: string;
+	children: ReactNode;
+	onFocus?: () => void;
+	onPointerDown?: () => void;
+	onResize: (event: React.PointerEvent<HTMLElement>, edge: SideThreadResizeEdge) => void;
+	ariaLabel?: string;
+}) {
+	const faded = dim ?? !focused;
+	return <div ref={boxRef} role="dialog" aria-label={ariaLabel ?? "Floating window"} data-testid={testId} data-focused={focused === true}
+		onPointerDown={onPointerDown ?? onFocus} onFocusCapture={onFocus}
+		style={{ position: "fixed", zIndex: zIndex ?? (focused ? 61 : 60), ...(frame ? { left: frame.x, top: frame.y, width: frame.width, height: frame.height } : {}), ...style }}
+		className={cn("lh-no-drag flex flex-col overflow-hidden rounded-lg border border-border bg-card p-3 text-sm shadow-lg",
+			faded && "opacity-30 transition-opacity duration-150 motion-reduce:transition-none hover:opacity-100 focus-within:opacity-100", className)}>
+		{children}
+		{RESIZE_HANDLES.map(({ edge, className }) => <div key={edge} aria-hidden="true" data-side-resize={edge}
+			data-testid={edge === "s" ? "side-thread-resize" : `side-thread-resize-${edge}`}
+			className={`absolute touch-none ${className}`}
+			onPointerDown={(event) => onResize(event, edge)} />)}
+	</div>;
+}
+
 /** Retains #451's anchored placement and draggable header; all eight
  * borders/corners resize the floating window without changing the dock.
  * Render as native session content, not a body portal: whole-session surfaces
  * must cover/inactivate this companion without closing it or losing its draft. */
-export function SideThreadPopover({ state, chatId, composer, frame: externalFrame, onFrame, focused, arranged, depth, openNested, onCollapse, onArrange, onFocus, ...handlers }: {
+export function SideThreadPopover({ state, chatId, composer, frame: externalFrame, onFrame, focused, arranged, depth, openNested, onCollapse, onArrange, onFocus, onDragStart: externalDrag, ...handlers }: {
 	state: SideThreadState; chatId: string; composer: () => HTMLElement | null;
 	/** Managed by the multi-window hook: cascaded, dragged or arranged. Absent
 	 *  on the first window, which uses the original anchored placement. */
@@ -335,6 +373,8 @@ export function SideThreadPopover({ state, chatId, composer, frame: externalFram
 	onCollapse?: () => void;
 	onArrange?: () => void;
 	onFocus?: () => void;
+	/** T27: the workspace supplies its snap-aware drag for floating windows. */
+	onDragStart?: (event: React.PointerEvent<HTMLElement>) => void;
 } & SideThreadHandlers) {
 	const controller = useOptionalInteractionLayers();
 	const boxRef = useRef<HTMLDivElement>(null);
@@ -405,20 +445,14 @@ export function SideThreadPopover({ state, chatId, composer, frame: externalFram
 		event.preventDefault(); const start = currentFrame(); const origin = { x: event.clientX, y: event.clientY }; report(start);
 		track(event, (move) => report(resizeSideThread(start, edge, { x: move.clientX - origin.x, y: move.clientY - origin.y }, sideThreadViewport())));
 	};
-	const style: React.CSSProperties = activeFrame ? { left: activeFrame.x, top: activeFrame.y, width: activeFrame.width, height: activeFrame.height }
-		: placement ? { ...placement.style, maxHeight: placement.maxHeight } : { left: 0, top: 0, visibility: "hidden" };
-	// Focus is purely the last pointerdown/focusin — never a JS hover state.
-	const dim = focused ? "" : "opacity-30 transition-opacity duration-150 motion-reduce:transition-none hover:opacity-100 focus-within:opacity-100";
-	return <div ref={boxRef} role="dialog" aria-label="Follow-up" data-testid="side-thread-popover" data-focused={focused === true}
-		onPointerDown={onFocus} onFocusCapture={onFocus}
-		style={{ position: "fixed", zIndex: focused ? 61 : 60, ...style }}
-		className={`lh-no-drag flex flex-col overflow-hidden rounded-xl border bg-card p-3 text-sm shadow-lg ${dim}`}>
-		<SideThreadBody key={state.threadId} state={state} chatId={chatId} {...handlers} onDragStart={startDrag}
+	// An anchored (not yet framed) window still needs the shell's fixed box;
+	// its measured placement is passed through as a style override.
+	const style: React.CSSProperties = activeFrame ? {} : placement ? { ...placement.style, maxHeight: placement.maxHeight } : { left: 0, top: 0, visibility: "hidden" };
+	return <FloatWindowShell boxRef={boxRef} frame={activeFrame} focused={focused} testId="side-thread-popover"
+		ariaLabel="Follow-up" style={style} onFocus={onFocus} onResize={startResize}>
+		<SideThreadBody key={state.threadId} state={state} chatId={chatId} {...handlers} onDragStart={externalDrag ?? startDrag}
 			onCollapse={onCollapse} onArrange={onArrange} arranged={arranged} depth={depth} openNested={openNested} />
-		{RESIZE_HANDLES.map(({ edge, className }) => <div key={edge} aria-hidden="true" data-side-resize={edge}
-			data-testid={edge === "s" ? "side-thread-resize" : `side-thread-resize-${edge}`} className={`absolute touch-none ${className}`}
-			onPointerDown={(event) => startResize(event, edge)} />)}
-	</div>;
+	</FloatWindowShell>;
 }
 export function SideThreadPanel({ children }: { children: ReactNode }) {
 	return <aside aria-label="Follow-up" data-testid="side-thread-panel" className="flex w-[22rem] shrink-0 flex-col border-l border-border bg-background p-3">{children}</aside>;
