@@ -250,9 +250,42 @@ export function dockBesideWindow(layout: WorkspaceLayout, childId: string, paren
 	return { ...next, columns: next.columns.filter((column) => column.windows.length > 0), focusedId: childId, collapsed: { ...next.collapsed, [childId]: false } };
 }
 
+/** Every window id in the layout: docked ones first (columns left→right,
+ *  each top→bottom), then floating ones. Deliberately not deduplicated — the
+ *  duplicate check below is the invariant over both slots. */
+export function layoutWindowIds(layout: WorkspaceLayout): string[] {
+	return [
+		...layout.columns.flatMap((column) => column.windows),
+		...Object.keys(layout.floating),
+	];
+}
+
+/** True when a window occupies more than one slot (a column twice, or both a
+ *  column and `floating`). A well-formed layout never trips this; it is the
+ *  cheap load-repair guard used by `parseWorkspaceLayout` and the randomized
+ *  invariant tests. */
+export function hasDuplicateWindows(layout: WorkspaceLayout): boolean {
+	const ids = layoutWindowIds(layout);
+	return new Set(ids).size !== ids.length;
+}
+
+/** Atomic nested follow-up open. Strip the child from EVERY column and from
+ *  `floating` first, then delegate placement to `dockBesideWindow`: a fresh
+ *  column immediately right of the parent's column (or right of the row when
+ *  the parent is floating). The parent is never closed, moved or duplicated. */
+export function openNestedFollowup(layout: WorkspaceLayout, childId: string, parentId: string): WorkspaceLayout {
+	const cleaned: WorkspaceLayout = {
+		...layout,
+		columns: copyColumns(layout.columns).map((column) => ({ ...column, windows: column.windows.filter((window) => window !== childId) })),
+		floating: Object.fromEntries(Object.entries(layout.floating).filter(([id]) => id !== childId)),
+	};
+	return dockBesideWindow(cleaned, childId, parentId);
+}
+
 /** Read a stored layout from a string or an already-parsed value. Junk ids,
  *  bad frames, non-positive widths and dangling focus/collapse entries are
- *  dropped; a partial record still yields a valid (empty-ish) layout. */
+ *  dropped; a partial record still yields a valid (empty-ish) layout. A
+ *  result that still violates the duplicate-window invariant is rejected. */
 export function parseWorkspaceLayout(raw: unknown, knownIds?: readonly string[]): WorkspaceLayout | null {
 	let value = raw;
 	if (typeof value === "string") {
@@ -298,7 +331,10 @@ export function parseWorkspaceLayout(raw: unknown, knownIds?: readonly string[])
 	}
 	const focus = value.focusedId;
 	const focusedId = typeof focus === "string" && seenWindows.has(focus) ? focus : null;
-	return { columns, floating, focusedId, collapsed };
+	const parsed: WorkspaceLayout = { columns, floating, focusedId, collapsed };
+	// The dedupe above must leave exactly one slot per window. Defensive load
+	// repair: reject a record that somehow still breaks the invariant.
+	return hasDuplicateWindows(parsed) ? null : parsed;
 }
 
 export function serializeWorkspaceLayout(layout: WorkspaceLayout): string {

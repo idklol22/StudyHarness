@@ -19,7 +19,7 @@ import { threadPillTitle, type ChatPlacement, type ChatSettings, type LhMessage 
 import {
 	DEFAULT_COLUMN_WIDTH, MIN_COLUMN_WIDTH, SNAP_MARGIN,
 	columnAtPoint, dockWindow, emptyWorkspaceLayout, layoutFromSideWindows,
-	moveWindow, parseWorkspaceLayout, previewRect, resizeColumns, serializeWorkspaceLayout,
+	moveWindow, openNestedFollowup, parseWorkspaceLayout, previewRect, resizeColumns, serializeWorkspaceLayout,
 	sideWindowsStorageKey, snapEdge, undockWindow, workspaceStorageKey,
 	type Frame, type WorkspaceLayout, type WorkspaceWindow,
 } from "@/src/core";
@@ -169,8 +169,9 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	}, [chatId]);
 
 	// Reconcile durable sources with the view layout: add new windows, prune
-	// closed ones. Follow-ups keep their old floating placement; reader/chat
-	// windows arrive docked in a fresh column on the right.
+	// closed ones. A nested follow-up opens in a fresh column right of its
+	// parent (parent untouched); other follow-ups keep their old floating
+	// placement; reader/chat windows arrive docked in a fresh column on the right.
 	useEffect(() => {
 		if (!loaded) return;
 		setLayout((previous) => {
@@ -184,10 +185,14 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 				if (present.has(id)) continue;
 				const window = registryRef.current[id]!;
 				if (window.kind === "followup") {
-					const frame = followupByThreadRef.current[window.refId]?.frame;
-					next = { ...next,
-						floating: { ...next.floating, [id]: frame ? { ...frame } : { x: 80, y: 80, width: 416, height: 400 } },
-						focusedId: next.focusedId ?? id };
+					const parentThreadId = followupByThreadRef.current[window.refId]?.state.parentThreadId;
+					if (parentThreadId) next = openNestedFollowup(next, id, "followup:" + parentThreadId);
+					else {
+						const frame = followupByThreadRef.current[window.refId]?.frame;
+						next = { ...next,
+							floating: { ...next.floating, [id]: frame ? { ...frame } : { x: 80, y: 80, width: 416, height: 400 } },
+							focusedId: next.focusedId ?? id };
+					}
 				} else next = dockWindow(next, id, "right");
 			}
 			return next;

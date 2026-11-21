@@ -366,9 +366,12 @@ export function useSideThread(chatId: string, messages: readonly LhMessage[], ge
 		const parent = managerRef.current.windows[parentThreadId];
 		if (!parent || !canNestFollowUp(parentThreadId, threadsRef.current)) return;
 		const viewport = viewportSize();
+		// Placement belongs to the workspace: it docks the child beside the
+		// parent. Do not force a cascaded float frame for a nested open; the
+		// new thread id and its parentThreadId are kept verbatim.
 		dispatch({ type: "open", segmentId: parent.segmentId, anchor: parent.anchor, threadId: newSideThreadId(),
-			parentThreadId, passage: { ...passage, parentThreadId }, frame: cascadeFromFocused(viewport), viewport });
-	}, [cascadeFromFocused]);
+			parentThreadId, passage: { ...passage, parentThreadId }, viewport });
+	}, []);
 	const focus = useCallback((threadId: string) => dispatch({ type: "focus", threadId }), []);
 	const collapse = useCallback((threadId: string) => dispatch({ type: "collapse", threadId }), []);
 	const uncollapse = useCallback((threadId: string) => dispatch({ type: "uncollapse", threadId }), []);
