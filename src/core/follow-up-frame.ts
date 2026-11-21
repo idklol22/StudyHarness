@@ -3,8 +3,8 @@
  *
  * The anchor rect is consulted exactly once, when a window opens. After that
  * the frame is the window's own state: nothing here reads scroll position, so
- * scrolling the chat can never drag an open follow-up away. Window resize only
- * re-clamps the frame inside the viewport.
+ * scrolling the chat can never drag an open follow-up away. T34 removed the
+ * later window-resize re-clamp: these helpers are the ONE-TIME opening path.
  *
  * Browser-safe: no DOM access at import time, no node builtins. The types are
  * structural matches for the components layer's `SideThreadFrame` /

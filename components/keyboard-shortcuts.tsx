@@ -49,7 +49,9 @@ import { dispatchPluginActionShortcut, pluginShortcutScopeLabel, usePluginShortc
 export { kbdEventForAction };
 
 /** Cheat-sheet group order — Workspace sits right after Chat. Exported so the
- *  pure registry test can pin that every workspace action has a visible row. */
+ *  pure registry test can pin that every workspace action has a visible row.
+ *  T34's five resize/reset rows need no special casing here: they are ordinary
+ *  `workspace`-scope KEYBOARD_ACTIONS and render with the same <kbd> badges. */
 export const CHEAT_SHEET_SCOPES = ["global", "chat", "workspace", "graph"] as const;
 
 export function KeyboardShortcuts() {

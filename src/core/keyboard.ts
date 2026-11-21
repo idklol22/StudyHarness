@@ -61,7 +61,13 @@ export type KeyAction =
 	| "ws-focus-8"
 	| "ws-focus-9"
 	| "ws-close"
-	| "ws-toggle-float";
+	| "ws-toggle-float"
+	// T34 — free resize of the focused window (±40 px) and equal-split reset.
+	| "ws-grow-width"
+	| "ws-shrink-width"
+	| "ws-grow-height"
+	| "ws-shrink-height"
+	| "ws-reset-size";
 
 /** Where the cheat sheet groups an action (display only — dispatch is
  *  global; a seam that isn't mounted simply no-ops). */
@@ -133,6 +139,13 @@ export const KEYBOARD_ACTIONS: readonly KeyActionDef[] = [
 	{ id: "ws-focus-9", label: "Focus window 9", scope: "workspace", binding: "mod+alt+9" },
 	{ id: "ws-close", label: "Close window", scope: "workspace", binding: "mod+alt+w" },
 	{ id: "ws-toggle-float", label: "Float / dock window", scope: "workspace", binding: "mod+alt+f" },
+	// T34 — same Workspace group, same help/settings treatment as 02. Windows
+	// steals Win+Arrow but leaves mod+alt+=/- free (Shift stays explicit).
+	{ id: "ws-grow-width", label: "Grow window width", scope: "workspace", binding: "mod+alt+equal" },
+	{ id: "ws-shrink-width", label: "Shrink window width", scope: "workspace", binding: "mod+alt+minus" },
+	{ id: "ws-grow-height", label: "Grow window height", scope: "workspace", binding: "mod+alt+shift+equal" },
+	{ id: "ws-shrink-height", label: "Shrink window height", scope: "workspace", binding: "mod+alt+shift+minus" },
+	{ id: "ws-reset-size", label: "Reset window sizes", scope: "workspace", binding: "mod+alt+0" },
 ];
 
 export type KeymapAction = KeyAction | `plugin:${string}:${string}`;
@@ -238,8 +251,15 @@ export function eventBinding(e: KeyboardEvent): string {
  *  letter, or an ⌥/AltGr-shifted digit) falls back to `code` — KeyK → "k",
  *  Comma → ",", Digit1/Numpad1 → "1" — the only keys the registry binds by
  *  character. Without the digit fallback, ⌘⌥1 on macOS produces `key: "¡"`
- *  with `code: "Digit1"` and never matches `mod+alt+1`. */
+ *  with `code: "Digit1"` and never matches `mod+alt+1`. T34 adds the physical
+ *  Equal/NumpadAdd → "equal" and Minus/NumpadSubtract → "minus" pair; Shift is
+ *  carried by the modifier list, never baked into these key names. */
 function modifiedKey(e: KeyboardEvent): string {
+	// The character is ambiguous for these keys: Shift+= reports "+", and
+	// numpad keys report "+" / "-" with their own codes. The physical key is
+	// the stable binding identity; no other code is consulted here.
+	if (e.code === "Equal" || e.code === "NumpadAdd") return "equal";
+	if (e.code === "Minus" || e.code === "NumpadSubtract") return "minus";
 	const key = e.key.toLowerCase();
 	// Inspect the reported character: lowercasing can expand it (İ → i̇).
 	if (e.key.length !== 1 || e.key <= "\x7f" || !(e.metaKey || e.ctrlKey || e.altKey)) return key;
@@ -291,6 +311,10 @@ const KEY_GLYPH: Record<string, string> = {
 	escape: "Esc",
 	space: "Space",
 	" ": "Space",
+	// T34: these bind by name (eventBinding's physical-key fallback) but read
+	// as their printed characters in the cheat sheet and Settings.
+	equal: "=",
+	minus: "-",
 };
 
 /** Format a binding for display: "mod+shift+f" → "⌘⇧F". */

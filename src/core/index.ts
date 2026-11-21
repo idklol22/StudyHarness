@@ -97,7 +97,8 @@ export * from "./prompt-navigation.ts";
 export * from "./tiles.ts";
 // T27 snap workspace: pure layout types/geometry + defensive persistence.
 // T38 adds the atomic workspaceReducer, the duplicate invariant/helpers and
-// slot-shaped columns — all re-exported by this same barrel.
+// slot-shaped columns; T34 adds free-resize math (sizeWindow/resetSizes and
+// the 200x120 floors) — all re-exported by this same barrel.
 export * from "./workspace.ts";
 // T33: the single two-finger horizontal wheel router (axis lock, pointer-target
 // picking, carry accumulation) + the wheel/keyboard scroll amount helpers.

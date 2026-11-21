@@ -17,9 +17,9 @@ import { useRouter } from "next/navigation";
 import { FolderIcon, GripVertical, XIcon } from "lucide-react";
 import { threadPillTitle, type ChatPlacement, type ChatSettings, type LhMessage } from "@/src/core";
 import {
-	DEFAULT_COLUMN_WIDTH, KEYBOARD_ACTIONS, MIN_COLUMN_WIDTH, SNAP_MARGIN,
-	axisLock, createWheelRouterState, normalizeWheelDelta, pickHorizontalIndex,
-	routeHorizontalWheel, rowPageScroll,
+	DEFAULT_COLUMN_WIDTH, KEYBOARD_ACTIONS, MIN_COLUMN_WIDTH, MIN_WINDOW_WIDTH,
+	SNAP_MARGIN, axisLock, createWheelRouterState, normalizeWheelDelta,
+	pickHorizontalIndex, resetSizes, routeHorizontalWheel, rowPageScroll, sizeWindow,
 	columnAtPoint, emptyWorkspaceLayout, kbdEventForAction, layoutFromSideWindows,
 	parseWorkspaceLayout, previewRect, serializeWorkspaceLayout,
 	sideWindowsStorageKey, snapEdge, workspaceFocusOrder, workspaceReducer,
@@ -434,6 +434,25 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 				else
 					setLayout((previous) => workspaceReducer(previous, { type: "undock", id, frame: centeredFrame(id) }));
 				break;
+			// T34 — ±40 px on the focused window. Docked windows store a
+			// slot-anchored override (the column renders its width, the flex
+			// item its height); floating windows have their frame updated in
+			// place. `id` is guaranteed non-null above, so no-focus is a no-op.
+			case "ws-grow-width":
+				setLayout((previous) => sizeWindow(previous, id, 40, 0));
+				break;
+			case "ws-shrink-width":
+				setLayout((previous) => sizeWindow(previous, id, -40, 0));
+				break;
+			case "ws-grow-height":
+				setLayout((previous) => sizeWindow(previous, id, 0, 40));
+				break;
+			case "ws-shrink-height":
+				setLayout((previous) => sizeWindow(previous, id, 0, -40));
+				break;
+			case "ws-reset-size":
+				setLayout((previous) => resetSizes(previous, areaRef.current?.clientWidth ?? total));
+				break;
 			default: {
 				const focus = /^ws-focus-(\d)$/.exec(action);
 				if (!focus) return;
@@ -675,16 +694,21 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 		<div className="min-h-0 flex-1 overflow-hidden">{renderBody(window, chatIndex, focused)}</div>
 	</>;
 
-	const dockedWindow = (id: string, columnId: string, index: number): ReactNode => {
+	const dockedWindow = (id: string, columnId: string, anchor: string, index: number): ReactNode => {
 		const window = registry[id];
 		if (!window) return null;
 		const focused = layout.focusedId === id;
 		const insertion = drag?.insert;
+		// T34: the override is keyed by the slot anchor, so a slot shared with
+		// tabs gets one height for the whole slot, not one per active tab.
+		const height = layout.sizes?.[anchor]?.height;
 		return <Fragment key={id}>
 			{insertion?.columnId === columnId && insertion.index === index && <InsertionLine />}
 			<div data-testid="workspace-window" data-window-id={id}
 				onPointerDown={() => focusWindow(id)} onFocus={() => focusWindow(id)}
-				className={cn("flex min-h-0 flex-1 flex-col rounded-lg border border-border bg-card",
+				style={height !== undefined ? { height } : undefined}
+				className={cn("flex min-h-[120px] min-w-[200px] flex-col rounded-lg border border-border bg-card",
+					height === undefined ? "flex-1" : "shrink-0",
 					focused
 						? "outline outline-1 -outline-offset-1 outline-[var(--lh-accent)]"
 						: "opacity-30 transition-opacity hover:opacity-100 focus-within:opacity-100")}>
@@ -752,20 +776,27 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			)}
 			{hasWindows ? (
 				<div ref={areaRef} data-testid="workspace"
-					className="relative flex h-full min-w-0 flex-1 gap-1.5 touch-pan-y overflow-x-auto overscroll-x-contain p-1.5">
-					{layout.columns.map((column, index) => <Fragment key={column.id}>
-						<div data-testid={`workspace-column-${column.id}`}
-							style={{ width: column.width, minWidth: MIN_COLUMN_WIDTH, flex: "0 0 auto" }}
-							className="flex flex-col gap-1.5 overflow-y-auto">
-							{column.windows.map((id, at) => dockedWindow(id, column.id, at))}
-							{drag?.insert?.columnId === column.id && drag.insert.index === column.windows.length && <InsertionLine />}
-						</div>
-						{index < layout.columns.length - 1 && (
-							<div role="separator" aria-orientation="vertical" aria-label="Resize workspace column"
-								data-testid={`workspace-divider-${index}`} onPointerDown={startColumnResize(index)}
-								className="w-1.5 shrink-0 cursor-col-resize bg-border hover:bg-[var(--lh-border-strong)]" />
-						)}
-					</Fragment>)}
+					className="relative flex h-full min-w-0 flex-1 gap-1.5 touch-pan-y overflow-x-auto overscroll-x-contain p-1.5 [scrollbar-width:thin] [&::-webkit-scrollbar]:h-1.5 [&::-webkit-scrollbar-track]:bg-background [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-border">
+					{layout.columns.map((column, index) => {
+						// T34: a width override (stored against the first slot's
+						// anchor) wins over the divider-dragged column width and
+						// may be as small as 200 px; the row scrolls when the
+						// columns together are wider than the host.
+						const width = layout.sizes?.[column.windows[0] ?? ""]?.width ?? column.width;
+						return <Fragment key={column.id}>
+							<div data-testid={`workspace-column-${column.id}`}
+								style={{ width, minWidth: MIN_WINDOW_WIDTH, flex: "0 0 auto" }}
+								className="flex flex-col gap-1.5 overflow-y-auto">
+								{column.windows.map((id, at) => dockedWindow(id, column.id, column.windows[at]!, at))}
+								{drag?.insert?.columnId === column.id && drag.insert.index === column.windows.length && <InsertionLine />}
+							</div>
+							{index < layout.columns.length - 1 && (
+								<div role="separator" aria-orientation="vertical" aria-label="Resize workspace column"
+									data-testid={`workspace-divider-${index}`} onPointerDown={startColumnResize(index)}
+									className="w-1.5 shrink-0 cursor-col-resize bg-border hover:bg-[var(--lh-border-strong)]" />
+							)}
+						</Fragment>;
+					})}
 					{drag?.preview && (
 						<div data-testid="workspace-snap-preview" aria-hidden="true"
 							style={{ left: drag.preview.left, top: drag.preview.top, width: drag.preview.width, height: drag.preview.height }}

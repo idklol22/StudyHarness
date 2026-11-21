@@ -165,6 +165,11 @@ describe("cheat sheet and Settings rows — pure table check", () => {
 		"ws-focus-9": "mod+alt+9",
 		"ws-close": "mod+alt+w",
 		"ws-toggle-float": "mod+alt+f",
+		"ws-grow-width": "mod+alt+equal",
+		"ws-shrink-width": "mod+alt+minus",
+		"ws-grow-height": "mod+alt+shift+equal",
+		"ws-shrink-height": "mod+alt+shift+minus",
+		"ws-reset-size": "mod+alt+0",
 	};
 
 	it("both surfaces register a Workspace group holding every workspace action", () => {
@@ -353,6 +358,39 @@ describe("workspace chords — dispatched reducer actions", () => {
 			assert.ok(document.querySelector('[data-testid="workspace-float"]'), "centred floating frame");
 			f.fire("ws-toggle-float");
 			assert.equal(tiles().length, 1, "docked back into a column");
+		} finally { await f.dispose(); }
+	});
+
+	it("T34 resize chords apply sizes to the focused tile; reset re-splits equally", async () => {
+		const original: WorkspaceLayout = {
+			columns: [column("a", [["chat:a"]])], floating: {}, focusedId: "chat:a", collapsed: {},
+		};
+		const f = await mountWorkspace(original);
+		try {
+			const width = () => document.querySelector<HTMLElement>('[data-testid^="workspace-column-"]')!.getAttribute("style")!;
+			assert.ok(width().includes("480px"), width());
+			f.fire("ws-grow-width");
+			assert.ok(width().includes("520px"), width());
+			f.fire("ws-grow-height");
+			const tileStyle = document.querySelector<HTMLElement>('[data-testid="workspace-window"]')!.getAttribute("style") ?? "";
+			assert.ok(tileStyle.includes("160px"), tileStyle);
+			f.fire("ws-reset-size");
+			assert.ok(width().includes("1400px"), width());
+		} finally { await f.dispose(); }
+	});
+
+	it("T34 resize chords are no-ops when no window is focused", async () => {
+		const original: WorkspaceLayout = {
+			columns: [column("a", [["chat:a"]])], floating: {}, focusedId: null, collapsed: {},
+		};
+		const f = await mountWorkspace(original);
+		try {
+			const cell = document.querySelector<HTMLElement>('[data-testid^="workspace-column-"]')!;
+			const before = cell.getAttribute("style");
+			f.fire("ws-grow-width");
+			f.fire("ws-shrink-height");
+			f.fire("ws-reset-size");
+			assert.equal(cell.getAttribute("style"), before);
 		} finally { await f.dispose(); }
 	});
 

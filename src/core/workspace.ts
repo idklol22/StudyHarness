@@ -59,6 +59,10 @@ export type WorkspaceAction =
 	| { type: "bringToFront"; id: string };
 
 export const MIN_COLUMN_WIDTH = 280;
+/** T34: the smallest any window (docked slot or floating frame) may become.
+ *  Divider drags still stop at MIN_COLUMN_WIDTH; keyboard resize goes to 200. */
+export const MIN_WINDOW_WIDTH = 200;
+export const MIN_WINDOW_HEIGHT = 120;
 export const SNAP_MARGIN = 48;
 export const DEFAULT_COLUMN_WIDTH = 480;
 export const WORKSPACE_STORAGE_PREFIX = "lh:workspace:";
@@ -553,19 +557,83 @@ export function undockWindow(layout: WorkspaceLayout, id: string, frame: Frame):
 	});
 }
 
-/** Transfer pixels between the two columns a divider touches. The pair's sum
- *  is preserved and neither neighbour drops below MIN_COLUMN_WIDTH. */
+/** T34: a divider drag grows/shrinks ONLY the column on its left. There is no
+ *  pair-sum preservation and no screen-width cap — the tiling row simply
+ *  scrolls when a column is wider than the host. The left neighbour stops at
+ *  MIN_COLUMN_WIDTH (280); every other column keeps its width verbatim. */
 export function resizeColumns(columns: readonly WorkspaceColumn[], dividerIndex: number, dx: number): WorkspaceColumn[] {
 	const next = copyColumns(columns);
 	if (dividerIndex < 0 || dividerIndex >= next.length - 1 || !finite(dx)) return next;
 	const left = next[dividerIndex]!;
-	const right = next[dividerIndex + 1]!;
-	const pair = left.width + right.width;
-	if (pair < MIN_COLUMN_WIDTH * 2) return next;
-	const wanted = left.width + dx;
-	left.width = Math.max(MIN_COLUMN_WIDTH, Math.min(pair - MIN_COLUMN_WIDTH, wanted));
-	right.width = pair - left.width;
+	left.width = Math.max(MIN_COLUMN_WIDTH, left.width + dx);
 	return next;
+}
+
+/** T34: nudge the focused window's width/height by `delta*` (the keyboard
+ *  rows use ±40), clamped at 200×120. Docked windows keep the override in
+ *  `sizes`, keyed by the SLOT'S ANCHOR (its top id) so a tabbed slot resizes
+ *  as one unit: `width` means the column width, `height` that slot's height.
+ *  Floating windows change their frame directly — a workspace-owned frame is
+ *  never re-clamped against the viewport. Non-finite deltas are a no-op. */
+export function sizeWindow(layout: WorkspaceLayout, id: string, deltaWidth: number, deltaHeight: number): WorkspaceLayout {
+	if (!finite(deltaWidth) || !finite(deltaHeight) || (deltaWidth === 0 && deltaHeight === 0)) return layout;
+
+	const floating = layout.floating[id];
+	if (floating) {
+		const next: Frame = { ...floating };
+		if (deltaWidth !== 0) next.width = Math.max(MIN_WINDOW_WIDTH, floating.width + deltaWidth);
+		if (deltaHeight !== 0) next.height = Math.max(MIN_WINDOW_HEIGHT, floating.height + deltaHeight);
+		if (next.width === floating.width && next.height === floating.height) return layout;
+		return { ...layout, floating: { ...layout.floating, [id]: next } };
+	}
+
+	let anchor: string | null = null;
+	let columnWidth = MIN_COLUMN_WIDTH;
+	for (const column of layout.columns) {
+		for (const slot of slotsOf(column)) {
+			if (!slot.includes(id)) continue;
+			anchor = slot[0]!;
+			columnWidth = column.width;
+			break;
+		}
+		if (anchor) break;
+	}
+	if (!anchor) return layout;
+
+	const previous: WindowSize = layout.sizes?.[anchor] ?? {};
+	const next: WindowSize = { ...previous };
+	if (deltaWidth !== 0) {
+		// The first width nudge establishes the override at the column's
+		// current width; later ones accumulate from the stored value.
+		const oldWidth = finite(previous.width) ? previous.width : columnWidth;
+		next.width = Math.max(MIN_WINDOW_WIDTH, oldWidth + deltaWidth);
+	}
+	if (deltaHeight !== 0) {
+		// A pure layout has no field for a docked slot's rendered height; the
+		// override grows from the documented 120px floor until the component
+		// applies it as an inline height on the slot's flex item.
+		const oldHeight = finite(previous.height) ? previous.height : MIN_WINDOW_HEIGHT;
+		next.height = Math.max(MIN_WINDOW_HEIGHT, oldHeight + deltaHeight);
+	}
+	if (next.width === previous.width && next.height === previous.height) return layout;
+	return { ...layout, sizes: { ...layout.sizes, [anchor]: next } };
+}
+
+/** T34: equal-split reset. Clears every per-window override and gives each
+ *  column `max(280, floor(hostWidth / count))`. Floating frames, focus and
+ *  z-order are untouched; a layout with no columns (or a non-finite host
+ *  width) is returned unchanged. */
+export function resetSizes(layout: WorkspaceLayout, hostWidth: number): WorkspaceLayout {
+	if (!layout.columns.length || !finite(hostWidth)) return layout;
+	const width = Math.max(MIN_COLUMN_WIDTH, Math.floor(hostWidth / layout.columns.length));
+	const columns = layout.columns.map((column) => ({ ...column, width }));
+	return {
+		columns,
+		floating: layout.floating,
+		focusedId: layout.focusedId,
+		collapsed: layout.collapsed,
+		...(layout.zOrder ? { zOrder: layout.zOrder } : {}),
+	};
 }
 
 /** Reorder within a column or drop into another one; empty columns are pruned. */

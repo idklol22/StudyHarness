@@ -138,7 +138,9 @@ describe("workspace invariant", () => {
 			lastX = clientX;
 			current = workspaceReducer(current, { type: "resizeColumn", index: 0, dx });
 		}
-		assert.deepEqual(current.columns.map((column) => column.width), [430, 370]);
+		// T34: the divider only resizes the left neighbour now; the right
+		// column keeps its 400 px width and the row absorbs the extra pixels.
+		assert.deepEqual(current.columns.map((column) => column.width), [430, 400]);
 	});
 });
 
