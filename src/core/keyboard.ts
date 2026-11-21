@@ -244,7 +244,9 @@ function modifiedKey(e: KeyboardEvent): string {
 	// Inspect the reported character: lowercasing can expand it (İ → i̇).
 	if (e.key.length !== 1 || e.key <= "\x7f" || !(e.metaKey || e.ctrlKey || e.altKey)) return key;
 	if (e.code === "Comma") return ",";
-	const digit = /^(?:Digit|Numpad)([0-9])$/.exec(e.code);
+	// Digits only fall back under Alt/Option (⌘⌥1 → "¡", AltGr layouts): plain
+	// Ctrl+é on a layout whose Digit2 types "é" keeps its own meaning.
+	const digit = e.altKey ? /^(?:Digit|Numpad)([0-9])$/.exec(e.code) : null;
 	if (digit) return digit[1]!;
 	const letter = /^Key([A-Z])$/.exec(e.code);
 	return letter?.[1] ? letter[1].toLowerCase() : key;
