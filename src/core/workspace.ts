@@ -58,7 +58,7 @@ export type WorkspaceAction =
 	| { type: "move"; id: string; columnId: string; index: number }
 	| { type: "undock"; id: string; frame: Frame }
 	| { type: "stack"; id: string; ontoId: string }
-	| { type: "split"; id: string; mode?: "tile" | "float"; columnId?: string; index?: number }
+	| { type: "split"; id: string; mode?: "tile" | "float"; columnId?: string; index?: number; frame?: Frame }
 	| { type: "reorderTab"; id: string; toColumnId: string; toSlot: number; toIndex: number }
 	| { type: "focus"; id: string }
 	| { type: "focusTab"; id: string }
@@ -484,12 +484,15 @@ function insertStack(base: WorkspaceLayout, action: Extract<WorkspaceAction, { t
 }
 
 /** T35: the frame a split-out tab floats to — 32 px down/right of the source
- *  window. A docked source has no stored frame, so its own last float (or the
- *  slot anchor's) is used when available, otherwise a default origin. */
-function splitFrame(source: WorkspaceLayout, id: string, placement: Placement): Frame {
+ *  window. A docked source has no stored frame, so the caller's measured
+ *  frame (or the slot anchor's last float) is used when available, otherwise
+ *  a default origin. `measured` is the +32 gesture's anchor: both the pure
+ *  helper and the pointer drag place a float next to the window it left. */
+function splitFrame(source: WorkspaceLayout, id: string, placement: Placement, measured?: Frame): Frame {
 	const anchor = placement.kind === "slot" ? slotsOf(placement.column)[placement.slotIndex]?.[0] : undefined;
 	const origin = source.floating[id]
 		?? (anchor ? source.floating[anchor] : undefined)
+		?? measured
 		?? { x: 80, y: 80, width: DEFAULT_COLUMN_WIDTH, height: 320 };
 	return { x: origin.x + 32, y: origin.y + 32, width: origin.width, height: origin.height };
 }
@@ -644,8 +647,9 @@ export function workspaceReducer(layout: WorkspaceLayout, action: WorkspaceActio
 			if (mode === "tile" && source.kind === "slot"
 				&& (slotsOf(source.column)[source.slotIndex]?.length ?? 0) === 1) return layout;
 			// Compute the +32 px offset from the ORIGINAL layout (removeId drops
-			// the frame before the float is inserted).
-			const frame = mode === "float" ? splitFrame(layout, action.id, source) : undefined;
+			// the frame before the float is inserted). A docked source has no
+			// stored frame, so the gesture's measured frame is the fallback.
+			const frame = mode === "float" ? splitFrame(layout, action.id, source, action.frame) : undefined;
 			next = insertSplit(removeIdImpl(layout, action.id, "preserve"), { ...action, mode }, source, frame);
 			break;
 		}
@@ -706,18 +710,22 @@ export function stackWindow(layout: WorkspaceLayout, id: string, ontoId: string)
 
 /** T35: pull a tab out of its stack. `tile` inserts it as a neighbour slot;
  *  `float` gives it its own frame 32 px down/right of the source window. A
- *  single-member source slot is simply moved (never left empty). */
+ *  single-member source slot is simply moved (never left empty). `frame` is
+ *  the measured source frame for a docked window, so a float split lands
+ *  next to what the user actually dragged. */
 export function splitTab(
 	layout: WorkspaceLayout,
 	id: string,
 	mode: "tile" | "float" = "tile",
 	targetColumnId?: string,
 	index?: number,
+	frame?: Frame,
 ): WorkspaceLayout {
 	return workspaceReducer(layout, {
 		type: "split", id, mode,
 		...(targetColumnId !== undefined ? { columnId: targetColumnId } : {}),
 		...(index !== undefined ? { index } : {}),
+		...(frame ? { frame } : {}),
 	});
 }
 

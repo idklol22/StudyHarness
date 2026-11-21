@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { act } from "react";
 import {
 	DEFAULT_COLUMN_WIDTH,
 	assertWorkspaceInvariant, duplicateWorkspaceIds, focusTab, nextTabId, parseWorkspaceLayout,
@@ -7,6 +8,7 @@ import {
 	type Frame, type WorkspaceColumn, type WorkspaceLayout,
 } from "../src/core/workspace.ts";
 import { actionForBinding, eventBinding, workspaceActionForBinding } from "../src/core/keyboard.ts";
+import { mountWheelWorkspace, type WheelFixture } from "./helpers/wheel-workspace-fixture.tsx";
 
 const frame = (x = 10, y = 20, width = 400, height = 300): Frame => ({ x, y, width, height });
 const col = (id: string, slots: string[][], width = DEFAULT_COLUMN_WIDTH): WorkspaceColumn => ({
@@ -98,6 +100,14 @@ describe("tab stacks — atomic helpers", () => {
 		assert.deepEqual(fromStack.columns[0]?.slots, [["chat:a"]]);
 		safe(fromStack);
 
+		// A docked source has no stored frame: the gesture-measured frame is
+		// the +32 px anchor, so the float lands next to what was dragged.
+		const fromDocked = splitTab(lay([col("a", [["chat:a", "chat:b"]])], {}, "chat:b"),
+			"chat:b", "float", undefined, undefined, frame(10, 20));
+		assert.deepEqual(fromDocked.floating["chat:b"], { x: 42, y: 52, width: 400, height: 300 });
+		assert.deepEqual(fromDocked.columns[0]?.slots, [["chat:a"]]);
+		safe(fromDocked);
+
 		const solo = lay([col("a", [["chat:x"]])], {}, "chat:x");
 		assert.equal(splitTab(solo, "chat:x", "tile"), solo);
 	});
@@ -183,3 +193,130 @@ describe("keyboard rows — alt brackets", () => {
 function workspaceClose(layout: WorkspaceLayout, id: string): WorkspaceLayout {
 	return workspaceReducer(layout, { type: "close", id });
 }
+
+// ── Mounted drag gestures ────────────────────────────────────────────────────
+// The pure helpers cannot see which gesture the pointer handlers chose. The
+// wheel fixture stubs `elementFromPoint` and `getBoundingClientRect` (through
+// `data-rect`), so these drive the real pointerdown/move/up path end to end.
+const stacked = (active?: string): WorkspaceLayout => ({
+	columns: [col("a", [["chat:a", "chat:b"]])],
+	floating: {}, focusedId: active ?? "chat:a", collapsed: {},
+	...(active ? { activeTab: { "chat:a": active } } : {}),
+});
+
+async function mounted(layout: WorkspaceLayout, run: (f: WheelFixture) => Promise<void>): Promise<void> {
+	const f = await mountWheelWorkspace(layout);
+	try { await run(f); }
+	finally { await f.dispose(); }
+}
+
+const tabOrder = (f: WheelFixture): (string | null)[] =>
+	Array.from(f.dom.document.querySelectorAll<HTMLElement>('[data-testid="workspace-tab"]'))
+		.map((tab) => tab.getAttribute("data-window-id"));
+const tileOrder = (f: WheelFixture): (string | null)[] =>
+	Array.from(f.dom.document.querySelectorAll<HTMLElement>('[data-testid="workspace-window"]'))
+		.map((tile) => tile.getAttribute("data-window-id"));
+
+function geometry(f: WheelFixture): void {
+	const rect = (element: Element, left: number, top: number, right: number, bottom: number) =>
+		element.setAttribute("data-rect", `${left},${top},${right},${bottom}`);
+	rect(f.dom.document.querySelector('[data-testid="workspace-tab-strip"]')!, 0, 0, 200, 28);
+	rect(f.dom.document.querySelector('[data-testid="workspace-tab"][data-window-id="chat:a"]')!, 0, 0, 100, 28);
+	rect(f.dom.document.querySelector('[data-testid="workspace-tab"][data-window-id="chat:b"]')!, 100, 0, 200, 28);
+	rect(f.dom.document.querySelector('[data-testid="workspace-window"]')!, 0, 0, 200, 300);
+}
+
+const tab = (f: WheelFixture, id: string): HTMLElement =>
+	f.dom.document.querySelector<HTMLElement>(`[data-testid="workspace-tab"][data-window-id="${id}"]`)!;
+
+function pointer(f: WheelFixture, element: HTMLElement, type: string,
+	at: { x: number; y: number; alt?: boolean }): void {
+	const event = new f.dom.window.Event(type, { bubbles: true, cancelable: true });
+	Object.assign(event, { pointerId: 1, button: 0, clientX: at.x, clientY: at.y, altKey: at.alt === true });
+	act(() => { element.dispatchEvent(event); });
+}
+
+const draggable = (element: HTMLElement): void => {
+	// linkedom has no pointer-capture implementation.
+	(element as HTMLElement & { setPointerCapture?: (id: number) => void }).setPointerCapture = () => {};
+};
+
+describe("Workspace tab gestures — mounted pointer drags", () => {
+	it("reorders the active tab inside its own strip instead of splitting it out", async () => {
+		await mounted(stacked("chat:a"), async (f) => {
+			geometry(f);
+			const a = tab(f, "chat:a");
+			draggable(a);
+			f.setPointStack([tab(f, "chat:b")]); // pointer over the strip's other tab
+			assert.deepEqual(tabOrder(f), ["chat:a", "chat:b"]);
+			pointer(f, a, "pointerdown", { x: 10, y: 10 });
+			pointer(f, a, "pointermove", { x: 180, y: 10 });
+			pointer(f, a, "pointerup", { x: 180, y: 10 });
+			assert.deepEqual(tabOrder(f), ["chat:b", "chat:a"], "the active tab reordered within the strip");
+			assert.equal(f.dom.document.querySelector('[data-testid="workspace-tab-insertion"]'), null, "overlay cleared");
+		});
+	});
+
+	it("reorders an inactive tab inside the same strip", async () => {
+		await mounted(stacked("chat:b"), async (f) => {
+			geometry(f);
+			const a = tab(f, "chat:a");
+			draggable(a);
+			f.setPointStack([a]);
+			pointer(f, a, "pointerdown", { x: 10, y: 10 });
+			pointer(f, a, "pointermove", { x: 180, y: 10 });
+			pointer(f, a, "pointerup", { x: 180, y: 10 });
+			assert.deepEqual(tabOrder(f), ["chat:b", "chat:a"]);
+		});
+	});
+
+	it("Alt-drag from a docked tab floats at the measured source +32 px", async () => {
+		await mounted(stacked("chat:a"), async (f) => {
+			geometry(f);
+			const b = tab(f, "chat:b");
+			draggable(b);
+			f.setPointStack([]);
+			pointer(f, b, "pointerdown", { x: 150, y: 10 });
+			pointer(f, b, "pointermove", { x: 400, y: 100, alt: true });
+			pointer(f, b, "pointerup", { x: 400, y: 100, alt: true });
+			const style = f.dom.document.querySelector<HTMLElement>('[data-testid="workspace-float"]')!.getAttribute("style") ?? "";
+			assert.ok((style.match(/32px/g) ?? []).length >= 2, `float is 32px down/right of the measured source: ${style}`);
+			assert.deepEqual(tileOrder(f), ["chat:a"], "the dragged tab left the stack");
+		});
+	});
+
+	it("dragging a tab upward out of its slot splits into the neighbour above", async () => {
+		await mounted(stacked("chat:a"), async (f) => {
+			geometry(f);
+			const b = tab(f, "chat:b");
+			draggable(b);
+			f.setPointStack([]);
+			pointer(f, b, "pointerdown", { x: 150, y: 10 });
+			pointer(f, b, "pointermove", { x: 100, y: -20 });
+			pointer(f, b, "pointerup", { x: 100, y: -20 });
+			assert.deepEqual(tileOrder(f), ["chat:b", "chat:a"], "the new slot was inserted above the source");
+		});
+	});
+
+	it("only docked title bars advertise a stack drop target; floating ones do not", async () => {
+		const layout: WorkspaceLayout = {
+			columns: [col("a", [["chat:a"]])],
+			floating: { "chat:b": { x: 50, y: 50, width: 300, height: 200 } },
+			focusedId: "chat:a", collapsed: {},
+		};
+		await mounted(layout, async (f) => {
+			const titles = Array.from(f.dom.document.querySelectorAll<HTMLElement>('[data-testid="workspace-window-title"]'));
+			assert.equal(titles.length, 2);
+			assert.equal(titles[0]!.getAttribute("data-sw-stack-target"), "chat:a");
+			assert.equal(titles[1]!.hasAttribute("data-sw-stack-target"), false, "a floating drop would be rejected by the reducer");
+		});
+	});
+
+	it("tabs keep native horizontal touch panning on narrow screens", async () => {
+		await mounted(stacked("chat:a"), async (f) => {
+			const className = tab(f, "chat:a").className;
+			assert.ok(className.includes("touch-pan-x"), className);
+			assert.ok(!className.includes("touch-none"), "a touch swipe scrolls the strip instead of being swallowed");
+		});
+	});
+});
