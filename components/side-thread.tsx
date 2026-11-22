@@ -3,7 +3,7 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { ArrowRight, Camera, Columns3, CornerDownLeft, GripVertical, MessageCircleQuestion, Mic, Minus, Paperclip, Pin, PinOff, Square, X } from "lucide-react";
-import { actionForBinding, collectCitations, eventBinding, fallbackProviderLabel, initialFollowUpFrame, SIDE_QUOTE_MAX_CHARS, SIDE_QUESTION_MAX_CHARS, windowFocusClass, type ChatSettings, type TextSelector, type TutorCitation } from "@/src/core";
+import { actionForBinding, collectCitations, eventBinding, fallbackProviderLabel, followUpWindowClass, initialFollowUpFrame, SIDE_QUOTE_MAX_CHARS, SIDE_QUESTION_MAX_CHARS, type ChatSettings, type TextSelector, type TutorCitation } from "@/src/core";
 import { prettyModel } from "@/components/usage-format";
 import { cn } from "@/lib/utils";
 import { rmsToMeter, type DictationPhase } from "./dictation";
@@ -370,8 +370,7 @@ export function FloatWindowShell({ boxRef, frame, focused, testId, zIndex, style
 	return <div ref={boxRef} role="dialog" aria-label={ariaLabel ?? "Floating window"} data-testid={testId} data-focused={focused === true}
 		onPointerDown={onPointerDown ?? onFocus} onFocusCapture={onFocusCapture ?? onFocus} onBlurCapture={onBlurCapture} onPointerEnter={onPointerEnter} onPointerLeave={onPointerLeave}
 		style={{ position: "fixed", zIndex: zIndex ?? (focused ? 61 : 60), opacity, ...(frame ? { left: frame.x, top: frame.y, width: frame.width, height: frame.height } : {}), ...style }}
-		className={cn("lh-no-drag lh-float-fade flex min-h-[120px] min-w-[200px] flex-col overflow-hidden rounded-lg border border-border bg-card p-3 text-sm shadow-lg",
-			windowFocusClass(focused === true), className)}>
+		className={cn(followUpWindowClass(className))}>
 		{children}
 		{RESIZE_HANDLES.map(({ edge, className }) => <div key={edge} aria-hidden="true" data-side-resize={edge}
 			data-testid={edge === "s" ? "side-thread-resize" : `side-thread-resize-${edge}`}

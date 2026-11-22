@@ -19,10 +19,15 @@ describe("workspace focus styling", () => {
 		}
 	});
 
-	it("both window call sites use the helper without focus dimming classes", () => {
-		for (const file of ["components/workspace.tsx", "components/side-thread.tsx"]) {
-			const source = readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
-			assert.match(source, /windowFocusClass\(/);
+	it("window call sites use the right focus helper without focus dimming classes", () => {
+		const workspace = readFileSync(new URL("../components/workspace.tsx", import.meta.url), "utf8");
+		assert.match(workspace, /windowFocusClass\(/);
+
+		const sideThread = readFileSync(new URL("../components/side-thread.tsx", import.meta.url), "utf8");
+		assert.match(sideThread, /followUpWindowClass\(/);
+		assert.ok(!sideThread.includes("windowFocusClass("));
+
+		for (const [file, source] of [["components/workspace.tsx", workspace], ["components/side-thread.tsx", sideThread]] as const) {
 			for (const banned of ["opacity-30", "hover:opacity-100", "focus-within:opacity-100"]) {
 				assert.ok(!source.includes(banned), `${file} still contains ${banned}`);
 			}
