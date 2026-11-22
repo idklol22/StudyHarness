@@ -12,8 +12,8 @@
  * that is untouched (no hover, no focus, no drag/resize) fades.
  */
 
-/** The idle fade level for an untouched floating follow-up. */
-export const IDLE_FADE_OPACITY = 0.45;
+/** The idle fade level (0.2) for an untouched floating follow-up. */
+export const IDLE_FADE_OPACITY = 0.2;
 
 /** localStorage key for the per-device opt-out ("on"/"false"). */
 export const IDLE_FADE_STORAGE_KEY = "lh:followup-idle-fade";
@@ -32,7 +32,7 @@ export interface FollowUpOpacityInput {
 	hovering: boolean; focused: boolean; keyboardInside: boolean; dragging: boolean;
 }
 
-/** 0.45 only for a floating follow-up that is idle in every respect;
+/** 0.2 only for a floating follow-up that is idle in every respect;
  *  otherwise 1. Being merely unfocused is NOT enough to dim a window. */
 export function followUpOpacity(input: FollowUpOpacityInput): number {
 	return input.kind === "followup" && input.floating && input.enabled
