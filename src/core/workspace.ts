@@ -104,6 +104,15 @@ export function windowFocusClass(focused: boolean): string {
 	return focused ? FOCUS_RING_CLASS : "";
 }
 
+/** T60: follow-up/floating shells never draw a focus ring or a light border.
+ *  A subtle token shadow is the only elevation cue; the active-window accent
+ *  ring lives on docked tiles only. */
+export const FOLLOW_UP_SHELL_CLASS =
+	"lh-no-drag lh-float-fade flex min-h-[120px] min-w-[200px] flex-col overflow-hidden rounded-lg border border-transparent bg-card p-3 text-sm shadow-lg";
+export function followUpWindowClass(extra?: string): string {
+	return extra ? `${FOLLOW_UP_SHELL_CLASS} ${extra}` : FOLLOW_UP_SHELL_CLASS;
+}
+
 /** localStorage keys are namespaced per chat: `<prefix><chatId>`. */
 export function workspaceStorageKey(chatId: string): string {
 	return `${WORKSPACE_STORAGE_PREFIX}${chatId}`;

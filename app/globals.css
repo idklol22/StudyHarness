@@ -523,7 +523,7 @@ body {
    declaration outranks any author rule). Opacity itself stays inline on the
    float root — reduced motion changes the fade, never the target opacity. */
 .lh-float-fade {
-	transition: opacity 120ms ease-out;
+	transition: opacity 80ms ease-out;
 }
 
 @media (prefers-reduced-motion: reduce) {

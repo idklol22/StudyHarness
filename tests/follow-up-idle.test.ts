@@ -19,8 +19,8 @@ const idle = (overrides: Partial<FollowUpOpacityInput> = {}): FollowUpOpacityInp
 });
 
 describe("followUpOpacity", () => {
-	it("fades an idle floating follow-up to the exported 0.45 constant", () => {
-		assert.equal(IDLE_FADE_OPACITY, 0.45);
+	it("fades an idle floating follow-up to the exported 0.2 constant", () => {
+		assert.equal(IDLE_FADE_OPACITY, 0.2);
 		assert.equal(followUpOpacity(idle()), IDLE_FADE_OPACITY);
 	});
 
