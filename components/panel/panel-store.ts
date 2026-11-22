@@ -105,3 +105,15 @@ export function clampPanelFraction(f: number, total: number, minChat = 420, minP
 	const hi = Math.max(lo, 1 - minChat / t);
 	return Math.min(hi, Math.max(lo, f));
 }
+
+/**
+ * T59 — nudge the chat↔workspace split by a pixel delta. `dx > 0` grows the
+ * right-hand workspace side (and shrinks the chat column), matching the host
+ * splitter's `resizeMainColumn` sign and the `ws-grow-width` chord. With an
+ * empty right side there is no layout column to resize, so this is the whole
+ * resize; clamping keeps both sides usable and never sticks at a dead edge.
+ */
+export function resizePanelByPixels(fraction: number, dx: number, total: number, minChat = 420, minPanel = 320): number {
+	if (!Number.isFinite(dx)) return clampPanelFraction(fraction, total, minChat, minPanel);
+	return clampPanelFraction(fraction + dx / Math.max(total, 1), total, minChat, minPanel);
+}

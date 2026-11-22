@@ -25,7 +25,7 @@ import { cn } from "@/lib/utils";
 import { useSettingsSaved } from "@/components/settings-signal";
 import { FloatWindowShell, SideThreadBody, SideThreadPopover, type SideThreadHandlers } from "./side-thread";
 import { PanelBody, useSidePanel } from "./panel/side-panel";
-import { clampPanelFraction, itemKey, PANEL_WIDTH_KEY } from "./panel/panel-store";
+import { clampPanelFraction, itemKey, PANEL_WIDTH_KEY, resizePanelByPixels } from "./panel/panel-store";
 import { resizeSideThread, type SideThreadResizeEdge, type SideThreadViewport } from "./side-thread-float";
 import type { SidePassage, SideThreadAnchor, SideThreadState } from "./use-side-thread";
 
@@ -718,10 +718,21 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			setLayout((previous) => resetSizes(previous, areaRef.current?.clientWidth ?? total));
 			return;
 		}
-		const isResizeAction = action === "ws-grow-width" || action === "ws-shrink-width"
-			|| action === "ws-grow-height" || action === "ws-shrink-height";
+		const isWidthResize = action === "ws-grow-width" || action === "ws-shrink-width";
+		const isResizeAction = isWidthResize || action === "ws-grow-height" || action === "ws-shrink-height";
 		const id = isResizeAction ? resizeTargetId(current) : current.focusedId;
-		if (!id) return;
+		if (!id) {
+			// T59: an empty right side has no docked window for the chords to
+			// resize. Nudge the chat↔workspace split instead, so the width
+			// shortcut still resizes the chat column instead of going dead.
+			// Height has no meaning for an empty area, so it stays a no-op.
+			if (isWidthResize) {
+				const next = resizePanelByPixels(fraction, action === "ws-grow-width" ? 40 : -40, total);
+				setFraction(next);
+				try { window.localStorage.setItem(PANEL_WIDTH_KEY, String(next)); } catch { /* best effort */ }
+			}
+			return;
+		}
 		switch (action) {
 			case "ws-prev-tab":
 			case "ws-next-tab": {
@@ -830,7 +841,10 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			if (def.scope !== "workspace" || def.displayOnly) continue;
 			const handler = (event: Event) => {
 				if (event.defaultPrevented) return;
-				if (!Object.keys(registryRef.current).length) return;
+				// T59: the width chords still resize the chat split when the
+				// right side has zero windows; every other chord needs a window.
+				if (!Object.keys(registryRef.current).length
+					&& def.id !== "ws-grow-width" && def.id !== "ws-shrink-width") return;
 				workspaceKeyRef.current(def.id);
 			};
 			handlers.set(def.id, handler);
@@ -1423,15 +1437,19 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			{/* The exit affordance must survive for as long as the overlay is
 			    visible — including after the last window was closed from a
 			    card, when hasWindows flips to false beneath the grid. */}
-			{!narrow && (hasWindows || overview) && (
+			{!narrow && (
 				<>
+					{/* T59: keep the chat↔workspace handle draggable even with
+					    zero right-side windows — an empty area still resizes. */}
 					<div role="separator" aria-orientation="vertical" aria-label="Resize workspace"
 						data-testid="workspace-divider" onPointerDown={startHostResize}
 						className={cn("absolute inset-y-0 -left-1.5 z-10 w-1.5 cursor-col-resize transition-colors hover:bg-[var(--lh-border-strong)]")} />
-					{/* T36: wide mode had no header — one 28 px row, button right. */}
-					<div className={cn("flex h-7 shrink-0 items-center justify-end border-b border-border px-1.5", overview && "relative z-[71]")}>
-						{overviewButton}
-					</div>
+					{(hasWindows || overview) && (
+						/* T36: wide mode had no header — one 28 px row, button right. */
+						<div className={cn("flex h-7 shrink-0 items-center justify-end border-b border-border px-1.5", overview && "relative z-[71]")}>
+							{overviewButton}
+						</div>
+					)}
 				</>
 			)}
 			{narrow && (
