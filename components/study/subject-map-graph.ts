@@ -38,11 +38,31 @@ const PRIORITY: Record<MapNodeKind, number> = { subject: 0, topic: 1, idea: 2 };
 /** Ideas start fading in here and are fully readable at IDEA_LABEL_ZOOM. */
 export const IDEA_LABEL_FADE_START = 1.2;
 export const IDEA_LABEL_ZOOM = 1.6;
+/** Same threshold as IDEA_LABEL_ZOOM: ideas (labels and nodes) reveal past this zoom. */
+export const IDEA_REVEAL_ZOOM = IDEA_LABEL_ZOOM;
 export const NODE_RADIUS: Record<MapNodeKind, number> = { subject: SUBJECT_R, topic: TOPIC_R, idea: LEAF_R };
 
 /** Radius of a graph node in graph units (the canvas scales it with zoom). Pure. */
 export function nodeRadius(kind: MapNodeKind): number {
 	return NODE_RADIUS[kind]!;
+}
+
+/** Radius for the collision force: hubs need extra ring room so their labels never touch.
+ *  Ordering (subject > topic > idea) is what keeps distinct hubs from overlapping. Pure. */
+export function collideRadius(n: { kind: MapNodeKind; r: number }): number {
+	switch (n.kind) {
+		case "subject": return n.r + 8;
+		case "topic": return n.r + 12;
+		case "idea": return n.r + 4;
+	}
+}
+
+/** Edge alpha multiplier by kind/zoom. Cross links fade in with semantic zoom;
+ *  hub/leaf links are always drawn but leaf edges settle to 0.7. Pure. */
+export function edgeOpacity(kind: "hub" | "leaf" | "cross", zoom: number): number {
+	if (kind === "hub") return 0.65;
+	if (kind === "leaf") return 0.7;
+	return zoom >= IDEA_REVEAL_ZOOM ? 0.32 : 0.22;
 }
 
 /** One subject hue → full colour for the hub, lighter tints for its topics and ideas. Pure. */
@@ -66,7 +86,10 @@ function labelRect(node: LabelCandidate, zoom: number): Rect {
 	};
 }
 
-function ideaOpacity(zoom: number, focused: boolean): number {
+/** The idea-label fade ramp: 0 below IDEA_LABEL_FADE_START, 1 at IDEA_LABEL_ZOOM.
+ *  Shared with the cross-link "N shared" labels so those fade in/out with the
+ *  same semantic-zoom curve instead of being hard-gated. Pure. */
+export function ideaLabelOpacity(zoom: number, focused = false): number {
 	if (focused) return 1;
 	if (zoom <= IDEA_LABEL_FADE_START) return 0;
 	return Math.min(1, (zoom - IDEA_LABEL_FADE_START) / (IDEA_LABEL_ZOOM - IDEA_LABEL_FADE_START));
@@ -88,7 +111,7 @@ export function selectVisibleLabels(
 	const candidates = nodes
 		.map((node) => {
 			const focused = focusIds.has(node.id) || (node.parentId !== undefined && focusIds.has(node.parentId));
-			return { node, opacity: node.kind === "idea" ? ideaOpacity(zoom, focused) : 1 };
+			return { node, opacity: node.kind === "idea" ? ideaLabelOpacity(zoom, focused) : 1 };
 		})
 		.filter((c) => c.opacity > 0)
 		.map((c) => ({ ...c, rect: labelRect(c.node, zoom) }))
