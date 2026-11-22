@@ -1137,15 +1137,20 @@ export function Chat({
 			toggle: () => recording.toggleFor({ id: destinationId, append: (text) => sideThread.saveDraft(id, joinDictation(sideThread.draftFor(id), text), true) }),
 			finish: () => recording.finishFor(destinationId) };
 	};
-	// T27: every open follow-up is handed to the workspace as a uniform window.
-	// All existing seams (drafts, dictation, model, nested threads, pill stack)
-	// stay owned here — the workspace only decides where the window is drawn.
+	// T27/T50: every managed follow-up is handed to the workspace as a uniform
+	// window — including collapsed ones. The workspace keeps all of them in its
+	// registry (so a closed-in-view window keeps its slot/frame and a nested
+	// child can still find its parent) and simply does not draw the collapsed
+	// ones. All other seams (drafts, dictation, model, pill stack) stay owned
+	// here; the workspace only decides where a window is drawn.
 	const workspaceFollowups: WorkspaceFollowup[] = sideWindowList
-		.filter((window) => !sideThread.collapsed[window.threadId])
 		.map((window) => {
 			const id = window.threadId;
 			return {
 				state: window,
+				collapsed: sideThread.collapsed[id] === true,
+				unread: window.unread === true,
+				parentThreadId: window.parentThreadId,
 				depth: sideDepthOf(id),
 				frame: sideThread.frames[id] ?? null,
 				focused: sideThread.manager.focusedThreadId === id,
@@ -2416,14 +2421,19 @@ export function Chat({
 				{sideWindowList.filter((window) => sideThread.collapsed[window.threadId]).map((window, index) => {
 					const id = window.threadId;
 					const focused = sideThread.manager.focusedThreadId === id;
-					const title = threadPillTitle(window.messages.find((message) => message.role === "user")?.text ?? "Follow-up");
+					const question = window.messages.find((message) => message.role === "user")?.text ?? "";
+					const title = threadPillTitle(question || "Follow-up");
+					const initial = question.trim().slice(0, 1).toUpperCase() || "?";
 					return <button key={id} type="button" data-testid="side-pill" data-thread-id={id}
 						aria-label={`Restore follow-up: ${title}`}
 						onClick={() => { sideThread.uncollapse(id); sideThread.focus(id); }}
 						style={{ position: "fixed", left: 16, bottom: 16 + index * 36, maxWidth: "min(240px, calc(100vw - 32px))", height: 28 }}
-						className={`flex items-center gap-1 overflow-hidden rounded-full border bg-card px-3 font-ui text-xs text-muted-foreground shadow-sm ${focused ? "z-[61] border-[color:var(--lh-border-strong)] text-foreground" : "z-[60] border-border"}`}>
-						{window.answering && <span aria-hidden="true" className="text-muted-foreground">•••</span>}
-						<span className="truncate">{title}</span>
+						className={`flex items-center gap-1 overflow-hidden rounded-full border bg-card px-1.5 font-ui text-xs text-muted-foreground shadow-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lh-focus)] ${focused ? "z-[61] border-[color:var(--lh-border-strong)] text-foreground" : "z-[60] border-border"}`}>
+						<span aria-hidden="true" className="flex size-4 shrink-0 items-center justify-center rounded-full bg-muted text-[10px]">{initial}</span>
+						{window.answering && <span aria-hidden="true" className="shrink-0 text-muted-foreground">•••</span>}
+						<span className="min-w-0 flex-1 truncate">{title}</span>
+						{window.unread === true && <span role="img" aria-label="Unread follow-up" data-testid="side-pill-unread"
+							className="size-1.5 shrink-0 rounded-full bg-[var(--lh-accent)]" />}
 					</button>;
 				})}
 

@@ -72,6 +72,7 @@ export type WorkspaceAction =
 	| { type: "reorderTab"; id: string; toColumnId: string; toSlot: number; toIndex: number }
 	| { type: "focus"; id: string }
 	| { type: "focusTab"; id: string }
+	| { type: "setCollapsed"; id: string; collapsed: boolean }
 	| { type: "close"; id: string }
 	| { type: "setFrame"; id: string; frame: Frame }
 	| { type: "resizeColumn"; index: number; dx: number }
@@ -823,6 +824,14 @@ export function workspaceReducer(layout: WorkspaceLayout, action: WorkspaceActio
 			next = withFocus(restorePlacement(removeIdImpl(layout, action.id, "preserve"), action.id, placement), action.id);
 			break;
 		}
+		case "setCollapsed": {
+			// T51: collapse is view state only. Return before the shared tail so
+			// neither active-tab normalization nor invariant repair can touch a
+			// slot/float, focus or tab selection on the way through.
+			const collapsed = action.collapsed === true;
+			if ((layout.collapsed[action.id] ?? false) === collapsed) return layout;
+			return { ...layout, collapsed: { ...layout.collapsed, [action.id]: collapsed } };
+		}
 		case "close": {
 			const placement = firstPlacement(layout, action.id);
 			if (!placement) return layout;
@@ -1020,6 +1029,13 @@ export function reorderTab(
 /** T35: focus a tab and make it the active (rendered) member of its stack. */
 export function focusTab(layout: WorkspaceLayout, id: string): WorkspaceLayout {
 	return workspaceReducer(layout, { type: "focusTab", id });
+}
+
+/** T51: flip only `layout.collapsed[id]`. A collapsed window keeps its exact
+ *  slot/width or float frame and its focus/tab selection, so restoring it puts
+ *  it back where it was rather than re-placing it through the registry. */
+export function setWindowCollapsed(layout: WorkspaceLayout, id: string, collapsed: boolean): WorkspaceLayout {
+	return workspaceReducer(layout, { type: "setCollapsed", id, collapsed });
 }
 
 /** T35: the next (dir = 1) or previous (dir = -1) tab in `id`'s stack, wrapping

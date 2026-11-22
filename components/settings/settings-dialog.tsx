@@ -38,6 +38,9 @@ import { HostDialog } from "@/components/host-dialog";
 import { useInteractionLayers, type CloseOutcome } from "@/components/interaction-layers";
 import {
 	CURRENT_SETTINGS_VERSION,
+	IDLE_FADE_EVENT,
+	IDLE_FADE_STORAGE_KEY,
+	idleFadeEnabled,
 	type AgentSettings,
 	type AppearanceSettings,
 	type CompactionSettings,
@@ -61,6 +64,32 @@ import { PluginSettingsPage } from "./plugin-settings-page.tsx";
 import { usePlugins } from "@/components/plugins";
 import { ChatGPTUIProvider } from "./chatgpt-connection.tsx";
 import { NativeSubscriptionUIProvider } from "./subscription-connections.tsx";
+
+/**
+ * T52 — device-local opt-out for the idle follow-up fade. General UI state
+ * stays in localStorage (never `/api/settings`, no schema change). A change
+ * fires a window event so open floating windows update without a reload.
+ * Absent/junk storage and a throwing localStorage both mean ON.
+ */
+function IdleFollowupFadeSetting() {
+	const [on, setOn] = useState(true);
+	useEffect(() => {
+		try { setOn(idleFadeEnabled(window.localStorage.getItem(IDLE_FADE_STORAGE_KEY))); }
+		catch { /* private mode: default on */ }
+		const sync = (event: Event) => setOn((event as CustomEvent<boolean>).detail !== false);
+		window.addEventListener(IDLE_FADE_EVENT, sync);
+		return () => window.removeEventListener(IDLE_FADE_EVENT, sync);
+	}, []);
+	const change = (next: boolean) => {
+		setOn(next);
+		try { window.localStorage.setItem(IDLE_FADE_STORAGE_KEY, next ? "on" : "false"); }
+		catch { /* private mode: keep the in-memory value */ }
+		window.dispatchEvent(new CustomEvent(IDLE_FADE_EVENT, { detail: next }));
+	};
+	return <SettingsRow label="Dim idle follow-ups" hint="Fade floating follow-ups when not in use" testid="row-idle-followup-fade">
+		<Toggle checked={on} label="dim idle follow-ups" onChange={change} />
+	</SettingsRow>;
+}
 
 /** Owner (2026-09-20): hints earn their place — mechanics-explaining
  *  prose is out; only the keyboard note stays (storage location is a
@@ -461,6 +490,7 @@ export function SettingsDialogBody({
 												void write("general", { ...record.general, focusFollowsMouse: on })
 											} />
 									</SettingsRow>
+									<IdleFollowupFadeSetting />
 									<LoginItemSettings />
 								</SettingsSection>
 							)}

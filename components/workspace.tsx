@@ -15,9 +15,9 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { FolderIcon, GripVertical, LayoutGridIcon, XIcon } from "lucide-react";
-import { isTypingElement, resolveSettings, sanitizeUserSettings, threadPillTitle, type ChatPlacement, type ChatSettings, type LhMessage } from "@/src/core";
+import { followupRegistryIds, followupRenderableIds, IDLE_FADE_EVENT, IDLE_FADE_STORAGE_KEY, idleFadeEnabled, isTypingElement, resolveSettings, sanitizeUserSettings, threadPillTitle, followUpOpacity, type ChatPlacement, type ChatSettings, type FollowupWindowRef, type LhMessage } from "@/src/core";
 import {
-	activeTabForSlot, axisLock, beginDragGesture, bindingForAction, columnAtPoint, createWheelRouterState, DEFAULT_COLUMN_WIDTH, defaultWorkspaceLayout, dragDecisionFor, dragMoveState, emptyWorkspaceLayout, endDragGesture, eventBinding, FILE_COLUMN_MIN_WIDTH, FILES_STRIP_WIDTH, FILES_WINDOW_ID, focusTab, isDoubleTap, isFilesStripColumn, kbdEventForAction, KEYBOARD_ACTIONS, KEYMAP_CHANGED_EVENT, layoutFromSideWindows, MIN_COLUMN_WIDTH, MIN_WINDOW_WIDTH, newWindowAction, nextTabId, normalizeWheelDelta, openNestedFollowup, overviewDropAction, parseWorkspaceLayout, pickHorizontalIndex, previewRect, resetSizes, resizeMainColumn, resizeTargetId, routeHorizontalWheel, rowPageScroll, serializeWorkspaceLayout, sideWindowsStorageKey, sizeWindow, SNAP_MARGIN, snapEdge, stackTargetForFocus, windowFocusClass, workspaceFocusOrder, workspaceReducer, workspaceStorageKey,
+	activeTabForSlot, axisLock, beginDragGesture, bindingForAction, columnAtPoint, createWheelRouterState, DEFAULT_COLUMN_WIDTH, defaultWorkspaceLayout, dragDecisionFor, dragMoveState, emptyWorkspaceLayout, endDragGesture, eventBinding, FILE_COLUMN_MIN_WIDTH, FILES_STRIP_WIDTH, FILES_WINDOW_ID, focusTab, isDoubleTap, isFilesStripColumn, kbdEventForAction, KEYBOARD_ACTIONS, KEYMAP_CHANGED_EVENT, layoutFromSideWindows, MIN_COLUMN_WIDTH, MIN_WINDOW_WIDTH, newWindowAction, nextTabId, normalizeWheelDelta, openNestedFollowup, overviewDropAction, parseWorkspaceLayout, pickHorizontalIndex, previewRect, resetSizes, resizeMainColumn, resizeTargetId, routeHorizontalWheel, rowPageScroll, serializeWorkspaceLayout, setWindowCollapsed, sideWindowsStorageKey, sizeWindow, SNAP_MARGIN, snapEdge, stackTargetForFocus, windowFocusClass, workspaceFocusOrder, workspaceReducer, workspaceStorageKey,
 	type DragGesture, type Frame, type KeyAction, type OverviewDropTarget, type PreviewRect, type ScrollableRect, type SnapEdge, type WheelRouterState, type WorkspaceAction,
 	type WorkspaceColumn, type WorkspaceLayout, type WorkspaceWindow,
 } from "@/src/core";
@@ -50,6 +50,12 @@ export interface TiledChatPayload {
 export type WorkspaceFollowup = SideThreadHandlers & {
 	state: SideThreadState;
 	depth: number;
+	/** T50: collapsed follow-ups stay in the registry but are never drawn here;
+	 *  Chat renders their bottom-left pill instead. */
+	collapsed?: boolean;
+	/** T51: reply arrived while this follow-up was collapsed and unfocused. */
+	unread?: boolean;
+	parentThreadId?: string;
 	frame?: Frame | null;
 	focused?: boolean;
 	arranged?: boolean;
@@ -152,6 +158,15 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	// held for the whole gesture (no opacity/brightness dimming, T44).
 	const [resizingHandle, setResizingHandle] = useState<string | null>(null);
 
+	// T52 — idle fade state for floating follow-ups. Hover and keyboard focus
+	// are tracked per window id; `activeFloatId` covers an in-flight drag or
+	// resize (including all eight resize handles). None of these ever call
+	// DOM .focus(): they only feed the pure followUpOpacity decision.
+	const [hoveredFloatId, setHoveredFloatId] = useState<string | null>(null);
+	const [keyboardFloatId, setKeyboardFloatId] = useState<string | null>(null);
+	const [activeFloatId, setActiveFloatId] = useState<string | null>(null);
+	const [idleFadeOn, setIdleFadeOn] = useState(true);
+
 	// T36 — one boolean for the shortcut, the double-↑ gesture and the button.
 	// The ref mirrors it so the document Esc listener always sees the current
 	// value (including a second Esc in the same tick as a drag cancel).
@@ -175,14 +190,32 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	const wheelRafRef = useRef<number | null>(null);
 	const wheelIdleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+	const followupByThread = useMemo(() => {
+		const map: Record<string, WorkspaceFollowup> = {};
+		for (const followup of followups ?? []) map[followup.state.threadId] = followup;
+		return map;
+	}, [followups]);
+	const followupByThreadRef = useRef(followupByThread); followupByThreadRef.current = followupByThread;
+
+	// T50: the registry keeps EVERY managed follow-up, collapsed ones included.
+	// That is what preserves a pill's stored slot/frame through reconcile and
+	// lets a nested child resolve a collapsed parent. Only the renderable subset
+	// is drawn; Chat owns the bottom-left pills for the rest.
+	const followupRefs = useMemo<FollowupWindowRef[]>(() => (followups ?? []).map((followup) => ({
+		threadId: followup.state.threadId,
+		collapsed: followup.collapsed,
+		parentThreadId: followup.parentThreadId ?? followup.state.parentThreadId,
+	})), [followups]);
+	const followupIds = useMemo(() => followupRegistryIds(followupRefs), [followupRefs]);
+	const renderableIds = useMemo(() => new Set(followupRenderableIds(followupRefs)), [followupRefs]);
+
 	// The registry is derived from the durable sources; it is never itself
 	// persisted. A stale stored id is simply pruned on the next reconcile.
 	const registry = useMemo(() => {
 		const map: Record<string, WorkspaceWindow> = {};
-		for (const followup of followups ?? []) {
-			const threadId = followup.state.threadId;
-			const id = `followup:${threadId}`;
-			map[id] = { id, kind: "followup", refId: threadId,
+		for (const id of followupIds) {
+			const followup = followupByThread[id.slice("followup:".length)]!;
+			map[id] = { id, kind: "followup", refId: followup.state.threadId,
 				title: threadPillTitle(followup.state.messages.find((message) => message.role === "user")?.text ?? "Follow-up") };
 		}
 		for (const item of panel?.items ?? []) {
@@ -201,16 +234,21 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			}
 		}
 		return map;
-	}, [followups, panel?.items, workspaceChats, chatId]);
+	}, [followupIds, followupByThread, panel?.items, workspaceChats, chatId]);
 	const registryRef = useRef(registry); registryRef.current = registry;
 	const signature = Object.keys(registry).sort().join("|");
 
-	const followupByThread = useMemo(() => {
-		const map: Record<string, WorkspaceFollowup> = {};
-		for (const followup of followups ?? []) map[followup.state.threadId] = followup;
+	// Render-only projection. Collapsed follow-ups have no tile, tab, float,
+	// popover or overview card — but their registry entry (and layout record)
+	// above is deliberately left untouched.
+	const renderRegistry = useMemo(() => {
+		const map: Record<string, WorkspaceWindow> = {};
+		for (const [id, window] of Object.entries(registry)) {
+			if (window.kind === "followup" && !renderableIds.has(id)) continue;
+			map[id] = window;
+		}
 		return map;
-	}, [followups]);
-	const followupByThreadRef = useRef(followupByThread); followupByThreadRef.current = followupByThread;
+	}, [registry, renderableIds]);
 
 	const chatIndexById = useMemo(() => {
 		const map: Record<string, number> = {};
@@ -300,6 +338,23 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 		});
 	}, [chatId, signature, loaded]);
 
+	// T51: the manager owns the collapse flag; mirror it into the persisted
+	// layout. The placement-free action leaves a docked slot (and its width) or
+	// an exact float frame untouched, so uncollapse restores it verbatim.
+	useEffect(() => {
+		if (!loaded) return;
+		setLayout((previous) => {
+			let next = previous;
+			for (const followup of followups ?? []) {
+				const id = `followup:${followup.state.threadId}`;
+				const collapsed = followup.collapsed === true;
+				if ((next.collapsed[id] ?? false) === collapsed) continue;
+				next = setWindowCollapsed(next, id, collapsed);
+			}
+			return next;
+		});
+	}, [followups, loaded]);
+
 	useEffect(() => {
 		if (!loaded) return;
 		const timer = setTimeout(() => {
@@ -357,6 +412,32 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	}, []);
 	useEffect(() => { void readFocusFollowsMouse(); }, [readFocusFollowsMouse]);
 	useSettingsSaved((section) => { if (section === "general") void readFocusFollowsMouse(); });
+
+	// T52 — device-local opt-out. Absent/junk storage and a failing
+	// localStorage both mean enabled; an event from Settings updates open
+	// windows without a reload. No /api/settings round trip or schema change.
+	const readIdleFade = useCallback(() => {
+		let raw: string | null = null;
+		try { raw = window.localStorage.getItem(IDLE_FADE_STORAGE_KEY); } catch { /* private mode: default on */ }
+		setIdleFadeOn(idleFadeEnabled(raw));
+	}, []);
+	useEffect(() => {
+		readIdleFade();
+		window.addEventListener(IDLE_FADE_EVENT, readIdleFade);
+		return () => window.removeEventListener(IDLE_FADE_EVENT, readIdleFade);
+	}, [readIdleFade]);
+
+	// T52 — clear per-window interaction ids when their window leaves the
+	// floating registry (close, dock-on-drop or reconcile prune). React does
+	// not reliably fire pointerleave/blur on unmount, and a reopened follow-up
+	// reuses its `followup:<threadId>` id, so a stale id would wrongly keep the
+	// fresh window opaque until the next real pointer/focus event.
+	const floatingIds = useMemo(() => new Set(Object.keys(layout.floating)), [layout.floating]);
+	useEffect(() => {
+		if (hoveredFloatId !== null && !floatingIds.has(hoveredFloatId)) setHoveredFloatId(null);
+		if (keyboardFloatId !== null && !floatingIds.has(keyboardFloatId)) setKeyboardFloatId(null);
+		if (activeFloatId !== null && !floatingIds.has(activeFloatId)) setActiveFloatId(null);
+	}, [floatingIds, hoveredFloatId, keyboardFloatId, activeFloatId]);
 
 	const hoverFocus = useCallback((id: string) => {
 		if (!focusFollowsMouseRef.current) return;
@@ -883,6 +964,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			id, edge: null, preview: null, insert: null, floatFrame: null,
 			stackLine: null, tabInsert: null, ...extra,
 		});
+		setActiveFloatId(id);
 		setDrag(clearDrag());
 
 		const move = (e: PointerEvent) => {
@@ -899,6 +981,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 					handle.removeEventListener("pointercancel", cancel);
 					drop = null;
 					setDrag(null);
+					setActiveFloatId(null);
 				}
 				return;
 			}
@@ -1011,6 +1094,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			handle.removeEventListener("pointerup", up);
 			handle.removeEventListener("pointercancel", cancel);
 			setDrag(null);
+			setActiveFloatId(null);
 			const finalDrop: Drop | null = drop;
 			if (!finalDrop) return; // click / cancel: no committed placement
 			if (finalDrop.kind === "dock") setLayout((previous) => workspaceReducer(previous, { type: "dock", id, edge: finalDrop.edge, width: finalDrop.width, columnId: finalDrop.columnId }));
@@ -1031,6 +1115,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			handle.removeEventListener("pointerup", up);
 			handle.removeEventListener("pointercancel", cancel);
 			setDrag(null);
+			setActiveFloatId(null);
 		};
 		handle.addEventListener("pointermove", move);
 		handle.addEventListener("pointerup", up);
@@ -1120,6 +1205,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 		event.preventDefault();
 		const handle = event.currentTarget;
 		handle.setPointerCapture(event.pointerId);
+		setActiveFloatId(id);
 		const start = layoutRef.current.floating[id] ?? { x: 0, y: 0, width: DEFAULT_COLUMN_WIDTH, height: 320 };
 		const origin = { x: event.clientX, y: event.clientY };
 		const move = (e: PointerEvent) => setLayout((previous) => workspaceReducer(previous, {
@@ -1130,6 +1216,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			handle.removeEventListener("pointermove", move);
 			handle.removeEventListener("pointerup", up);
 			handle.removeEventListener("pointercancel", up);
+			setActiveFloatId(null);
 		};
 		handle.addEventListener("pointermove", move);
 		handle.addEventListener("pointerup", up);
@@ -1145,6 +1232,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 				onDraftChange={followup.onDraftChange} onAsk={followup.onAsk} onStop={followup.onStop}
 				onExpand={followup.onExpand} onFloat={followup.onFloat} onClose={followup.onClose}
 				onCurrentStep={followup.onCurrentStep} onModelChange={followup.onModelChange}
+				onCollapse={followup.onCollapse}
 				depth={followup.depth} openNested={followup.openNested} />;
 		}
 		if (window.kind === "reader") {
@@ -1159,13 +1247,15 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	/** T35: a 28 px browser-style strip for a multi-tab slot. Tabs scroll
 	 *  horizontally (96 px minimum) on narrow screens. */
 	const tabStrip = (slot: string[], columnId: string, slotIndex: number): ReactNode => {
-		const activeId = activeTabForSlot(layout, slot);
+		// A collapsed follow-up keeps its slot record but gets no tab.
+		const tabs = slot.filter((id) => renderRegistry[id]);
+		const activeId = activeTabForSlot(layout, tabs);
 		return <div data-testid="workspace-tab-strip" data-sw-stack-target={activeId}
 			data-sw-stack-slot={`${columnId}:${slotIndex}`}
 			role="tablist" aria-label="Window tabs"
 			className="flex h-7 min-w-0 shrink-0 items-stretch overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-			{slot.map((tabId) => {
-				const item = registry[tabId];
+			{tabs.map((tabId) => {
+				const item = renderRegistry[tabId];
 				if (!item) return null;
 				const active = tabId === activeId;
 				return <div key={tabId} data-testid="workspace-tab" data-window-id={tabId}
@@ -1212,8 +1302,12 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 	 *  byte-for-byte the old chrome: a 32 px title bar and no strip. */
 	const dockedSlot = (slot: string[], column: WorkspaceColumn, at: number): ReactNode => {
 		const anchor = slot[0]!;
-		const id = activeTabForSlot(layout, slot);
-		const window = registry[id] ?? registry[anchor];
+		// T50: hide only collapsed follow-ups at render time. The slot, its
+		// height override and its place in the column stay exactly as stored.
+		const tabs = slot.filter((id) => renderRegistry[id]);
+		if (!tabs.length) return null;
+		const id = activeTabForSlot(layout, tabs);
+		const window = renderRegistry[id];
 		if (!window) return null;
 		const focused = layout.focusedId === id;
 		const insertion = drag?.insert;
@@ -1229,44 +1323,82 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 				className={cn("flex min-h-[120px] min-w-[200px] flex-col rounded-lg border border-border bg-card",
 					height === undefined ? "flex-1" : "shrink-0",
 					windowFocusClass(focused))}>
-				{chrome(id, window, focused, chatIndexById[id] ?? 0, { slot, columnId: column.id, slotIndex: at }, true)}
+				{chrome(id, window, focused, chatIndexById[id] ?? 0, { slot: tabs, columnId: column.id, slotIndex: at }, true)}
 			</div>
 		</Fragment>;
 	};
 
+	/** T52 — the idle fade is scoped to floating follow-ups. Hover, DOM focus
+	 *  inside the shell, or a drag/resize gesture keeps a window opaque; the
+	 *  layout's `focusedId` alone is NOT a dim signal (T44). A docked or other
+	 *  kind of window always computes to 1. */
+	const floatOpacity = useCallback((id: string, window: WorkspaceWindow): number => followUpOpacity({
+		kind: window.kind,
+		floating: Object.hasOwn(layout.floating, id),
+		enabled: idleFadeOn,
+		hovering: hoveredFloatId === id,
+		// DOM keyboard focus inside the shell: focus (both flags) keeps it opaque.
+		focused: keyboardFloatId === id,
+		keyboardInside: keyboardFloatId === id,
+		dragging: drag?.id === id || activeFloatId === id,
+	}), [idleFadeOn, hoveredFloatId, keyboardFloatId, drag?.id, activeFloatId, layout.floating]);
+
 	const floatingWindow = (id: string): ReactNode => {
-		const window = registry[id];
+		const window = renderRegistry[id];
 		const frame = layout.floating[id];
+		// T50: a collapsed follow-up keeps its frame in the layout but draws no
+		// float. The pill stack in Chat is its only visible surface.
 		if (!window || !frame) return null;
 		const focused = layout.focusedId === id;
+		const opacity = floatOpacity(id, window);
+		const onPointerEnter = () => {
+			setHoveredFloatId(id);
+			hoverFocus(id);
+		};
+		const onPointerLeave = () => setHoveredFloatId((current) => current === id ? null : current);
+		const onFocusCapture = () => {
+			setKeyboardFloatId(id);
+			// Preserve the prior focus-raises-the-window behaviour (z-order is
+			// out of scope for T52): DOM focus used to flow to `onFocus` here.
+			bringToFrontWindow(id);
+		};
+		const onBlurCapture = () => setKeyboardFloatId((current) => current === id ? null : current);
 		if (window.kind === "followup") {
 			const followup = followupByThread[window.refId];
 			if (!followup) return null;
 			return <div key={id} data-testid="workspace-float" className="contents">
 				<SideThreadPopover state={followup.state} chatId={chatId} composer={followup.composer ?? (() => null)}
 					frame={frame} onFrame={(next) => setFrame(id, next)} focused={focused}
+					opacity={opacity} onPointerEnter={onPointerEnter} onPointerLeave={onPointerLeave}
+					onFocusCapture={onFocusCapture} onBlurCapture={onBlurCapture}
+					onActiveChange={(active) => setActiveFloatId(active ? id : null)}
 					arranged={followup.arranged} depth={followup.depth} openNested={followup.openNested}
 					draft={followup.draft} readDraft={followup.readDraft} dictation={followup.dictation}
 					onDraftChange={followup.onDraftChange} onAsk={followup.onAsk} onStop={followup.onStop}
 					onExpand={followup.onExpand} onFloat={followup.onFloat} onClose={() => closeWindow(id)}
 					onCurrentStep={followup.onCurrentStep} onModelChange={followup.onModelChange}
 					onCollapse={followup.onCollapse} onArrange={followup.onArrange} onFocus={() => bringToFrontWindow(id)}
-					onPointerEnter={() => hoverFocus(id)} onDragStart={startDrag(id)} />
+					onDragStart={startDrag(id)} />
 			</div>;
 		}
 		return <FloatWindowShell key={id} boxRef={(node) => {
 				if (node) floatNodes.current.set(id, node); else floatNodes.current.delete(id);
-			}} frame={frame} focused={focused} testId="workspace-float" ariaLabel={window.title}
-			onFocus={() => bringToFrontWindow(id)} onPointerEnter={() => hoverFocus(id)} onResize={startResize(id)} className="p-0">
+			}} frame={frame} focused={focused} testId="workspace-float" ariaLabel={window.title} opacity={floatOpacity(id, window)}
+			onFocus={() => bringToFrontWindow(id)}
+			onPointerEnter={() => { setHoveredFloatId(id); hoverFocus(id); }}
+			onPointerLeave={() => setHoveredFloatId((current) => current === id ? null : current)}
+			onBlurCapture={() => setKeyboardFloatId((current) => current === id ? null : current)}
+			onResize={startResize(id)} className="p-0">
 			{chrome(id, window, focused, chatIndexById[id] ?? 0)}
 		</FloatWindowShell>;
 	};
 
-	const windowIds = Object.keys(registry);
+	const windowIds = Object.keys(renderRegistry);
 	const hasWindows = windowIds.length > 0;
 	// T36: card order is exactly the focus order (stacks show every tab, floats
 	// follow z-order). Derived, never stored, so reconcile adds/removes cards.
-	const overviewIds = useMemo(() => workspaceFocusOrder(layout), [layout]);
+	// T50: collapsed follow-ups have a layout record but no overview card.
+	const overviewIds = useMemo(() => workspaceFocusOrder(layout).filter((id) => renderRegistry[id]), [layout, renderRegistry]);
 	const overviewButton = <button type="button" data-testid="workspace-overview-button" aria-label="Overview"
 		onClick={toggleOverview}
 		className="flex size-6 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground hover:bg-accent hover:text-foreground">
@@ -1391,7 +1523,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 							className={cn("grid gap-2 overflow-y-auto",
 								narrow ? "grid-cols-2" : "grid-cols-[repeat(auto-fill,minmax(180px,1fr))]")}>
 							{overviewIds.map((id, index) => {
-								const item = registry[id];
+								const item = renderRegistry[id];
 								if (!item) return null;
 								const focused = layout.focusedId === id;
 								return <div key={id} data-testid="workspace-overview-card" data-overview-card
