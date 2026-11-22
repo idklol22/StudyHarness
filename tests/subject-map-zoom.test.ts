@@ -258,6 +258,20 @@ describe("component wiring (source smoke)", () => {
 			"ZOOM_STEP", "fitRef.current()", "zoomStep(key === \"+\" || key === \"=\" ? 1 : -1)",
 		]) assert.ok(source.includes(token), token);
 	});
+
+	it("keeps frame callbacks on the latest visibility closure and scopes pending clicks", () => {
+		for (const token of [
+			"computeVisibleRef.current = computeVisible",
+			"const vis = computeVisibleRef.current()",
+			"syncAriaLabel(vis.more.reduce(",
+			"const topicClicks = useRef(new Map",
+			"topicClicks.current.set(n.id, { at: now, timer })",
+			"clearTopicClicks()",
+			"focusIdeaId: focus.current.id",
+			"100 / (cameraRef.current.zoom || 1)",
+		]) assert.ok(source.includes(token), token);
+		assert.equal(source.includes("topicClick.current"), false, "no single stale topic-click timer");
+	});
 });
 
 /** Mounted smoke: real React handlers, with force-graph (and therefore canvas)
@@ -265,10 +279,21 @@ describe("component wiring (source smoke)", () => {
  *  event force-graph emits for both programmatic writes and d3 pans, so the
  *  repaint/userAdjusted regression is observable through a resize, not just a
  *  source-string check. Same linkedom + act pattern as backdrop-dismiss.test.ts. */
+interface StubNode {
+	id: string;
+	kind: "subject" | "topic" | "idea";
+	x?: number;
+	y?: number;
+	r: number;
+	parentId?: string;
+}
+
 interface GraphStub {
-	handlers: Record<string, (...args: unknown[]) => void>;
+	handlers: Record<string, (...args: unknown[]) => unknown>;
 	zoomValue: number;
 	center: { x: number; y: number };
+	data: { nodes: StubNode[]; links: unknown[] };
+	zoom(k: number): unknown;
 }
 
 interface StubState {
@@ -277,6 +302,7 @@ interface StubState {
 	centerCalls: Array<[number, number]>;
 	bbox: { x: [number, number]; y: [number, number] };
 	size: MapSize;
+	fetchMap: unknown;
 }
 
 const forceGraphStub = `
@@ -290,10 +316,12 @@ export default class ForceGraphStub {
 	}
 	width() { return this; } height() { return this; } backgroundColor() { return this; }
 	nodeId() { return this; } nodeVal() { return this; } nodeCanvasObjectMode() { return this; }
-	nodeVisibility() { return this; } linkVisibility() { return this; }
+	nodeVisibility(fn) { if (typeof fn === 'function') this.handlers.nodeVis = fn; return this; }
+	linkVisibility(fn) { if (typeof fn === 'function') this.handlers.linkVis = fn; return this; }
 	nodeCanvasObject() { return this; } nodePointerAreaPaint() { return this; }
 	linkCanvasObjectMode() { return this; } linkCanvasObject() { return this; }
-	onRenderFramePre() { return this; } onRenderFramePost() { return this; }
+	onRenderFramePre(cb) { this.handlers.pre = cb; return this; }
+	onRenderFramePost(cb) { this.handlers.post = cb; return this; }
 	enableZoomInteraction() { return this; }
 	enablePanInteraction() { return this; } enableNodeDrag() { return this; }
 	d3Force(name, force) {
@@ -308,7 +336,8 @@ export default class ForceGraphStub {
 	graph2ScreenCoords(x, y) { return { x: x + globalThis.__mapStub.size.w / 2, y: y + globalThis.__mapStub.size.h / 2 }; }
 	onZoom(cb) { this.handlers.zoom = cb; return this; }
 	onZoomEnd() { return this; } onNodeHover(cb) { this.handlers.hover = cb; return this; }
-	onNodeClick() { return this; } onNodeDragEnd() { return this; } onBackgroundClick() { return this; }
+	onNodeClick(cb) { this.handlers.click = cb; return this; } onNodeDragEnd() { return this; }
+	onBackgroundClick(cb) { this.handlers.bg = cb; return this; }
 	onEngineTick() { return this; } onEngineStop() { return this; }
 	zoom(k) {
 		if (k === undefined) return this.zoomValue;
@@ -364,6 +393,30 @@ describe("mounted subject-map zoom controls", () => {
 	let state: StubState;
 	const previous = new Map<string, PropertyDescriptor | undefined>();
 	const resizeCallbacks: Array<() => void> = [];
+	const makeMap = (subjectId: string, topicId: string) => ({
+		subjects: [{
+			id: subjectId, name: subjectId, href: `/study/${subjectId}`, ideas: [],
+			topics: [{
+				id: topicId, name: topicId, href: `/study/${subjectId}/${topicId}`,
+				ideas: Array.from({ length: 8 }, (_, i) => ({
+					id: `${topicId}-i${i}`, name: `Idea ${i}`, summary: "", files: [], chats: [],
+				})),
+			}],
+		}],
+		links: [],
+	});
+	const defaultMap = {
+		subjects: [{
+			id: "s", name: "Subject", href: "/study/s", ideas: [],
+			topics: ["t1", "t2"].map((topicId) => ({
+				id: topicId, name: topicId, href: `/study/s/${topicId}`,
+				ideas: Array.from({ length: 8 }, (_, i) => ({
+					id: `${topicId}-i${i}`, name: `Idea ${i}`, summary: "", files: [], chats: [],
+				})),
+			})),
+		}],
+		links: [],
+	};
 
 	before(async () => {
 		dom = parseHTML("<!doctype html><html><body></body></html>");
@@ -384,6 +437,7 @@ describe("mounted subject-map zoom controls", () => {
 			centerCalls: [],
 			bbox: { x: [-100, 100], y: [-100, 100] },
 			size: { w: 1000, h: 800 },
+			fetchMap: defaultMap,
 		};
 		(globalThis as unknown as { __mapStub: StubState }).__mapStub = state;
 		Object.defineProperty(dom.window.HTMLElement.prototype, "clientWidth", { configurable: true, get: () => state.size.w });
@@ -407,9 +461,7 @@ describe("mounted subject-map zoom controls", () => {
 			cancelAnimationFrame: () => {},
 			fetch: async () => ({
 				ok: true,
-				json: async () => ({
-					map: { subjects: [{ id: "s", name: "Subject", href: "/study/s", topics: [], ideas: [] }], links: [] },
-				}),
+				json: async () => ({ map: (globalThis as unknown as { __mapStub: StubState }).__mapStub.fetchMap }),
 			}),
 		});
 		({ SubjectMap } = await import("../components/study/subject-map"));
@@ -429,6 +481,7 @@ describe("mounted subject-map zoom controls", () => {
 		state.centerCalls.length = 0;
 		state.bbox = { x: [-100, 100], y: [-100, 100] };
 		state.size = { w: 1000, h: 800 };
+		state.fetchMap = defaultMap;
 		host = document.createElement("div");
 		document.body.append(host);
 		root = createRoot(host);
@@ -462,6 +515,26 @@ describe("mounted subject-map zoom controls", () => {
 		Object.assign(event, { key: value }, extra);
 		act(() => { target.dispatchEvent(event); });
 		return event;
+	}
+
+	function graph(): GraphStub {
+		const g = state.instances.at(-1);
+		assert.ok(g, "the stubbed graph was created");
+		return g;
+	}
+
+	function aria(): string {
+		return String(document.querySelector<HTMLElement>('[role="img"]')?.getAttribute("aria-label"));
+	}
+
+	function node(g: GraphStub, id: string): StubNode {
+		const found = g.data.nodes.find((n) => n.id === id);
+		assert.ok(found, id);
+		return found;
+	}
+
+	function frame(g: GraphStub, zoom: number): void {
+		act(() => { g.handlers.pre!({}, zoom); });
 	}
 
 	it("zoom in/out and fit buttons reach the graph camera", () => {
@@ -529,5 +602,90 @@ describe("mounted subject-map zoom controls", () => {
 		}
 		assert.equal(state.zoomCalls.length, 0, "no map zoom from a pinch over the card");
 		card.remove();
+	});
+
+	it("repaint frames keep hubs visible; hover, zoom and expansion reveal ideas with a capped count", async () => {
+		const g = graph();
+		const hub = node(g, "s"), t1 = node(g, "t1");
+		const a0 = node(g, "t1-i0"), a7 = node(g, "t1-i7"), b0 = node(g, "t2-i0");
+		const shown = (n: StubNode) => g.handlers.nodeVis!(n) === true;
+
+		// A frame runs after the graph was created with graphData === null. It must
+		// call the newest computeVisible, not the mount-time empty fallback.
+		frame(g, 1);
+		assert.equal(shown(hub), true, "subject survives a frame");
+		assert.equal(shown(t1), true, "topic survives a frame");
+		assert.equal(shown(a0), false, "ideas are hidden by default");
+		assert.equal(aria(), "Your subjects, topics and ideas");
+
+		// Hovering a topic reveals its ideas but still caps them at six.
+		act(() => { g.handlers.hover!(t1, null); });
+		frame(g, 1);
+		assert.equal(shown(a0), true, "hover reveals the topic's ideas");
+		assert.equal(shown(a7), false, "hover must not lift the cap");
+		assert.equal(shown(b0), false, "the other topic stays hidden");
+		assert.match(aria(), /2 ideas hidden; click to show all/);
+
+		act(() => { g.handlers.hover!(null, null); });
+		frame(g, 1);
+		assert.equal(shown(a0), false, "hovering off hides them again");
+
+		// Zoom past IDEA_REVEAL_ZOOM: ideas of on-screen topics appear and the
+		// host aria-label tracks the new hidden count even without a React render.
+		act(() => { g.zoom(2); });
+		frame(g, 2);
+		assert.equal(shown(a0), true, "zoom reveals local ideas");
+		assert.equal(shown(b0), true, "the second on-screen topic too");
+		assert.match(aria(), /4 ideas hidden; click to show all/);
+
+		act(() => { g.zoom(1); });
+		frame(g, 1);
+		assert.equal(shown(a0), false, "zooming back out hides them again");
+		assert.equal(aria(), "Your subjects, topics and ideas", "aria clears on zoom out");
+
+		// A lone topic click expands after 300 ms (still capped).
+		await act(async () => { g.handlers.click!(t1); await new Promise((r) => setTimeout(r, 350)); });
+		frame(g, 1);
+		assert.equal(shown(a0), true, "single click expands after the delay");
+		assert.equal(shown(a7), false, "expansion is still capped");
+		assert.match(aria(), /2 ideas hidden/);
+	});
+
+	it("a second topic's click does not cancel the first topic's pending expansion", async () => {
+		const g = graph();
+		const t1 = node(g, "t1"), t2 = node(g, "t2");
+		const a0 = node(g, "t1-i0"), b0 = node(g, "t2-i0");
+		await act(async () => {
+			g.handlers.click!(t1);
+			g.handlers.click!(t2);
+			await new Promise((r) => setTimeout(r, 350));
+		});
+		frame(g, 1);
+		assert.equal(g.handlers.nodeVis!(a0), true, "topic 1 expanded");
+		assert.equal(g.handlers.nodeVis!(b0), true, "topic 2 expanded too");
+		assert.match(aria(), /4 ideas hidden/);
+	});
+
+	it("a pending topic expansion is dropped when the subject scope switches", async () => {
+		const g = graph();
+		const t1 = node(g, "t1");
+		// Arm the 300 ms timer, then switch subjects before it fires. The new
+		// subject reuses the topic id so a leaked expansion would be observable.
+		act(() => { g.handlers.click!(t1); });
+		state.fetchMap = makeMap("s2", "t1");
+		// SubjectMap's props are optional, so give createElement a typed view with
+		// a required props object (React's createElement overload needs P present).
+		const Scoped = SubjectMap as unknown as (props: { subjectId?: string }) => ReturnType<typeof SubjectMap>;
+		await act(async () => {
+			root.render(createElement(ServerEventsProvider, {
+				connect: () => ({ close() {}, onOpen() {}, onEvent() {} }),
+				children: createElement(Scoped, { subjectId: "s2" }),
+			}));
+			await new Promise((r) => setTimeout(r, 400));
+		});
+		const next = graph();
+		const idea = node(next, "t1-i0");
+		frame(next, 1);
+		assert.equal(next.handlers.nodeVis!(idea), false, "previous scope's topic id did not carry over");
 	});
 });

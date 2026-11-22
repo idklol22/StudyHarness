@@ -20,7 +20,7 @@ import { IdeaCard } from "./idea-card";
 import {
 	collideRadius,
 	edgeOpacity,
-	IDEA_REVEAL_ZOOM,
+	ideaLabelOpacity,
 	nodeColor,
 	nodeRadius,
 	selectVisibleLabels,
@@ -28,12 +28,7 @@ import {
 	type LabelCandidate,
 } from "./subject-map-graph";
 import { fitView } from "./subject-map-fit";
-import {
-	visibleGraph,
-	type MoreChip,
-	type VisibleGraph,
-	type VisibilityLink,
-} from "./subject-map-visibility";
+import { visibleGraph, type MoreChip, type VisibleGraph } from "./subject-map-visibility";
 import {
 	MAP_ZOOM_MIN,
 	ZOOM_STEP,
@@ -78,6 +73,13 @@ interface Focus {
 
 const NO_FOCUS: Focus = { id: null, ids: new Set() };
 const LEAF_R = nodeRadius("idea");
+
+/** The canvas "+N more" chips also need to be exposed to assistive tech on the host. */
+function hiddenLabel(count: number): string {
+	return count > 0
+		? `Your subjects, topics and ideas; ${count} ideas hidden; click to show all`
+		: "Your subjects, topics and ideas";
+}
 
 function endpointId(end: string | GraphNode): string {
 	return typeof end === "string" ? end : end.id;
@@ -220,9 +222,26 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 	const expandedAllRef = useRef<ReadonlySet<string>>(new Set());
 	const visibleRef = useRef<VisibleGraph>({ nodeIds: new Set(), linkIds: new Set(), more: [] });
 	const chipsRef = useRef<readonly MoreChip[]>([]);
-	// A lone topic click expands after 300 ms; a second click within that window
-	// cancels the timer and navigates instead.
-	const topicClick = useRef<{ id: string; at: number; timer: ReturnType<typeof setTimeout> } | null>(null);
+	const hiddenCountRef = useRef(0);
+	// The graph's frame callbacks are registered once on mount, while graphData is
+	// still null. They must always call the newest computeVisible through this ref,
+	// never the mount-time closure (whose fallback is the empty set).
+	const computeVisibleRef = useRef<() => VisibleGraph>(() => ({ nodeIds: new Set(), linkIds: new Set(), more: [] }));
+	// Pending single-click expansions, keyed by topic: clicking a different topic
+	// must not cancel this one's timer; only a second click on the same topic does.
+	const topicClicks = useRef(new Map<string, { at: number; timer: ReturnType<typeof setTimeout> }>());
+	const clearTopicClicks = useCallback(() => {
+		for (const pending of topicClicks.current.values()) clearTimeout(pending.timer);
+		topicClicks.current.clear();
+	}, []);
+	// Zoom/pan are refs, not React state, so the host aria-label is written from
+	// the frame callback. Deriving every render's label from this same ref keeps
+	// React from overwriting it with a zoom-stale memo value.
+	const syncAriaLabel = useCallback((count: number) => {
+		if (hiddenCountRef.current === count) return;
+		hiddenCountRef.current = count;
+		host.current?.setAttribute("aria-label", hiddenLabel(count));
+	}, []);
 
 	const load = useCallback(async () => {
 		try {
@@ -244,11 +263,14 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 	// A subject/compact switch is a new scope: expansions are per-topic state and
 	// never carry over to a different subject's graph.
 	useEffect(() => {
+		// A timer armed for the previous scope must not fire after the switch.
+		clearTopicClicks();
+		hiddenCountRef.current = 0;
 		expandedRef.current = new Set();
 		expandedAllRef.current = new Set();
 		setExpanded(new Set());
 		setExpandedAll(new Set());
-	}, [subjectId, compact]);
+	}, [subjectId, compact, clearTopicClicks]);
 
 	const layout = useMemo(() => (map ? layoutStudyMap(map) : null), [map]);
 	const graphData = useMemo(() => (map && layout ? buildGraphData(layout, map) : null), [map, layout]);
@@ -274,7 +296,9 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 		if (!graphData || !g || g.graphData() !== graphData || loadedKey.current !== key) return all();
 		const t0 = g.screen2GraphCoords(0, 0);
 		const t1 = g.screen2GraphCoords(size.current.w, size.current.h);
-		const MARGIN = 100; // graph units of slack so ideas just off-screen still count as local
+		// The spec asks for +100 *screen* px of slack; convert to graph units at the
+		// live zoom rather than adding a fixed 100 graph units (which scales with zoom).
+		const margin = 100 / (cameraRef.current.zoom || 1);
 		return visibleGraph(
 			graphData.nodes.map((n) => ({
 				id: n.id, kind: n.kind, ...(n.parentId ? { parentId: n.parentId } : {}),
@@ -285,14 +309,20 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 				expanded: expandedRef.current,
 				expandedAll: expandedAllRef.current,
 				focusIds: focus.current.ids,
+				// The whole neighbourhood reveals a topic's ideas, but only the one
+				// hovered idea (if any) may skip the cap.
+				focusIdeaId: focus.current.id,
 				zoom: cameraRef.current.zoom,
 				viewport: {
-					x: [Math.min(t0.x, t1.x) - MARGIN, Math.max(t0.x, t1.x) + MARGIN],
-					y: [Math.min(t0.y, t1.y) - MARGIN, Math.max(t0.y, t1.y) + MARGIN],
+					x: [Math.min(t0.x, t1.x) - margin, Math.max(t0.x, t1.x) + margin],
+					y: [Math.min(t0.y, t1.y) - margin, Math.max(t0.y, t1.y) + margin],
 				},
 			},
 		);
 	}, [graphData, subjectId, compact]);
+
+	// Keep the frame-registered callback pointed at the latest closure.
+	computeVisibleRef.current = computeVisible;
 
 	const visible = useMemo(() => computeVisible(), [computeVisible, hoverId, expanded, expandedAll]);
 	visibleRef.current = visible;
@@ -558,27 +588,37 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 					ctx.moveTo(a.x ?? 0, a.y ?? 0);
 					ctx.lineTo(b.x ?? 0, b.y ?? 0);
 					ctx.stroke();
-					if (l.kind === "cross" && lit && scale >= IDEA_REVEAL_ZOOM) {
-						ctx.setLineDash([]);
-						ctx.font = `${11 / scale}px ${theme.current.font}`;
-						ctx.textAlign = "center";
-						ctx.textBaseline = "bottom";
-						ctx.lineWidth = 3 / scale;
-						ctx.strokeStyle = theme.current.bg;
-						const x = ((a.x ?? 0) + (b.x ?? 0)) / 2, y = ((a.y ?? 0) + (b.y ?? 0)) / 2;
-						const text = `${l.weight} shared`;
-						ctx.strokeText(text, x, y - 4 / scale);
-						ctx.fillStyle = theme.current.bright;
-						ctx.fillText(text, x, y - 4 / scale);
+					if (l.kind === "cross" && lit) {
+						// Fade with the same ramp as idea labels instead of a hard on/off
+						// at the reveal threshold. Below the ramp's start it is invisible.
+						const labelAlpha = ideaLabelOpacity(scale);
+						if (labelAlpha > 0) {
+							ctx.globalAlpha = opacity * labelAlpha;
+							ctx.setLineDash([]);
+							ctx.font = `${11 / scale}px ${theme.current.font}`;
+							ctx.textAlign = "center";
+							ctx.textBaseline = "bottom";
+							ctx.lineWidth = 3 / scale;
+							ctx.strokeStyle = theme.current.bg;
+							const x = ((a.x ?? 0) + (b.x ?? 0)) / 2, y = ((a.y ?? 0) + (b.y ?? 0)) / 2;
+							const text = `${l.weight} shared`;
+							ctx.strokeText(text, x, y - 4 / scale);
+							ctx.fillStyle = theme.current.bright;
+							ctx.fillText(text, x, y - 4 / scale);
+						}
 					}
 					ctx.restore();
 				})
 				// Recompute visibility from the LIVE camera each frame: zoom / pan move the
 				// viewport, so which topics' ideas are local changes without a React render.
+				// This callback is installed once on mount (before graphData exists), so it
+				// must go through the ref — the mount-time `computeVisible` would otherwise
+				// reset everything to the empty fallback on every frame.
 				.onRenderFramePre((_ctx, scale) => {
-					const vis = computeVisible();
+					const vis = computeVisibleRef.current();
 					visibleRef.current = vis;
 					chipsRef.current = vis.more;
+					syncAriaLabel(vis.more.reduce((sum, chip) => sum + chip.count, 0));
 					const candidates: LabelCandidate[] = g.graphData().nodes
 						.filter((n) => vis.nodeIds.has(n.id))
 						.map((n) => ({
@@ -644,26 +684,29 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 						return;
 					}
 					// Topic: a second click within 300 ms cancels the pending expand
-					// and navigates; a lone click expands after the delay.
+					// and navigates; a lone click expands after the delay. Timers are
+					// keyed by topic so a different topic's click never cancels this one.
 					const now = Date.now();
-					const pending = topicClick.current;
-					if (pending && pending.id === n.id && now - pending.at <= 300) {
-						if (pending.timer !== null) clearTimeout(pending.timer);
-						topicClick.current = null;
+					const pending = topicClicks.current.get(n.id);
+					if (pending && now - pending.at <= 300) {
+						clearTimeout(pending.timer);
+						topicClicks.current.delete(n.id);
 						routerRef.current.push(n.href);
 						return;
 					}
-					if (pending && pending.timer !== null) clearTimeout(pending.timer);
-					const next = new Set(expandedRef.current);
-					if (next.has(n.id)) next.delete(n.id);
-					else next.add(n.id);
+					if (pending) clearTimeout(pending.timer);
 					const timer = setTimeout(() => {
-						topicClick.current = null;
+						topicClicks.current.delete(n.id);
+						// Toggle from the current set, not from a snapshot taken at
+						// click time, so two topics pending at once both take effect.
+						const next = new Set(expandedRef.current);
+						if (next.has(n.id)) next.delete(n.id);
+						else next.add(n.id);
 						expandedRef.current = next;
 						setExpanded(next);
 						redraw();
 					}, 300);
-					topicClick.current = { id: n.id, at: now, timer };
+					topicClicks.current.set(n.id, { at: now, timer });
 				})
 				.onNodeDragEnd(() => {
 					draggedAt.current = Date.now();
@@ -702,14 +745,13 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 		})();
 		return () => {
 			cancelled = true;
-			if (topicClick.current?.timer !== null && topicClick.current?.timer !== undefined) clearTimeout(topicClick.current.timer);
-			topicClick.current = null;
+			clearTopicClicks();
 			instance?._destructor();
 			graph.current = null;
 			fitted.current = false; // a remount (incl. React dev double-mount) must re-fit
 			setReady(false);
 		};
-	}, [redraw]);
+	}, [redraw, clearTopicClicks]);
 
 	// Data changes keep the learner's own pan/zoom; only the first settle after
 	// the initial load or a subject/compact switch (and genuine resizes) re-fit.
@@ -908,10 +950,9 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 			l.kind === "cross" && hoverId && (endpointId(l.source) === hoverId || endpointId(l.target) === hoverId)),
 		[graphData, hoverId],
 	);
-	const hiddenCount = visible.more.reduce((sum, chip) => sum + chip.count, 0);
-	const mapLabel = hiddenCount > 0
-		? `Your subjects, topics and ideas; ${hiddenCount} ideas hidden; click to show all`
-		: "Your subjects, topics and ideas";
+	// Derived from the same ref the frame callback writes, so React renders and
+	// frame-driven aria updates can never disagree about the hidden count.
+	const mapLabel = hiddenLabel(hiddenCountRef.current);
 	const closeCard = () => {
 		selectedRef.current = null;
 		setSelected(null);

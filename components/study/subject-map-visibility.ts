@@ -43,8 +43,12 @@ export interface VisibilityOpts {
 	expanded: ReadonlySet<string>;
 	/** Topic ids whose cap has been lifted (a "+N more" click). */
 	expandedAll: ReadonlySet<string>;
-	/** Existing hover focus: the node and its neighbours. */
+	/** Existing hover focus: the node and its neighbours. Reveals which topics' ideas count as local. */
 	focusIds: ReadonlySet<string>;
+	/** The single hovered idea, if any. Only this idea is exempt from the per-topic cap;
+	 *  the rest of the neighbour set must not lift it (otherwise hovering a topic or an
+	 *  idea would show every idea and defeat the declutter). */
+	focusIdeaId?: string | null;
 	zoom: number;
 	viewport?: VisibilityViewport;
 }
@@ -120,9 +124,11 @@ export function visibleGraph(
 		const lifted = opts.expandedAll.has(topicId);
 		let hidden = 0;
 		ideas.forEach((idea, i) => {
-			// First CAP ideas in layout order, plus any focused idea wherever it
-			// sits; "show all" lifts the cap entirely.
-			if (lifted || opts.focusIds.has(idea.id) || i < IDEA_CAP_PER_TOPIC) nodeIds.add(idea.id);
+			// First CAP ideas in layout order, plus the *single* hovered idea wherever
+			// it sits; "show all" lifts the cap entirely. `focusIds` is the whole
+			// neighbourhood and only decides which topics are revealed — it must not
+			// exempt every sibling idea from the cap.
+			if (lifted || idea.id === opts.focusIdeaId || i < IDEA_CAP_PER_TOPIC) nodeIds.add(idea.id);
 			else hidden++;
 		});
 		if (hidden > 0 && !lifted) {

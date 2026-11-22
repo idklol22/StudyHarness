@@ -122,11 +122,30 @@ describe("visibleGraph — cap and chips", () => {
 		assert.deepEqual(v.more, [{ topicId: "t", label: "+3 more", count: 3, x: 100, y: 18 + 26 }]);
 	});
 
-	it("always keeps a focused idea even past the cap", () => {
+	it("always keeps the single focused idea even past the cap", () => {
 		const nodes = [subject(), topic(), ...Array.from({ length: 9 }, (_, i) => idea(`t-i${i}`, "t"))];
-		const v = visibleGraph(nodes, [], opts({ expanded: new Set(["t"]), focusIds: new Set(["t-i8"]) }));
+		const v = visibleGraph(nodes, [], opts({ expanded: new Set(["t"]), focusIdeaId: "t-i8" }));
 		assert.ok(v.nodeIds.has("t-i8"));
 		// Only the last 2 are hidden now (first 6 + focused = 7 of 9).
+		assert.equal(v.more[0]!.count, 2);
+	});
+
+	it("caps ideas even when hover expands focus to the whole neighbourhood", () => {
+		// focusFor() returns the hovered node plus *all* its neighbours. When the
+		// hovered node is a topic that set includes every idea — it must still cap.
+		const ideas = Array.from({ length: 9 }, (_, i) => idea(`t-i${i}`, "t"));
+		const neighbours = new Set(["s", "t", ...ideas.map((i) => i.id)]);
+		const v = visibleGraph([subject(), topic(), ...ideas], [], opts({ focusIds: neighbours }));
+		assert.deepEqual([...v.nodeIds].filter((id) => id.startsWith("t-i")),
+			Array.from({ length: IDEA_CAP_PER_TOPIC }, (_, i) => `t-i${i}`));
+		assert.deepEqual(v.more, [{ topicId: "t", label: "+3 more", count: 3, x: 100, y: 44 }]);
+	});
+
+	it("the neighbourhood reveals a topic but only its hovered idea skips the cap", () => {
+		const ideas = Array.from({ length: 9 }, (_, i) => idea(`t-i${i}`, "t"));
+		const neighbours = new Set(["s", "t", ...ideas.map((i) => i.id)]);
+		const v = visibleGraph([subject(), topic(), ...ideas], [], opts({ focusIds: neighbours, focusIdeaId: "t-i8" }));
+		assert.ok(v.nodeIds.has("t-i8"));
 		assert.equal(v.more[0]!.count, 2);
 	});
 
@@ -177,7 +196,7 @@ describe("visibleGraph — determinism", () => {
 	it("is a pure function of its inputs (repeated calls agree)", () => {
 		const nodes = [subject(), topic(), ...Array.from({ length: 8 }, (_, i) => idea(`t-i${i}`, "t"))];
 		const ls = links(["t"]);
-		const o = opts({ expanded: new Set(["t"]), focusIds: new Set(["t-i7"]) });
+		const o = opts({ expanded: new Set(["t"]), focusIdeaId: "t-i7" });
 		const a = visibleGraph(nodes, ls, o);
 		const b = visibleGraph(nodes, ls, o);
 		assert.deepEqual([...a.nodeIds], [...b.nodeIds]);

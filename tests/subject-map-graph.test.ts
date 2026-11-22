@@ -9,6 +9,7 @@ import {
 	IDEA_LABEL_ZOOM,
 	collideRadius,
 	edgeOpacity,
+	ideaLabelOpacity,
 	nodeColor,
 	nodeRadius,
 	selectVisibleLabels,
@@ -107,5 +108,19 @@ describe("edgeOpacity", () => {
 		assert.equal(edgeOpacity("cross", IDEA_LABEL_ZOOM - 0.1), 0.22);
 		assert.equal(edgeOpacity("cross", IDEA_LABEL_ZOOM), 0.32);
 		assert.equal(edgeOpacity("cross", 2), 0.32);
+	});
+});
+
+describe("ideaLabelOpacity", () => {
+	it("fades in from the fade-start zoom and is fully opaque at the reveal zoom", () => {
+		assert.equal(ideaLabelOpacity(1), 0);
+		assert.equal(ideaLabelOpacity(1.2), 0);
+		const mid = ideaLabelOpacity(1.4);
+		assert.ok(mid > 0 && mid < 1, `expected a partial fade, got ${mid}`);
+		assert.equal(ideaLabelOpacity(IDEA_LABEL_ZOOM), 1);
+	});
+
+	it("returns 1 for a focused label regardless of zoom", () => {
+		assert.equal(ideaLabelOpacity(1, true), 1);
 	});
 });
