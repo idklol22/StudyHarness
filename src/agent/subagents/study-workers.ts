@@ -8,6 +8,7 @@ import { Type } from "typebox";
 import type { Usage } from "@earendil-works/pi-ai";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { PiEngine } from "../models.ts";
+import { capOutput } from "../models.ts";
 import { runSubmitAgent } from "./submit-agent.ts";
 
 export const CONTEXT_CHAR_CAP = 6000;
@@ -266,21 +267,30 @@ function cleanTopic(raw: unknown): string {
 	return cleaned.split(" ").filter(Boolean).slice(0, TOPIC_WORDS).join(" ").slice(0, TOPIC_CHARS).trim();
 }
 
-const TAGS_PROMPT = "You label what a chat was about. Return at most 5 short lower-case topic phrases (max 4 words, max 32 characters). Prefer the supplied Study topic names verbatim when one fits; otherwise use plain words. No file names, no chatting, no punctuation except spaces and hyphens. An empty list is allowed. Submit with submit_topics_for_chat.";
+const TAGS_PROMPT = `You label what a study chat was about using its Study topic names.
+- Prefer the supplied Study topic names VERBATIM: if one or more of them fit the recent transcript, submit ONLY those fitted names — nothing else.
+- If NONE of the supplied names fit, submit at most ONE new short lower-case phrase (max 4 words, max 32 characters) naming the subject matter — or an empty list if nothing fits.
+- No file names, no chatting, no punctuation except spaces and hyphens.
+Submit with submit_topics_for_chat.`;
 const tagsSchema = Type.Object({ topics: Type.Array(Type.String()) });
 
-/** Topic tags for a chat (consumed by T18). `topics` are the subject's Study
- *  topic names, already lower-cased by the caller; a matching submitted
- *  phrase is snapped back to the supplied name verbatim. Files are T18's job —
- *  this worker returns topics only. */
-export async function tagChat(input: { title: string; opening: string; reply: string; files: readonly string[]; topics: readonly string[]; place: string }, env: WorkerEnv): Promise<{ topics: string[] }> {
+/** Topic tags for a chat (consumed by T18/T54). `topics` are the subject's
+ *  Study topic names, already lower-cased by the caller; `recent` is the
+ *  caller-capped new-only transcript. A submitted phrase matching a supplied
+ *  name is snapped back to it verbatim, and the "matches first — otherwise
+ *  one new phrase" law is enforced at the submit seam. Files are T18's job —
+ *  this worker returns topics only. Runs with a tiny output cap and a two-turn
+ *  retry budget so settlement is never delayed. */
+export async function tagChat(input: { title: string; place: string; files: readonly string[]; topics: readonly string[]; recent: string }, env: WorkerEnv): Promise<{ topics: string[] }> {
 	const verbatim = input.topics.map((t) => (typeof t === "string" ? t.replace(/\s+/g, " ").trim().toLowerCase() : "")).filter(Boolean);
 	return runSubmitAgent<{ topics: string[] }>({
 		role: "extractor", toolName: "submit_topics_for_chat", toolDescription: "Submit the chat's topic tags.", parameters: tagsSchema,
 		fill: (i) => {
 			const byKey = new Map(verbatim.map((t) => [t.toLowerCase(), t]));
 			const raw: unknown[] = Array.isArray(i.topics) ? i.topics : [];
-			const out: string[] = [];
+			const matched: string[] = [];
+			const newPhrases: string[] = [];
+			const matchedKeys = new Set<string>();
 			const seen = new Set<string>();
 			for (const item of raw) {
 				const topic = cleanTopic(item);
@@ -289,17 +299,24 @@ export async function tagChat(input: { title: string; opening: string; reply: st
 				if (seen.has(key)) continue;
 				seen.add(key);
 				const supplied = byKey.get(key);
-				out.push(supplied && supplied.length <= TOPIC_CHARS && supplied.split(" ").length <= TOPIC_WORDS ? supplied : topic);
-				if (out.length >= TOPIC_MAX) break;
+				if (supplied && supplied.length <= TOPIC_CHARS && supplied.split(" ").length <= TOPIC_WORDS) {
+					if (!matchedKeys.has(key)) { matchedKeys.add(key); matched.push(supplied); }
+				} else {
+					newPhrases.push(topic);
+				}
 			}
+			// Matches win outright; only when there are none do we allow ONE
+			// newly invented phrase. An empty submission stays an empty list.
+			const out = matched.length > 0 ? matched.slice(0, TOPIC_MAX) : newPhrases.slice(0, 1);
 			return { topics: out };
 		},
 		systemPrompt: TAGS_PROMPT,
-		prompt: `Where it lives: ${input.place}\nTitle: ${input.title || "(none)"}\nFiles attached: ${input.files.join(", ") || "none"}\nStudy topic names: ${verbatim.join(", ") || "(none)"}\n\nLearner: ${input.opening.slice(0, 1200)}\n\nTutor: ${input.reply.slice(0, 1500)}`,
-		engine: env.engine, signal: env.signal, chatId: env.chatId, onStep: (usage, model) => env.onUsage?.(usage, model),
+		prompt: `Where it lives: ${input.place}\nTitle: ${input.title || "(none)"}\nFiles attached: ${input.files.join(", ") || "none"}\nStudy topic names: ${verbatim.join(", ") || "(none)"}\n\nRecent transcript:\n${input.recent}`,
+		engine: env.engine ? capOutput(env.engine, 60) : undefined, signal: env.signal, chatId: env.chatId, onStep: (usage, model) => env.onUsage?.(usage, model),
 		neverSubmitted: "The tagger did not submit.",
 		validate: (v) => (v.topics.some((t) => typeof t !== "string") ? "Submit topics as plain strings." : null),
 		background: true,
+		maxTurns: 2,
 	});
 }
 

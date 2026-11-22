@@ -20,7 +20,7 @@ import { groupChats, type ChatLike, type Grouped } from "./group-chats";
 import { LAST_CHOICE_KEY } from "./placement";
 import { SubjectColor, subjectColorCss } from "./subject-color";
 
-const COLLAPSED_KEY = "lh.sidebar.collapsed.v1";
+const EXPANDED_KEY = "lh.sidebar.expanded.v1";
 
 /** The library for the sidebar; the caller refetches on `sources-changed`. */
 export function useLibrary(): { library: Library; refresh: () => void } {
@@ -35,21 +35,21 @@ export function useLibrary(): { library: Library; refresh: () => void } {
 	return { library, refresh };
 }
 
-function useCollapsed(): [ReadonlySet<string>, (id: string) => void] {
-	const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+function useExpanded(): [ReadonlySet<string>, (id: string) => void] {
+	const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
 	useEffect(() => {
 		try {
-			const raw = JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? "[]") as unknown;
-			if (Array.isArray(raw)) setCollapsed(new Set(raw.filter((v): v is string => typeof v === "string")));
+			const raw = JSON.parse(localStorage.getItem(EXPANDED_KEY) ?? "[]") as unknown;
+			if (Array.isArray(raw)) setExpanded(new Set(raw.filter((v): v is string => typeof v === "string")));
 		} catch { /* none */ }
 	}, []);
-	const toggle = useCallback((id: string) => setCollapsed((cur) => {
+	const toggle = useCallback((id: string) => setExpanded((cur) => {
 		const next = new Set(cur);
 		if (next.has(id)) next.delete(id); else next.add(id);
-		try { localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...next])); } catch { /* best-effort */ }
+		try { localStorage.setItem(EXPANDED_KEY, JSON.stringify([...next])); } catch { /* best-effort */ }
 		return next;
 	}), []);
-	return [collapsed, toggle];
+	return [expanded, toggle];
 }
 
 /* ── Pure helpers (exported for tests) ── */
@@ -129,7 +129,7 @@ function InlineAdd({ placeholder, onAdd, onCancel }: { placeholder: string; onAd
 export function SubjectPanelView({
 	rows,
 	library,
-	collapsed,
+	expanded,
 	pathname,
 	adding,
 	onToggle,
@@ -143,7 +143,7 @@ export function SubjectPanelView({
 }: {
 	rows: SubjectRowData[];
 	library: Library;
-	collapsed: ReadonlySet<string>;
+	expanded: ReadonlySet<string>;
 	pathname: string;
 	/** "" | "subject" | a subject id (new topic). */
 	adding: string;
@@ -183,7 +183,7 @@ export function SubjectPanelView({
 
 			<div className="max-h-[45vh] overflow-y-auto px-2">
 				{rows.map(({ subject, counts, topics }) => {
-					const open = !collapsed.has(subject.id);
+					const open = expanded.has(subject.id);
 					const active = pathname === `/subjects/${subject.id}`;
 					return (
 						<div key={subject.id} data-testid={`subject-${subject.id}`}>
@@ -238,12 +238,14 @@ export function SubjectPanelView({
 									<SubjectColor subjectId={subject.id} color={subject.color} name={subject.name} onChanged={onChanged} />
 								</span>
 							</div>
-							{open && (
+							{/* The inline add lives outside the `open` gate so the always-visible New topic
+							    action works while collapsed; topics themselves stay hidden until expanded. */}
+							{(open || adding === subject.id) && (
 								<div className="ml-5 flex flex-col gap-0.5 border-l border-border/60 pl-2">
 									{adding === subject.id && (
 										<InlineAdd placeholder="New topic name" onCancel={onCancelAdd} onAdd={(name) => onCreateTopic(subject.id, name)} />
 									)}
-									{topics.map(({ topic, chatCount }) => {
+									{open && topics.map(({ topic, chatCount }) => {
 										const topicActive = pathname === `/subjects/${subject.id}/${topic.id}`;
 										return (
 											<div
@@ -289,7 +291,7 @@ export function SubjectsPanel({
 	onChanged: () => void;
 }) {
 	const router = useRouter();
-	const [collapsed, toggle] = useCollapsed();
+	const [expanded, toggle] = useExpanded();
 	const [adding, setAdding] = useState("");
 	const rows = useMemo(
 		() => subjectRows(library, grouped ?? groupChats<ChatLike>(library, [])),
@@ -306,7 +308,7 @@ export function SubjectsPanel({
 		<SubjectPanelView
 			rows={rows}
 			library={library}
-			collapsed={collapsed}
+			expanded={expanded}
 			pathname={pathname}
 			adding={adding}
 			onToggle={toggle}

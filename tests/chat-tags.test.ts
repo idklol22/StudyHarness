@@ -189,19 +189,21 @@ describe("tagAfterTurn", () => {
 		assert.deepEqual(tagged.tags!.files, ["Lecture.pdf", "Notes.md"]);
 		assert.equal(tagged.tags!.topicsAt, new Date(nowMs).toISOString());
 		assert.equal(seen.title, "Tag integration");
-		assert.ok(seen.opening.includes("Lecture.pdf"));
-		assert.equal(seen.reply, "Sure, here is the answer.");
+		assert.match(seen.recent, /^Learner: Look at `\/tmp\/Lecture\.pdf` please$/m, "the capped new-only segment carries the Learner line");
+		assert.match(seen.recent, /^Tutor: Sure, here is the answer\.$/m, "and the Tutor line");
+		assert.equal(seen.opening, undefined, "the old opening/reply input is gone");
+		assert.equal(seen.reply, undefined);
 		assert.deepEqual(seen.files, ["Lecture.pdf", "Notes.md"]);
 		assert.deepEqual(seen.topics, []);
 		assert.equal(seen.place, "no subject");
 
-		// Still inside the rolling 24h: a second settle must not call the worker.
+		// Still inside the six-turn window: a second settle must not call the worker.
 		tagAfterTurn(chat.id, {
 			tagChat: (async () => { calls++; return { topics: ["should-not-land"] }; }) as any,
 			engineFor: () => ({} as any), now: () => nowMs + 1000, library: () => library(),
 		});
 		await new Promise((resolve) => setTimeout(resolve, 20));
-		assert.equal(calls, 1, "at most once per rolling 24h");
+		assert.equal(calls, 1, "at most once per six-turn window");
 		assert.deepEqual(chatStore.getChat(chat.id)!.tags!.topics, ["alpha", "beta"]);
 		chatStore.deleteChat(chat.id);
 	});
@@ -248,23 +250,23 @@ describe("TagFilterBar", () => {
 		...(tags ? { tags } : {}),
 	});
 
-	it("renders exact testids, aria-pressed, theme classes, selected style and clear", () => {
+	it("renders file chips only — no TOPICS label, topic chips or separator; selected style and Clear still render", () => {
 		const html = renderToStaticMarkup(React.createElement(TagFilterBar, {
 			chats: [
 				item("a", { topics: ["alpha", "beta"], files: ["one.pdf"] }),
 				item("b", { topics: ["beta"], files: ["dir/Two.PDF"] }),
 			],
-			filter: { topics: ["beta"], files: [] },
+			filter: { topics: ["beta"], files: ["one.pdf"] },
 			onToggle: () => {},
 			onClear: () => {},
 		}) as any);
 		assert.match(html, /data-testid="tag-chip"/);
-		assert.match(html, /data-kind="topic"/);
+		assert.doesNotMatch(html, /data-kind="topic"/);
 		assert.match(html, /data-kind="file"/);
 		assert.match(html, /aria-pressed="true"/);
 		assert.match(html, /aria-pressed="false"/);
-		assert.match(html, /title="topic: beta"/);
-		assert.match(html, /#beta/);
+		assert.doesNotMatch(html, /title="topic: beta"/);
+		assert.doesNotMatch(html, /#beta/);
 		assert.match(html, /title="file: dir\/Two.PDF"/);
 		assert.match(html, />Two.PDF</, "file chips show the basename");
 		assert.match(html, /border-border\/60/);
@@ -273,11 +275,23 @@ describe("TagFilterBar", () => {
 		assert.match(html, /ring-border-strong/);
 		assert.match(html, /text-accent-foreground/);
 		assert.match(html, /text-faint/);
-		assert.match(html, />TOPICS</);
+		assert.doesNotMatch(html, />TOPICS</);
 		assert.match(html, />FILES</);
-		assert.match(html, /bg-border/, "the groups separator");
+		assert.doesNotMatch(html, /bg-border/, "no separator that existed only for topics");
 		assert.match(html, /data-testid="tag-filter-clear"/);
 		assert.ok(!html.includes("style="), "theme tokens only, no inline colours");
+	});
+
+	it("a topic-only filter from an old session shows no topic UI but can still be cleared", () => {
+		const html = renderToStaticMarkup(React.createElement(TagFilterBar, {
+			chats: [item("a", { topics: ["alpha"] })],
+			filter: { topics: ["alpha"], files: [] },
+			onToggle: () => {},
+			onClear: () => {},
+		}) as any);
+		assert.doesNotMatch(html, /data-kind="topic"/);
+		assert.doesNotMatch(html, /TOPICS/);
+		assert.match(html, /data-testid="tag-filter-clear"/);
 	});
 
 	it("renders nothing when no loaded chat has tags", () => {

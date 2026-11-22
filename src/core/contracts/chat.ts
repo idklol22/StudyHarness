@@ -15,15 +15,26 @@ import type { ChatPlacement } from "../study/model.ts";
 
 // ─── Chat records (the session store's on-disk format) ───────────────────────
 
-/** Topic + file tags for a chat. Topics come from the free T19 `tagChat()`
- * worker (at most once per rolling 24h); files are a free, record-derived
- * projection. `topicsAt` is the ISO stamp of the last SUCCESSFUL topic run —
- * a failed or skipped run never writes it. Absent tags are valid (older chats
- * need no migration) and there is no schema-version bump. */
+/** Topic + file tags for a chat. Files are a FREE, record-derived projection;
+ * topics come from a local Study-topic match first and, when no existing topic
+ * fits, from the free T19 `tagChat()` worker (T54 incremental pass: at most
+ * once per ~6 user turns or when a compaction lands). `topicsAt` is the ISO
+ * stamp of the last SUCCESSFUL local or model pass — a failed or skipped run
+ * never writes it. The three T54 fields are additive: `topicIds` are the ids
+ * of Study topics matched on that pass, `lastTaggedMessageId` is the newest
+ * native user/assistant id it included, and `taggedUserTurns` is the total
+ * user-message count at that pass. Absent tags and absent new fields are valid
+ * (older chats read as-is, no migration, no schema-version bump). */
 export interface ChatTags {
 	topics: string[];
 	files: string[];
 	topicsAt?: string;
+	/** Ids of Study topics matched on the last successful pass. */
+	topicIds?: string[];
+	/** Newest native user/assistant message id included in that pass. */
+	lastTaggedMessageId?: string;
+	/** Total user-message count at that pass (the six-turn watermark). */
+	taggedUserTurns?: number;
 }
 
 /** Session kind: teach is the default when a saved record omits kind.

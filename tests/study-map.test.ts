@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { addMaterial, createSubject, createTopic, emptyLibrary, type Library } from "../src/core/study/model.ts";
 import { mergeIdeas, setIdeas } from "../src/core/study/ideas.ts";
-import { buildStudyMap, findMapIdea } from "../src/core/study/map.ts";
+import { buildStudyMap, findMapIdea, findMapTopic } from "../src/core/study/map.ts";
 import { layoutStudyMap } from "../src/core/study/map-layout.ts";
 
 function fixture() {
@@ -26,7 +26,7 @@ function fixture() {
 	lib = setIdeas(lib, { subjectId: net.subject.id, topicId: sockets.topic.id }, mergeIdeas([], [{ name: "queues", summary: "Socket buffers." }], id));
 	lib = setIdeas(lib, { subjectId: os.subject.id }, mergeIdeas([], [{ name: "Kernel", summary: "The core." }], id));
 	const chats = [{ id: "c1", title: "Round robin explained", placement: { subjectId: os.subject.id, topicId: sched.topic.id } }];
-	return { lib, os: os.subject, net: net.subject, art: art.subject, chats, book: book.material };
+	return { lib, os: os.subject, net: net.subject, art: art.subject, sched: sched.topic, sockets: sockets.topic, chats, book: book.material };
 }
 
 describe("buildStudyMap", () => {
@@ -41,6 +41,34 @@ describe("buildStudyMap", () => {
 		assert.deepEqual(rr.files, [{ materialId: f.book.id, label: "sched.pdf", pages: "3-5", href: `/subjects/${f.os.id}/${os.topics[0]!.id}` }]);
 		assert.deepEqual(rr.chats, [{ id: "c1", title: "Round robin explained", href: "/chat/c1" }]);
 		assert.equal(findMapIdea(map, rr.id)?.topic?.name, "Scheduling");
+	});
+
+	it("a topic's chats union idea provenance, placement and tags, deduped, newest first, with /chat/<id> hrefs", () => {
+		const f = fixture();
+		const map = buildStudyMap({
+			library: f.lib,
+			chats: [
+				{ id: "c1", title: "Idea chat", updatedAt: "2026-10-31T00:00:00Z", placement: { subjectId: f.os.id, topicId: f.sched.id } },
+				{ id: "c2", title: "Tag by id", updatedAt: "2026-11-03T00:00:00Z", tags: { topicIds: [f.sched.id], topics: ["Scheduling", "Sockets"] } },
+				{ id: "c3", title: "Tag by name", updatedAt: "2026-11-02T00:00:00Z", tags: { topics: ["scheduling"] } },
+				{ id: "c4", title: "Free text only", updatedAt: "2026-11-04T00:00:00Z", tags: { topics: ["no such topic"] } },
+				{ id: "c5", title: "Zebra chat", updatedAt: "2026-11-01T00:00:00Z", tags: { topics: ["Scheduling"] } },
+				{ id: "c6", title: "Alpha chat", updatedAt: "2026-11-01T00:00:00Z", tags: { topicIds: [f.sched.id] } },
+			],
+		});
+		const os = map.subjects.find((s) => s.id === f.os.id)!;
+		const sched = os.topics.find((t) => t.id === f.sched.id)!;
+		assert.deepEqual(sched.chats, [
+			{ id: "c2", title: "Tag by id", href: "/chat/c2" },
+			{ id: "c3", title: "Tag by name", href: "/chat/c3" },
+			{ id: "c6", title: "Alpha chat", href: "/chat/c6" },
+			{ id: "c5", title: "Zebra chat", href: "/chat/c5" },
+			{ id: "c1", title: "Idea chat", href: "/chat/c1" },
+		], "idea/placement/tag sources are unioned, deduped and sorted by date then title");
+		const sockets = map.subjects.find((s) => s.id === f.net.id)!.topics.find((t) => t.id === f.sockets.id)!;
+		assert.deepEqual(sockets.chats.map((c) => c.id), ["c2"], "a tag name links in another subject too");
+		assert.deepEqual(findMapTopic(map, sched.id), { topic: sched, subject: os });
+		assert.equal(findMapTopic(map, "no-such-topic"), undefined);
 	});
 
 	it("links subjects that share an idea name, and through the idea graph", () => {

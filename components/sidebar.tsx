@@ -428,55 +428,46 @@ export interface TagFilterBarProps {
 	onClear: () => void;
 }
 
-/** The topic/file chip bar. Pure: filter state lives in SessionsSidebar, so
- * this renders statically for the render tests. Hidden until chats load; an
- * ACTIVE filter keeps the bar mounted even when no chat carries a tag, so its
- * Clear button can always undo a persisted (possibly now-unmatchable) pick. */
+/** The FILES chip bar. Topic tags file chats in the Study tree now; the filter
+ * shape keeps `topics` for persistence compat but no topic chips are rendered.
+ * Pure: filter state lives in SessionsSidebar. Hidden until chats load, so file
+ * chips stay hidden until a loaded chat has a file tag; an ACTIVE filter keeps
+ * the bar mounted so its Clear button can undo a persisted pick. */
 export function TagFilterBar({ chats, filter, onToggle, onClear }: TagFilterBarProps) {
 	const active = filter.topics.length > 0 || filter.files.length > 0;
-	const topics = tagChipValues(chats.flatMap((c) => c.tags?.topics ?? []));
 	const files = tagChipValues(chats.flatMap((c) => c.tags?.files ?? []));
-	if (!active && !topics.length && !files.length) return null;
+	if (!active && !files.length) return null;
 
-	const selectedTopics = new Set(filter.topics.map((t) => t.toLowerCase()));
 	const selectedFiles = new Set(filter.files.map((f) => f.toLowerCase()));
-
-	const chip = (kind: "topic" | "file", value: string) => {
-		const selected = (kind === "topic" ? selectedTopics : selectedFiles).has(value.toLowerCase());
+	const chip = (value: string) => {
+		const selected = selectedFiles.has(value.toLowerCase());
 		return (
 			<button
-				key={`${kind}:${value.toLowerCase()}`}
+				key={`file:${value.toLowerCase()}`}
 				type="button"
 				data-testid="tag-chip"
-				data-kind={kind}
+				data-kind="file"
 				aria-pressed={selected}
-				title={`${kind}: ${value}`}
-				onClick={() => onToggle(kind, value)}
+				title={`file: ${value}`}
+				onClick={() => onToggle("file", value)}
 				className={cn(TAG_CHIP_CLASS, selected && TAG_CHIP_SELECTED)}
 			>
-				{kind === "topic" ? `#${value}` : (value.split(/[\\/]/).filter(Boolean).at(-1) ?? value)}
+				{value.split(/[\\/]/).filter(Boolean).at(-1) ?? value}
 			</button>
 		);
 	};
 
 	return (
 		<div className="flex flex-wrap items-center gap-1 px-2 pb-2 pt-1 max-h-[72px] overflow-y-auto">
-			{topics.length > 0 && (
-				<span className="flex flex-wrap items-center gap-1">
-					<span className="text-[10px] uppercase text-faint">TOPICS</span>
-					{topics.map((t) => chip("topic", t.value))}
-				</span>
-			)}
-			{topics.length > 0 && files.length > 0 && <span className="mx-1 h-4 w-px shrink-0 bg-border" />}
 			{files.length > 0 && (
 				<span className="flex flex-wrap items-center gap-1">
 					<span className="text-[10px] uppercase text-faint">FILES</span>
-					{files.map((f) => chip("file", f.value))}
+					{files.map((f) => chip(f.value))}
 				</span>
 			)}
 			{active && (
 				<>
-					{!topics.length && !files.length && (
+					{!files.length && (
 						<span className="text-[10px] uppercase text-faint">tag filter active</span>
 					)}
 					<button type="button" data-testid="tag-filter-clear" onClick={onClear} className={TAG_CLEAR_CLASS}>
@@ -524,14 +515,15 @@ function SessionsSidebar() {
 
 	/* Tag filter persistence: read once after mount (server/client first
 	   render agree on the empty filter, like lh:sidebar-open), then write on
-	   every explicit toggle/clear. */
+	   every explicit toggle/clear. Topic picks saved before T55 are discarded:
+	   topics now file chats in the Study tree and must not silently hide them. */
 	useEffect(() => {
 		try {
 			const raw = localStorage.getItem(TAG_FILTER_KEY);
 			if (!raw) return;
 			const parsed = JSON.parse(raw) as Partial<TagFilter>;
 			setTagFilter({
-				topics: Array.isArray(parsed.topics) ? parsed.topics.filter((t): t is string => typeof t === "string") : [],
+				topics: [],
 				files: Array.isArray(parsed.files) ? parsed.files.filter((f): f is string => typeof f === "string") : [],
 			});
 		} catch { /* a corrupt selection falls back to empty */ }
@@ -644,19 +636,20 @@ function SessionsSidebar() {
 	const listRef = useRef<HTMLDivElement>(null);
 
 	const applyFilter = useCallback((next: TagFilter) => {
-		setTagFilter(next);
+		const clean: TagFilter = { topics: [], files: next.files };
+		setTagFilter(clean);
 		setKbdIndex(null); // indices point into `shown`, which just changed
-		try { localStorage.setItem(TAG_FILTER_KEY, JSON.stringify(next)); } catch { /* private mode */ }
+		try { localStorage.setItem(TAG_FILTER_KEY, JSON.stringify(clean)); } catch { /* private mode */ }
 	}, []);
 	const toggleTag = useCallback((kind: "topic" | "file", value: string) => {
+		if (kind !== "file") return; // topic chips retired; signature kept for persistence compat
 		const key = value.toLowerCase();
 		setTagFilter((prev) => {
-			const field = kind === "topic" ? "topics" : "files";
-			const current = prev[field];
+			const current = prev.files;
 			const next = current.some((v) => v.toLowerCase() === key)
 				? current.filter((v) => v.toLowerCase() !== key)
 				: [...current, value];
-			const result = { ...prev, [field]: next };
+			const result: TagFilter = { topics: [], files: next };
 			try { localStorage.setItem(TAG_FILTER_KEY, JSON.stringify(result)); } catch { /* private mode */ }
 			return result;
 		});
@@ -887,7 +880,7 @@ function SessionsSidebar() {
 					</Hint>
 				</div>
 
-				{/* Topic/file chips sit between the Sessions header and the
+				{/* File chips sit between the Sessions header and the
 				    scrollable rows; hidden until chats load and when untagged. */}
 				{chats !== null && (
 					<TagFilterBar chats={chats} filter={tagFilter} onToggle={toggleTag} onClear={clearTags} />

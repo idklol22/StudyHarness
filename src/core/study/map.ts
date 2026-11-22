@@ -6,8 +6,8 @@
  * Pure: `buildStudyMap` folds the library (topics, ideas, materials), chat titles and the idea graph's provenance;
  * layout lives in map-layout.ts.
  */
-import type { Idea, Library } from "./model.ts";
-import { topicsOf } from "./model.ts";
+import type { ChatTopicTags, Idea, Library } from "./model.ts";
+import { placementTopicIds, taggedTopicIds, topicsOf } from "./model.ts";
 
 export interface MapIdea {
 	id: string;
@@ -16,7 +16,9 @@ export interface MapIdea {
 	files: Array<{ materialId: string; label: string; pages?: string; href: string }>;
 	chats: Array<{ id: string; title: string; href: string }>;
 }
-export interface MapTopic { id: string; name: string; href: string; ideas: MapIdea[] }
+/** A chat link shown for a topic: ideas that mention it, its placement topics, and its tag topics all count. */
+export interface MapChatLink { id: string; title: string; href: string }
+export interface MapTopic { id: string; name: string; href: string; ideas: MapIdea[]; chats: MapChatLink[] }
 export interface MapSubject {
 	id: string;
 	name: string;
@@ -35,7 +37,13 @@ export interface StudyMap { subjects: MapSubject[]; links: MapLink[] }
 
 export interface MapInput {
 	library: Library;
-	chats: ReadonlyArray<{ id: string; title: string; placement?: { subjectId: string; topicId?: string } }>;
+	chats: ReadonlyArray<{
+		id: string;
+		title: string;
+		updatedAt?: string;
+		placement?: { subjectId: string; topicId?: string; topicIds?: string[] };
+		tags?: ChatTopicTags;
+	}>;
 	graph?: {
 		propositions: ReadonlyArray<{ id: string; name: string }>;
 		logicalEdges: ReadonlyArray<{ from: string; to: string }>;
@@ -49,7 +57,22 @@ const key = (name: string) => name.toLowerCase().normalize("NFKD").replace(/[^\p
 
 export function buildStudyMap({ library, chats, graph }: MapInput): StudyMap {
 	const titles = new Map(chats.map((c) => [c.id, c.title]));
+	const updatedAt = new Map(chats.map((c) => [c.id, c.updatedAt ?? ""]));
 	const placementOf = new Map(chats.flatMap((c) => (c.placement ? [[c.id, c.placement] as const] : [])));
+	// A chat belongs to a topic when its placement names it OR its tags resolve to it, on top of the
+	// ideas that mention it. Tag topic ids/names are resolved through the shared pure resolver.
+	const taggedTopics = new Map(chats.map((c) => [c.id, taggedTopicIds(library, c.tags)]));
+	const topicChats = (topicId: string, ideas: readonly Idea[]): MapChatLink[] => {
+		const ids = new Set(ideas.flatMap((i) => i.chats));
+		for (const chat of chats) {
+			const placed = chat.placement ? placementTopicIds(chat.placement).includes(topicId) : false;
+			if (placed || taggedTopics.get(chat.id)?.some((t) => t.id === topicId)) ids.add(chat.id);
+		}
+		return [...ids]
+			.filter((id) => titles.has(id))
+			.map((id) => ({ id, title: titles.get(id)!, href: `/chat/${id}` }))
+			.sort((a, b) => (updatedAt.get(b.id) ?? "").localeCompare(updatedAt.get(a.id) ?? "") || a.title.localeCompare(b.title));
+	};
 	const material = new Map(library.materials.map((m) => [m.id, m]));
 	const toMap = (subjectId: string, ideas: readonly Idea[] = []): MapIdea[] => ideas.map((i) => ({
 		id: i.id,
@@ -66,7 +89,7 @@ export function buildStudyMap({ library, chats, graph }: MapInput): StudyMap {
 		id: s.id,
 		name: s.name,
 		href: `/subjects/${s.id}`,
-		topics: topicsOf(library, s.id).map((t) => ({ id: t.id, name: t.name, href: `/subjects/${s.id}/${t.id}`, ideas: toMap(s.id, t.ideas) })),
+		topics: topicsOf(library, s.id).map((t) => ({ id: t.id, name: t.name, href: `/subjects/${s.id}/${t.id}`, ideas: toMap(s.id, t.ideas), chats: topicChats(t.id, t.ideas ?? []) })),
 		ideas: toMap(s.id, s.ideas),
 		...(s.field ? { field: s.field } : {}),
 		...(s.color !== undefined ? { color: s.color } : {}),
@@ -118,6 +141,15 @@ export function findMapIdea(map: StudyMap, id: string): { idea: MapIdea; subject
 		const own = subject.ideas.find((i) => i.id === id);
 		if (own) return { idea: own, subject };
 		for (const topic of subject.topics) { const idea = topic.ideas.find((i) => i.id === id); if (idea) return { idea, subject, topic }; }
+	}
+	return undefined;
+}
+
+/** Find a topic anywhere on the map by id (for the compact topic card). */
+export function findMapTopic(map: StudyMap, id: string): { topic: MapTopic; subject: MapSubject } | undefined {
+	for (const subject of map.subjects) {
+		const topic = subject.topics.find((t) => t.id === id);
+		if (topic) return { topic, subject };
 	}
 	return undefined;
 }

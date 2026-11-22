@@ -14,8 +14,8 @@ import { tokenHex } from "@/components/graph-view";
 import { ZOOM_MAX } from "@/components/pan-zoom";
 import { useServerEvent } from "@/components/server-events";
 import { useAppearance } from "@/components/settings/appearance";
-import { findMapIdea, layoutStudyMap, subjectColor, type MapLayout, type StudyMap } from "@/src/core";
-import { IdeaCard } from "./idea-card";
+import { findMapIdea, findMapTopic, layoutStudyMap, subjectColor, type MapLayout, type StudyMap } from "@/src/core";
+import { IdeaCard, TopicCard } from "./idea-card";
 import {
 	nodeColor,
 	nodeRadius,
@@ -403,7 +403,8 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 				})
 				.onNodeClick((n) => {
 					if (Date.now() - draggedAt.current < 200) return;
-					if (n.kind === "idea") {
+					// Ideas and topics select a card; only subject hubs still navigate on click.
+					if (n.kind === "idea" || n.kind === "topic") {
 						selectedRef.current = n.id;
 						setSelected(n.id);
 						redraw();
@@ -502,7 +503,7 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 		const onWheel = (e: WheelEvent) => {
 			// The idea card scrolls itself; the rest of the map never lets the wheel reach the page.
 			const hit = e.target as HTMLElement | null;
-			if (hit?.closest('[data-testid="map-idea-card"]')) return;
+			if (hit?.closest('[data-testid="map-idea-card"], [data-testid="map-topic-card"]')) return;
 			e.preventDefault();
 			e.stopPropagation();
 			const g = graph.current;
@@ -553,6 +554,7 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 	}, []);
 
 	const picked = selected && map ? findMapIdea(map, selected) : undefined;
+	const pickedTopic = !picked && selected && map ? findMapTopic(map, selected) : undefined;
 	const names = useMemo(() => new Map((map?.subjects ?? []).map((s) => [s.id, s.name])), [map]);
 	const hoverLinks = useMemo(
 		() => (graphData?.links ?? []).filter((l) =>
@@ -593,6 +595,11 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 					{picked && (
 						<div className="lh-no-drag overscroll-contain absolute bottom-3 left-3 z-10 flex max-h-[min(26rem,calc(100%-5rem))] w-[380px] max-w-[calc(100%-1.5rem)] flex-col">
 							<IdeaCard picked={picked} onClose={closeCard} />
+						</div>
+					)}
+					{pickedTopic && (
+						<div className="lh-no-drag overscroll-contain absolute bottom-3 left-3 z-10 flex max-h-[min(26rem,calc(100%-5rem))] w-[380px] max-w-[calc(100%-1.5rem)] flex-col">
+							<TopicCard picked={pickedTopic} onClose={closeCard} />
 						</div>
 					)}
 				</>
