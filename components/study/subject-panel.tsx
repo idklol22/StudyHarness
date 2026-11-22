@@ -238,12 +238,14 @@ export function SubjectPanelView({
 									<SubjectColor subjectId={subject.id} color={subject.color} name={subject.name} onChanged={onChanged} />
 								</span>
 							</div>
-							{open && (
+							{/* The inline add lives outside the `open` gate so the always-visible New topic
+							    action works while collapsed; topics themselves stay hidden until expanded. */}
+							{(open || adding === subject.id) && (
 								<div className="ml-5 flex flex-col gap-0.5 border-l border-border/60 pl-2">
 									{adding === subject.id && (
 										<InlineAdd placeholder="New topic name" onCancel={onCancelAdd} onAdd={(name) => onCreateTopic(subject.id, name)} />
 									)}
-									{topics.map(({ topic, chatCount }) => {
+									{open && topics.map(({ topic, chatCount }) => {
 										const topicActive = pathname === `/subjects/${subject.id}/${topic.id}`;
 										return (
 											<div

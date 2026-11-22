@@ -168,4 +168,14 @@ describe("Subjects panel markup", () => {
 		assert.match(view(data, lib, { adding: "subject" }), /aria-label="New subject name"/);
 		assert.match(view([], emptyLibrary()), /No subjects yet/);
 	});
+
+	it("New topic stays usable while the subject is collapsed", () => {
+		const { data, lib, ml, dp } = rows();
+		// The quick action is always visible; clicking it must reveal the inline input even though
+		// `open` is false, without silently expanding the subject or showing its topics.
+		const html = view(data, lib, { adding: ml });
+		assert.match(html, /aria-label="New topic name"/, "the inline add renders while collapsed");
+		assert.doesNotMatch(html, new RegExp(`data-testid="topic-${dp}"`), "topics stay hidden while collapsed");
+		assert.match(html, /aria-expanded="false"/, "the subject is still collapsed");
+	});
 });
