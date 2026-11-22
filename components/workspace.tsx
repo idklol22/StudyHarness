@@ -118,6 +118,25 @@ function slotOf(layout: WorkspaceLayout, id: string): {
 
 const NARROW = 900;
 
+/**
+ * T59: a resize chord may only retarget a window that is actually drawn. A
+ * collapsed follow-up keeps both its registry entry and its docked slot but
+ * renders no tile, so `resizeTargetId` alone would resize an invisible one.
+ * When the focused target is hidden, fall back to the first rendered docked
+ * id; with none rendered (including a float-only layout) return null so the
+ * chord nudges the chat↔workspace split instead.
+ */
+function visibleResizeTargetId(layout: WorkspaceLayout, renderable: Record<string, WorkspaceWindow>): string | null {
+	const target = resizeTargetId(layout);
+	if (target && Object.hasOwn(renderable, target)) return target;
+	for (const column of layout.columns) {
+		for (const slot of column.slots ?? column.windows.map((id) => [id])) {
+			for (const id of slot) if (Object.hasOwn(renderable, id)) return id;
+		}
+	}
+	return null;
+}
+
 /** Floating frames are clamped against the browser viewport. The macOS native
  *  corner is already handled by the follow-up popover's own placement. */
 function floatViewport(): SideThreadViewport {
@@ -249,6 +268,9 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 		}
 		return map;
 	}, [registry, renderableIds]);
+	// T59: the keyboard listener is registered once, so it reads what is drawn
+	// through a ref rather than capturing this render's projection.
+	const renderRegistryRef = useRef(renderRegistry); renderRegistryRef.current = renderRegistry;
 
 	const chatIndexById = useMemo(() => {
 		const map: Record<string, number> = {};
@@ -519,6 +541,17 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 		handle.addEventListener("pointercancel", up);
 	}, [fraction]);
 
+	/** T59: nudge the chat↔workspace split by ±40 px. Seed from the CLAMPED
+	 *  fraction the host actually renders: after a viewport shrink the raw
+	 *  state can be stale (e.g. 0.85 from a wide host, now clamped to 0.7),
+	 *  and adding to it would first re-clamp with no visible movement. */
+	const nudgeSplit = useCallback((dx: number) => {
+		const base = clampPanelFraction(fraction, total);
+		const next = resizePanelByPixels(base, dx, total);
+		setFraction(next);
+		try { window.localStorage.setItem(PANEL_WIDTH_KEY, String(next)); } catch { /* best effort */ }
+	}, [fraction, total]);
+
 	const startColumnResize = useCallback((index: number, trailing = false) => (event: ReactPointerEvent<HTMLDivElement>) => {
 		event.preventDefault();
 		event.stopPropagation();
@@ -720,17 +753,14 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 		}
 		const isWidthResize = action === "ws-grow-width" || action === "ws-shrink-width";
 		const isResizeAction = isWidthResize || action === "ws-grow-height" || action === "ws-shrink-height";
-		const id = isResizeAction ? resizeTargetId(current) : current.focusedId;
+		// T59: only a window that is actually drawn may be resized. A collapsed
+		// follow-up keeps its slot but has no tile; a float-only layout has no
+		// docked tile at all. Both leave no resize target, so the width chord
+		// falls through to the chat↔workspace split.
+		const id = isResizeAction ? visibleResizeTargetId(current, renderRegistryRef.current) : current.focusedId;
 		if (!id) {
-			// T59: an empty right side has no docked window for the chords to
-			// resize. Nudge the chat↔workspace split instead, so the width
-			// shortcut still resizes the chat column instead of going dead.
 			// Height has no meaning for an empty area, so it stays a no-op.
-			if (isWidthResize) {
-				const next = resizePanelByPixels(fraction, action === "ws-grow-width" ? 40 : -40, total);
-				setFraction(next);
-				try { window.localStorage.setItem(PANEL_WIDTH_KEY, String(next)); } catch { /* best effort */ }
-			}
+			if (isWidthResize) nudgeSplit(action === "ws-grow-width" ? 40 : -40);
 			return;
 		}
 		switch (action) {
@@ -841,9 +871,10 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 			if (def.scope !== "workspace" || def.displayOnly) continue;
 			const handler = (event: Event) => {
 				if (event.defaultPrevented) return;
-				// T59: the width chords still resize the chat split when the
-				// right side has zero windows; every other chord needs a window.
-				if (!Object.keys(registryRef.current).length
+				// T59: gate on what is drawn, not the registry — a collapsed
+				// follow-up keeps its entry but has no tile. Width chords stay
+				// live so the handler's fallback can nudge the host split.
+				if (!Object.keys(renderRegistryRef.current).length
 					&& def.id !== "ws-grow-width" && def.id !== "ws-shrink-width") return;
 				workspaceKeyRef.current(def.id);
 			};
@@ -1442,8 +1473,16 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 					{/* T59: keep the chat↔workspace handle draggable even with
 					    zero right-side windows — an empty area still resizes. */}
 					<div role="separator" aria-orientation="vertical" aria-label="Resize workspace"
-						data-testid="workspace-divider" onPointerDown={startHostResize}
-						className={cn("absolute inset-y-0 -left-1.5 z-10 w-1.5 cursor-col-resize transition-colors hover:bg-[var(--lh-border-strong)]")} />
+						aria-valuemin={0} aria-valuemax={100}
+						aria-valuenow={Math.round(clampPanelFraction(fraction, total) * 100)}
+						tabIndex={0} data-testid="workspace-divider" onPointerDown={startHostResize}
+						onKeyDown={(event) => {
+							// ArrowLeft moves the handle left → the workspace grows;
+							// ArrowRight moves it right → the workspace shrinks.
+							if (event.key === "ArrowLeft") { event.preventDefault(); nudgeSplit(40); }
+							else if (event.key === "ArrowRight") { event.preventDefault(); nudgeSplit(-40); }
+						}}
+						className={cn("absolute inset-y-0 -left-1.5 z-10 w-1.5 cursor-col-resize bg-border transition-colors hover:bg-[var(--lh-border-strong)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lh-focus)]")} />
 					{(hasWindows || overview) && (
 						/* T36: wide mode had no header — one 28 px row, button right. */
 						<div className={cn("flex h-7 shrink-0 items-center justify-end border-b border-border px-1.5", overview && "relative z-[71]")}>
