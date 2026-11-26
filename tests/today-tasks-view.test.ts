@@ -43,9 +43,10 @@ function deepFreeze<T>(value: T): T {
 describe("taskHeading", () => {
 	it("labels today, tomorrow and any other local day", () => {
 		assert.equal(taskHeading("2026-11-26", "2026-11-26"), "TODAY, THURSDAY");
-		assert.equal(taskHeading("2026-11-27", "2026-11-26"), "TOMORROW");
-		assert.equal(taskHeading("2026-11-28", "2026-11-26"), "SATURDAY, 28 NOVEMBER");
-		assert.equal(taskHeading("2026-12-01", "2026-11-26"), "TUESDAY, 1 DECEMBER");
+		assert.equal(taskHeading("2026-11-27", "2026-11-26"), "TOMORROW, FRIDAY");
+		assert.equal(taskHeading("2026-11-25", "2026-11-26"), "YESTERDAY, WEDNESDAY");
+		assert.equal(taskHeading("2026-11-28", "2026-11-26"), "SATURDAY");
+		assert.equal(taskHeading("2026-12-01", "2026-11-26"), "TUESDAY");
 	});
 });
 

@@ -29,7 +29,7 @@ describe("Today task list height", () => {
 		// The grid class is on <main> itself, so a descendant `... .grid`
 		// selector never matches and the stacked content would be clipped.
 		assert.doesNotMatch(css, /main\[data-layout="one"\]\s+\.grid\s*\{/);
-		const oneColumn = rule('main[data-layout="one"]');
+		const oneColumn = rule('.grid[data-layout="one"]');
 		assert.match(oneColumn, /grid-template-rows:\s*none/);
 		assert.match(oneColumn, /overflow-y:\s*auto/);
 	});
