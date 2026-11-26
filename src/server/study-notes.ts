@@ -314,8 +314,8 @@ export function subjectNotebooks(subjectId: string): Array<NotebookEntry & { sco
 	const subject = subjectOf(lib, subjectId);
 	if (!subject) throw new Error("That subject no longer exists.");
 	const scopes: Array<{ scope: StudyScope; name: string; href: string }> = [
-		{ scope: { subjectId }, name: subject.name, href: `/subjects/${subjectId}#notes` },
-		...topicsOf(lib, subjectId).map((t) => ({ scope: { subjectId, topicId: t.id }, name: t.name, href: `/subjects/${subjectId}/${t.id}#notes` })),
+		{ scope: { subjectId }, name: subject.name, href: `/subjects/${subjectId}#files` },
+		...topicsOf(lib, subjectId).map((t) => ({ scope: { subjectId, topicId: t.id }, name: t.name, href: `/subjects/${subjectId}/${t.id}#files` })),
 	];
 	return scopes.flatMap(({ scope, name, href }) => notebooksOf(scope).map((e) => ({ ...e, scopeName: name, href, ...(scope.topicId ? { topicId: scope.topicId } : {}) })));
 }

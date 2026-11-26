@@ -2,7 +2,7 @@
 
 /**
  * The subject/topic page's tab bar (Round 5). The location hash is only memory for the active section: clicking a
- * tab replaces the hash (no history entry, no jump to an anchor) and a `hashchange` from a link into `#notes` or
+ * tab replaces the hash (no history entry, no jump to an anchor) and a `hashchange` from a link into `#files` or
  * from the back/forward buttons switches the tab the other way.
  */
 import { useEffect } from "react";

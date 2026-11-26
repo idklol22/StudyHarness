@@ -5,6 +5,9 @@ export async function register() {
 		const { initializePlugins } = await import("./src/server/plugins.ts");
 		try { await initializePlugins(); }
 		catch (error) { console.error("[plugins] Initialization failed; plugin management will report the error:", error); }
+		const { migrateNotebooksToMaterials } = await import("./src/server/note-migration.ts");
+		try { void migrateNotebooksToMaterials().catch((error) => console.error("[notes] Migration failed; existing notebooks are untouched:", error)); }
+		catch (error) { console.error("[notes] Migration could not start; existing notebooks are untouched:", error); }
 		const { startCloudAgent } = await import("./src/server/cloud-agent/runner.ts");
 		try { startCloudAgent(); }
 		catch (error) { console.error("[cloud-agent] Startup failed; local learning is unaffected:", error); }
