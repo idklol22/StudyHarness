@@ -1,6 +1,7 @@
 /**
  * T62: pure Today views — category/task ordering and meta, month marks and
- * the Coming up list. Done, deleted and archived rows never appear.
+ * the Coming up list. Deleted and archived rows never appear; done rows are
+ * grouped and marked/counted, but stay out of Coming up.
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -47,7 +48,7 @@ describe("groupTasks", () => {
 		assert.equal(groups[3]?.color, "");
 	});
 
-	it("sorts tasks by order, createdAt then id and drops done/deleted/unknown categories", () => {
+	it("sorts open tasks before done ones by order, createdAt then id, drops deleted and remaps unknown categories", () => {
 		const groups = groupTasks([
 			task("z", { order: 2 }),
 			task("a", { order: 1, createdAt: "2026-11-22T00:00:00.000Z" }),
@@ -59,7 +60,8 @@ describe("groupTasks", () => {
 			task("cat", { categoryId: "c1" }),
 		], [category("c1", "Alpha", 1)], library);
 		assert.deepEqual(groups[0]!.tasks.map((t) => t.id), ["cat"]);
-		assert.deepEqual(groups[1]!.tasks.map((t) => t.id), ["b", "c", "a", "z", "missing"]);
+		assert.deepEqual(groups[1]!.tasks.map((t) => t.id), ["b", "c", "a", "z", "missing", "done"]);
+		assert.equal(groups[1]!.tasks.at(-1)!.done, true, "the done row comes after every open row");
 	});
 
 	it("uses the linked subject name for study meta, else time, capped at 28 chars", () => {
@@ -95,6 +97,7 @@ describe("buildMonthMarks", () => {
 		assert.deepEqual(month.marks["2026-11-27"], ["deadline"]);
 		assert.equal(month.marks["2026-12-01"], undefined);
 		assert.equal(month.marks["2026-11-28"], undefined);
+		assert.deepEqual(month.counts, { "2026-11-26": 3 }, "open, flagged and done task rows each count once");
 	});
 });
 

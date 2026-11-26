@@ -8,7 +8,7 @@ import { buildCalendarCells, firstDayOfAdjacentMonth, monthTitle } from "../src/
 import type { TodayMarkKind, TodayMonth } from "../src/core/today/model.ts";
 
 const month = (year: number, number: number, marks: Record<string, TodayMarkKind[]> = {}): TodayMonth => ({
-	year, month: number, marks,
+	year, month: number, marks, counts: {},
 });
 
 describe("buildCalendarCells", () => {
