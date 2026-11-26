@@ -33,18 +33,25 @@ import type { TurnUsage } from "@/src/core";
 export function Home({
 	initialConfigured,
 	rendering = true,
+	embedded = false,
+	onStarted,
 }: {
 	initialConfigured: boolean;
 	/** GRAPH RENDERING off (owner, 2026-10-06): the home's main view is
 	 * the chains view, not the canvas. Read server-side per navigation —
 	 * changing the setting applies on the next visit home. */
 	rendering?: boolean;
+	/** Composer-only mode: the exact same dock, with none of the page chrome.
+	 *  Used by the Today screen's centered New chat dialog. */
+	embedded?: boolean;
+	/** Called immediately after the new session's route is pushed. */
+	onStarted?: () => void;
 }) {
 	const controller = useOptionalInteractionLayers();
 	const router = useRouter();
 	const pathname = usePathname();
 	const bodyRef = useRef<HTMLDivElement>(null);
-	const surfaceTarget = usePageSurfaceBoundary({ active: pathname === "/", viewKey: "/", bodyRef });
+	const surfaceTarget = usePageSurfaceBoundary({ active: pathname === "/" && !embedded, viewKey: "/", bodyRef });
 	const chromeStyle = useSurfaceChromeStyle(surfaceTarget);
 	const [topic, setTopic] = useState("");
 	/* The node card lives over the graph, so it must know how tall the docked
@@ -56,6 +63,8 @@ export function Home({
 	const pageRootRef = useRef<HTMLDivElement>(null);
 	const dockRef = useRef<HTMLDivElement>(null);
 	useEffect(() => {
+		// Embedded has no floating node card to measure: the dock sits inline.
+		if (embedded) return;
 		const root = pageRootRef.current;
 		const dock = dockRef.current;
 		if (!root || !dock) return;
@@ -64,7 +73,7 @@ export function Home({
 		const observer = new ResizeObserver(measure);
 		observer.observe(dock);
 		return () => observer.disconnect();
-	}, []);
+	}, [embedded]);
 	/* The topic MIRROR ("nothing gets lost" round, 2026-10-01 — same
 	 * mechanics as the chat composer, owner's consistency ruling): a
 	 * dictation flush lands via setState, invisible to a closure that
@@ -198,6 +207,7 @@ export function Home({
 				...(practiceProps.length > 0 ? { graphContext: { propositions: practiceProps } } : {}),
 			}, fetch, JSON.stringify(catalog?.slots.strong));
 			router.push(target);
+			onStarted?.();
 		} catch {
 			startingRef.current = false;
 			setBusy(false);
@@ -205,84 +215,52 @@ export function Home({
 		}
 	};
 
-	return (
-		<div ref={pageRootRef} data-home-root className="relative h-dvh">
-			{/* Window-drag strip (merged chrome, owner 2026-09-17): a dedicated
-			    mask element, deliberately FIRST in the DOM. Electron's app-region
-			    mask resolves by DOM order — a no-drag element subtracts only drag
-			    regions that came EARLIER in the tree — not by z-index, so the
-			    header's old inline drag region (after <main>) re-added itself over
-			    the graph chrome row's carve-out and the buttons dragged the window.
-			    Placed first, every carved control (chrome row, node detail card,
-			    the toggle) comes later and subtracts correctly. Pure mask: it
-			    never needs to receive events — the mask routes the pixels. */}
-			<div className="lh-drag absolute inset-x-0 top-0 h-13" aria-hidden="true" />
-
-			{/* The main view — full-bleed (owner, graph-view round 1): no
-			    padding on any side; it runs from the sidebar to the right edge
-			    and from the bottom to the top, under everything else. With
-			    rendering OFF (graph.rendering, owner 2026-10-06) it is the
-			    MINIMAL HOME — a quiet knowledge-base summary + the graph
-			    chrome's survivors; data, extraction, and the pick flow are
-			    untouched, and the chain table stays behind its button. */}
-			<div ref={bodyRef} className="absolute inset-0">
-			<main className="absolute inset-0">
-				{rendering ? (
-					/* The one knowledge graph (owner 2026-11-19): a 3D globe of subjects → topics → ideas. */
-					<Knowledge3D placement={placement} />
-				) : (
-					<MinimalHome
-						chainSelectOpen={chainSelectOpen}
-						practiceSelection={pickedIds}
-						onPracticeSelectionChange={setPracticeProps}
-						onChainSelectClose={() => setChainSelectOpen(false)}
-					/>
-				)}
-			</main>
-
-
-			{/* New session — same floating blob as the chat composer, docked
-			    OVER the graph (no gradient: the graph runs clean under it to the
-			    bottom edge). Matches chat.tsx's DOCK geometry (max-w-[46rem]
-			    px-4) so nothing shifts when a session starts (owner). */}
-			<div ref={dockRef} className="pointer-events-none absolute inset-x-0 bottom-0 pb-5">
-				<div className="pointer-events-auto mx-auto w-full max-w-[46rem] px-4">
-					{mentionOpen && <MentionMenu options={mentionOpts} index={Math.min(mentionIndex, mentionOpts.length - 1)} onPick={pickMention} />}
-					<BoundContextPickerBar state={placement} showMissing={showMissing} />
-					{/* The pick bar (owner vision, 2026-10-04): the chain
-					    table's selection is PERSISTENT — picked
-					    propositions show here as a count + Clear in EITHER
-					    mode (it survives mode switches; only a practice
-					    send consumes it). Practice mode with nothing picked
-					    shows the pick HINT so the affordance is discoverable;
-					    teaching mode with nothing picked renders nothing. */}
-					<ComposerActions
-						picker={!rendering && (practiceProps.length > 0 || mode === "practice") && (
-							<NodePickerControl
-								count={practiceProps.length}
-								onOpen={() => setChainSelectOpen(true)}
-								onClear={() => setPracticeProps([])}
-							/>
-						)}
-						setup={zeroKeys ? (
-							<ZeroKeysPill inline onOpen={() => setSetupOpen(true)} />
-						) : (
-							!configured && (
-								<button
-									type="button"
-									data-testid="setup-cta"
-									onClick={() => setSetupOpen(true)}
-									className="rounded-sm border border-border bg-card px-3 py-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-accent cursor-pointer"
-								>
-									Set up your models
-								</button>
-							)
-						)}
-					/>
-					{startError && <p role="alert" className="mb-2 text-sm text-destructive">{OPENING_PROMPT_FAILURE}</p>}
-					<form
-						data-attachment-composer=""
-						className="flex items-end gap-1.5 rounded-2xl border bg-card p-1.5 shadow-lg"
+	/* New session — same floating blob as the chat composer, docked
+	   OVER the graph (no gradient: the graph runs clean under it to the
+	   bottom edge). Matches chat.tsx's DOCK geometry (max-w-[46rem]
+	   px-4) so nothing shifts when a session starts (owner). Hoisted so
+	   the New chat dialog reuses this exact dock, send path and guards. */
+	const dock = (
+		<div ref={dockRef} className={embedded
+			? "pointer-events-none w-full"
+			: "pointer-events-none absolute inset-x-0 bottom-0 pb-5"}>
+			<div className="pointer-events-auto mx-auto w-full max-w-[46rem] px-4">
+				{mentionOpen && <MentionMenu options={mentionOpts} index={Math.min(mentionIndex, mentionOpts.length - 1)} onPick={pickMention} />}
+				<BoundContextPickerBar state={placement} showMissing={showMissing} />
+				{/* The pick bar (owner vision, 2026-10-04): the chain
+				    table's selection is PERSISTENT — picked
+				    propositions show here as a count + Clear in EITHER
+				    mode (it survives mode switches; only a practice
+				    send consumes it). Practice mode with nothing picked
+				    shows the pick HINT so the affordance is discoverable;
+				    teaching mode with nothing picked renders nothing. */}
+				<ComposerActions
+					picker={!rendering && (practiceProps.length > 0 || mode === "practice") && (
+						<NodePickerControl
+							count={practiceProps.length}
+							onOpen={() => setChainSelectOpen(true)}
+							onClear={() => setPracticeProps([])}
+						/>
+					)}
+					setup={zeroKeys ? (
+						<ZeroKeysPill inline onOpen={() => setSetupOpen(true)} />
+					) : (
+						!configured && (
+							<button
+								type="button"
+								data-testid="setup-cta"
+								onClick={() => setSetupOpen(true)}
+								className="rounded-sm border border-border bg-card px-3 py-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-accent cursor-pointer"
+							>
+								Set up your models
+							</button>
+						)
+					)}
+				/>
+				{startError && <p role="alert" className="mb-2 text-sm text-destructive">{OPENING_PROMPT_FAILURE}</p>}
+				<form
+					data-attachment-composer=""
+					className="flex items-end gap-1.5 rounded-2xl border bg-card p-1.5 shadow-lg"
 					onSubmit={(e) => {
 						e.preventDefault();
 						void start();
@@ -348,38 +326,81 @@ export function Home({
 					>
 						<CornerDownLeftIcon className="size-5" />
 					</button>
-					</form>
-					{/* Same as the chat view's under-composer stats bar (owner) — no
-					    session yet, so the LEFT side renders nothing (wave 7 sweep)
-					    while the RIGHT keeps the strong-slot control (fix wave: the
-					    pills write /api/settings/models). */}
-					<StatsBar
-						dictationSlot={<DictationBar dictation={dictation} />}
-						turns={[] as TurnUsage[]}
-						leadingSlot={
-							<div className="flex items-center gap-0.5 rounded-md border border-border/60 bg-background p-0.5" data-testid="home-mode-switch">
-								{(["teach", "practice"] as const).map((m) => (
-									<button
-										key={m}
-										type="button"
-										data-testid={`home-mode-${m}`}
-										onClick={() => setMode(m)}
-										className={
-											"flex items-center gap-1 rounded-sm px-2 py-0.5 text-[11px] uppercase tracking-wider transition-colors " +
-											(mode === m
-												? "bg-accent text-foreground"
-												: "text-muted-foreground hover:text-foreground")
-										}
-									>
-										{m === "practice" ? <DumbbellIcon aria-hidden="true" className="size-3" /> : null}
-										{m === "teach" ? "Teach" : "Practice"}
-									</button>
-								))}
-							</div>
-						}
-					/>
-				</div>
+				</form>
+				{/* Same as the chat view's under-composer stats bar (owner) — no
+				    session yet, so the LEFT side renders nothing (wave 7 sweep)
+				    while the RIGHT keeps the strong-slot control (fix wave: the
+				    pills write /api/settings/models). */}
+				<StatsBar
+					dictationSlot={<DictationBar dictation={dictation} />}
+					turns={[] as TurnUsage[]}
+					leadingSlot={
+						<div className="flex items-center gap-0.5 rounded-md border border-border/60 bg-background p-0.5" data-testid="home-mode-switch">
+							{(["teach", "practice"] as const).map((m) => (
+								<button
+									key={m}
+									type="button"
+									data-testid={`home-mode-${m}`}
+									onClick={() => setMode(m)}
+									className={
+										"flex items-center gap-1 rounded-sm px-2 py-0.5 text-[11px] uppercase tracking-wider transition-colors " +
+										(mode === m
+											? "bg-accent text-foreground"
+											: "text-muted-foreground hover:text-foreground")
+									}
+								>
+									{m === "practice" ? <DumbbellIcon aria-hidden="true" className="size-3" /> : null}
+									{m === "teach" ? "Teach" : "Practice"}
+								</button>
+							))}
+						</div>
+					}
+				/>
 			</div>
+		</div>
+	);
+
+	// Composer-only New chat dialog: no drag strip, graph, sidebar toggle,
+	// dock-height measurement or absolute bottom positioning. PathInput's
+	// autoFocus lands in the host dialog's focus scope.
+	if (embedded) return <div className="w-full">{dock}</div>;
+
+	return (
+		<div ref={pageRootRef} data-home-root className="relative h-dvh">
+			{/* Window-drag strip (merged chrome, owner 2026-09-17): a dedicated
+			    mask element, deliberately FIRST in the DOM. Electron's app-region
+			    mask resolves by DOM order — a no-drag element subtracts only drag
+			    regions that came EARLIER in the tree — not by z-index, so the
+			    header's old inline drag region (after <main>) re-added itself over
+			    the graph chrome row's carve-out and the buttons dragged the window.
+			    Placed first, every carved control (chrome row, node detail card,
+			    the toggle) comes later and subtracts correctly. Pure mask: it
+			    never needs to receive events — the mask routes the pixels. */}
+			<div className="lh-drag absolute inset-x-0 top-0 h-13" aria-hidden="true" />
+
+			{/* The main view — full-bleed (owner, graph-view round 1): no
+			    padding on any side; it runs from the sidebar to the right edge
+			    and from the bottom to the top, under everything else. With
+			    rendering OFF (graph.rendering, owner 2026-10-06) it is the
+			    MINIMAL HOME — a quiet knowledge-base summary + the graph
+			    chrome's survivors; data, extraction, and the pick flow are
+			    untouched, and the chain table stays behind its button. */}
+			<div ref={bodyRef} className="absolute inset-0">
+			<main className="absolute inset-0">
+				{rendering ? (
+					/* The one knowledge graph (owner 2026-11-19): a 3D globe of subjects → topics → ideas. */
+					<Knowledge3D placement={placement} />
+				) : (
+					<MinimalHome
+						chainSelectOpen={chainSelectOpen}
+						practiceSelection={pickedIds}
+						onPracticeSelectionChange={setPracticeProps}
+						onChainSelectClose={() => setChainSelectOpen(false)}
+					/>
+				)}
+			</main>
+
+			{dock}
 
 			<SurfaceRegion target={surfaceTarget} />
 			</div>

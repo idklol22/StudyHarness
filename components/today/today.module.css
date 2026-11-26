@@ -1,0 +1,130 @@
+/* T63 — the three Today slots. Column widths and breakpoints are owned here
+   so T64/T65/T66 can replace slot contents without touching the grid. All
+   colours come from the app's theme tokens (no literals, no glass). */
+
+.grid {
+	display: grid;
+	grid-template-columns: 372px minmax(420px, 1fr) 348px;
+	gap: 16px;
+	padding: 20px;
+	flex: 1;
+	min-height: 0;
+	overflow: auto;
+}
+
+.calendar,
+.tasks,
+.rail {
+	min-width: 0;
+}
+
+/* T64 — the calendar card itself. Tailwind owns the 372px desktop width; this
+   class only makes it fill its slot (up to 372px) on narrow screens. */
+.card {
+	min-width: 0;
+}
+
+/* T65 — the tasks card fills its slot; only the grouped list scrolls. */
+.tasksCard {
+	min-width: 0;
+}
+
+.taskList {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+}
+
+/* Seven equal columns for the weekday labels and the 6×7 day grid. */
+.weekdays,
+.calendarGrid {
+	display: grid;
+	grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+
+.calendarGrid {
+	gap: 2px;
+}
+
+.comingUp {
+	display: flex;
+	flex-direction: column;
+}
+
+/* T66 — the two-page widget rail. The scroller owns the snap axis; each page
+   is one grid, so the arrow/dot state is derived from scrollLeft/clientWidth. */
+.railScroller {
+	display: flex;
+	scroll-snap-type: x mandatory;
+	scroll-behavior: smooth;
+	scrollbar-width: none;
+}
+
+.railScroller::-webkit-scrollbar {
+	display: none;
+}
+
+.widgetPage {
+	flex: 0 0 100%;
+	scroll-snap-align: start;
+	display: grid;
+	grid-template-columns: repeat(2, 1fr);
+	grid-template-rows: repeat(5, 1fr);
+	gap: 8px;
+	min-width: 0;
+	min-height: 0;
+}
+
+.tileWide {
+	grid-column: span 2;
+}
+
+.tileBig {
+	grid-column: span 2;
+	grid-row: span 2;
+	padding: 0;
+	position: relative;
+	overflow: hidden;
+}
+
+.tileTall {
+	grid-column: span 2;
+	grid-row: span 3;
+}
+
+.decorative {
+	background-image: repeating-linear-gradient(var(--color-border) 0 1px, transparent 1px 8px);
+}
+
+.miniMap {
+	position: absolute;
+	inset: 0;
+}
+
+@media (max-width: 1199px) {
+	.grid {
+		grid-template-columns: 372px minmax(420px, 1fr);
+	}
+
+	.rail {
+		grid-column: 1 / -1;
+	}
+}
+
+@media (max-width: 859px) {
+	.grid {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.calendar,
+	.tasks,
+	.rail {
+		grid-column: 1 / -1;
+		width: 100%;
+	}
+
+	.card {
+		width: 100%;
+		max-width: 372px;
+	}
+}
