@@ -24,6 +24,17 @@
 	min-width: 0;
 }
 
+/* T65 — the tasks card fills its slot; only the grouped list scrolls. */
+.tasksCard {
+	min-width: 0;
+}
+
+.taskList {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+}
+
 /* Seven equal columns for the weekday labels and the 6×7 day grid. */
 .weekdays,
 .calendarGrid {

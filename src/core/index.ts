@@ -159,3 +159,5 @@ export * from "./today/date.ts";
 export * from "./today/model.ts";
 export * from "./today/route.ts";
 export * from "./today/calendar.ts";
+// T65: the tasks card's pure heading and optimistic group reducers.
+export * from "./today/tasks-view.ts";

@@ -11,10 +11,11 @@ import { useCallback, useEffect, useState } from "react";
 import { SearchIcon } from "lucide-react";
 import { SidebarToggle } from "@/components/sidebar";
 import { openModelPicker } from "@/components/setup-cta";
-import { localDateISO } from "@/src/core";
+import { countDone, countTasks, insertTaskView, localDateISO, replaceTaskView } from "@/src/core";
 import { CalendarCard } from "./calendar-card";
 import { NewChatDialog } from "./new-chat-dialog";
-import type { TodayResponse } from "./types";
+import { TasksCard } from "./tasks-card";
+import type { TodayResponse, TodayTaskView } from "./types";
 import styles from "./today.module.css";
 
 type FetchState = {
@@ -52,6 +53,30 @@ export function TodayScreen({
 	/** T65's quiet-refetch seam: writes merge into `data` themselves, then
 	 *  call this — loading never clears what is already on screen. */
 	const refresh = useCallback(() => setReloadKey((key) => key + 1), []);
+
+	/** T65 write callbacks: the card has already merged its optimistic view,
+	 *  so here we fold the server task into the API data and revalidate once. */
+	const onAdded = useCallback((task: TodayTaskView) => {
+		setState((previous) => (previous.data ? {
+			...previous,
+			data: {
+				...previous.data,
+				groups: insertTaskView(previous.data.groups, task),
+			},
+		} : previous));
+		refresh();
+	}, [refresh]);
+
+	const onPatched = useCallback((task: TodayTaskView) => {
+		setState((previous) => (previous.data ? {
+			...previous,
+			data: {
+				...previous.data,
+				groups: replaceTaskView(previous.data.groups, task.id, task),
+			},
+		} : previous));
+		refresh();
+	}, [refresh]);
 
 	useEffect(() => {
 		const controller = new AbortController();
@@ -135,7 +160,24 @@ export function TodayScreen({
 						<p className="text-[13px] text-muted-foreground">Loading…</p>
 					)}
 				</section>
-				<section className={styles.tasks} data-testid="today-tasks-slot" />
+				<section className={styles.tasks} data-testid="today-tasks-slot">
+					{state.data ? (
+						<TasksCard
+							date={date}
+							today={today}
+							groups={state.data.groups}
+							synced={state.data.synced}
+							total={countTasks(state.data.groups)}
+							done={countDone(state.data.groups)}
+							onAdded={onAdded}
+							onPatched={onPatched}
+						/>
+					) : state.error ? (
+						<p className="text-[13px] text-muted-foreground">{state.error}</p>
+					) : (
+						<p className="text-[13px] text-muted-foreground">Loading…</p>
+					)}
+				</section>
 				<section className={styles.rail} data-testid="today-rail-slot" />
 			</main>
 
