@@ -17,8 +17,8 @@ async function main(): Promise<void> {
 	for (;;) {
 		let ok = false;
 		try {
-			const { mirror, commands } = await runCloudAgentPass(config);
-			console.log(`[cloud-agent] mirrored ${mirror.ops} rows / ${mirror.uploadedFiles} files; ran ${commands.processed} commands.`);
+			const { mirror, commands, phone } = await runCloudAgentPass(config);
+			console.log(`[cloud-agent] mirrored ${mirror.ops} rows / ${mirror.uploadedFiles} files; ran ${commands.processed} commands; synced ${phone.rows} phone messages.`);
 			ok = true;
 		} catch (error) {
 			console.error("[cloud-agent] pass failed:", error instanceof Error ? error.message : error);

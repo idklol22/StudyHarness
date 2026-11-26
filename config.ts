@@ -41,6 +41,8 @@ export const PATHS = {
 	study: path.join(/* turbopackIgnore: true */ DATA_ROOT, "study"),
 	/** Today home: cached Planner task/category rows plus the local task mirror. */
 	today: path.join(/* turbopackIgnore: true */ DATA_ROOT, "today"),
+	/** Planner↔Harness phone conversation: hub-synced messages and their attachments. */
+	planner: path.join(/* turbopackIgnore: true */ DATA_ROOT, "planner"),
 } as const;
 
 // ─── Models ────────────────────────────────────────────────────────────────
@@ -171,3 +173,8 @@ export const AUTH_FILE = process.env.LH_AUTH_FILE
 export const TODAY_HUB_CACHE_FILE = path.join(/* turbopackIgnore: true */ PATHS.today, "hub-cache.json");
 /** Today's local task mirror; the source of truth whenever the hub is unreachable or unconfigured. */
 export const TODAY_TASKS_FILE = path.join(/* turbopackIgnore: true */ PATHS.today, "tasks.json");
+
+/** Phone conversation state: saved sync cursor, rows by id and the retry outbox. */
+export const PHONE_MESSAGES_FILE = path.join(/* turbopackIgnore: true */ PATHS.planner, "messages.json");
+/** Phone message attachment bytes, one file per sha256. */
+export const PHONE_FILES_DIR = path.join(/* turbopackIgnore: true */ PATHS.planner, "message-files");

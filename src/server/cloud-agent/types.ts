@@ -4,8 +4,8 @@ import type { HubPullChange, HubPullResult } from "../../core/today/model.ts";
 
 export type { HubPullChange, HubPullResult } from "../../core/today/model.ts";
 
-/** The study tables the mirror pushes, plus Today's Planner task/category tables. */
-export type HubTable = "h_subject" | "h_topic" | "h_material" | "h_deadline" | "task" | "category";
+/** The study tables the mirror pushes, Today's Planner tables and phone messages. */
+export type HubTable = "h_subject" | "h_topic" | "h_material" | "h_deadline" | "task" | "category" | "message";
 
 export interface HubRow {
 	id: string;

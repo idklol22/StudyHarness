@@ -92,3 +92,27 @@ export {
 	type PlannerNoteDeps,
 	type PlannerNoteMap,
 } from "./planner-notes.ts";
+// T98: the Planner↔Harness phone conversation (hub sync + /api/phone routes).
+export {
+	PhoneInputError,
+	createPhoneMessage,
+	getPhoneFile,
+	getPhoneMessages,
+	resetPhonePullGate,
+	syncPhoneMessages,
+	type PhoneDeps,
+	type PhoneFileResponse,
+	type PhoneHub,
+	type PhoneMessageResponse,
+	type PhoneMessagesResponse,
+	type PhoneMessageUpload,
+	type PhoneSyncResult,
+	type PhoneUploadFile,
+} from "./phone/messages.ts";
+export type {
+	MessageAttachment,
+	MessageRow,
+	MessageStatus,
+	MessageView,
+	PhoneState,
+} from "../core/phone/messages.ts";

@@ -26,6 +26,8 @@ Every 60 seconds and whenever the server emits `sources-changed`:
 
 State is saved only after the Hub accepts the pass. If the Hub is unreachable, the pass is retried with exponential backoff (1 → 2 → 4 … minutes, capped at 15) and nothing breaks locally.
 
+The same pass also syncs the Planner↔Harness phone conversation. `GET /sync` change rows of table `message` are validated and merged newest-`updatedAt`-wins into `data/planner/messages.json` (tombstones kept, same-stamp changes ignored); incoming Planner attachments are downloaded by sha into `data/planner/message-files/`, and each received Planner message is acknowledged with a `deliveredAt` row pushed back through `POST /ops`. The record holds a saved sync cursor plus an `outbox` of harness message ids: `/api/phone/message` writes a new message and its files locally first, uploads files (`HEAD`/`PUT`) then pushes the row, and reuses the same id on every retry until the push succeeds. The cursor advances only after rows, downloads and acknowledgements all succeed; a failed pass leaves the cursor and outbox untouched so the backoff can retry without duplicating messages. `/api/phone/messages`, `/api/phone/message` and `/api/phone/file/:sha256` are the local contract the phone UI reads; every route answers `{configured:false}` when no hub is configured.
+
 ## CLI
 
 ```bash
