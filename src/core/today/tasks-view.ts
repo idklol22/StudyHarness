@@ -59,13 +59,17 @@ export function applyTaskPatch(groups: readonly TodayGroup[], id: string, patch:
 	});
 }
 
+function insertInto(groups: readonly TodayGroup[], categoryId: string | null, task: TodayTaskView): TodayGroup[] {
+	return groups.map((group) =>
+		group.categoryId === categoryId ? { ...group, tasks: [...group.tasks, task] } : group);
+}
+
 /**
  * Append an optimistic task to the API's Uncategorized group, at the end.
  * Groups are never re-sorted and a missing group is never invented.
  */
 export function insertTaskView(groups: readonly TodayGroup[], task: TodayTaskView): TodayGroup[] {
-	return groups.map((group) =>
-		group.categoryId === null ? { ...group, tasks: [...group.tasks, task] } : group);
+	return insertInto(groups, null, task);
 }
 
 /** Replace a task by id in its existing position, without reordering the day. */
@@ -85,4 +89,29 @@ export function removeTaskView(groups: readonly TodayGroup[], id: string): Today
 		if (!group.tasks.some((task) => task.id === id)) return group;
 		return { ...group, tasks: group.tasks.filter((task) => task.id !== id) };
 	});
+}
+
+/** A view the client keeps showing even when the API drops its row (e.g. done). */
+export type RetainedTask = { task: TodayTaskView; categoryId: string | null };
+
+/**
+ * Fold client-retained views into fresh API groups by id. A row already in the
+ * response is replaced in place; otherwise the view is appended to its recorded
+ * category, falling back to the API's Uncategorized. No group is ever invented.
+ */
+export function mergeRetainedTasks(
+	groups: readonly TodayGroup[],
+	retained: readonly RetainedTask[],
+): TodayGroup[] {
+	let next: TodayGroup[] = groups.slice();
+	for (const { task, categoryId } of retained) {
+		if (next.some((group) => group.tasks.some((candidate) => candidate.id === task.id))) {
+			next = replaceTaskView(next, task.id, task);
+			continue;
+		}
+		const target = next.find((group) => group.categoryId === categoryId)
+			?? next.find((group) => group.categoryId === null);
+		if (target) next = insertInto(next, target.categoryId, task);
+	}
+	return next;
 }

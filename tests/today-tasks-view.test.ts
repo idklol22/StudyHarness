@@ -11,6 +11,7 @@ import {
 	countTasks,
 	formatLongDate,
 	insertTaskView,
+	mergeRetainedTasks,
 	removeTaskView,
 	replaceTaskView,
 	taskHeading,
@@ -109,6 +110,39 @@ describe("replaceTaskView / removeTaskView", () => {
 		const removed = removeTaskView(merged, "temp_1");
 		assert.deepEqual(removed, input);
 		assert.deepEqual(input, fixture());
+	});
+});
+
+describe("mergeRetainedTasks", () => {
+	it("reinserts a retained done view into its recorded group immutably", () => {
+		const input = deepFreeze(fixture());
+		const next = mergeRetainedTasks(input, [{ task: view("c", { done: true }), categoryId: null }]);
+
+		assert.deepEqual(next[1]!.tasks.map((task) => [task.id, task.done]), [["c", true]]);
+		assert.equal(next[1]!.tasks.length, 1, "a retained row replaces in place, never duplicates");
+		assert.deepEqual(input, fixture(), "the API groups are never mutated");
+	});
+
+	it("replaces a row already present by id and falls back to Uncategorized", () => {
+		const input = deepFreeze(fixture());
+		const next = mergeRetainedTasks(input, [
+			{ task: view("a", { done: true }), categoryId: "c1" },
+			{ task: view("gone", { done: true }), categoryId: "missing" },
+		]);
+
+		assert.deepEqual(next[0]!.tasks.map((task) => [task.id, task.done]), [["a", true], ["b", true]]);
+		assert.deepEqual(next[1]!.tasks.map((task) => task.id), ["c", "gone"]);
+		assert.equal(countTasks(next), 4);
+		assert.equal(countDone(next), 3);
+		assert.deepEqual(input, fixture());
+	});
+
+	it("never invents a group for a retained task the API did not send", () => {
+		const input = deepFreeze([day()]);
+		assert.deepEqual(
+			mergeRetainedTasks(input, [{ task: view("gone", { done: true }), categoryId: null }]),
+			input,
+		);
 	});
 });
 

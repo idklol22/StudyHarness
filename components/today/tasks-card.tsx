@@ -11,13 +11,16 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
 	applyTaskPatch,
+	countDone,
 	countTasks,
 	formatLongDate,
 	insertTaskView,
+	mergeRetainedTasks,
 	removeTaskView,
 	replaceTaskView,
 	taskHeading,
 } from "@/src/core";
+import type { RetainedTask } from "@/src/core";
 import type { TodayGroup, TodayTaskView, TodayWriteResponse } from "./types";
 import styles from "./today.module.css";
 
@@ -32,8 +35,6 @@ export function TasksCard({
 	today,
 	groups,
 	synced,
-	total,
-	done,
 	onAdded,
 	onPatched,
 }: {
@@ -52,6 +53,10 @@ export function TasksCard({
 	const pending = useRef<Pending[]>([]);
 	const sequence = useRef(0);
 	const errorTimer = useRef<number | null>(null);
+	/** GET /api/today omits done rows, so locally touched views are kept by id
+	 *  and folded back into every fresh response before rebasing. */
+	const retained = useRef<Map<string, RetainedTask>>(new Map());
+	const lastDate = useRef(date);
 
 	/** Re-apply writes still in flight to fresh server data (e.g. after a
 	 *  sibling write's refetch) so an optimistic row is never dropped early. */
@@ -65,7 +70,18 @@ export function TasksCard({
 		return next;
 	}, []);
 
-	useEffect(() => { setRows(rebase(groups)); }, [groups, rebase]);
+	/** Remember a touched task's last local view with the group it came from. */
+	const retain = useCallback((task: TodayTaskView, categoryId: string | null): void => {
+		retained.current.set(task.id, { task, categoryId });
+	}, []);
+
+	useEffect(() => {
+		if (lastDate.current !== date) {
+			lastDate.current = date;
+			retained.current.clear();
+		}
+		setRows(rebase(mergeRetainedTasks(groups, [...retained.current.values()])));
+	}, [date, groups, rebase]);
 	useEffect(() => () => {
 		if (errorTimer.current !== null) window.clearTimeout(errorTimer.current);
 	}, []);
@@ -105,6 +121,7 @@ export function TasksCard({
 				if (!response.ok) throw new Error(`Add failed (${response.status}).`);
 				const result = (await response.json()) as TodayWriteResponse;
 				finish(operation);
+				retain(result.task, null);
 				setRows((previous) => replaceTaskView(previous, tempId, result.task));
 				setDraft("");
 				onAdded(result.task);
@@ -116,10 +133,11 @@ export function TasksCard({
 		})();
 	};
 
-	const toggle = (task: TodayTaskView) => {
+	const toggle = (task: TodayTaskView, categoryId: string | null) => {
 		const done = !task.done;
 		const operation: Pending = { kind: "tick", id: task.id, done };
 		pending.current = [...pending.current, operation];
+		retain({ ...task, done }, categoryId);
 		setRows((previous) => applyTaskPatch(previous, task.id, { done }));
 
 		void (async () => {
@@ -132,16 +150,26 @@ export function TasksCard({
 				if (!response.ok) throw new Error(`Tick failed (${response.status}).`);
 				const result = (await response.json()) as TodayWriteResponse;
 				finish(operation);
-				// A synced:false write still succeeded locally: keep the change.
+				retain(result.task, categoryId);
+				// A synced:false write still succeeded locally: the retained view
+				// survives the quiet refetch even though the API drops done rows.
 				onPatched(result.task);
 			} catch {
 				finish(operation);
 				// Restore by id, never by index, so a concurrent add survives.
+				retain({ ...task, done: task.done }, categoryId);
 				setRows((previous) => applyTaskPatch(previous, task.id, { done: task.done }));
 				flashError();
 			}
 		})();
 	};
+
+	/** The header and the list read the same rows, so an optimistic write or a
+	 *  retained done view can never make the count lag behind the screen. */
+	const total = countTasks(rows);
+	const done = countDone(rows);
+	const visible = rows.filter((group) => group.tasks.length > 0);
+	const lastRowId = visible.flatMap((group) => group.tasks).at(-1)?.id;
 
 	return (
 		<div
@@ -200,12 +228,12 @@ export function TasksCard({
 			)}
 
 			<div className={`${styles.taskList} min-h-0 flex-1`}>
-				{countTasks(rows) === 0 ? (
+				{total === 0 ? (
 					<p data-testid="tasks-empty" className="py-6 text-[15px] text-muted-foreground">
 						Nothing planned.
 					</p>
 				) : (
-					rows.map((group) => group.tasks.length === 0 ? null : (
+					visible.map((group) => (
 						<section
 							key={group.categoryId ?? "uncategorized"}
 							data-testid="today-task-group"
@@ -231,17 +259,17 @@ export function TasksCard({
 									onKeyDown={(event) => {
 										if (event.key === " " && event.target === event.currentTarget) {
 											event.preventDefault();
-											toggle(task);
+											toggle(task, group.categoryId);
 										}
 									}}
-									className="flex h-[44px] cursor-pointer items-center gap-3 border-b border-border last:border-b-0 hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+									className={`flex h-[44px] items-center gap-3 border-b border-border ${task.id === lastRowId ? "last:border-b-0" : ""} hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring`}
 								>
 									<button
 										type="button"
 										role="checkbox"
 										aria-checked={task.done}
 										aria-label={`Toggle ${task.title}`}
-										onClick={() => toggle(task)}
+										onClick={() => toggle(task, group.categoryId)}
 										className={`flex h-[18px] w-[18px] shrink-0 cursor-pointer items-center justify-center rounded-full border border-border-strong text-[12px] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ${task.done ? "border-foreground bg-foreground text-background" : ""}`}
 									>
 										{task.done ? "✓" : null}
