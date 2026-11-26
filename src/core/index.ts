@@ -153,8 +153,9 @@ export * from "./study/ideas.ts";
 export * from "./study/coverage.ts";
 export * from "./study/fields.ts";
 export * from "./study/knowledge-graph.ts";
-// T62/T63 Today: local dates, wire shapes and the `/?view=map` escape hatch.
-// All three are pure and browser-safe.
+// T62/T63/T64 Today: local dates, wire shapes, the `/?view=map` escape hatch
+// and the pure calendar grid. All are pure and browser-safe.
 export * from "./today/date.ts";
 export * from "./today/model.ts";
 export * from "./today/route.ts";
+export * from "./today/calendar.ts";

@@ -18,6 +18,28 @@
 	min-width: 0;
 }
 
+/* T64 — the calendar card itself. Tailwind owns the 372px desktop width; this
+   class only makes it fill its slot (up to 372px) on narrow screens. */
+.card {
+	min-width: 0;
+}
+
+/* Seven equal columns for the weekday labels and the 6×7 day grid. */
+.weekdays,
+.calendarGrid {
+	display: grid;
+	grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+
+.calendarGrid {
+	gap: 2px;
+}
+
+.comingUp {
+	display: flex;
+	flex-direction: column;
+}
+
 @media (max-width: 1199px) {
 	.grid {
 		grid-template-columns: 372px minmax(420px, 1fr);
@@ -38,5 +60,10 @@
 	.rail {
 		grid-column: 1 / -1;
 		width: 100%;
+	}
+
+	.card {
+		width: 100%;
+		max-width: 372px;
 	}
 }

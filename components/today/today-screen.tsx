@@ -12,6 +12,7 @@ import { SearchIcon } from "lucide-react";
 import { SidebarToggle } from "@/components/sidebar";
 import { openModelPicker } from "@/components/setup-cta";
 import { localDateISO } from "@/src/core";
+import { CalendarCard } from "./calendar-card";
 import { NewChatDialog } from "./new-chat-dialog";
 import type { TodayResponse } from "./types";
 import styles from "./today.module.css";
@@ -30,10 +31,18 @@ export function TodayScreen({
 	/** Same resolved graph setting the map branch passes to Home. */
 	rendering?: boolean;
 }) {
-	const [date] = useState(() => localDateISO());
+	const [date, setDate] = useState(() => localDateISO());
+	/** A click selects immediately; until one happens, the API's date is selected. */
+	const [pickedDate, setPickedDate] = useState<string | null>(null);
 	const [reloadKey, setReloadKey] = useState(0);
 	const [state, setState] = useState<FetchState>({ data: null, loading: true, error: null });
 	const [newChatOpen, setNewChatOpen] = useState(false);
+	const today = state.data?.date ?? date;
+	const selected = pickedDate ?? today;
+	const onSelect = useCallback((next: string) => {
+		setPickedDate(next);
+		setDate(next);
+	}, []);
 
 	/** T65's quiet-refetch seam: writes merge into `data` themselves, then
 	 *  call this — loading never clears what is already on screen. */
@@ -106,7 +115,21 @@ export function TodayScreen({
 			</header>
 
 			<main className={styles.grid}>
-				<section className={styles.calendar} data-testid="today-calendar-slot" />
+				<section className={styles.calendar} data-testid="today-calendar-slot">
+					{state.data ? (
+						<CalendarCard
+							month={state.data.month}
+							comingUp={state.data.comingUp}
+							selected={selected}
+							today={today}
+							onSelect={onSelect}
+						/>
+					) : state.error ? (
+						<p className="text-[13px] text-muted-foreground">{state.error}</p>
+					) : (
+						<p className="text-[13px] text-muted-foreground">Loading…</p>
+					)}
+				</section>
 				<section className={styles.tasks} data-testid="today-tasks-slot" />
 				<section className={styles.rail} data-testid="today-rail-slot" />
 			</main>
