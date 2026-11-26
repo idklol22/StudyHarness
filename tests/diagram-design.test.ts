@@ -73,7 +73,9 @@ test("diagramGuide composes the base guides and the type file in order", () => {
 	assert.ok(guide.includes(reference("primitives-core.md")));
 	assert.ok(guide.includes(reference("layout-budget.md")));
 	assert.ok(guide.includes(reference("type-flowchart.md")));
-	// flowchart is one of the four ids that append semantic-patterns.md.
+	// Review 01-T67: Data/API is authoritative — flowchart is one of the four
+	// ids that append semantic-patterns.md (the spec's older test bullet was a
+	// copy error); sequence is a non-semantic control.
 	assert.ok(guide.includes(reference("semantic-patterns.md")));
 	assert.ok(!diagramGuide("sequence")?.includes(reference("semantic-patterns.md")));
 	assert.ok(guide.indexOf(styleGuide) < guide.indexOf(reference("type-flowchart.md")));
@@ -103,5 +105,7 @@ test("every guide is capped and starts with the style guide", () => {
 		assert.ok(guide.length <= 60_015, `${id} guide too long: ${guide.length}`);
 		assert.ok(guide.startsWith(styleGuide), id);
 	}
+	// Review 01-T67: the over-budget process guide trims the type chunk so the
+	// trailing semantic-patterns chunk survives, then appends the marker.
 	assert.ok(diagramGuide("process")?.endsWith("[diagram guide truncated at 60,000 characters]"));
 });

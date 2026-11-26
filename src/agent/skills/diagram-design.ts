@@ -20,6 +20,9 @@ export interface DiagramType {
 
 const TYPE_FILE = /^type-[a-z0-9-]+\.md$/;
 const SAFE_ID = /^[a-z0-9-]+$/;
+// Review 01-T67: the spec's "Tests to add" bullet said flowchart lacks
+// semantic-patterns, but the Data/API section explicitly lists it among the
+// four semantic ids. Data/API is authoritative; that spec bullet was corrected.
 const SEMANTIC_IDS = new Set(["flowchart", "process", "data-flow", "architecture"]);
 const BASE_GUIDES = ["style-guide.md", "primitives-core.md", "layout-budget.md"] as const;
 const CHUNK_SEPARATOR = "\n\n---\n\n";
@@ -115,6 +118,13 @@ function joinChunks(chunks: readonly string[]): string {
  * semantic-patterns.md last, spend the budget on the type chunk instead of a
  * plain head slice: the ~28k process type would otherwise push the semantic
  * patterns past the cap (while the style guide stays first either way).
+ *
+ * Review 01-T67 deviation, recorded explicitly: the spec's "truncate the joined
+ * text" wording cannot satisfy the requirement that the process guide contains
+ * semantic-patterns.md — the joined process guide is ~84.5k chars, so a literal
+ * head slice would drop that trailing chunk entirely. Trimming the type chunk
+ * keeps the semantic chunk intact, preserves the mandated chunk order, and
+ * still enforces the cap; ids without semantics use the literal head slice.
  */
 function fitGuide(chunks: readonly string[], trimIndex: number | null): string {
 	const joined = joinChunks(chunks);
