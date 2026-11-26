@@ -25,6 +25,7 @@ import { SubjectIdeaOverlay } from "./subject-idea-overlay";
 import { useServerEvent } from "@/components/server-events";
 import { CardsPanel } from "./cards-panel";
 import { SubjectProgressCard } from "./subject-progress-card";
+import { SubjectPageLeftColumn } from "./subject-page-layout";
 
 const SUBJECT_TAB_IDS: readonly string[] = ["files", "flashcards", "chats"];
 
@@ -204,23 +205,25 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 				onDrop={(e) => { if (e.dataTransfer.files.length) { e.preventDefault(); setDragging(false); void upload(e.dataTransfer.files); } }}
 			>
 				{message && <p role="status" className="absolute bottom-3 left-3 z-20 max-w-[calc(100%-1.5rem)] rounded-md border bg-card px-3 py-2 text-xs shadow-lg">{message}</p>}
-				<div className="flex w-[440px] min-w-0 shrink-0 flex-col gap-3 max-lg:w-full">
-					<div className="relative min-h-0 flex-1 overflow-hidden rounded-lg border bg-card max-lg:h-[320px] max-lg:flex-none">
-						<span className="absolute left-[14px] top-[12px] z-[2] text-[11px] uppercase tracking-widest text-muted-foreground">Map</span>
-						<SubjectMap subjectId={subjectId} compact onIdeaPick={onIdeaPick} hideIdeaCard />
-						{pickedIdea && action && (
-							<SubjectIdeaOverlay
-								name={pickedIdea.idea.name}
-								action={action}
-								starting={startingIdeaChat}
-								onOpen={openIdeaFile}
-								onAsk={() => { void askAboutIdea(); }}
-								onClose={closeIdea}
-							/>
-						)}
-					</div>
-					<SubjectProgressCard totals={totals} pick={pick} />
-				</div>
+				<SubjectPageLeftColumn
+					map={
+						<>
+							<span className="absolute left-[14px] top-[12px] z-[2] text-[11px] uppercase tracking-widest text-muted-foreground">Map</span>
+							<SubjectMap subjectId={subjectId} compact onIdeaPick={onIdeaPick} hideIdeaCard />
+							{pickedIdea && action && (
+								<SubjectIdeaOverlay
+									name={pickedIdea.idea.name}
+									action={action}
+									starting={startingIdeaChat}
+									onOpen={openIdeaFile}
+									onAsk={() => { void askAboutIdea(); }}
+									onClose={closeIdea}
+								/>
+							)}
+						</>
+					}
+					progress={<SubjectProgressCard totals={totals} pick={pick} />}
+				/>
 				<div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border bg-card max-lg:min-h-[480px]">
 					<ScopeTabs panel tabs={tabs} active={active} onChange={setActiveTab} />
 					{active === "files" && (
