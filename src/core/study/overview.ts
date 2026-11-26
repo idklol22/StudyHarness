@@ -129,6 +129,42 @@ export function coverageTotals(rows: readonly CoverageRow[]): CoverageTotals {
 	return { pages, readPages, notedPages, readPct: percent(readPages, pages), notedPct: percent(notedPages, pages) };
 }
 
+export interface SubjectFileTotals { files: number; pages: number; readPages: number }
+
+/**
+ * The subjects-overview row meta. Only PDFs count (text files are virtual pages), and the same
+ * SHA-256 attached to two topics is ONE file: the largest page count and the largest clamped
+ * read count among its copies win. Missing progress means zero read pages — never a guess.
+ */
+export function subjectFileTotals(files: readonly Material[], progress: readonly MaterialProgress[]): SubjectFileTotals {
+	const byId = new Map(progress.map((p) => [p.id, p]));
+	const byHash = new Map<string, { pages: number; readPages: number }>();
+	for (const m of files) {
+		if (m.kind === "text") continue;
+		const pages = Math.max(0, m.pageCount);
+		const readPages = clamp(byId.get(m.id)?.readPages ?? 0, pages);
+		const kept = byHash.get(m.sha256);
+		if (!kept) byHash.set(m.sha256, { pages, readPages });
+		else {
+			kept.pages = Math.max(kept.pages, pages);
+			kept.readPages = Math.max(kept.readPages, readPages);
+		}
+	}
+	let filesCount = 0, allPages = 0, allReadPages = 0;
+	for (const kept of byHash.values()) {
+		filesCount += 1;
+		allPages += kept.pages;
+		allReadPages += kept.readPages;
+	}
+	return { files: filesCount, pages: allPages, readPages: allReadPages };
+}
+
+/** `No files yet` / `1 file, 3 of 8 pages read` / `20 files, 332 of 517 pages read`. */
+export function formatSubjectFileMeta(totals: SubjectFileTotals): string {
+	if (totals.files === 0) return "No files yet";
+	return `${totals.files} file${totals.files === 1 ? "" : "s"}, ${totals.readPages} of ${totals.pages} pages read`;
+}
+
 /** The sidebar's relative-time wording, kept here so this module stays pure and independent of the shell. */
 export function timeAgo(iso: string, now: Date | number = new Date()): string {
 	const at = typeof now === "number" ? now : now.getTime();

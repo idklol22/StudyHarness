@@ -27,6 +27,11 @@ export type KeyAction =
 	| "open-search-palette"
 	| "cycle-thinking"
 	| "toggle-sidebar"
+	// T76 — bare Alt chords for the app rail's two primary doors. They sit
+	// beside the mod+alt workspace focus chords, which are a different action
+	// family and keep their own bindings.
+	| "go-today"
+	| "go-subjects"
 	| "sessions-search"
 	| "jump-graph"
 	| "new-session"
@@ -105,6 +110,8 @@ export const KEYBOARD_ACTIONS: readonly KeyActionDef[] = [
 	{ id: "open-search-palette", label: "Search and ask", scope: "global", binding: "mod+k" },
 	{ id: "cycle-thinking", label: "Cycle thinking level", scope: "global", binding: "shift+tab" },
 	{ id: "toggle-sidebar", label: "Toggle sessions sidebar", scope: "global", binding: "mod+b" },
+	{ id: "go-today", label: "Go to Today", scope: "global", binding: "alt+1" },
+	{ id: "go-subjects", label: "Go to Subjects", scope: "global", binding: "alt+2" },
 	{ id: "sessions-search", label: "Search sessions", scope: "global", binding: "mod+shift+f" },
 	// (The Alt+↑/↓/↵ session cycle was RETIRED, owner 2026-10-10: barely
 	// used, felt laggy. Session navigation lives IN the search now — ↑/↓

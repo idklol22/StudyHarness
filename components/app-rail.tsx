@@ -1,0 +1,132 @@
+"use client";
+
+/**
+ * T76 — the 64px app rail. This is the primary navigation on EVERY route;
+ * the wide sessions column is now a drawer that the Chats item reveals.
+ *
+ * `AppRailView` is deliberately pure: it takes the pathname and the drawer
+ * state as props so its markup can be static-rendered without a Next router
+ * or a SidebarProvider. `AppRail` is the connected shell, supplying those
+ * three values from the hooks that own them.
+ *
+ * Chrome notes (Electron): the strip at the top of the rail is first in DOM
+ * because Electron resolves drag regions by DOM order. Its height is the
+ * macOS traffic-light band (a physical constant divided by the live zoom —
+ * the same rule the old sidebar header used), so rail controls begin below
+ * the native lights. Every control is an explicit `lh-no-drag` island. The
+ * sidebar keeps its own `lh-drag` header but no longer carries the lights
+ * gutter; Windows/Linux WCO gutters are untouched.
+ */
+
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import {
+	CalendarIcon,
+	FileCheck2Icon,
+	MessageSquareIcon,
+	SettingsIcon,
+	WaypointsIcon,
+} from "lucide-react";
+import { useSidebar } from "@/components/sidebar";
+import { LhMark } from "@/components/lh-mark";
+import { Hint } from "@/components/ui/hint";
+import { cn } from "@/lib/utils";
+
+const RAIL_CLASS = "relative z-30 w-16 shrink-0 h-dvh border-r border-border bg-background";
+const ITEM_CLASS = "lh-no-drag flex h-[50px] w-[52px] flex-col items-center justify-center gap-0.5 rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none";
+const ACTIVE_CLASS = "bg-accent text-foreground shadow-[inset_2px_0_0_var(--primary)]";
+const ICON_CLASS = "size-[18px]";
+const LABEL_CLASS = "text-[11px] leading-none";
+
+export interface AppRailViewProps {
+	pathname: string;
+	drawerOpen: boolean;
+	onToggleDrawer: () => void;
+}
+
+export function AppRailView({ pathname, drawerOpen, onToggleDrawer }: AppRailViewProps) {
+	const onToday = pathname === "/";
+	const onSubjects = pathname === "/subjects" || pathname.startsWith("/subjects/");
+	const item = (active: boolean) => cn(ITEM_CLASS, active && ACTIVE_CLASS);
+	const current = (active: boolean) => (active ? "page" : undefined);
+
+	return (
+		<nav aria-label="App" className={RAIL_CLASS} style={{ display: "flex", flexDirection: "column" }}>
+			{/* The macOS traffic-light clearance lives HERE now, not in the
+			    sidebar's header. In the plain browser both vars fall back to
+			    zero/one and the strip has no height; on Windows/Linux there
+			    are no lights, so their WCO gutters stay exactly as they were. */}
+			<div
+				aria-hidden="true"
+				className="lh-drag shrink-0"
+				style={{ height: "calc(var(--lh-traffic-lights-height, 0px) / var(--lh-zoom, 1))" }}
+			/>
+			<div className="flex flex-1 flex-col items-center gap-1 py-2.5">
+				{/* The owner's mark stays the home link, now a quiet 36px chip.
+				    Review 02-T77: ⌘G now opens /subjects, so this tooltip no
+				    longer advertises that chord — it reads plainly "Home". */}
+				<Hint label="Home" side="right">
+					<Link
+						href="/"
+						aria-label="Home"
+						className="lh-no-drag flex size-9 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+					>
+						<LhMark className="size-6" />
+					</Link>
+				</Hint>
+
+				<Link href="/" aria-label="Today" aria-current={current(onToday)} className={item(onToday)}>
+					<CalendarIcon className={ICON_CLASS} aria-hidden="true" />
+					<span className={LABEL_CLASS}>Today</span>
+				</Link>
+
+				<Link href="/subjects" aria-label="Subjects" aria-current={current(onSubjects)} className={item(onSubjects)}>
+					<WaypointsIcon className={ICON_CLASS} aria-hidden="true" />
+					<span className={LABEL_CLASS}>Subjects</span>
+				</Link>
+
+				{/* A reserved door, not a disabled button: no href, no handler,
+				    no focus, and never an active item. */}
+				<span
+					aria-disabled="true"
+					tabIndex={-1}
+					title="Exams come later"
+					className={cn(ITEM_CLASS, "opacity-35 cursor-default")}
+				>
+					<FileCheck2Icon className={ICON_CLASS} aria-hidden="true" />
+					<span className={LABEL_CLASS}>Exams</span>
+				</span>
+
+				<div className="flex-1" aria-hidden="true" />
+
+				{/* Chats is the drawer's handle. Its active state IS the drawer
+				    being open — the sessions themselves stay inside the drawer. */}
+				<Hint label="Chats" action="toggle-sidebar" side="right">
+					<button
+						type="button"
+						aria-label="Chats"
+						aria-expanded={drawerOpen}
+						aria-current={current(drawerOpen)}
+						onClick={onToggleDrawer}
+						className={item(drawerOpen)}
+					>
+						<MessageSquareIcon className={ICON_CLASS} aria-hidden="true" />
+						<span className={LABEL_CLASS}>Chats</span>
+					</button>
+				</Hint>
+
+				<Link href="/settings" aria-label="Settings" className={item(false)}>
+					<SettingsIcon className={ICON_CLASS} aria-hidden="true" />
+					<span className={LABEL_CLASS}>Settings</span>
+				</Link>
+			</div>
+		</nav>
+	);
+}
+
+/** The connected rail — the only T76 code that reads navigation/chrome state. */
+export function AppRail() {
+	const pathname = usePathname();
+	const { open, toggle } = useSidebar();
+	return <AppRailView pathname={pathname} drawerOpen={open} onToggleDrawer={toggle} />;
+}

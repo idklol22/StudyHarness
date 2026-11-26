@@ -13,7 +13,7 @@ import { MiniMap } from "./mini-map";
 import type { TodayWidgets } from "./types";
 import styles from "./today.module.css";
 
-const MAP_HREF = "/?view=map";
+const MAP_HREF = "/subjects";
 const FOCUS_START = 1500;
 const PAGES = ["Study", "More"] as const;
 const clampPage = (value: number): number => Math.min(PAGES.length - 1, Math.max(0, Math.round(value)));

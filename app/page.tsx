@@ -1,4 +1,4 @@
-import { Home } from "@/components/home";
+import { redirect } from "next/navigation";
 import { TodayScreen } from "@/components/today/today-screen";
 import { readSettingsRecord } from "@/src/server";
 import { resolveSettings, slotsConfigured, todayViewForParam } from "@/src/core";
@@ -13,6 +13,12 @@ export default async function HomePage({
 }: {
 	searchParams: Promise<{ view?: string | string[] }>;
 }) {
+	// The old graph home moved to /subjects. Only the exact `view=map` escape
+	// hatch redirects there; decide before reading settings so no setup state
+	// is computed for a request that never renders Today.
+	const { view } = await searchParams;
+	if (todayViewForParam(view) === "map") redirect("/subjects");
+
 	// First-run gate (model-slots wave): chats cannot start until the user
 	// has picked all three slots — the dock shows the CTA while the raw
 	// record's models section lacks any slot pin.
@@ -22,9 +28,5 @@ export default async function HomePage({
 	// section / absent key → factory default on); re-read per navigation.
 	const rendering = resolveSettings(record ?? null).graph.rendering;
 	const configured = slotsConfigured(record?.models);
-	const { view } = await searchParams;
-	if (todayViewForParam(view) === "map") {
-		return <Home initialConfigured={configured} rendering={rendering} />;
-	}
 	return <TodayScreen initialConfigured={configured} rendering={rendering} />;
 }

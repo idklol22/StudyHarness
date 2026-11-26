@@ -1,0 +1,311 @@
+"use client";
+
+/**
+ * T77 — /subjects: a subject-only left panel beside the whole knowledge graph.
+ * The connected container owns the library/progress fetches and the two persisted
+ * preferences. The presentational view takes the graph as a slot, so it can be
+ * static-rendered (no router, no WebGL, no browser) like the other UI views.
+ */
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useServerEvent } from "@/components/server-events";
+import { cn } from "@/lib/utils";
+import { subjectColor, type Library, type MaterialProgress } from "@/src/core";
+import { formatSubjectFileMeta, subjectFileTotals } from "@/src/core";
+import { Knowledge3D } from "./knowledge-3d";
+import { InlineAdd, useLibrary } from "./subject-panel";
+import { subjectColorCss } from "./subject-color";
+import { SubjectMap } from "./subject-map";
+
+const PANEL_KEY = "lh:subjects.panel-collapsed.v1";
+const VIEW_KEY = "lh.subjects.graph-view.v1";
+const NARROW = 720;
+/** Review 02-T77: this page has no chat composer below the graph, so an empty
+ *  graph points at the panel's + (unlike Home's "Start a chat below" copy). */
+const GRAPH_EMPTY_COPY = "Nothing here yet. Add a subject with the + button in the panel on the left: subjects, their topics and key ideas grow here.";
+type GraphView = "2d" | "3d";
+
+const GHOST =
+	"flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
+
+export interface SubjectsOverviewViewProps {
+	library: Library;
+	/** False until the first payload lands: the initial empty library is not "no subjects". */
+	libraryLoaded: boolean;
+	/** Per-subject progress keyed by subject id; a failed subject contributes []. */
+	progress: Readonly<Record<string, readonly MaterialProgress[]>>;
+	pathname: string;
+	collapsed: boolean;
+	/** Width transitions are gated on mount so there is no hydration flash. */
+	mounted: boolean;
+	narrow: boolean;
+	view: GraphView;
+	adding: boolean;
+	/** The live graph is a slot (3D / 2D / a stub in static tests). */
+	graph: ReactNode;
+	onTogglePanel: () => void;
+	onSelectView: (view: GraphView) => void;
+	onAddSubject: () => void;
+	onCancelAdd: () => void;
+	onCreateSubject: (name: string) => void;
+}
+
+/** The pure markup: one subject row per subject, no topics or chats nested here. */
+export function SubjectsOverviewView({
+	library,
+	libraryLoaded,
+	progress,
+	pathname,
+	collapsed,
+	mounted,
+	narrow,
+	view,
+	adding,
+	graph,
+	onTogglePanel,
+	onSelectView,
+	onAddSubject,
+	onCancelAdd,
+	onCreateSubject,
+}: SubjectsOverviewViewProps) {
+	return (
+		<div
+			data-testid="subjects-overview"
+			className={cn("flex h-dvh min-w-0 bg-background text-foreground", narrow && "relative")}
+		>
+			<aside
+				data-testid="subjects-panel"
+				className={cn(
+					"shrink-0 overflow-hidden border-r border-border",
+					collapsed ? "w-0 border-r-0" : "w-[244px]",
+					narrow && !collapsed && "absolute left-0 top-0 z-20 h-full w-[244px] bg-background",
+					mounted && "transition-[width] duration-200",
+				)}
+			>
+				{/* Fixed inner width: the text never reflows while the wrapper animates. */}
+				<div className="flex h-full w-[244px] flex-col">
+					<header className="flex h-10 shrink-0 items-center gap-1 px-2.5">
+						<h2 className="text-[11px] font-medium uppercase tracking-[.12em] text-muted-foreground">
+							Subjects
+						</h2>
+						<button
+							type="button"
+							aria-label="New subject"
+							title="New subject"
+							onClick={onAddSubject}
+							className={GHOST}
+						>
+							<PlusIcon className="size-3.5" aria-hidden="true" />
+						</button>
+						<button
+							type="button"
+							aria-label="Collapse panel"
+							title="Collapse panel"
+							onClick={onTogglePanel}
+							className={cn(GHOST, "ml-auto")}
+						>
+							<PanelLeftCloseIcon className="size-3.5" aria-hidden="true" />
+						</button>
+					</header>
+
+					{adding && (
+						<InlineAdd placeholder="New subject name" onCancel={onCancelAdd} onAdd={onCreateSubject} />
+					)}
+
+					<div className="min-h-0 flex-1 overflow-y-auto px-2.5 py-1">
+						{!libraryLoaded && (
+							<p className="px-0.5 py-2 text-xs text-muted-foreground">Loading subjects…</p>
+						)}
+						{libraryLoaded && library.subjects.length === 0 && !adding && (
+							<p className="px-0.5 py-2 text-xs text-muted-foreground">
+								No subjects yet — add one with +.
+							</p>
+						)}
+						{library.subjects.map((s) => {
+							const active = pathname === `/subjects/${s.id}`;
+							const totals = subjectFileTotals(
+								library.materials.filter((m) => m.scope.subjectId === s.id),
+								progress[s.id] ?? [],
+							);
+							return (
+								<Link
+									key={s.id}
+									href={`/subjects/${s.id}`}
+									aria-current={active ? "page" : undefined}
+									data-testid={`subject-row-${s.id}`}
+									className={cn(
+										"flex min-h-11 items-center gap-2 rounded-lg px-2.5 py-2",
+										active ? "bg-accent text-foreground" : "hover:bg-accent/60",
+									)}
+								>
+									<span
+										aria-hidden="true"
+										className="size-[9px] shrink-0 rounded-full"
+										style={{ background: subjectColorCss(subjectColor(library.subjects, s.id)) }}
+									/>
+									<span className="min-w-0 flex-1">
+										<span className="block truncate text-sm font-semibold leading-5">{s.name}</span>
+										<span className="block truncate text-xs text-muted-foreground">
+											{formatSubjectFileMeta(totals)}
+										</span>
+									</span>
+								</Link>
+							);
+						})}
+					</div>
+				</div>
+			</aside>
+
+			<div className="flex min-w-0 flex-1 flex-col">
+				<header className="flex h-[60px] shrink-0 items-center gap-2 border-b border-border px-4">
+					{collapsed && (
+						<button
+							type="button"
+							aria-label="Show subjects"
+							title="Show subjects"
+							onClick={onTogglePanel}
+							className={GHOST}
+						>
+							<PanelLeftOpenIcon className="size-3.5" aria-hidden="true" />
+						</button>
+					)}
+					<h1 className="text-[19px] font-semibold leading-none">All subjects</h1>
+					<div role="group" aria-label="View" className="ml-auto flex items-center gap-0.5 rounded-md border border-border p-0.5">
+						{(["2d", "3d"] as const).map((value) => (
+							<button
+								key={value}
+								type="button"
+								aria-pressed={view === value}
+								title={`${value.toUpperCase()} view`}
+								onClick={() => onSelectView(value)}
+								className={cn(
+									"flex size-6 items-center justify-center rounded text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+									view === value
+										? "bg-primary text-primary-foreground"
+										: "text-muted-foreground hover:bg-accent",
+								)}
+							>
+								{value.toUpperCase()}
+							</button>
+						))}
+					</div>
+				</header>
+				<div className="flex-1 min-h-0 m-3 relative overflow-hidden rounded-lg border border-border bg-card">
+					{graph}
+					{libraryLoaded && library.subjects.length === 0 && (
+						<div className="absolute inset-0 z-10 flex items-center justify-center px-6 text-center text-sm text-muted-foreground" data-testid="subjects-graph-empty">
+							<p className="max-w-lg rounded-lg px-4 py-3">{GRAPH_EMPTY_COPY}</p>
+						</div>
+					)}
+				</div>
+			</div>
+		</div>
+	);
+}
+
+/** The connected page: library + per-subject progress, persisted panel/view preferences. */
+export function SubjectsOverview() {
+	const pathname = usePathname();
+	const { library, refresh } = useLibrary();
+	// useLibrary swaps its initial emptyLibrary() object on the first payload; identity is
+	// the honest "loaded" signal (an empty library is a valid, loaded answer).
+	const initialLibrary = useRef(library);
+	const libraryLoaded = library !== initialLibrary.current;
+	const [progress, setProgress] = useState<Record<string, readonly MaterialProgress[]>>({});
+	const [collapsed, setCollapsed] = useState(false); // server renders expanded
+	const [view, setView] = useState<GraphView>("3d");
+	const [mounted, setMounted] = useState(false);
+	const [narrow, setNarrow] = useState(false);
+	const [adding, setAdding] = useState(false);
+
+	useEffect(() => {
+		setMounted(true);
+		const isNarrow = window.innerWidth < NARROW;
+		setNarrow(isNarrow);
+		try {
+			setCollapsed(isNarrow || localStorage.getItem(PANEL_KEY) === "1");
+			const savedView = localStorage.getItem(VIEW_KEY);
+			if (savedView === "2d" || savedView === "3d") setView(savedView);
+		} catch { /* best-effort preferences */ }
+		const onResize = () => setNarrow(window.innerWidth < NARROW);
+		window.addEventListener("resize", onResize);
+		return () => window.removeEventListener("resize", onResize);
+	}, []);
+
+	// A source change invalidates the library; useLibrary's refresh replaces the object,
+	// which in turn re-runs the progress fetch below.
+	useServerEvent("sources-changed", refresh);
+
+	useEffect(() => {
+		if (!libraryLoaded) return;
+		let cancelled = false;
+		const ids = library.subjects.map((s) => s.id);
+		void Promise.all(
+			ids.map(async (id): Promise<[string, readonly MaterialProgress[]]> => {
+				try {
+					const res = await fetch(`/api/study/progress?subjectId=${encodeURIComponent(id)}`, { cache: "no-store" });
+					if (!res.ok) return [id, []];
+					const data = await res.json() as { materials?: MaterialProgress[] };
+					return [id, Array.isArray(data.materials) ? data.materials : []];
+				} catch {
+					// One failed subject shows 0 read pages; never an invented number.
+					return [id, []];
+				}
+			}),
+		).then((rows) => {
+			if (!cancelled) setProgress(Object.fromEntries(rows));
+		});
+		return () => { cancelled = true; };
+	}, [library, libraryLoaded]);
+
+	const togglePanel = useCallback(() => setCollapsed((cur) => {
+		const next = !cur;
+		try { localStorage.setItem(PANEL_KEY, next ? "1" : "0"); } catch { /* best-effort */ }
+		return next;
+	}), []);
+
+	const selectView = useCallback((next: GraphView) => {
+		setView(next);
+		try { localStorage.setItem(VIEW_KEY, next); } catch { /* best-effort */ }
+	}, []);
+
+	const createSubject = useCallback((name: string) => {
+		void fetch("/api/study/library", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ action: "create-subject", name }),
+		}).then(() => { setAdding(false); refresh(); }).catch(() => {});
+	}, [refresh]);
+
+	// An empty library has no graph to draw: the view's overlay owns the copy.
+	// Not mounting SubjectMap here keeps its Home-only "Start a chat below"
+	// overlay off this page (SubjectMap itself stays unchanged).
+	const graph = useMemo(
+		() => libraryLoaded && library.subjects.length === 0
+			? null
+			: view === "3d" ? <Knowledge3D embedded /> : <SubjectMap />,
+		[libraryLoaded, library.subjects.length, view],
+	);
+
+	return (
+		<SubjectsOverviewView
+			library={library}
+			libraryLoaded={libraryLoaded}
+			progress={progress}
+			pathname={pathname ?? "/subjects"}
+			collapsed={collapsed}
+			mounted={mounted}
+			narrow={narrow}
+			view={view}
+			adding={adding}
+			graph={graph}
+			onTogglePanel={togglePanel}
+			onSelectView={selectView}
+			onAddSubject={() => setAdding(true)}
+			onCancelAdd={() => setAdding(false)}
+			onCreateSubject={createSubject}
+		/>
+	);
+}

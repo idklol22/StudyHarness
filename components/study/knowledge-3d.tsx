@@ -25,8 +25,12 @@ import { SubjectMap } from "./subject-map";
 
 const CENTRE_KEY = "lh.knowledge.centre.v1";
 const CAMERA_KEY = "lh.knowledge.camera3d.v4";
+/** Home's empty graph sits above a chat composer ("Start a chat below"); the
+ *  embedded graph on /subjects has no composer, so it points at the panel's +. */
+const EMPTY_HOME_COPY = "Nothing here yet. Start a chat below and pick “New subject”, or add files to a subject: subjects, their topics and key ideas grow here.";
+const EMPTY_EMBEDDED_COPY = "Nothing here yet. Add a subject with the + button in the panel on the left: subjects, their topics and key ideas grow here.";
 
-export function Knowledge3D({ placement }: { placement?: PlacementState }) {
+export function Knowledge3D({ placement, embedded = false }: { placement?: PlacementState; embedded?: boolean }) {
 	const router = useRouter();
 	const hostRef = useRef<HTMLDivElement>(null);
 	const routerRef = useRef(router);
@@ -62,13 +66,17 @@ export function Knowledge3D({ placement }: { placement?: PlacementState }) {
 		height: typeof window === "undefined" ? 800 : window.innerHeight,
 	}));
 	useEffect(() => {
+		// Embedded lives in the subjects-overview card: no Home viewport to measure.
+		if (embedded) return;
 		const onResize = () => setViewport({ width: window.innerWidth, height: window.innerHeight });
 		window.addEventListener("resize", onResize);
 		onResize();
 		return () => window.removeEventListener("resize", onResize);
-	}, []);
+	}, [embedded]);
 	const [dockHeight, setDockHeight] = useState(0);
 	useEffect(() => {
+		// Embedded has no Home dock; the card's own bounds do the clipping.
+		if (embedded) return;
 		const root = typeof document === "undefined" ? null : hostRef.current?.closest<HTMLElement>("[data-home-root]");
 		if (!root) return;
 		const read = () => {
@@ -79,19 +87,22 @@ export function Knowledge3D({ placement }: { placement?: PlacementState }) {
 		const observer = new MutationObserver(read);
 		observer.observe(root, { attributes: true, attributeFilter: ["style"] });
 		return () => observer.disconnect();
-	}, []);
+	}, [embedded]);
 	const cardGeometry = useMemo(
-		() => knowledgeCardPlacement({ viewportWidth: viewport.width, viewportHeight: viewport.height, dockHeight }),
-		[viewport.width, viewport.height, dockHeight],
+		() => embedded ? null : knowledgeCardPlacement({ viewportWidth: viewport.width, viewportHeight: viewport.height, dockHeight }),
+		[embedded, viewport.width, viewport.height, dockHeight],
 	);
-	const cardStyle: CSSProperties = {
-		top: cardGeometry.top ?? undefined,
-		bottom: cardGeometry.bottom ?? undefined,
-		left: cardGeometry.left,
-		width: cardGeometry.width,
-		maxHeight: cardGeometry.maxHeight,
+	// Home keeps its measured geometry byte-for-byte; embedded cards are anchored by CSS.
+	const geometry = cardGeometry;
+	const cardStyle: CSSProperties = embedded || !geometry ? {} : {
+		top: geometry.top ?? undefined,
+		bottom: geometry.bottom ?? undefined,
+		left: geometry.left,
+		width: geometry.width,
+		maxHeight: geometry.maxHeight,
 		overflowY: "auto",
 	};
+	const embeddedCard = embedded ? " bottom-3 left-3 w-[380px] max-h-[calc(100%-24px)] overflow-y-auto" : "";
 	useEffect(() => { rendererRef.current?.setTuning(tuning); }, [tuning, rendererReady]);
 	const changeTuning = (t: GraphTuning) => { setTuning(t); saveTuning(t); };
 	const toggleCentre = () => {
@@ -261,11 +272,11 @@ export function Knowledge3D({ placement }: { placement?: PlacementState }) {
 		: pickedTopic ? { title: pickedTopic.t.name, over: pickedTopic.s.name, line: `${pickedTopic.t.ideas.length} idea${pickedTopic.t.ideas.length === 1 ? "" : "s"}${pickedTopic.t.ideas.length ? `: ${pickedTopic.t.ideas.slice(0, 4).map((i) => i.name).join(", ")}${pickedTopic.t.ideas.length > 4 ? "…" : ""}` : ""}`, href: pickedTopic.t.href } : null;
 	const empty = map && !map.subjects.length;
 	return (
-		<div className="absolute inset-0" data-testid="knowledge-3d">
+		<div className={embedded ? "relative h-full w-full" : "absolute inset-0"} data-testid="knowledge-3d">
 			<div ref={hostRef} className={`absolute inset-0 transition-opacity duration-300 ${transitioning ? "opacity-60" : "opacity-100"}`} />
 			{empty && (
 				<div className="absolute inset-0 flex items-center justify-center px-6 text-center text-sm text-muted-foreground" data-testid="knowledge-empty">
-					<p className="max-w-lg rounded-lg px-4 py-3 [html:not([data-scene=none])_&]:border [html:not([data-scene=none])_&]:border-border [html:not([data-scene=none])_&]:bg-card/80 [html:not([data-scene=none])_&]:backdrop-blur">Nothing here yet. Start a chat below and pick “New subject”, or add files to a subject: subjects, their topics and key ideas grow here.</p>
+					<p className="max-w-lg rounded-lg px-4 py-3 [html:not([data-scene=none])_&]:border [html:not([data-scene=none])_&]:border-border [html:not([data-scene=none])_&]:bg-card/80 [html:not([data-scene=none])_&]:backdrop-blur">{embedded ? EMPTY_EMBEDDED_COPY : EMPTY_HOME_COPY}</p>
 				</div>
 			)}
 			{map && !empty && (
@@ -315,10 +326,10 @@ export function Knowledge3D({ placement }: { placement?: PlacementState }) {
 				</div>
 				</>
 			)}
-			{picked && <div style={cardStyle} className="lh-no-drag absolute z-30 flex flex-col gap-2"><IdeaCard picked={picked} onClose={() => setSelected(null)} /><button type="button" onClick={() => void removeSelected()} data-testid="knowledge-remove" className="inline-flex h-8 w-fit shrink-0 items-center gap-1 rounded-md border bg-card/95 px-3 text-xs text-muted-foreground shadow hover:text-destructive"><Trash2Icon className="size-3.5" />Remove idea</button></div>}
+			{picked && <div style={cardStyle} className={`lh-no-drag absolute z-30 flex flex-col gap-2${embeddedCard}`}><IdeaCard picked={picked} onClose={() => setSelected(null)} /><button type="button" onClick={() => void removeSelected()} data-testid="knowledge-remove" className="inline-flex h-8 w-fit shrink-0 items-center gap-1 rounded-md border bg-card/95 px-3 text-xs text-muted-foreground shadow hover:text-destructive"><Trash2Icon className="size-3.5" />Remove idea</button></div>}
 			{notice && <p role="alert" className="lh-no-drag absolute left-1/2 top-3 z-20 -translate-x-1/2 rounded-md border bg-card px-3 py-1.5 text-xs text-destructive shadow">{notice}</p>}
 			{scopeCard && (
-				<div style={cardStyle} className="lh-no-drag absolute z-30 flex flex-col rounded-xl border bg-card/95 p-4 text-sm shadow-xl backdrop-blur" data-testid="knowledge-scope-card">
+				<div style={cardStyle} className={`lh-no-drag absolute z-30 flex flex-col rounded-xl border bg-card/95 p-4 text-sm shadow-xl backdrop-blur${embeddedCard}`} data-testid="knowledge-scope-card">
 					<div className="mb-1 flex items-start justify-between gap-2">
 						<div className="min-w-0"><div className="truncate text-xs text-muted-foreground">{scopeCard.over}</div><div className="mt-0.5 text-base font-medium text-card-foreground">{scopeCard.title}</div></div>
 						<button type="button" aria-label="Close details" onClick={() => setSelected(null)} className="rounded-md px-2 py-1 text-muted-foreground hover:bg-accent hover:text-foreground">×</button>

@@ -147,7 +147,19 @@ export function KeyboardShortcuts() {
 					handlersRef.current.openSettings();
 					break;
 				case "jump-graph":
+					// The graph home moved to /subjects; the drawer logo still goes to Today.
+					handlersRef.current.router.push("/subjects");
+					break;
+				// T76 — the rail's two Alt chords navigate the app directly.
+				// Alt+1 is typing-safe (the guard above admits Alt chords), so
+				// claim the browser's own Alt+Digit shortcut as well.
+				case "go-today":
+					e.preventDefault();
 					handlersRef.current.router.push("/");
+					break;
+				case "go-subjects":
+					e.preventDefault();
+					handlersRef.current.router.push("/subjects");
 					break;
 				case "cheat-sheet":
 					handlersRef.current.setCheatOpen(true);

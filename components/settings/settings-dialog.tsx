@@ -131,6 +131,7 @@ export function SettingsDialogProvider({
 }) {
 	const interactions = useInteractionLayers();
 	const layerId = useId();
+	const urlSettingsConsumed = useRef(false);
 	const writeOrder = useRef<SettingsWriteOrder>({ issued: 0, acknowledged: 0, listeners: new Set() });
 	const [show, setShow] = useState(false);
 	const [landOn, setLandOn] = useState<SectionId>("keys");
@@ -155,6 +156,22 @@ export function SettingsDialogProvider({
 		};
 		window.addEventListener("lh:open-plugin-settings", onPluginSettings);
 		return () => window.removeEventListener("lh:open-plugin-settings", onPluginSettings);
+	}, [open]);
+	/* T76 — the /settings URL entry point. The route redirects to
+	 * `/chat/new?settings=1`; consume that flag ONCE after mount, open this
+	 * same modal, then strip the query with history.replaceState (no second
+	 * navigation, no flag left to re-open on a later effect/remount). Any
+	 * other query params and the hash survive; mod+, and the rail item don't
+	 * need a URL at all. */
+	useEffect(() => {
+		if (urlSettingsConsumed.current) return;
+		const url = new URL(window.location.href);
+		if (url.searchParams.get("settings") !== "1") return;
+		urlSettingsConsumed.current = true;
+		open();
+		url.searchParams.delete("settings");
+		const query = url.searchParams.toString();
+		window.history.replaceState(window.history.state, "", `${url.pathname}${query ? `?${query}` : ""}${url.hash}`);
 	}, [open]);
 	return (
 		<ChatGPTUIProvider><NativeSubscriptionUIProvider><WriteOrderContext.Provider value={writeOrder}><DialogContext.Provider value={{ open }}>

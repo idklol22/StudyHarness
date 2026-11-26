@@ -102,7 +102,7 @@ async function act(body: unknown): Promise<void> {
 	}).catch(() => {});
 }
 
-function InlineAdd({ placeholder, onAdd, onCancel }: { placeholder: string; onAdd: (name: string) => void; onCancel: () => void }) {
+export function InlineAdd({ placeholder, onAdd, onCancel }: { placeholder: string; onAdd: (name: string) => void; onCancel: () => void }) {
 	const [name, setName] = useState("");
 	return (
 		<form
