@@ -437,13 +437,25 @@ export interface AppearanceSettings {
 	proseFontSize?: number;
 	/** Permit normal font ligatures in code (including inline code and code editors). Default false; prose is unaffected. */
 	codeLigatures?: boolean;
-	/** "Glass & animated backgrounds": lets themes use glass tiles and animated scenes. Default false: every theme is solid and sceneless. */
+	/** "Glass & animated backgrounds": lets themes use glass tiles and animated scenes. Default false: every theme is solid and sceneless. Unchanged by T90 — still drives scenes, theme glass and the accent glow. */
 	glassEffects?: boolean;
+	/** "Glass panels": Today's cards are frosted when on, solid when off. Default ON; absent = on. Independent of glassEffects. */
+	glassPanels?: boolean;
 	/** Animate the background scene of scene themes (midnight dust, nimbus clouds, uzumaki swirl). Default true; reduced motion and a hidden tab stop it regardless. */
 	backgroundAnimation?: boolean;
 	/** Session names in CMU Serif (default true — today's look). */
 	sessionNameSerif?: boolean;
 	mdRendering?: MdRenderingSettings;
+}
+
+/** The value `document.documentElement.dataset.glass` takes (T90). */
+export type GlassPanelAttr = "on" | "off";
+
+/** Pure: absent/invalid saved values mean ON — only an explicit `false`
+ *  opts out. Kept here (not in the provider) so the server's first-paint
+ *  render and the live client effect derive the same attribute. */
+export function glassPanelAttr(appearance: AppearanceSettings | undefined): GlassPanelAttr {
+	return appearance?.glassPanels === false ? "off" : "on";
 }
 
 /** Knowledge-graph settings — a strict dependency ladder (owner decision
@@ -556,6 +568,7 @@ export interface FactorySettings {
 		codeLigatures: boolean;
 		backgroundAnimation: boolean;
 		glassEffects: boolean;
+		glassPanels: boolean;
 		sessionNameSerif: boolean;
 		mdRendering: {
 			headingWeight: number;
@@ -581,6 +594,7 @@ export const FACTORY_SETTINGS: FactorySettings = {
 		codeLigatures: false,
 		backgroundAnimation: true,
 		glassEffects: false,
+		glassPanels: true,
 		sessionNameSerif: true,
 		mdRendering: { headingWeight: 600, boldColor: null, italicColor: null },
 	},
@@ -880,6 +894,8 @@ function sanitizeAppearance(raw: Record<string, unknown>): AppearanceSettings {
 	if (backgroundAnimation !== undefined) out.backgroundAnimation = backgroundAnimation;
 	const glassEffects = boolOrDrop(raw.glassEffects);
 	if (glassEffects !== undefined) out.glassEffects = glassEffects;
+	const glassPanels = boolOrDrop(raw.glassPanels);
+	if (glassPanels !== undefined) out.glassPanels = glassPanels;
 	const sessionNameSerif = boolOrDrop(raw.sessionNameSerif);
 	if (sessionNameSerif !== undefined) out.sessionNameSerif = sessionNameSerif;
 	if (raw.mdRendering !== undefined) out.mdRendering = sanitizeMdRendering(raw.mdRendering);

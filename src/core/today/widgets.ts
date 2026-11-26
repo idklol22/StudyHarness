@@ -52,6 +52,9 @@ export function formatDateTile(date: string): { weekday: string; day: string; mo
 
 export type MiniMapNodeKind = "subject" | "topic" | "idea";
 
+/** T91 — topic/idea dots are faded so the subject labels stay readable. */
+export const MINI_SMALL_NODE_ALPHA = 0.6;
+
 /** Mini mode fits the graph into the padded tile; full mode keeps the legacy layout. */
 export type MiniMapOptions = { mode?: "full" | "mini"; padding?: number };
 
@@ -64,8 +67,12 @@ export type MiniMapNode = {
 	y: number;
 	/** 3–5px for subjects/topics, 2px for ideas. */
 	r: number;
-	/** Mini mode: true only for visible subject labels; absent in full mode. */
+	/** Mini mode: true only for visible subject labels; false/absent otherwise. */
 	showLabel?: boolean;
+	/** Mini mode only: text centre in final CSS pixels. */
+	labelX?: number;
+	/** Mini mode only: TOP of the 12px-tall label box in final CSS pixels. */
+	labelY?: number;
 };
 
 export type MiniMapEdge = { x1: number; y1: number; x2: number; y2: number };
@@ -187,9 +194,10 @@ export function layoutMiniMap(
 }
 
 /**
- * T71 — mini mode: the same deterministic graph, drawn smaller and fitted into
- * the padded tile with subject labels only. When the tile is too small for the
- * padding inset, geometry falls back to the whole tile so nothing is clipped.
+ * T71/T91 — mini mode: the same deterministic graph, drawn smaller and fitted
+ * into the padded tile. Subjects get one label each, placed BELOW their whole
+ * cluster (an 8px gap from its lowest member). When the tile is too small for
+ * the padding inset, geometry falls back to the whole tile so nothing clips.
  */
 function layoutMiniMapMini(data: KnowledgeGraphData, width: number, height: number, padding: number): MiniMapLayout {
 	const totalWidth = Number.isFinite(width) && width > 0 ? width : 1;
@@ -268,57 +276,142 @@ function layoutMiniMapMini(data: KnowledgeGraphData, width: number, height: numb
 
 	if (nodes.length === 0) return { nodes: [], edges: [] };
 
-	// The fit box covers every circle and every subject label box.
-	let minX = Infinity;
-	let minY = Infinity;
-	let maxX = -Infinity;
-	let maxY = -Infinity;
-	const include = (x0: number, y0: number, x1: number, y1: number): void => {
-		minX = Math.min(minX, x0);
-		minY = Math.min(minY, y0);
-		maxX = Math.max(maxX, x1);
-		maxY = Math.max(maxY, y1);
-	};
-	for (const node of nodes) {
-		include(node.x - node.r, node.y - node.r, node.x + node.r, node.y + node.r);
-		if (node.kind === "subject") {
-			const hx = Math.min(14, node.label.length) * 5.2 / 2;
-			const top = node.y + node.r + 2;
-			include(node.x - hx, top, node.x + hx, top + 12);
-		}
-	}
-
-	const boxWidth = maxX - minX;
-	const boxHeight = maxY - minY;
-	const scale = Math.min(1, boxWidth > 0 ? w / boxWidth : 1, boxHeight > 0 ? h / boxHeight : 1);
-	const midX = (minX + maxX) / 2;
-	const midY = (minY + maxY) / 2;
 	const showLabels = totalWidth >= 120 && totalHeight >= 80;
 	const safeClamp = (value: number, low: number, high: number, fallbackLow: number, fallbackHigh: number): number =>
 		low <= high ? clamp(value, low, high) : clamp(value, fallbackLow, fallbackHigh);
 
-	const placed = nodes.map((node): MiniMapNode => {
-		const r = Math.max(1, node.r * scale);
-		const labelled = node.kind === "subject" && showLabels;
-		const hx = Math.min(14, node.label.length) * 5.2 / 2;
-		let lowX = p + r;
-		let highX = totalWidth - p - r;
-		if (labelled) {
-			lowX = Math.max(lowX, p + hx);
-			highX = Math.min(highX, totalWidth - p - hx);
+	// A subject's cluster is its declared members, every node that names it as
+	// its subject, and the hub itself — a shared idea can belong to two of them.
+	const membersByCluster = new Map<string, string[]>();
+	for (const cluster of clusters) {
+		const ids = new Set<string>(cluster.members ?? []);
+		for (const node of graphNodes) if (node.subjectId === cluster.id) ids.add(node.id);
+		ids.add(cluster.id);
+		membersByCluster.set(cluster.id, [...ids].filter((id) => byId.has(id)));
+	}
+
+	let minX = Infinity;
+	let minY = Infinity;
+	let maxX = -Infinity;
+	let maxY = -Infinity;
+	for (const node of nodes) {
+		minX = Math.min(minX, node.x - node.r);
+		minY = Math.min(minY, node.y - node.r);
+		maxX = Math.max(maxX, node.x + node.r);
+		maxY = Math.max(maxY, node.y + node.r);
+	}
+	const midX = (minX + maxX) / 2;
+	const midY = (minY + maxY) / 2;
+
+	const halfWidth = (label: string): number => Math.min(14, label.length) * 5.2 / 2;
+	type LabelBox = { left: number; right: number; top: number; bottom: number };
+	type LabelPlacement = { x: number; y: number; hx: number; show: boolean };
+	const LABEL_HEIGHT = 12;
+	const LABEL_GAP = 8;
+	const LABEL_STEP = 14;
+	const LABEL_CLEARANCE = 2;
+
+	/** Label candidates in final CSS pixels, one per subject, in cluster order. */
+	const resolveLabels = (finalNodes: MiniMapNode[]): Map<string, LabelPlacement> => {
+		const finalById = new Map(finalNodes.map((node) => [node.id, node]));
+		const accepted: LabelBox[] = [];
+		const labels = new Map<string, LabelPlacement>();
+		const maxSteps = Math.min(1000, Math.ceil((totalHeight + LABEL_GAP * 2 + LABEL_HEIGHT) / LABEL_STEP) + 1);
+		for (const cluster of clusters) {
+			const hub = finalById.get(cluster.id);
+			if (!hub) continue;
+			const hx = halfWidth(cluster.label);
+			const x = safeClamp(hub.x, p + hx, totalWidth - p - hx, hx, totalWidth - hx);
+			const members = (membersByCluster.get(cluster.id) ?? [cluster.id])
+				.map((id) => finalById.get(id))
+				.filter((node): node is MiniMapNode => Boolean(node));
+			const below = Math.max(...members.map((node) => node.y + node.r)) + LABEL_GAP;
+			const above = Math.min(...members.map((node) => node.y - node.r)) - LABEL_GAP - LABEL_HEIGHT;
+			const fitsBelow = (y: number): boolean => y + LABEL_HEIGHT <= totalHeight - p + 1e-9;
+			const fitsAbove = (y: number): boolean => y >= p - 1e-9;
+			const candidates: number[] = [];
+			if (fitsBelow(below)) {
+				for (let step = 0; step <= maxSteps && fitsBelow(below + step * LABEL_STEP); step++) {
+					candidates.push(below + step * LABEL_STEP);
+				}
+			}
+			if (fitsAbove(above)) {
+				for (let step = 0; step <= maxSteps && fitsAbove(above - step * LABEL_STEP); step++) {
+					candidates.push(above - step * LABEL_STEP);
+				}
+			}
+			let chosen: number | undefined;
+			for (const y of candidates) {
+				const box: LabelBox = { left: x - hx, right: x + hx, top: y, bottom: y + LABEL_HEIGHT };
+				const taken = accepted.some((other) =>
+					box.left < other.right + LABEL_CLEARANCE && box.right > other.left - LABEL_CLEARANCE
+					&& box.top < other.bottom + LABEL_CLEARANCE && box.bottom > other.top - LABEL_CLEARANCE);
+				if (taken) continue;
+				chosen = y;
+				accepted.push(box);
+				break;
+			}
+			// Keep the nominal below box even when it cannot be shown: the fit
+			// pass needs it so a crowded graph shrinks enough to fit its labels.
+			labels.set(cluster.id, { x, y: chosen ?? below, hx, show: chosen !== undefined });
 		}
-		let highY = totalHeight - p - r;
-		if (labelled) highY = Math.min(highY, totalHeight - p - 14 - r);
+		return labels;
+	};
+
+	const placeAt = (scale: number, shiftX: number, shiftY: number): MiniMapNode[] => nodes.map((node): MiniMapNode => {
+		const r = Math.max(1, node.r * scale);
 		return {
 			...node,
 			r,
-			x: safeClamp(p + cx + (node.x - midX) * scale, lowX, highX, r, totalWidth - r),
-			y: safeClamp(p + cy + (node.y - midY) * scale, p + r, highY, r, totalHeight - r),
-			showLabel: node.kind === "subject" && showLabels,
+			x: safeClamp(p + cx + (node.x - midX) * scale + shiftX, p + r, totalWidth - p - r, r, totalWidth - r),
+			y: safeClamp(p + cy + (node.y - midY) * scale + shiftY, p + r, totalHeight - p - r, r, totalHeight - r),
 		};
 	});
 
-	const finalById = new Map(placed.map((node) => [node.id, node]));
+	const contentBox = (finalNodes: MiniMapNode[], labels: Map<string, LabelPlacement>) => {
+		let loX = Infinity, loY = Infinity, hiX = -Infinity, hiY = -Infinity;
+		const include = (x0: number, y0: number, x1: number, y1: number): void => {
+			loX = Math.min(loX, x0);
+			loY = Math.min(loY, y0);
+			hiX = Math.max(hiX, x1);
+			hiY = Math.max(hiY, y1);
+		};
+		for (const node of finalNodes) include(node.x - node.r, node.y - node.r, node.x + node.r, node.y + node.r);
+		for (const label of labels.values()) include(label.x - label.hx, label.y, label.x + label.hx, label.y + LABEL_HEIGHT);
+		return { loX, loY, hiX, hiY };
+	};
+
+	// Fit twice (or as often as needed): the label boxes are recomputed from
+	// the scaled clusters each time, then scale and centring are adjusted to
+	// hold the recomputed 8px gap inside the padded tile.
+	let scale = 1;
+	let shiftX = 0;
+	let shiftY = 0;
+	let placed = placeAt(scale, shiftX, shiftY);
+	let labels: Map<string, LabelPlacement> = new Map();
+	if (showLabels) labels = resolveLabels(placed);
+	for (let pass = 0; pass < 8; pass++) {
+		const box = contentBox(placed, labels);
+		const boxWidth = Math.max(1e-6, box.hiX - box.loX);
+		const boxHeight = Math.max(1e-6, box.hiY - box.loY);
+		const nextScale = Math.min(scale, scale * w / boxWidth, scale * h / boxHeight);
+		const nextShiftX = shiftX + (p + cx) - (box.loX + box.hiX) / 2;
+		const nextShiftY = shiftY + (p + cy) - (box.loY + box.hiY) / 2;
+		if (Math.abs(nextScale - scale) < 1e-9 && Math.abs(nextShiftX - shiftX) < 1e-9 && Math.abs(nextShiftY - shiftY) < 1e-9) break;
+		scale = nextScale;
+		shiftX = nextShiftX;
+		shiftY = nextShiftY;
+		placed = placeAt(scale, shiftX, shiftY);
+		if (showLabels) labels = resolveLabels(placed);
+	}
+
+	const output: MiniMapNode[] = placed.map((node): MiniMapNode => {
+		const label = labels.get(node.id);
+		if (node.kind !== "subject" || label?.show !== true) return { ...node, showLabel: false };
+		return { ...node, showLabel: true, labelX: label.x, labelY: label.y };
+	});
+
+	const finalById = new Map(output.map((node) => [node.id, node]));
 	const edges: MiniMapEdge[] = [];
 	const seen = new Set<string>();
 	const addEdge = (from: string | undefined, to: string | undefined): void => {
@@ -335,5 +428,5 @@ function layoutMiniMapMini(data: KnowledgeGraphData, width: number, height: numb
 	for (const edge of data.edges ?? []) addEdge(edge.from, edge.to);
 	for (const [idea, topic] of Object.entries(data.parents ?? {})) addEdge(topic, idea);
 
-	return { nodes: placed, edges };
+	return { nodes: output, edges };
 }

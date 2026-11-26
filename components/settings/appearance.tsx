@@ -34,6 +34,7 @@ import {
 	BUILTIN_THEMES,
 	effectiveColors,
 	FACTORY_SETTINGS,
+	glassPanelAttr,
 	resolveTheme,
 	themeVars,
 	effectiveTune,
@@ -55,6 +56,7 @@ export function resolveAppearance(delta: AppearanceSettings | undefined) {
 		codeLigatures: delta?.codeLigatures ?? f.codeLigatures,
 		backgroundAnimation: delta?.backgroundAnimation ?? f.backgroundAnimation,
 		glassEffects: delta?.glassEffects ?? f.glassEffects,
+		glassPanels: delta?.glassPanels ?? f.glassPanels,
 		sessionNameSerif: delta?.sessionNameSerif ?? f.sessionNameSerif,
 		mdRendering: {
 			headingWeight: delta?.mdRendering?.headingWeight ?? f.mdRendering.headingWeight,
@@ -183,14 +185,18 @@ export function AppearanceProvider({
 		root.classList.toggle("light", mode === "light");
 	}, [mode, initialTheme.mode]);
 
-	// The scene / glass switches the stylesheet and <ThemeScene> key off.
+	// The scene / theme-glass switches the stylesheet and <ThemeScene> key off.
+	// T90 splits the attributes: the glass-PANELS toggle alone owns data-glass
+	// ("on"/"off"); glassEffects still owns data-theme-glass ("1"/"0").
 	const tune = useMemo(() => effectiveTune(activeTheme, appearance.glassEffects), [activeTheme, appearance.glassEffects]);
+	const glassAttr = glassPanelAttr(appearance);
 	useLayoutEffect(() => {
 		const root = document.documentElement;
 		root.dataset.theme = activeTheme.id;
 		root.dataset.scene = tune.scene;
-		root.dataset.glass = tune.glass ? "1" : "0";
-	}, [activeTheme.id, tune]);
+		root.dataset.themeGlass = tune.glass ? "1" : "0";
+		root.dataset.glass = glassAttr;
+	}, [activeTheme.id, tune, glassAttr]);
 
 	// The vars apply on every change — stringified as the change signal.
 	const vars = useMemo(() => appearanceVars(appearance, activeTheme), [appearance, activeTheme]);

@@ -31,8 +31,10 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 	// record and the theme files are per-machine disk state — without it a
 	// prerendered route (settings) would bake the BUILD machine's record.
 	await connection();
-	const { appearance, theme, vars } = readThemeBoot();
+	const { appearance, theme, vars, glassAttr } = readThemeBoot();
 	const tune = effectiveTune(theme, appearance?.glassEffects);
+	// T90: the glass-panels toggle owns data-glass ("on"/"off"); the legacy
+	// glassEffects tune keeps its own "1"/"0" attribute for theme glass.
 	return (
 		<html
 			lang="en"
@@ -40,7 +42,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 			style={vars as React.CSSProperties}
 			data-theme={theme.id}
 			data-scene={tune.scene}
-			data-glass={tune.glass ? "1" : "0"}
+			data-glass={glassAttr}
+			data-theme-glass={tune.glass ? "1" : "0"}
 			suppressHydrationWarning
 		>
 			<body className="min-h-dvh antialiased">

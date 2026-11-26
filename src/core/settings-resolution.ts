@@ -289,6 +289,7 @@ export function resolveSettings(record: UserSettings | null): EffectiveSettings 
 			codeLigatures: appearance.codeLigatures ?? factoryAppearance.codeLigatures,
 			backgroundAnimation: appearance.backgroundAnimation ?? factoryAppearance.backgroundAnimation,
 			glassEffects: appearance.glassEffects ?? factoryAppearance.glassEffects,
+			glassPanels: appearance.glassPanels ?? factoryAppearance.glassPanels,
 			sessionNameSerif: appearance.sessionNameSerif ?? factoryAppearance.sessionNameSerif,
 			mdRendering: {
 				headingWeight: md.headingWeight ?? factoryMd.headingWeight,

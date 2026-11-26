@@ -40,9 +40,9 @@ export function CalendarCard({
 	onSelect: (date: string) => void;
 }) {
 	const cells = buildCalendarCells(month, today);
-	/** Tasks per day for the heatmap shade. Until the API sends counts, a day
-	 *  with any task counts as one. */
-	const counts = (month as TodayMonth & { counts?: Record<string, number> }).counts;
+	/** Tasks per day for the heatmap shade. An older cached response without
+	 *  counts still shades a day that carries a task mark as one. */
+	const counts = month.counts;
 	const levelOf = (date: string, kinds: readonly TodayMarkKind[]): number => {
 		const n = counts?.[date] ?? (kinds.includes("task") ? 1 : 0);
 		return n <= 0 ? 0 : n === 1 ? 1 : n <= 3 ? 2 : n <= 5 ? 3 : 4;

@@ -80,6 +80,7 @@ export type TodayMonth = {
 	year: number;
 	month: number;
 	marks: Record<string, TodayMarkKind[]>;
+	counts: Record<string, number>; // local YYYY-MM-DD keys, shown month only
 };
 
 export type TodayComingUp = { date: string; title: string; kind: TodayMarkKind };

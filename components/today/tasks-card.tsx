@@ -54,8 +54,8 @@ export function TasksCard({
 	const pending = useRef<Pending[]>([]);
 	const sequence = useRef(0);
 	const errorTimer = useRef<number | null>(null);
-	/** GET /api/today omits done rows, so locally touched views are kept by id
-	 *  and folded back into every fresh response before rebasing. */
+	/** Locally touched views are kept by id and folded back into every fresh
+	 *  response before rebasing, so an optimistic write is never dropped. */
 	const retained = useRef<Map<string, RetainedTask>>(new Map());
 	const lastDate = useRef(date);
 
@@ -153,7 +153,7 @@ export function TasksCard({
 				finish(operation);
 				retain(result.task, categoryId);
 				// A synced:false write still succeeded locally: the retained view
-				// survives the quiet refetch even though the API drops done rows.
+				// survives the quiet refetch by id, even if the API sends it too.
 				onPatched(result.task);
 			} catch {
 				finish(operation);

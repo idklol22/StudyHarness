@@ -8,7 +8,7 @@
  */
 
 import { useEffect, useRef, useState } from "react";
-import { knowledgeGraph, layoutMiniMap, type KnowledgeGraphData, type StudyMap } from "@/src/core";
+import { knowledgeGraph, layoutMiniMap, MINI_SMALL_NODE_ALPHA, type KnowledgeGraphData, type StudyMap } from "@/src/core";
 import styles from "./widget-rail.module.css";
 
 const LABEL_LENGTH = 14;
@@ -80,6 +80,7 @@ export function MiniMap() {
 		const edgeColor = cssVar("--color-border-strong", "currentColor");
 		const foreground = cssVar("--color-foreground", "currentColor");
 		const muted = cssVar("--color-muted-foreground", "currentColor");
+		const background = cssVar("--color-background", "currentColor");
 		const font = cssVar("--font-ui", "sans-serif");
 
 		context.lineWidth = 1;
@@ -97,20 +98,28 @@ export function MiniMap() {
 		context.textAlign = "center";
 		context.textBaseline = "top";
 		for (const node of layout.nodes) {
+			context.globalAlpha = node.kind === "subject" ? 1 : MINI_SMALL_NODE_ALPHA;
 			context.beginPath();
 			context.arc(node.x, node.y, node.r, 0, 2 * Math.PI);
 			context.fillStyle = node.kind === "subject" ? foreground : muted;
 			context.fill();
-			if (node.showLabel === true) {
-				const hx = Math.min(LABEL_LENGTH, node.label.length) * 5.2 / 2;
-				context.fillStyle = foreground;
-				context.fillText(
-					truncate(node.label),
-					Math.min(Math.max(node.x, hx), size.width - hx),
-					Math.min(Math.max(node.y + node.r + 2, 0), size.height - 12),
-					2 * hx,
-				);
-			}
+		}
+		context.globalAlpha = 1;
+
+		// Paint a theme-token halo behind the glyphs so labels read over dots.
+		context.strokeStyle = background;
+		context.lineWidth = 3;
+		context.miterLimit = 2;
+		if ("paintOrder" in context) context.paintOrder = "stroke";
+		context.fillStyle = foreground;
+		for (const node of layout.nodes) {
+			if (node.showLabel !== true) continue;
+			const hx = Math.min(LABEL_LENGTH, node.label.length) * 5.2 / 2;
+			const text = truncate(node.label);
+			const x = node.labelX ?? node.x;
+			const y = node.labelY ?? node.y + node.r + 2;
+			context.strokeText(text, x, y, 2 * hx);
+			context.fillText(text, x, y, 2 * hx);
 		}
 	}, [graph, size.width, size.height]);
 

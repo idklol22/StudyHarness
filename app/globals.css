@@ -770,7 +770,7 @@ html[data-theme="contrast"] *:focus-visible {
 	background: color-mix(in srgb, var(--card) 100%, transparent);
 }
 @supports (backdrop-filter: blur(1px)) {
-	html[data-glass="1"] [data-lh-glass] {
+	html[data-theme-glass="1"] [data-lh-glass] {
 		background: color-mix(in srgb, var(--card) 72%, transparent);
 		-webkit-backdrop-filter: blur(14px) saturate(1.15);
 		backdrop-filter: blur(14px) saturate(1.15);
@@ -786,8 +786,8 @@ html:not([data-scene="none"]) {
 }
 
 /* Vivid dark themes with glass get an accent glow behind the tiles (only with
-   Settings > Appearance > Glass & animated backgrounds on; data-glass is "0" otherwise). */
-html[data-glass="1"][data-scene="none"] body {
+   Settings > Appearance > Glass & animated backgrounds on; data-theme-glass is "0" otherwise). */
+html[data-theme-glass="1"][data-scene="none"] body {
 	background:
 		radial-gradient(1100px 650px at 88% -12%, color-mix(in srgb, var(--lh-accent) 13%, transparent), transparent 62%),
 		radial-gradient(900px 600px at -5% 110%, color-mix(in srgb, var(--lh-accent) 8%, transparent), transparent 60%),

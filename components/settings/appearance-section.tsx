@@ -417,6 +417,13 @@ export function AppearanceSection({
 					onChange={(on) => onSectionChange({ ...appearance, glassEffects: on })}
 				/>
 			</SettingsRow>
+			<SettingsRow label="Glass panels" hint="Today's panels: frosted when on, solid when off" testid="row-glass-panels">
+				<Toggle
+					checked={resolved.glassPanels}
+					label="glass panels"
+					onChange={(on) => onSectionChange({ ...appearance, glassPanels: on })}
+				/>
+			</SettingsRow>
 			<SettingsRow label="Background animation" hint="Scene themes only" testid="row-background-animation">
 				<Toggle
 					checked={resolved.backgroundAnimation}

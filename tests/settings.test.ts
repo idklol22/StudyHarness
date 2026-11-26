@@ -38,6 +38,7 @@ describe("FACTORY_SETTINGS (the compiled factory layer)", () => {
 		assert.equal(a.fontFamily, null); // Source Sans 3
 		assert.equal(a.proseFontSize, 14);
 		assert.equal(a.glassEffects, false);
+		assert.equal(a.glassPanels, true); // T90: today's frosted Today cards survive a fresh install
 		assert.equal(a.sessionNameSerif, true);
 		assert.equal(a.mdRendering.headingWeight, 600);
 		assert.equal(a.mdRendering.boldColor, null); // white

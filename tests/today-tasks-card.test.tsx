@@ -1,8 +1,8 @@
 /**
- * T65 review regressions — the card retains completed rows across the quiet
- * refetch (GET omits done rows), its count reads the rendered rows, only the
- * final row in the whole list loses its bottom border, and rows do not pose as
- * clickable.
+ * T65/T89 review regressions — the card shows a single completed row across
+ * the quiet refetch (GET now includes done rows), its count reads the rendered
+ * rows, only the final row in the whole list loses its bottom border, and rows
+ * do not pose as clickable.
  *
  * tsx uses the classic JSX transform, so `React` must be a resolvable global;
  * CSS modules are stubbed with a node:module load hook (as in the T64 test).
@@ -48,9 +48,12 @@ const fixture = (): TodayGroup[] => [
 	{ categoryId: null, name: "Uncategorized", color: "", tasks: ["e", "f", "g"].map((id) => view(id)) },
 ];
 
-/** What GET /api/today sends after the tick: done rows are filtered out. */
-const without = (groups: TodayGroup[], id: string): TodayGroup[] =>
-	groups.map((group) => ({ ...group, tasks: group.tasks.filter((task) => task.id !== id) }));
+/** What GET /api/today sends after the tick: the done row is included. */
+const withDone = (groups: TodayGroup[], id: string): TodayGroup[] =>
+	groups.map((group) => ({
+		...group,
+		tasks: group.tasks.map((task) => task.id === id ? { ...task, done: true } : task),
+	}));
 
 async function flush(): Promise<void> {
 	await act(async () => { await new Promise<void>((resolve) => setImmediate(resolve)); });
@@ -67,8 +70,8 @@ const count = (): string | undefined => document.querySelector<HTMLElement>('[da
 const rowFor = (id: string): HTMLElement | null => document.querySelector<HTMLElement>(`[data-task-id="${id}"]`);
 const titleOf = (id: string): HTMLElement | null => document.querySelector<HTMLElement>(`[data-task-id="${id}"] > span`);
 
-/** Tick "a", then let a refetch land with 6 groups rows; the client must keep
- *  the seventh (done) row and report "1 of 7" in both sync states. */
+/** Tick "a", then let a refetch land with all 7 rows including the done one;
+ *  the client must show it once and report "1 of 7" in both sync states. */
 async function tickThenRefetch(synced: boolean): Promise<void> {
 	const originalFetch = globalThis.fetch;
 	globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -105,12 +108,14 @@ async function tickThenRefetch(synced: boolean): Promise<void> {
 		assert.equal(count(), "1 of 7", "the header follows the optimistic row, not the stale props");
 		assert.match(titleOf("a")!.className, /line-through/);
 
-		const refetched = without(fixture(), "a");
-		assert.equal(refetched.reduce((sum, group) => sum + group.tasks.length, 0), 6);
+		const refetched = withDone(fixture(), "a");
+		assert.equal(refetched.reduce((sum, group) => sum + group.tasks.length, 0), 7);
 		await act(async () => { render(refetched, !synced); });
 		await flush();
 
-		assert.equal(rows().length, 7, "the ticked row survives a refetch that omits done rows");
+		assert.equal(rows().length, 7, "the API's done row merges with the retained view");
+		const ids = rows().map((row) => row.getAttribute("data-task-id"));
+		assert.equal(new Set(ids).size, ids.length, "no row id is duplicated after the refetch");
 		assert.ok(rowFor("a"), "row a is still rendered");
 		assert.match(titleOf("a")!.className, /line-through/);
 		assert.equal(rowFor("a")!.querySelector("[role=checkbox]")!.getAttribute("aria-checked"), "true");
@@ -124,11 +129,11 @@ async function tickThenRefetch(synced: boolean): Promise<void> {
 	}
 }
 
-it("keeps a ticked row and 1 of 7 across a refetch that omits it (synced write)", async () => {
+it("keeps a ticked row and 1 of 7 across a refetch that includes it (synced write)", async () => {
 	await tickThenRefetch(true);
 });
 
-it("keeps a ticked row and 1 of 7 across a refetch that omits it (offline synced:false write)", async () => {
+it("keeps a ticked row and 1 of 7 across a refetch that includes it (offline synced:false write)", async () => {
 	await tickThenRefetch(false);
 });
 
