@@ -5,7 +5,7 @@ import {
 	fileCardState, filterSubjectFiles, ideaSentence, subjectFileCards,
 	type SubjectFileCard,
 } from "../src/core/study/subject-files.ts";
-import type { Idea, Library, Material, Topic } from "../src/core/study/model.ts";
+import { topicsOf, type Idea, type Library, type Material, type Topic } from "../src/core/study/model.ts";
 import type { MaterialProgress } from "../src/core/study/overview.ts";
 
 const idea = (name: string, materialId: string): Idea => ({
@@ -28,8 +28,8 @@ const libraryOf = (subjectIdeas: readonly Idea[] = [], topics: readonly Topic[] 
 	materials: [...materials],
 });
 
-const topic = (id: string, name: string, ideas: readonly Idea[] = []): Topic => ({
-	id, subjectId: "s1", name, order: 0, createdAt: "2026-01-01T00:00:00Z", context: "", ideas: [...ideas],
+const topic = (id: string, name: string, ideas: readonly Idea[] = [], order = 0): Topic => ({
+	id, subjectId: "s1", name, order, createdAt: "2026-01-01T00:00:00Z", context: "", ideas: [...ideas],
 });
 
 const card = (id: string, extra: Partial<SubjectFileCard> = {}): SubjectFileCard => ({
@@ -124,6 +124,29 @@ describe("filterSubjectFiles", () => {
 		assert.deepEqual(groups[0]!.cards.map((c) => c.id), ["a"]);
 		assert.deepEqual(groups[3]!.cards.map((c) => c.id), ["n1", "n2"]);
 		assert.deepEqual(groups.map((g) => g.cards.length), [1, 1, 1, 2]);
+	});
+
+	it("orders topic groups by topicsOf, not by material input order", () => {
+		// Genetics is topic 0 and Chemistry topic 1, but the Chemistry file was uploaded first.
+		const genetics = topic("tg", "Genetics", [], 0);
+		const chemistry = topic("tc", "Chemistry", [], 1);
+		const files = [
+			material("chem", { scope: { subjectId: "s1", topicId: "tc" }, fileName: "chem.pdf" }),
+			material("gen", { scope: { subjectId: "s1", topicId: "tg" }, fileName: "gen.pdf" }),
+			material("wide", { fileName: "wide.pdf" }),
+			material("note", { kind: "text", fileName: "note.md" }),
+		];
+		const lib = libraryOf([], [genetics, chemistry], files);
+		const cards = subjectFileCards(lib, files, []);
+		const topicNames = topicsOf(lib, "s1").map((t) => t.name);
+		assert.deepEqual(topicNames, ["Genetics", "Chemistry"]);
+
+		const groups = filterSubjectFiles(cards, "", "topic", "name", topicNames);
+		assert.deepEqual(groups.map((g) => g.name), ["Genetics", "Chemistry", "Other", "Notes"]);
+		assert.deepEqual(groups[0]!.cards.map((c) => c.id), ["gen"]);
+		assert.deepEqual(groups[1]!.cards.map((c) => c.id), ["chem"]);
+		assert.deepEqual(groups[2]!.cards.map((c) => c.id), ["wide"]);
+		assert.deepEqual(groups[3]!.cards.map((c) => c.id), ["note"]);
 	});
 
 	it("sorts unread first by ratio then name", () => {

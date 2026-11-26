@@ -117,11 +117,11 @@ export function subjectFileCards(library: Library, files: readonly Material[], p
 	});
 }
 
-export function filterSubjectFiles(cards: readonly SubjectFileCard[], query: string, group: "all", sort: SubjectFilesSort): SubjectFileCard[];
-export function filterSubjectFiles(cards: readonly SubjectFileCard[], query: string, group: "topic", sort: SubjectFilesSort): SubjectFileGroup[];
-export function filterSubjectFiles(cards: readonly SubjectFileCard[], query: string, group: SubjectFilesGroup, sort: SubjectFilesSort): SubjectFileCard[] | SubjectFileGroup[];
+export function filterSubjectFiles(cards: readonly SubjectFileCard[], query: string, group: "all", sort: SubjectFilesSort, orderedTopics?: readonly string[]): SubjectFileCard[];
+export function filterSubjectFiles(cards: readonly SubjectFileCard[], query: string, group: "topic", sort: SubjectFilesSort, orderedTopics?: readonly string[]): SubjectFileGroup[];
+export function filterSubjectFiles(cards: readonly SubjectFileCard[], query: string, group: SubjectFilesGroup, sort: SubjectFilesSort, orderedTopics?: readonly string[]): SubjectFileCard[] | SubjectFileGroup[];
 /** Search, sort and (optionally) group cards. Ties keep their input order; the input is never mutated. */
-export function filterSubjectFiles(cards: readonly SubjectFileCard[], query: string, group: SubjectFilesGroup, sort: SubjectFilesSort): SubjectFileCard[] | SubjectFileGroup[] {
+export function filterSubjectFiles(cards: readonly SubjectFileCard[], query: string, group: SubjectFilesGroup, sort: SubjectFilesSort, orderedTopics?: readonly string[]): SubjectFileCard[] | SubjectFileGroup[] {
 	const q = query.trim().toLowerCase();
 	const decorated = cards.map((card, index) => ({ card, index }));
 	const matched = q
@@ -139,12 +139,23 @@ export function filterSubjectFiles(cards: readonly SubjectFileCard[], query: str
 	const sorted = matched.slice().sort((a, b) => compare(a, b) || a.index - b.index).map(({ card }) => card);
 	if (group === "all") return sorted;
 
-	// Topic order comes from the input (subject ideas first, then topics in their library order), not from the sort.
-	const topicOrder: string[] = [];
+	// Group headings follow the library's topic sequence (topicsOf → names), then Other, then Notes —
+	// never the material input order, which can differ from the topic order. Callers that don't supply
+	// the ordered names (e.g. direct callers) fall back to first appearance in the cards.
+	const presentTopics: string[] = [];
 	for (const card of cards) {
-		if (card.isNote || !card.topicName || topicOrder.includes(card.topicName)) continue;
-		topicOrder.push(card.topicName);
+		if (card.isNote || !card.topicName || presentTopics.includes(card.topicName)) continue;
+		presentTopics.push(card.topicName);
 	}
+	const seenTopics = new Set<string>();
+	const topicOrder: string[] = [];
+	const addTopic = (name: string) => {
+		if (seenTopics.has(name)) return;
+		seenTopics.add(name);
+		topicOrder.push(name);
+	};
+	for (const name of orderedTopics ?? []) if (presentTopics.includes(name)) addTopic(name);
+	for (const name of presentTopics) addTopic(name);
 	const groups: SubjectFileGroup[] = [];
 	const hasOther = sorted.some((c) => !c.isNote && !c.topicName);
 	const notes = sorted.filter((c) => c.isNote);

@@ -9,7 +9,7 @@ import { Fragment, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { SearchIcon } from "lucide-react";
 import {
-	filterSubjectFiles, subjectFileCards,
+	filterSubjectFiles, subjectFileCards, topicsOf,
 	type Library, type Material, type MaterialProgress,
 	type SubjectFilesGroup, type SubjectFilesSort,
 } from "@/src/core";
@@ -90,9 +90,11 @@ export function SubjectFiles(props: {
 	};
 
 	const cards = useMemo(() => subjectFileCards(library, files, progress), [library, files, progress]);
+	// Heading order comes from topicsOf, not from the order materials were uploaded in.
+	const topicNames = useMemo(() => topicsOf(library, subjectId).map((t) => t.name), [library, subjectId]);
 	const sections = useMemo(() => (group === "topic"
-		? filterSubjectFiles(cards, query, "topic", sort)
-		: [{ name: "", cards: filterSubjectFiles(cards, query, "all", sort) }]), [cards, query, group, sort]);
+		? filterSubjectFiles(cards, query, "topic", sort, topicNames)
+		: [{ name: "", cards: filterSubjectFiles(cards, query, "all", sort) }]), [cards, query, group, sort, topicNames]);
 	const noMatch = cards.length > 0 && sections.every((section) => section.cards.length === 0);
 
 	return (
