@@ -25,6 +25,8 @@ export const PATHS = {
 	root: ROOT,
 	/** Teacher system prompt — the agent's instructions (src/agent/). */
 	teacherPrompt: path.join(ROOT, "src", "agent", "system-prompt.md"),
+	/** Vendored MIT Diagram Design skill — read-only reference assets (T67). */
+	diagramDesign: path.join(ROOT, "src", "agent", "skills", "diagram-design"),
 	/** Plain study-chat system prompt — replaces the teaching doctrine for placed, non-practice chats. */
 	studyChatPrompt: path.join(/* turbopackIgnore: true */ ROOT, "src", "agent", "study-chat-prompt.md"),
 	data: DATA_ROOT,

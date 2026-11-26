@@ -5,6 +5,7 @@ import type { JobRecord } from "../../core/contracts.ts";
 import type { JobStore } from "../../core/ports.ts";
 import { checkLearnerImage } from "./learner-image.ts";
 import { resolveSourcePath } from "./fs-shared.ts";
+import { DIAGRAM_TYPES } from "../skills/diagram-design.ts";
 
 /**
  * Async sub-agent job tools (vision §2.5; W2/W6 kinds + the pi-model
@@ -65,6 +66,12 @@ export const visualInputSchema = Type.Object({
 				"instead of drawing from scratch.",
 		}),
 	),
+	diagramType: Type.Optional(
+		Type.Union(DIAGRAM_TYPES.map((d) => Type.Literal(d.id)), {
+			description:
+				"For structural diagrams: flowchart, sequence, state, er, tree, timeline, layers, venn, quadrant, …; omit for geometry/plots.",
+		}),
+	),
 });
 
 export const pdfInputSchema = Type.Object({
@@ -120,7 +127,7 @@ const DEMO_DESCRIPTION =
 const VISUAL_DESCRIPTION =
 	"Dispatch a background sub-agent that hand-authors ONE precise SVG figure, renders it, LOOKS at the render, and iterates " +
 	"until correct. Use it for exact spatial pictures auto-layout diagrams can't do: coordinate geometry, number lines, vectors, " +
-	"function plots, physical layouts. For flows/relations/taxonomies write mermaid inline instead. " +
+	"function plots, physical layouts. Pass `diagramType` for a structural diagram (process, structure, comparison, relationship); keep mermaid for the session plan. " +
 	"Pass `image` (a learner image file) to have the maker annotate that picture — arrows, outlines, labels — instead. Local image paths follow File access settings; use ls to discover allowed folders. " +
 	"The call is ASYNC and fire-and-forget — it resolves immediately and your turn continues; the verified figure arrives later " +
 	"as a new message.";

@@ -25,12 +25,13 @@ function paths(relative: string) {
 	return { file, calls, ignored };
 }
 
-test("config opts out each mutable path producer, retaining the shipped prompt asset", () => {
+test("config opts out each mutable path producer, retaining the shipped read-only assets", () => {
 	const { file, calls, ignored } = paths("config.ts");
-	const prompt = calls.filter(call => ts.isPropertyAssignment(call.parent) && call.parent.name.getText(file) === "teacherPrompt");
-	assert.equal(prompt.length, 1);
-	assert.equal(ignored(prompt[0]!), false, "the built-in teacher prompt must remain traceable");
-	const mutable = calls.filter(call => !prompt.includes(call));
+	const shipped = calls.filter(call => ts.isPropertyAssignment(call.parent)
+		&& ["teacherPrompt", "diagramDesign"].includes(call.parent.name.getText(file)));
+	assert.equal(shipped.length, 2);
+	for (const call of shipped) assert.equal(ignored(call), false, "shipped read-only assets must remain traceable");
+	const mutable = calls.filter(call => !shipped.includes(call));
 	assert.ok(mutable.length > 0);
 	for (const call of mutable) assert.ok(ignored(call), `Runtime path must not ship: ${call.getText(file)}`);
 });

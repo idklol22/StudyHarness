@@ -243,6 +243,10 @@ export interface VisualToolInput {
 	/** A learner image file to annotate (issue #363): the maker draws its
 	 *  marks on top of it instead of authoring a figure from scratch. */
 	image?: string;
+	/** Structural diagram id chosen by the teacher (T69). Plain string id —
+	 *  core stays agent-agnostic; the agent layer owns the enum. Ignored for
+	 *  geometry, annotation, and unknown ids (T68 falls back to plain). */
+	diagramType?: string;
 }
 
 export interface VisualResult {
@@ -253,6 +257,10 @@ export interface VisualResult {
 	/** Present when the figure annotates a learner image: its absolute
 	 *  path. Photos never invert, so the card hides the switch. */
 	image?: { path: string; snapshotId: string };
+	/** Present when the figure was authored from the Diagram Design guide (T68). */
+	diagramType?: string;
+	/** Human title of diagramType (falls back to the id); T69 shows it on the card. */
+	diagramTitle?: string;
 }
 
 /** The pdf-reader (sources v0, 2026-09): reads a learner-provided PDF on

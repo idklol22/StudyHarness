@@ -67,6 +67,16 @@ export const pdfModelOverride: { current?: PiEngine } = {};
 /** The dispatch-time tool input (from src/agent/tools/jobs.ts schemas). */
 type JobToolInput = ResearchToolInput | DemoToolInput | VisualToolInput | PdfToolInput;
 
+/** Pure T69 gate: a diagram id reaches the maker only for a fresh figure
+ *  (not an annotation) with a usable id. The id is a plain string here; the
+ *  tool schema is the only place that restricts it to the 52 known ids. */
+export function diagramTypeForMaker(
+	input: Pick<VisualToolInput, "diagramType" | "image">,
+): string | undefined {
+	const id = input.diagramType;
+	return input.image === undefined && typeof id === "string" && id.length > 0 ? id : undefined;
+}
+
 export interface JobRunnerDeps {
 	chatStore: ChatStore;
 	jobStore: JobStore;
@@ -458,6 +468,7 @@ export function createJobRunner(deps: JobRunnerDeps): JobRunner {
 		const input = (passedInput ?? resolveInput(job, passedInput)) as VisualToolInput | undefined;
 		const brief = typeof input?.brief === "string" ? input.brief : "";
 		const imagePath = typeof input?.image === "string" ? input.image : undefined;
+		const diagramType = diagramTypeForMaker(input ?? {});
 
 		try {
 			// Annotation (issue #363): the learner image is read once, here,
@@ -469,7 +480,7 @@ export function createJobRunner(deps: JobRunnerDeps): JobRunner {
 			}
 			jobStore.updateJob(jobId, { activity: image ? "annotating image" : "drawing figure" });
 			const result = await runVisualMaker(
-				{ brief, image },
+				{ brief, image, ...(diagramType ? { diagramType } : {}) },
 				{
 					engine: model,
 					abortSignal: loop.abortSignal,
