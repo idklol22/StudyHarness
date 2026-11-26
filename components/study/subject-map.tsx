@@ -15,7 +15,7 @@ import { tokenHex } from "@/components/graph-view";
 import { ZOOM_MAX } from "@/components/pan-zoom";
 import { useServerEvent } from "@/components/server-events";
 import { useAppearance } from "@/components/settings/appearance";
-import { findMapIdea, findMapTopic, layoutStudyMap, subjectColor, type MapLayout, type StudyMap } from "@/src/core";
+import { findMapIdea, findMapTopic, layoutStudyMap, subjectColor, type MapIdea, type MapLayout, type MapSubject, type MapTopic, type StudyMap } from "@/src/core";
 import { IdeaCard, TopicCard } from "./idea-card";
 import {
 	collideRadius,
@@ -166,8 +166,14 @@ function applyForces(graph: GraphInstance, d3: D3Force, reduced: boolean): void 
 }
 
 /** `subjectId`: show only that subject (the subject page); otherwise every subject.
- *  `compact`: the subject page's top map — a smaller fit control, same graph. */
-export function SubjectMap({ subjectId, compact = false }: { subjectId?: string; compact?: boolean } = {}) {
+ *  `compact`: the subject page's top map — a smaller fit control, same graph.
+ *  `onIdeaPick`/`hideIdeaCard`: let a host own the picked idea instead of the card. */
+export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCard = false }: {
+	subjectId?: string;
+	compact?: boolean;
+	onIdeaPick?: (picked: { idea: MapIdea; subject: MapSubject; topic?: MapTopic } | null) => void;
+	hideIdeaCard?: boolean;
+} = {}) {
 	const router = useRouter();
 	const routerRef = useRef(router);
 	routerRef.current = router;
@@ -191,6 +197,12 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 	const labels = useRef(new Map<string, number>());
 	const theme = useRef({ label: "#888888", bright: "#dddddd", edge: "#666666", bg: "#000000", ring: "#888888", font: "system-ui" });
 	const selectedRef = useRef<string | null>(null);
+	// Handlers are registered once on mount; read the latest map/callback through
+	// refs so an idea click never resolves against the mount-time (empty) map.
+	const mapRef = useRef<StudyMap>({ subjects: [], links: [] });
+	mapRef.current = map ?? mapRef.current;
+	const onIdeaPickRef = useRef(onIdeaPick);
+	onIdeaPickRef.current = onIdeaPick;
 	// Single source of truth for the force-graph camera. `onZoom` mirrors d3's
 	// pan/zoom back into it; every programmatic change goes through applyCamera.
 	const cameraRef = useRef<MapCamera>({ zoom: 1, centerX: 0, centerY: 0 });
@@ -679,6 +691,9 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 					if (n.kind === "idea") {
 						selectedRef.current = n.id;
 						setSelected(n.id);
+						const map = mapRef.current;
+						const onIdeaPick = onIdeaPickRef.current;
+						onIdeaPick?.(findMapIdea(map, n.id) ?? null);
 						redraw();
 						return;
 					}
@@ -719,6 +734,7 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 					graph.current?.d3ReheatSimulation();
 				})
 				.onBackgroundClick((e) => {
+					const onIdeaPick = onIdeaPickRef.current;
 					// A "+N more" chip is canvas text, so its hit area lives here. The
 					// chip rect is 64×16 screen px centred on its graph position.
 					const g = graph.current;
@@ -745,6 +761,7 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 					} else lastBackgroundClick.current = { t: now, x: e.clientX, y: e.clientY };
 					selectedRef.current = null;
 					setSelected(null);
+					onIdeaPick?.(null);
 				});
 			applyForces(g, force, reducedRef.current);
 			setReady(true);
@@ -963,6 +980,7 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 	const closeCard = () => {
 		selectedRef.current = null;
 		setSelected(null);
+		onIdeaPick?.(null);
 		redraw();
 	};
 
@@ -998,7 +1016,7 @@ export function SubjectMap({ subjectId, compact = false }: { subjectId?: string;
 							<button type="button" onClick={() => fit()} className="w-fit rounded-md border bg-card/90 px-2.5 py-1 text-muted-foreground shadow transition-colors hover:text-foreground">Fit to screen</button>
 						</div>
 					)}
-					{picked && (
+					{picked && !hideIdeaCard && (
 						<div className="lh-no-drag overscroll-contain absolute bottom-3 left-3 z-10 flex max-h-[min(26rem,calc(100%-5rem))] w-[380px] max-w-[calc(100%-1.5rem)] flex-col">
 							<IdeaCard picked={picked} onClose={closeCard} />
 						</div>

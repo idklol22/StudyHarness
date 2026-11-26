@@ -1,0 +1,180 @@
+/** The pure rules behind the subject Files grid (T79): node:test, no DOM. */
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+	fileCardState, filterSubjectFiles, ideaSentence, subjectFileCards,
+	type SubjectFileCard,
+} from "../src/core/study/subject-files.ts";
+import { topicsOf, type Idea, type Library, type Material, type Topic } from "../src/core/study/model.ts";
+import type { MaterialProgress } from "../src/core/study/overview.ts";
+
+const idea = (name: string, materialId: string): Idea => ({
+	id: `i_${name}`, name, summary: "", files: [{ materialId }], chats: [],
+});
+
+const material = (id: string, extra: Partial<Material> = {}): Material => ({
+	id, sha256: id.padStart(64, "0"), fileName: `${id}.pdf`, pageCount: 10, bytes: 100,
+	scope: { subjectId: "s1" }, addedAt: "2026-01-01T00:00:00Z", ...extra,
+});
+
+const progress = (id: string, readPages: number, extra: Partial<MaterialProgress> = {}): MaterialProgress => ({
+	id, pageCount: 10, readPages, notedPages: 0, ...extra,
+});
+
+const libraryOf = (subjectIdeas: readonly Idea[] = [], topics: readonly Topic[] = [], materials: readonly Material[] = []): Library => ({
+	version: 1,
+	subjects: [{ id: "s1", name: "Biology", createdAt: "2026-01-01T00:00:00Z", context: "", ideas: [...subjectIdeas] }],
+	topics: [...topics],
+	materials: [...materials],
+});
+
+const topic = (id: string, name: string, ideas: readonly Idea[] = [], order = 0): Topic => ({
+	id, subjectId: "s1", name, order, createdAt: "2026-01-01T00:00:00Z", context: "", ideas: [...ideas],
+});
+
+const card = (id: string, extra: Partial<SubjectFileCard> = {}): SubjectFileCard => ({
+	id, name: id, description: "", state: "Not opened", tone: "warn", ratio: 0,
+	pp: "0 / 10 pp", topicName: "", addedAt: "2026-01-01T00:00:00Z", isNote: false, href: "", ...extra,
+});
+
+describe("ideaSentence", () => {
+	it("names three ideas, keeps acronyms and reports the rest", () => {
+		const ideas = [
+			idea("DNA replication", "m1"), idea("Mitosis", "m1"), idea("Cell signaling", "m1"),
+			idea("Meiosis", "m1"), idea("Translation", "m1"),
+		];
+		assert.equal(ideaSentence(ideas, "m1"), "DNA replication; mitosis; cell signaling; and 2 more.");
+	});
+
+	it("falls back to the topic, then to no summary", () => {
+		assert.equal(ideaSentence([], "m1", "Genetics"), "Slides on Genetics.");
+		assert.equal(ideaSentence([], "m1"), "No summary yet.");
+	});
+
+	it("ignores ideas of other files, empty names and duplicates", () => {
+		const ideas = [idea("Cell division", "m2"), idea("", "m1"), idea("Mitosis", "m1"), idea("mitosis", "m1")];
+		assert.equal(ideaSentence(ideas, "m1"), "Mitosis.");
+	});
+});
+
+describe("fileCardState", () => {
+	it("reports notes, untouched, partly read and exactly read files", () => {
+		assert.deepEqual(fileCardState(material("n1", { kind: "text" })), { label: "Note", tone: "muted" });
+		assert.deepEqual(fileCardState(material("m1")), { label: "Not opened", tone: "warn" });
+		assert.deepEqual(fileCardState(material("m1"), progress("m1", 3)), { label: "3 of 10", tone: "muted" });
+		assert.deepEqual(fileCardState(material("m1"), progress("m1", 10)), { label: "Read", tone: "ok" });
+	});
+});
+
+describe("subjectFileCards", () => {
+	it("clamps the reader page to the file and falls back to the material's first page", () => {
+		const lib = libraryOf(
+			[idea("DNA replication", "m1")],
+			[topic("t1", "Genetics", [idea("Inheritance", "m1")])],
+			[
+				material("m1", { scope: { subjectId: "s1", topicId: "t1" }, pages: { from: 4, to: 9 } }),
+				material("m2", { scope: { subjectId: "s1", topicId: "t1" } }),
+				material("m3", { kind: "text", pageCount: 1, fileName: "note.md" }),
+				material("m4", { kind: "text", pageCount: 3, fileName: "notes.md" }),
+			],
+		);
+		const cards = subjectFileCards(lib, lib.materials, [
+			progress("m1", 5, { lastReadPage: 99 }),
+			progress("m2", 0, { lastReadPage: 0 }),
+		]);
+		assert.equal(cards[0]?.href, "/subjects/s1/read/m1?page=10");
+		assert.equal(cards[0]?.description, "DNA replication; inheritance.");
+		assert.equal(cards[0]?.topicName, "Genetics");
+		assert.equal(cards[0]?.pp, "5 / 10 pp");
+		assert.equal(cards[0]?.ratio, 0.5);
+		assert.equal(cards[1]?.href, "/subjects/s1/read/m2?page=1", "lastReadPage 0 opens at page 1");
+		assert.equal(cards[2]?.href, "/subjects/s1/read/m3?page=1", "notes with no memory open at page 1");
+		assert.equal(cards[2]?.pp, "1 page");
+		assert.equal(cards[2]?.ratio, 1);
+		assert.equal(cards[2]?.state, "Note");
+		assert.equal(cards[3]?.pp, "3 pages");
+	});
+
+	it("uses the material's first page when there is no progress row", () => {
+		const m = material("m5", { pages: { from: 3, to: 6 } });
+		const cards = subjectFileCards(libraryOf([], [], [m]), [m], []);
+		assert.equal(cards[0]?.href, "/subjects/s1/read/m5?page=3");
+		assert.equal(cards[0]?.description, "No summary yet.");
+		assert.equal(cards[0]?.state, "Not opened");
+	});
+});
+
+describe("filterSubjectFiles", () => {
+	it("matches ideas in the description, case-insensitively", () => {
+		const cards = [card("a", { description: "Cell signaling; mitosis." }), card("b", { description: "Photo synthesis." })];
+		assert.deepEqual(filterSubjectFiles(cards, "SIGNAL", "all", "name").map((c) => c.id), ["a"]);
+		assert.deepEqual(filterSubjectFiles(cards, "nothing here", "all", "name"), []);
+	});
+
+	it("groups topics first, then Other, then Notes, excluding notes from topic groups", () => {
+		const cards = [
+			card("a", { topicName: "Genetics", name: "A" }),
+			card("n1", { topicName: "Genetics", name: "N1", isNote: true }),
+			card("b", { topicName: "Chemistry", name: "B" }),
+			card("c", { topicName: "", name: "C" }),
+			card("n2", { name: "N2", isNote: true }),
+		];
+		const groups = filterSubjectFiles(cards, "", "topic", "name");
+		assert.deepEqual(groups.map((g) => g.name), ["Genetics", "Chemistry", "Other", "Notes"]);
+		assert.deepEqual(groups[0]!.cards.map((c) => c.id), ["a"]);
+		assert.deepEqual(groups[3]!.cards.map((c) => c.id), ["n1", "n2"]);
+		assert.deepEqual(groups.map((g) => g.cards.length), [1, 1, 1, 2]);
+	});
+
+	it("orders topic groups by topicsOf, not by material input order", () => {
+		// Genetics is topic 0 and Chemistry topic 1, but the Chemistry file was uploaded first.
+		const genetics = topic("tg", "Genetics", [], 0);
+		const chemistry = topic("tc", "Chemistry", [], 1);
+		const files = [
+			material("chem", { scope: { subjectId: "s1", topicId: "tc" }, fileName: "chem.pdf" }),
+			material("gen", { scope: { subjectId: "s1", topicId: "tg" }, fileName: "gen.pdf" }),
+			material("wide", { fileName: "wide.pdf" }),
+			material("note", { kind: "text", fileName: "note.md" }),
+		];
+		const lib = libraryOf([], [genetics, chemistry], files);
+		const cards = subjectFileCards(lib, files, []);
+		const topicNames = topicsOf(lib, "s1").map((t) => t.name);
+		assert.deepEqual(topicNames, ["Genetics", "Chemistry"]);
+
+		const groups = filterSubjectFiles(cards, "", "topic", "name", topicNames);
+		assert.deepEqual(groups.map((g) => g.name), ["Genetics", "Chemistry", "Other", "Notes"]);
+		assert.deepEqual(groups[0]!.cards.map((c) => c.id), ["gen"]);
+		assert.deepEqual(groups[1]!.cards.map((c) => c.id), ["chem"]);
+		assert.deepEqual(groups[2]!.cards.map((c) => c.id), ["wide"]);
+		assert.deepEqual(groups[3]!.cards.map((c) => c.id), ["note"]);
+	});
+
+	it("sorts unread first by ratio then name", () => {
+		const cards = [
+			card("a", { ratio: 0.5, name: "Zebra" }), card("b", { ratio: 0, name: "Beta" }),
+			card("c", { ratio: 0.2, name: "Alpha" }), card("d", { ratio: 0, name: "Gamma" }),
+		];
+		assert.deepEqual(filterSubjectFiles(cards, "", "all", "unread").map((c) => c.id), ["b", "d", "c", "a"]);
+	});
+
+	it("sorts by numeric name and newest-added, keeping ties stable", () => {
+		const cards = [
+			card("a", { name: "File 10" }), card("b", { name: "File 2" }),
+			card("c", { name: "File 2", addedAt: "2026-04-01T00:00:00Z" }),
+		];
+		assert.deepEqual(filterSubjectFiles(cards, "", "all", "name").map((c) => c.id), ["b", "c", "a"]);
+		assert.deepEqual(filterSubjectFiles(cards, "", "all", "newest").map((c) => c.id), ["c", "b", "a"]);
+		const ties = [card("1", { name: "Same" }), card("2", { name: "Same" }), card("3", { name: "Same" })];
+		assert.deepEqual(filterSubjectFiles(ties, "", "all", "name").map((c) => c.id), ["1", "2", "3"]);
+	});
+
+	it("does not mutate its input", () => {
+		const cards = [card("a", { name: "B", ratio: 0.5 }), card("b", { name: "A", ratio: 0 })];
+		const before = structuredClone(cards);
+		const out = filterSubjectFiles(cards, "", "all", "name");
+		assert.deepEqual(cards, before);
+		assert.notEqual(out, cards);
+		assert.deepEqual(filterSubjectFiles(cards, "", "topic", "unread").map((g) => g.name), ["Other"]);
+		assert.deepEqual(cards, before);
+	});
+});
