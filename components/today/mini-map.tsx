@@ -9,7 +9,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { knowledgeGraph, layoutMiniMap, type KnowledgeGraphData, type StudyMap } from "@/src/core";
-import styles from "./today.module.css";
+import styles from "./widget-rail.module.css";
 
 const LABEL_LENGTH = 14;
 
