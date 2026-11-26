@@ -71,21 +71,28 @@ export function nextExam(deadlines: readonly Deadline[], now?: Date | number): T
 /**
  * The most recently touched unfinished file: a read file is finished once its
  * highest read page reaches the file's page count, so the tile never offers
- * `p. N / N`. When nothing read is still unfinished, fall back to the least-read
- * subject's oldest-touched unfinished file; never-read files start at page 1.
+ * `p. N / N`. A one-page file has no display page below `pages` either, so it is
+ * ineligible even when never read. When nothing read is still unfinished, fall
+ * back to the least-read subject's oldest-touched unfinished file; never-read
+ * files start at page 1.
  */
 export function continueReading(library: Library, memories: MemoryReads, mtimes: MemoryTimes): TodayContinue | null {
-	type FileState = { raw: number | null; pages: number; page: number; finished: boolean };
+	type FileState = { raw: number | null; pages: number; page: number; finished: boolean; eligible: boolean };
 	const stateOf = (material: Material): FileState => {
 		const read = memories[material.sha256]?.read ?? [];
 		let raw: number | null = null;
 		for (const page of read) if (Number.isFinite(page) && (raw === null || page > raw)) raw = page;
 		const pages = Math.max(1, material.pageCount);
+		const page = raw === null ? 1 : Math.min(Math.max(raw, 1), pages - 1);
+		const finished = raw !== null && raw >= material.pageCount;
 		return {
 			raw,
 			pages,
-			page: raw === null ? 1 : Math.min(Math.max(raw, 1), pages - 1),
-			finished: raw !== null && raw >= material.pageCount,
+			page,
+			finished,
+			// A single-page file can only display `p. 1 / 1`, which is the
+			// finished state the tile must never offer.
+			eligible: !finished && page < pages,
 		};
 	};
 	const tile = (material: Material, state: FileState): TodayContinue => ({
@@ -99,7 +106,7 @@ export function continueReading(library: Library, memories: MemoryReads, mtimes:
 	let primary: { material: Material; mtime: number; state: FileState } | null = null;
 	for (const material of library.materials) {
 		const state = stateOf(material);
-		if (state.raw === null || state.finished) continue;
+		if (state.raw === null || !state.eligible) continue;
 		const mtime = mtimes[material.sha256] ?? 0;
 		if (!primary || mtime > primary.mtime || (mtime === primary.mtime && material.id < primary.material.id)) {
 			primary = { material, mtime, state };
@@ -123,7 +130,7 @@ export function continueReading(library: Library, memories: MemoryReads, mtimes:
 		let fallback: { material: Material; mtime: number; state: FileState } | null = null;
 		for (const material of owned.get(row.subjectId) ?? []) {
 			const state = stateOf(material);
-			if (state.finished) continue;
+			if (!state.eligible) continue;
 			const mtime = mtimes[material.sha256] ?? 0;
 			if (!fallback || mtime < fallback.mtime || (mtime === fallback.mtime && material.id < fallback.material.id)) {
 				fallback = { material, mtime, state };

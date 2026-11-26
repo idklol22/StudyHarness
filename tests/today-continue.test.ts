@@ -115,6 +115,34 @@ describe("continue reading — fallback", () => {
 	});
 });
 
+describe("continue reading — one-page files", () => {
+	it("never offers a one-page file: page 1 / 1 is the finished state", () => {
+		const solo = library([subject("s1", "Physics")], [material("m1", A, "s1", 1)]);
+		assert.equal(continueReading(solo, {}, { [A]: 999 }), null, "an unread 1-page file has no page below pages");
+		assert.equal(continueReading(solo, { [A]: { read: [1] } }, { [A]: 999 }), null, "a read 1-page file is finished");
+	});
+
+	it("skips a one-page file in the primary pick, however recently it was touched", () => {
+		const lib = library([subject("s1", "Physics")], [
+			material("m1", A, "s1", 1),
+			material("m2", B, "s1", 10),
+		]);
+		assert.deepEqual(continueReading(lib, { [A]: { read: [1] }, [B]: { read: [5] } }, { [A]: 999, [B]: 100 }), {
+			fileId: "m2", name: "m2.pdf", page: 5, pages: 10, subjectId: "s1",
+		});
+	});
+
+	it("skips a lowest-share subject whose only file is one page and tries the next subject", () => {
+		const lib = library([subject("s1", "Math"), subject("s2", "Physics")], [
+			material("m1", A, "s1", 1), // share 0/1, but no unfinished page to offer
+			material("m2", B, "s2", 10),
+		]);
+		assert.deepEqual(continueReading(lib, {}, {}), {
+			fileId: "m2", name: "m2.pdf", page: 1, pages: 10, subjectId: "s2",
+		});
+	});
+});
+
 describe("leastReadSubjects", () => {
 	it("dedupes shared copies by subject then id and sorts by read share then subject name", () => {
 		const lib = library([subject("s1", "Zoology"), subject("s2", "Algebra")], [
