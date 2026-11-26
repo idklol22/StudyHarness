@@ -49,6 +49,8 @@ describe("readiness and cards due", () => {
 		const future = card("future", "General", { due: NOW.getTime() + DAY });
 		assert.equal(cardsDue({ s1: [past, future] }, NOW), 1);
 		assert.equal(cardsDue({}, NOW), null);
+		assert.equal(cardsDue({ s1: [] }, NOW), null, "a subject with no cards is still missing data");
+		assert.equal(cardsDue({ s1: [future] }, NOW), 0, "cards that exist but are not due are a real zero");
 	});
 
 	it("links the subject with the most due cards, and omits the link when there are no cards", () => {
@@ -72,6 +74,22 @@ describe("nextExam", () => {
 		], NOW);
 		assert.deepEqual(result, { title: "today", date: "2026-11-26", days: 0 });
 		assert.equal(nextExam([], NOW), null);
+	});
+
+	it("keeps a date-only due from being dropped west of UTC", () => {
+		const previous = process.env.TZ;
+		process.env.TZ = "America/New_York";
+		try {
+			// 12:00 local on 2026-11-26 in UTC-5; a raw date-only due parses as
+			// UTC midnight and used to read as the previous local day (days = -1).
+			const now = new Date("2026-11-26T17:00:00.000Z");
+			assert.deepEqual(nextExam([exam("date-only", "2026-11-26")], now), {
+				title: "date-only", date: "2026-11-26", days: 0,
+			});
+		} finally {
+			if (previous === undefined) delete process.env.TZ;
+			else process.env.TZ = previous;
+		}
 	});
 });
 
@@ -153,5 +171,16 @@ describe("buildWidgets", () => {
 		assert.deepEqual(buildWidgets({
 			library: emptyLibrary(), cards: {}, chats: {}, deadlines: [], memories: {}, mtimes: {}, now: NOW,
 		}), { readiness: null, cardsDue: null, nextExam: null, continue: null, leastRead: null });
+	});
+
+	it("reports cardsDue: null for a subject that has no cards", () => {
+		const created = createSubject(emptyLibrary(), "Math");
+		const widgets = buildWidgets({
+			library: created.library, cards: { [created.subject.id]: [] }, chats: {},
+			deadlines: [], memories: {}, mtimes: {}, now: NOW,
+		});
+		assert.equal(widgets.cardsDue, null);
+		assert.equal(widgets.nextExam, null);
+		assert.equal(widgets.reviewHref, undefined);
 	});
 });

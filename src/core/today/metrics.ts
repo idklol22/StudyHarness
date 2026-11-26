@@ -8,7 +8,7 @@ import type { Card } from "../study/cards.ts";
 import { isDue } from "../study/fsrs.ts";
 import type { ChatPlacement, Deadline, Library, Material } from "../study/model.ts";
 import { daysUntil, materialTitle } from "../study/overview.ts";
-import { dateKeyOf } from "./date.ts";
+import { dateKeyOf, parseDateISO } from "./date.ts";
 import type { TodayContinue, TodayExam, TodayWidgets } from "./model.ts";
 
 export type CardsBySubject = Readonly<Record<string, readonly Card[]>>;
@@ -33,34 +33,39 @@ export function readiness(library: Library, cards: CardsBySubject, chats: ChatsB
 	return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
 }
 
-/** FSRS-due cards over every subject. Null when no subject cards were loaded at all. */
+/** FSRS-due cards over every subject. Null when no card exists at all (not zero). */
 export function cardsDue(cards: CardsBySubject, now?: Date | number): number | null {
-	const subjects = Object.keys(cards);
-	if (!subjects.length) return null;
 	const at = msOf(now);
 	let count = 0;
-	for (const subject of subjects) {
-		for (const card of cards[subject] ?? []) {
+	let total = 0;
+	for (const list of Object.values(cards)) {
+		for (const card of list ?? []) {
+			total++;
 			try { if (isDue(card.schedule, at)) count++; } catch { /* malformed schedule: not due */ }
 		}
 	}
-	return count;
+	return total ? count : null;
 }
 
-/** Earliest not-done exam due on or after today; `days` comes from daysUntil(). */
+/**
+ * Earliest not-done exam due on or after today. `days` is measured from the
+ * local date key, never from a raw date-only string: `new Date("2026-11-26")`
+ * is UTC midnight and reads as the previous day west of UTC.
+ */
 export function nextExam(deadlines: readonly Deadline[], now?: Date | number): TodayExam | null {
 	const candidates = deadlines
 		.filter((deadline) => !deadline.done && deadline.kind === "exam")
-		.map((deadline) => ({
-			deadline,
-			date: dateKeyOf(deadline.due),
-			days: daysUntil(deadline.due, now),
-			at: new Date(deadline.due).getTime(),
+		.map((deadline) => ({ deadline, date: dateKeyOf(deadline.due) }))
+		.filter((entry): entry is { deadline: Deadline; date: string } => entry.date !== null)
+		.map((entry) => ({
+			...entry,
+			days: daysUntil(parseDateISO(entry.date).toISOString(), now),
+			at: new Date(entry.deadline.due).getTime(),
 		}))
-		.filter((entry) => entry.date !== null && entry.days >= 0)
-		.sort((a, b) => a.date!.localeCompare(b.date!) || a.at - b.at || a.deadline.title.localeCompare(b.deadline.title));
+		.filter((entry) => entry.days >= 0)
+		.sort((a, b) => a.date.localeCompare(b.date) || a.at - b.at || a.deadline.title.localeCompare(b.deadline.title));
 	const first = candidates[0];
-	return first ? { title: first.deadline.title, date: first.date!, days: first.days } : null;
+	return first ? { title: first.deadline.title, date: first.date, days: first.days } : null;
 }
 
 /** The file memory touched most recently; page is the highest read page clamped into the file. */

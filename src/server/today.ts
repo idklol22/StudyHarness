@@ -34,7 +34,7 @@ const PULL_INTERVAL_MS = 30_000;
 let lastPullAt = 0;
 let lastSynced = false;
 
-/** Test seam: forget the gate without touching either JSON file. */
+/** Test seam: forget the gate and the sync status without touching either JSON file. */
 export function resetTodayPullGate(): void {
 	lastPullAt = 0;
 	lastSynced = false;
@@ -129,14 +129,19 @@ function studyPayload(resolved: Resolved, now: Date) {
 	return { library, cards, chats, deadlines: library.deadlines ?? [], memories, mtimes, now };
 }
 
-/** POST /ops — a hub push failure never becomes an HTTP error. */
+/** POST /ops — a hub push failure never becomes an HTTP error, but it is sync state. */
 async function pushTask(row: TaskRow, resolved: Resolved): Promise<boolean> {
 	const config = resolved.config();
-	if (!config) return false;
+	if (!config) {
+		lastSynced = false;
+		return false;
+	}
 	try {
 		await resolved.hub(config).pushOps([{ table: "task", row } as HubOp]);
+		lastSynced = true;
 		return true;
 	} catch {
+		lastSynced = false;
 		return false;
 	}
 }
@@ -159,13 +164,22 @@ export async function getToday(date: string, deps: TodayDeps = {}): Promise<Toda
 			try {
 				const pull = await resolved.hub(config).pull(cache.cursor);
 				cache = mergePull(cache, pull);
+				// Mirror hub task rows — tombstones included — so a later offline
+				// read cannot resurrect a deleted or completed Planner task.
+				let mirror = local;
+				for (const change of pull.changes) {
+					if (change.table === "task") mirror = mergeTaskIntoStore(mirror, change.row as TaskRow);
+				}
 				writeJson(resolved.cacheFile, cache);
+				writeJson(resolved.tasksFile, mirror);
 				lastSynced = true;
 			} catch {
 				lastSynced = false;
 			}
 		}
-		rows = cacheRows(cache, "task");
+		// Any failed hub call (pull here, or a push remembered from a write)
+		// makes tasks.json the response source; the cache is only used when synced.
+		rows = lastSynced ? cacheRows(cache, "task") : storeRows(local);
 	}
 
 	const categories = cacheRows(cache, "category");

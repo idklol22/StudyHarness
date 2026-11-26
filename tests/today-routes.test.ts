@@ -54,6 +54,16 @@ const readLocal = (): Record<string, TaskRow> =>
 const readCache = (): { cursor: number; rows: Record<string, Record<string, TaskRow | CategoryRow>> } =>
 	JSON.parse(fs.readFileSync(TODAY_HUB_CACHE_FILE, "utf8"));
 
+/** Seed the two records by hand so a test can make them legitimately diverge. */
+const writeLocal = (rows: Record<string, TaskRow>): void => {
+	fs.mkdirSync(path.dirname(TODAY_TASKS_FILE), { recursive: true });
+	fs.writeFileSync(TODAY_TASKS_FILE, JSON.stringify({ version: 1, rows }));
+};
+const writeCache = (value: { version: 1; cursor: number; rows: Record<string, Record<string, TaskRow | CategoryRow>> }): void => {
+	fs.mkdirSync(path.dirname(TODAY_HUB_CACHE_FILE), { recursive: true });
+	fs.writeFileSync(TODAY_HUB_CACHE_FILE, JSON.stringify(value));
+};
+
 const categoryRow = (): CategoryRow => ({
 	id: "c1", name: "Study", color: "#123456", icon: null, order: 1, linkedSubjectId: null,
 	archived: false, createdAt: "2026-11-01T00:00:00.000Z", updatedAt: "2026-11-01T00:00:00.000Z", deletedAt: null,
@@ -64,6 +74,10 @@ const taskRow = (id: string): TaskRow => ({
 	order: 0, done: false, completedAt: null, time: null, durationMin: null, rrule: null,
 	deadline: false, kind: "general", note: null, createdAt: "2026-11-20T00:00:00.000Z",
 	updatedAt: "2026-11-20T00:00:00.000Z", deletedAt: null,
+});
+
+const tombstone = (id: string, updatedAt: string): TaskRow => ({
+	...taskRow(id), title: `Deleted ${id}`, updatedAt, deletedAt: updatedAt,
 });
 
 describe("GET /api/today", () => {
@@ -256,5 +270,113 @@ describe("hub online / offline", () => {
 		const body = await res.json() as { synced: boolean; groups: Array<{ tasks: Array<{ id: string }> }> };
 		assert.equal(body.synced, false);
 		assert.ok(body.groups.some((group) => group.tasks.some((item) => item.id === task.id)));
+	});
+
+	it("uses the local store on a failed pull even when it diverges from the cache", async () => {
+		const older = "2026-11-20T00:00:00.000Z";
+		const newer = "2026-11-25T00:00:00.000Z";
+		writeLocal({
+			localNewer: { ...taskRow("localNewer"), title: "Local wins", updatedAt: newer },
+			hubDeletedStillLive: { ...taskRow("hubDeletedStillLive"), title: "Mirror live", updatedAt: newer },
+		});
+		writeCache({
+			version: 1, cursor: 7,
+			rows: { task: {
+				localNewer: { ...taskRow("localNewer"), title: "Hub older", updatedAt: older },
+				hubDeletedStillLive: tombstone("hubDeletedStillLive", newer),
+				cacheOnly: { ...taskRow("cacheOnly"), title: "Hub only", updatedAt: newer },
+			} },
+		});
+		process.env.HUB_URL = "https://hub.test";
+		process.env.HUB_TOKEN = "token-1";
+		globalThis.fetch = (async () => new Response("down", { status: 503 })) as typeof fetch;
+
+		const res = await GET(new Request("http://test/api/today?date=2026-11-26"));
+		assert.equal(res.status, 200);
+		const body = await res.json() as {
+			synced: boolean;
+			groups: Array<{ tasks: Array<{ id: string; title: string }> }>;
+		};
+		assert.equal(body.synced, false);
+		const items = body.groups.flatMap((group) => group.tasks);
+		assert.deepEqual(items.map((item) => item.id).sort(), ["hubDeletedStillLive", "localNewer"],
+			"the response comes from tasks.json, not from the cache's tombstone or cache-only row");
+		assert.equal(items.find((item) => item.id === "localNewer")?.title, "Local wins");
+		assert.equal(readCache().cursor, 7, "a failed pull leaves the cache untouched");
+	});
+
+	it("mirrors hub task rows including tombstones after a successful pull", async () => {
+		const now = "2026-11-26T01:00:00.000Z";
+		writeLocal({
+			hubDeleted: { ...taskRow("hubDeleted"), title: "Was live", updatedAt: "2026-11-20T00:00:00.000Z" },
+			localOnly: { ...taskRow("localOnly"), title: "Local only", updatedAt: "2026-11-24T00:00:00.000Z" },
+		});
+		writeCache({ version: 1, cursor: 3, rows: {} });
+		process.env.HUB_URL = "https://hub.test";
+		process.env.HUB_TOKEN = "token-1";
+		globalThis.fetch = (async (input) => {
+			assert.ok(String(input).includes("/sync"), "only the pull should run");
+			return Response.json({
+				changes: [
+					{ table: "task", row: tombstone("hubDeleted", now) },
+					{ table: "task", row: { ...taskRow("hubTask"), title: "From hub", updatedAt: now } },
+				],
+				cursor: 4, more: false,
+			});
+		}) as typeof fetch;
+
+		const first = await GET(new Request("http://test/api/today?date=2026-11-26"));
+		assert.equal((await first.json() as { synced: boolean }).synced, true);
+		assert.equal(readCache().cursor, 4);
+		assert.ok(readLocal().hubDeleted?.deletedAt, "the tombstone must reach the local mirror");
+		assert.equal(readLocal().hubTask?.title, "From hub");
+		assert.equal(readLocal().localOnly?.title, "Local only", "local-only rows survive");
+
+		delete process.env.HUB_URL;
+		delete process.env.HUB_TOKEN;
+		const offline = await GET(new Request("http://test/api/today?date=2026-11-26"));
+		const body = await offline.json() as {
+			synced: boolean;
+			groups: Array<{ tasks: Array<{ id: string }> }>;
+		};
+		assert.equal(body.synced, false);
+		const ids = body.groups.flatMap((group) => group.tasks.map((item) => item.id));
+		assert.deepEqual(ids.sort(), ["hubTask", "localOnly"], "the deleted row must not reappear offline");
+	});
+
+	it("keeps synced:false on a gated GET after a failed push", async () => {
+		process.env.HUB_URL = "https://hub.test";
+		process.env.HUB_TOKEN = "token-1";
+		globalThis.fetch = (async (input) => {
+			const url = String(input);
+			if (url.includes("/sync")) return Response.json({ changes: [], cursor: 1, more: false });
+			if (url.endsWith("/ops")) return new Response("boom", { status: 500 });
+			throw new Error(`Unexpected hub URL ${url}`);
+		}) as typeof fetch;
+		const first = await GET(new Request("http://test/api/today?date=2026-11-26"));
+		assert.equal((await first.json() as { synced: boolean }).synced, true);
+		const written = await POST(jsonRequest({ title: "Failed save", date: "2026-11-26" }, "POST"));
+		assert.equal((await written.json() as { synced: boolean }).synced, false);
+		const second = await GET(new Request("http://test/api/today?date=2026-11-26"));
+		assert.equal((await second.json() as { synced: boolean }).synced, false,
+			"the gate suppresses a pull, so the failed push still decides the label");
+	});
+
+	it("clears a failed pull after a successful push", async () => {
+		process.env.HUB_URL = "https://hub.test";
+		process.env.HUB_TOKEN = "token-1";
+		globalThis.fetch = (async (input) => {
+			const url = String(input);
+			if (url.includes("/sync")) return new Response("down", { status: 503 });
+			if (url.endsWith("/ops")) return Response.json({ applied: 1, cursor: 2 });
+			throw new Error(`Unexpected hub URL ${url}`);
+		}) as typeof fetch;
+		const first = await GET(new Request("http://test/api/today?date=2026-11-26"));
+		assert.equal((await first.json() as { synced: boolean }).synced, false);
+		const written = await POST(jsonRequest({ title: "Now saved", date: "2026-11-26" }, "POST"));
+		assert.equal((await written.json() as { synced: boolean }).synced, true);
+		const second = await GET(new Request("http://test/api/today?date=2026-11-26"));
+		assert.equal((await second.json() as { synced: boolean }).synced, true,
+			"the successful push replaces the earlier failed pull");
 	});
 });
