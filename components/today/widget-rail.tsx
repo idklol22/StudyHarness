@@ -32,6 +32,8 @@ const DRAGGING = styles.dragging ?? "dragging";
 const MAP_HREF = "/?view=map";
 const FOCUS_START = 1500;
 const PAGES = ["Study", "More"] as const;
+/** Safety net for browsers that never fire `scrollend` after a programmatic scroll. */
+const PENDING_SCROLL_FALLBACK_MS = 600;
 const clampPage = (value: number): 0 | 1 => {
 	const next = Number.isFinite(value) ? Math.round(value) : 0;
 	return Math.min(PAGES.length - 1, Math.max(0, next)) as 0 | 1;
@@ -45,7 +47,7 @@ const LABEL = "truncate text-[11px] font-semibold uppercase tracking-[.08em] tex
 const VALUE = "truncate text-[24px] font-semibold leading-none";
 const MUTED = "text-muted-foreground";
 
-type Drag = { x: number; y: number; left: number; page: 0 | 1; armed: boolean };
+type Drag = { x: number; y: number; left: number; page: 0 | 1; armed: boolean; pointerId: number };
 
 function FocusTile() {
 	const [seconds, setSeconds] = useState(FOCUS_START);
@@ -98,6 +100,8 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 	const pageRef = useRef(page);
 	/** Non-null while a programmatic smooth scroll is in flight: the page it is heading to. */
 	const pendingRef = useRef<number | null>(null);
+	/** Timeout that finalises a pending scroll on browsers without `scrollend`. */
+	const pendingTimeoutRef = useRef<number | null>(null);
 	/** Last observed scroller width, so the observer only reacts to real width changes. */
 	const widthRef = useRef(0);
 	/** A mouse drag in progress; armed only once it passes the 8px/axis threshold. */
@@ -122,6 +126,32 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 		element.style.scrollBehavior = previous;
 	}, []);
 
+	/** Apply whatever page the scroller is showing right now. */
+	const applyDerivedPage = useCallback((): void => {
+		const element = scroller.current;
+		if (!element) return;
+		const derived = clampPage(widgetPageFromOffset(element.scrollLeft, element.clientWidth, PAGES.length, WIDGET_PAGE_GUTTER));
+		if (derived !== pageRef.current) {
+			pageRef.current = derived;
+			setPage(derived);
+		}
+	}, []);
+
+	/** Drop the pending programmatic target and its safety timer. */
+	const clearPending = useCallback((): void => {
+		pendingRef.current = null;
+		if (pendingTimeoutRef.current !== null) {
+			window.clearTimeout(pendingTimeoutRef.current);
+			pendingTimeoutRef.current = null;
+		}
+	}, []);
+
+	/** The definitive end of any scroll: user input overrides a pending target. */
+	const finishScroll = useCallback((): void => {
+		clearPending();
+		applyDerivedPage();
+	}, [applyDerivedPage, clearPending]);
+
 	/** Re-derive the page from the live scroll position, but not mid-animation. */
 	const syncFromScroll = useCallback((): void => {
 		const element = scroller.current;
@@ -129,24 +159,25 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 		const derived = clampPage(widgetPageFromOffset(element.scrollLeft, element.clientWidth, PAGES.length, WIDGET_PAGE_GUTTER));
 		if (pendingRef.current !== null) {
 			// Ignore the in-between smooth-scroll frames so the name, dots and arrows
-			// cannot flash back to the previous page; a swipe overrides the target.
+			// cannot flash back to the previous page; a swipe still wins at scrollend.
 			if (derived !== pendingRef.current) return;
-			pendingRef.current = null;
+			clearPending();
 		}
-		if (derived !== pageRef.current) {
-			pageRef.current = derived;
-			setPage(derived);
-		}
-	}, []);
+		applyDerivedPage();
+	}, [applyDerivedPage, clearPending]);
 
 	const goTo = useCallback((next: number): void => {
 		const target = clampPage(next);
-		// Clicking the current page starts no scroll, so it must not strand a pending target.
-		if (target !== pageRef.current) pendingRef.current = target;
+		clearPending(); // a new command supersedes any scroll still in flight
+		if (target !== pageRef.current) {
+			pendingRef.current = target;
+			// Browsers without `scrollend` still settle here when a swipe takes over.
+			pendingTimeoutRef.current = window.setTimeout(finishScroll, PENDING_SCROLL_FALLBACK_MS);
+		}
 		pageRef.current = target;
 		setPage(target);
 		scrollToPage(target, true);
-	}, [scrollToPage]);
+	}, [clearPending, finishScroll, scrollToPage]);
 
 	const clearDrag = useCallback((swallowClick: boolean): void => {
 		dragRef.current = null;
@@ -158,18 +189,27 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 		}
 	}, []);
 
-	/** An interrupted drag lands on the page the browser is already showing. */
-	const snapToCurrent = useCallback((): void => {
-		if (!dragRef.current?.armed) {
-			dragRef.current = null;
-			return;
-		}
-		clearDrag(true);
+	/** Finish an armed drag: release capture, restore the tiles and snap. */
+	const finishDrag = useCallback((pointerId: number, clientX?: number): void => {
+		const drag = dragRef.current;
+		if (!drag || drag.pointerId !== pointerId) return;
 		const element = scroller.current;
-		if (!element) return;
-		const current = widgetPageFromOffset(element.scrollLeft, element.clientWidth, PAGES.length, WIDGET_PAGE_GUTTER);
-		goTo(current);
+		if (element?.hasPointerCapture(pointerId)) element.releasePointerCapture(pointerId);
+		const armed = drag.armed;
+		clearDrag(armed);
+		if (!armed || !element) return;
+		// With a clientX, flip from the press point; otherwise snap to the page already shown.
+		const target = clientX === undefined
+			? widgetPageFromOffset(element.scrollLeft, element.clientWidth, PAGES.length, WIDGET_PAGE_GUTTER)
+			: widgetPageAfterDrag(drag.page, clientX - drag.x);
+		goTo(target);
 	}, [clearDrag, goTo]);
+
+	/** An interrupted drag (blur, pointercancel) lands on the page already shown. */
+	const snapToCurrent = useCallback((): void => {
+		const drag = dragRef.current;
+		if (drag) finishDrag(drag.pointerId);
+	}, [finishDrag]);
 
 	// Restore the persisted page before the observer can reinterpret a stale
 	// pixel offset, and land it instantly rather than animating on every load.
@@ -217,49 +257,90 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 			const width = element.clientWidth;
 			if (!width || width === widthRef.current) return;
 			widthRef.current = width;
-			pendingRef.current = null; // the correction lands instantly at the target
+			clearPending(); // the correction lands instantly at the target
 			scrollToPage(pageRef.current, false);
 			syncFromScroll();
 		});
 		observer.observe(element);
 		return () => observer.disconnect();
-	}, [scrollToPage, syncFromScroll]);
+	}, [clearPending, scrollToPage, syncFromScroll]);
 
-	// `scrollend` is the definitive end of a programmatic or user scroll. Browsers
-	// without it still settle through the target match in syncFromScroll.
+	// `scrollend` is the definitive end of a programmatic or user scroll: it
+	// always clears the pending target and applies the final derived page, so a
+	// swipe can take over from a dot/arrow/keyboard animation.
 	useEffect(() => {
 		const element = scroller.current;
 		if (!element) return;
-		element.addEventListener("scrollend", syncFromScroll);
-		return () => element.removeEventListener("scrollend", syncFromScroll);
-	}, [syncFromScroll]);
+		element.addEventListener("scrollend", finishScroll);
+		return () => element.removeEventListener("scrollend", finishScroll);
+	}, [finishScroll]);
+
+	// Pointer capture normally delivers pointerup to the scroller even when the
+	// mouse is released elsewhere; these window listeners cover browsers that
+	// drop the capture, so a drag can never stay armed and snap-less.
+	useEffect(() => {
+		const finishUp = (event: PointerEvent): void => {
+			const drag = dragRef.current;
+			if (drag && drag.pointerId === event.pointerId) finishDrag(drag.pointerId, event.clientX);
+		};
+		const finishCancel = (event: PointerEvent): void => {
+			const drag = dragRef.current;
+			if (drag && drag.pointerId === event.pointerId) finishDrag(drag.pointerId);
+		};
+		window.addEventListener("pointerup", finishUp);
+		window.addEventListener("pointercancel", finishCancel);
+		return () => {
+			window.removeEventListener("pointerup", finishUp);
+			window.removeEventListener("pointercancel", finishCancel);
+		};
+	}, [finishDrag]);
 
 	useEffect(() => {
 		window.addEventListener("blur", snapToCurrent);
 		return () => window.removeEventListener("blur", snapToCurrent);
 	}, [snapToCurrent]);
 
+	useEffect(() => () => {
+		if (pendingTimeoutRef.current !== null) window.clearTimeout(pendingTimeoutRef.current);
+	}, []);
+
 	const onPointerDown = (event: React.PointerEvent<HTMLDivElement>): void => {
+		const element = scroller.current;
+		// Stale state from a pointer released off the rail must not leave snapping
+		// disabled, pointer-events suppressed or a grabbing cursor behind.
+		if (element) {
+			element.classList.remove(DRAGGING);
+			const stale = dragRef.current;
+			if (stale && element.hasPointerCapture(stale.pointerId)) element.releasePointerCapture(stale.pointerId);
+			dragRef.current = null;
+		}
 		// Touch/trackpad keep their native snap-scroll; this is a mouse-only drag.
 		if (event.pointerType !== "mouse" || event.button !== 0) return;
 		const target = event.target;
 		if (target instanceof Element && target.closest("input,textarea,button,a,select,[data-widget-badge]")) return;
-		const element = scroller.current;
 		if (!element) return;
 		swallowClickRef.current = false;
+		try {
+			// Capture keeps subsequent moves and the final pointerup on the scroller
+			// even when the mouse is released over the header or another card.
+			element.setPointerCapture(event.pointerId);
+		} catch {
+			// If capture is unavailable the window fallback still ends the drag.
+		}
 		dragRef.current = {
 			x: event.clientX,
 			y: event.clientY,
 			left: element.scrollLeft,
 			page: pageRef.current,
 			armed: false,
+			pointerId: event.pointerId,
 		};
 	};
 
 	const onPointerMove = (event: React.PointerEvent<HTMLDivElement>): void => {
 		const drag = dragRef.current;
 		const element = scroller.current;
-		if (!drag || !element || !(event.buttons & 1)) return;
+		if (!drag || drag.pointerId !== event.pointerId || !element || !(event.buttons & 1)) return;
 		const dx = event.clientX - drag.x;
 		const dy = event.clientY - drag.y;
 		if (!drag.armed) {
@@ -272,11 +353,11 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 	};
 
 	const onPointerUp = (event: React.PointerEvent<HTMLDivElement>): void => {
-		const drag = dragRef.current;
-		if (!drag) return;
-		const armed = drag.armed;
-		clearDrag(armed);
-		if (armed) goTo(widgetPageAfterDrag(drag.page, event.clientX - drag.x));
+		finishDrag(event.pointerId, event.clientX);
+	};
+
+	const onPointerCancel = (event: React.PointerEvent<HTMLDivElement>): void => {
+		finishDrag(event.pointerId);
 	};
 
 	const onClickCapture = (event: React.MouseEvent<HTMLDivElement>): void => {
@@ -348,7 +429,7 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 				onPointerDown={onPointerDown}
 				onPointerMove={onPointerMove}
 				onPointerUp={onPointerUp}
-				onPointerCancel={snapToCurrent}
+				onPointerCancel={onPointerCancel}
 				onClickCapture={onClickCapture}
 				onKeyDown={onKeyDown}
 				className={`${styles.railScroller} w-full min-w-0 flex-1 min-h-0`}
