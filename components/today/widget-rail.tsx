@@ -239,6 +239,8 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 	const longPressRef = useRef<LongPress | null>(null);
 	const tileDragRef = useRef<TileDrag | null>(null);
 	const resizeRef = useRef<ResizeDrag | null>(null);
+	/** Blocks the click synthesized by a pointer resize from the keyboard handler. */
+	const resizeClickGuardRef = useRef(false);
 
 	const activePages = useMemo(() => activeWidgetPages(layout, editing), [layout, editing]);
 	const sizesForRender: Partial<Record<WidgetId, WidgetSize>> = { ...layout.sizes, ...previewSizes };
@@ -251,6 +253,13 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 		swallowClickRef.current = true;
 		// `click` is dispatched after `pointerup` but before a 0ms timer.
 		window.setTimeout(() => { swallowClickRef.current = false; }, 0);
+	}, []);
+
+	/** A pointer resize is committed on pointerup; its trailing click must not
+	    also cycle the size through the grip's keyboard activation handler. */
+	const swallowResizeClick = useCallback((): void => {
+		resizeClickGuardRef.current = true;
+		window.setTimeout(() => { resizeClickGuardRef.current = false; }, 0);
 	}, []);
 
 	/** Move the scroller to a page. "auto" suppresses the stylesheet's smooth scroll. */
@@ -378,12 +387,27 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 	}, [swallowClick]);
 
 	const enterEdit = useCallback((): void => {
+		// A long-press timer armed before this transition must not fire afterwards
+		// and re-enter edit mode. A press that already fired is kept until pointerup
+		// so its trailing click (e.g. on the map link) is still swallowed.
+		const press = longPressRef.current;
+		if (press && !press.fired) {
+			if (press.timer) window.clearTimeout(press.timer);
+			longPressRef.current = null;
+		}
 		setPickerPage(null);
 		editingRef.current = true;
 		setEditing(true);
 	}, []);
 
 	const exitEdit = useCallback((): void => {
+		// Leaving edit mode drops any pending long press entirely; there is no
+		// click left to swallow once the editor is gone.
+		const press = longPressRef.current;
+		if (press) {
+			if (press.timer) window.clearTimeout(press.timer);
+			longPressRef.current = null;
+		}
 		setPickerPage(null);
 		tileDragRef.current = null;
 		resizeRef.current = null;
@@ -526,6 +550,7 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 				clearPreview(resize.id);
 				dispatch({ type: "resize", id: resize.id, size });
 				swallowClick();
+				swallowResizeClick();
 			}
 			const tile = tileDragRef.current;
 			if (tile && tile.pointerId === event.pointerId) {
@@ -565,7 +590,7 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 			window.removeEventListener("pointerup", onUp);
 			window.removeEventListener("pointercancel", onCancel);
 		};
-	}, [cancelLongPress, cancelTileDrag, clearPreview, dispatch, finishDrag, swallowClick]);
+	}, [cancelLongPress, cancelTileDrag, clearPreview, dispatch, finishDrag, swallowClick, swallowResizeClick]);
 
 	useEffect(() => {
 		window.addEventListener("blur", snapToCurrent);
@@ -707,6 +732,9 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 	};
 
 	const onResizePointerDown = (event: React.PointerEvent<HTMLButtonElement>, id: WidgetId): void => {
+		// Only a primary-button press starts a resize. Other buttons keep the
+		// normal tile / context-menu behaviour, so return before preventing them.
+		if (event.button !== 0 || (typeof event.isPrimary === "boolean" && !event.isPrimary)) return;
 		event.preventDefault();
 		event.stopPropagation();
 		cancelLongPress(false);
@@ -906,6 +934,8 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 						>
 							{SIZE_LABEL[size]}
 						</button>
+						{/* Enter/Space activates a focused grip; the click after a
+						    completed pointer resize is guarded so it cannot cycle twice. */}
 						<button
 							type="button"
 							data-widget-badge="resize"
@@ -913,6 +943,7 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 							title="Resize widget"
 							className={`${styles.badge ?? ""} ${styles.badgeResize ?? ""}`}
 							onPointerDown={(event) => onResizePointerDown(event, id)}
+							onClick={() => { if (resizeClickGuardRef.current) return; dispatch({ type: "cycleSize", id }); }}
 						/>
 					</>
 				)}
@@ -942,7 +973,7 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 							aria-label={`${name} page`}
 							aria-current={page === index ? "page" : undefined}
 							onClick={() => goTo(index)}
-							className={`h-[6px] rounded-full cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ${page === index ? "w-[16px] bg-foreground" : "w-[6px] bg-border"} ${dropTarget?.kind === "page" && dropTarget.page === (index === 0 ? "study" : "more") ? styles.dotDropTarget ?? "" : ""}`}
+							className={`h-[6px] rounded-full cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ${page === index ? "w-[16px] bg-foreground" : "w-[6px] bg-border"} ${editing ? styles.dotHit ?? "" : ""} ${dropTarget?.kind === "page" && dropTarget.page === (index === 0 ? "study" : "more") ? styles.dotDropTarget ?? "" : ""}`}
 						/>
 					))}
 				</div>
@@ -991,7 +1022,7 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 							data-widget-grid=""
 							aria-label={index === 0 ? "Study widgets" : "More widgets"}
 							hidden={!visible}
-							className={`${styles.page ?? ""} h-full ${editing ? styles.editing ?? "" : ""} ${visible ? "" : styles.pageHidden ?? ""}`}
+							className={`${styles.page ?? ""} h-full ${editing ? styles.editing ?? "" : ""} ${visible ? "" : styles.pageHidden ?? ""} ${dropTarget?.kind === "page" && dropTarget.page === tilePage ? styles.dropTarget ?? "" : ""}`}
 						>
 							{layout.pages[tilePage].map((id) => renderTile(id, tilePage))}
 							{editing && (

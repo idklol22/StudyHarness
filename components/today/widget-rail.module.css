@@ -202,6 +202,18 @@
 	outline-offset:2px;
 }
 
+/* The dots stay 6px visually, but in edit mode they are page drop targets and
+   need a real hit area. The inset pseudo-element does not change the layout. */
+.dotHit {
+	position:relative;
+}
+
+.dotHit::before {
+	content:"";
+	position:absolute;
+	inset:-6px;
+}
+
 .ghost {
 	position:fixed;
 	z-index:50;
