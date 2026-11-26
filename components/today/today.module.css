@@ -4,18 +4,26 @@
 
 .grid {
 	display: grid;
-	grid-template-columns: 372px minmax(420px, 1fr) 348px;
+	grid-template-columns: var(--today-columns);
 	gap: 16px;
 	padding: 20px;
 	flex: 1;
 	min-height: 0;
-	overflow: auto;
+	overflow-x: hidden;
+	overflow-y: auto;
 }
 
 .calendar,
 .tasks,
 .rail {
 	min-width: 0;
+}
+
+/* Two/one column modes put the rail on its own row, spanning the grid. */
+.railBelow {
+	grid-column: 1 / -1;
+	width: 100%;
+	max-width: 100%;
 }
 
 /* T64 — the calendar card itself. Tailwind owns the 372px desktop width; this
@@ -68,7 +76,7 @@
 	flex: 0 0 100%;
 	scroll-snap-align: start;
 	display: grid;
-	grid-template-columns: repeat(2, 1fr);
+	grid-template-columns: repeat(2, minmax(0, 1fr));
 	grid-template-rows: repeat(5, 1fr);
 	gap: 8px;
 	min-width: 0;
@@ -99,32 +107,4 @@
 .miniMap {
 	position: absolute;
 	inset: 0;
-}
-
-@media (max-width: 1199px) {
-	.grid {
-		grid-template-columns: 372px minmax(420px, 1fr);
-	}
-
-	.rail {
-		grid-column: 1 / -1;
-	}
-}
-
-@media (max-width: 859px) {
-	.grid {
-		grid-template-columns: minmax(0, 1fr);
-	}
-
-	.calendar,
-	.tasks,
-	.rail {
-		grid-column: 1 / -1;
-		width: 100%;
-	}
-
-	.card {
-		width: 100%;
-		max-width: 372px;
-	}
 }

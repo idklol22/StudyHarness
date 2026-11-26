@@ -22,8 +22,8 @@ const GHOST =
 	"flex h-[24px] w-[24px] items-center justify-center rounded-md text-muted-foreground cursor-pointer hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
 const TILE =
 	"border border-border rounded-xl bg-card p-3.5 min-w-0 min-h-0 flex flex-col gap-1 hover:border-border-strong focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
-const LABEL = "text-[11px] font-semibold uppercase tracking-[.08em] text-muted-foreground";
-const VALUE = "text-[24px] font-semibold leading-none";
+const LABEL = "truncate text-[11px] font-semibold uppercase tracking-[.08em] text-muted-foreground";
+const VALUE = "truncate text-[24px] font-semibold leading-none";
 const MUTED = "text-muted-foreground";
 
 function FocusTile() {
@@ -70,7 +70,7 @@ function FocusTile() {
 	);
 }
 
-export function WidgetRail({ date, widgets }: { date: string; widgets: TodayWidgets }) {
+export function WidgetRail({ date, widgets, width }: { date: string; widgets: TodayWidgets; width: number }) {
 	const scroller = useRef<HTMLDivElement>(null);
 	const [page, setPage] = useState(0);
 	/** Authoritative page for the callbacks below (which must not re-subscribe on every render). */
@@ -163,12 +163,16 @@ export function WidgetRail({ date, widgets }: { date: string; widgets: TodayWidg
 	);
 
 	return (
-		<div data-testid="widget-rail" className="w-[348px] max-w-full flex flex-col gap-2 min-h-0">
-			<div data-testid="widget-rail-header" className="h-[28px] flex items-center gap-1.5 px-0.5">
-				<span className={`text-[11px] font-semibold uppercase tracking-[.08em] ${MUTED}`}>
+		<div
+			data-testid="widget-rail"
+			className="w-full min-w-0 flex flex-col gap-2 min-h-0"
+			style={{ width: `${width}px`, maxWidth: "100%" }}
+		>
+			<div data-testid="widget-rail-header" className="h-[28px] flex items-center gap-1.5">
+				<span className={`min-w-0 truncate text-[11px] font-semibold uppercase tracking-[.08em] ${MUTED}`}>
 					{PAGES[page]}
 				</span>
-				<div data-testid="widget-page-dots" className="ml-auto flex items-center gap-1.5">
+				<div data-testid="widget-page-dots" className="ml-auto flex shrink-0 items-center gap-1.5">
 					{PAGES.map((name, index) => (
 						<button
 							key={name}
@@ -181,7 +185,7 @@ export function WidgetRail({ date, widgets }: { date: string; widgets: TodayWidg
 						/>
 					))}
 				</div>
-				<div className="flex items-center">
+				<div className="flex shrink-0 items-center">
 					<button type="button" data-testid="widget-prev-page" aria-label="Previous page" onClick={() => goTo(page - 1)} className={GHOST}>
 						‹
 					</button>
@@ -195,7 +199,7 @@ export function WidgetRail({ date, widgets }: { date: string; widgets: TodayWidg
 				ref={scroller}
 				data-testid="widget-scroller"
 				onScroll={syncFromScroll}
-				className={`${styles.railScroller} flex-1 min-h-0 overflow-x-auto overscroll-x-contain`}
+				className={`${styles.railScroller} w-full min-w-0 flex-1 min-h-0 overflow-x-auto overscroll-x-contain`}
 			>
 				<section data-testid="widget-page-study" aria-label="Study widgets" className={`${styles.widgetPage} h-full`}>
 					<div data-testid="widget-readiness" className={`${TILE} ${styles.tileWide}`}>
@@ -226,7 +230,7 @@ export function WidgetRail({ date, widgets }: { date: string; widgets: TodayWidg
 						<span className={LABEL}>Next exam</span>
 						<span className={`${VALUE} ${exam == null ? MUTED : ""}`}>{formatCountdown(exam?.days ?? null)}</span>
 						{exam && <span className="mt-auto truncate text-[12px]">{exam.title}</span>}
-						{exam && <span className={`text-[11px] ${MUTED}`}>{exam.date}</span>}
+						{exam && <span className={`truncate text-[11px] ${MUTED}`}>{exam.date}</span>}
 					</div>
 
 					<a

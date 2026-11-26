@@ -7,11 +7,13 @@
  * just edited is never blanked by a later response.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type React from "react";
 import { SearchIcon } from "lucide-react";
 import { SidebarToggle } from "@/components/sidebar";
 import { openModelPicker } from "@/components/setup-cta";
 import { countDone, countTasks, insertTaskView, localDateISO, replaceTaskView } from "@/src/core";
+import { todayLayout } from "@/src/core/today/layout";
 import { CalendarCard } from "./calendar-card";
 import { NewChatDialog } from "./new-chat-dialog";
 import { TasksCard } from "./tasks-card";
@@ -45,6 +47,10 @@ export function TodayScreen({
 	const [reloadKey, setReloadKey] = useState(0);
 	const [state, setState] = useState<FetchState>({ data: null, loading: true, error: null });
 	const [newChatOpen, setNewChatOpen] = useState(false);
+	/** T70 — the grid, not the viewport, owns the column widths. 1160 is the
+	 *  pre-measure three-column default; the effect replaces it on first paint. */
+	const gridRef = useRef<HTMLElement>(null);
+	const [layout, setLayout] = useState(() => todayLayout(1160));
 	const selected = pickedDate ?? date;
 	const onSelect = useCallback((next: string) => {
 		setPickedDate(next);
@@ -102,6 +108,26 @@ export function TodayScreen({
 		return () => { live = false; controller.abort(); };
 	}, [date, reloadKey]);
 
+	/** Measure the content box (clientWidth minus the 20px padding on each
+	 *  side). A sidebar toggle or an Electron resize changes clientWidth, so
+	 *  the observer keeps the rail in step with the main column. */
+	useEffect(() => {
+		const grid = gridRef.current;
+		if (!grid) return;
+		let lastWidth: number | null = null;
+		const measure = () => {
+			const width = grid.clientWidth - 40;
+			if (Object.is(width, lastWidth)) return;
+			lastWidth = width;
+			setLayout(todayLayout(width));
+		};
+		measure();
+		if (typeof ResizeObserver === "undefined") return;
+		const observer = new ResizeObserver(measure);
+		observer.observe(grid);
+		return () => observer.disconnect();
+	}, []);
+
 	const onSearch = () => {
 		openModelPicker();
 		// The picker's fuzzy field already focuses itself on mount; nudge it
@@ -145,7 +171,12 @@ export function TodayScreen({
 				</button>
 			</header>
 
-			<main className={styles.grid}>
+			<main
+				ref={gridRef}
+				data-layout={layout.mode}
+				className={styles.grid}
+				style={{ "--today-columns": layout.gridTemplateColumns, "--today-rail": `${layout.railWidth}px` } as React.CSSProperties}
+			>
 				<section className={styles.calendar} data-testid="today-calendar-slot">
 					{state.data ? (
 						<CalendarCard
@@ -179,9 +210,9 @@ export function TodayScreen({
 						<p className="text-[13px] text-muted-foreground">Loading…</p>
 					)}
 				</section>
-				<section className={styles.rail} data-testid="today-rail-slot">
+				<section className={`${styles.rail} ${layout.railBelow ? styles.railBelow : ""}`} data-testid="today-rail-slot">
 					{state.data ? (
-						<WidgetRail date={date} widgets={state.data.widgets} />
+						<WidgetRail date={date} widgets={state.data.widgets} width={layout.railWidth} />
 					) : state.error ? (
 						<p className="text-[13px] text-muted-foreground">{state.error}</p>
 					) : (
