@@ -1,0 +1,42 @@
+/* T63 — the three Today slots. Column widths and breakpoints are owned here
+   so T64/T65/T66 can replace slot contents without touching the grid. All
+   colours come from the app's theme tokens (no literals, no glass). */
+
+.grid {
+	display: grid;
+	grid-template-columns: 372px minmax(420px, 1fr) 348px;
+	gap: 16px;
+	padding: 20px;
+	flex: 1;
+	min-height: 0;
+	overflow: auto;
+}
+
+.calendar,
+.tasks,
+.rail {
+	min-width: 0;
+}
+
+@media (max-width: 1199px) {
+	.grid {
+		grid-template-columns: 372px minmax(420px, 1fr);
+	}
+
+	.rail {
+		grid-column: 1 / -1;
+	}
+}
+
+@media (max-width: 859px) {
+	.grid {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.calendar,
+	.tasks,
+	.rail {
+		grid-column: 1 / -1;
+		width: 100%;
+	}
+}
