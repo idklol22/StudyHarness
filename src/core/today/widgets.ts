@@ -50,6 +50,42 @@ export function formatDateTile(date: string): { weekday: string; day: string; mo
 	};
 }
 
+/** An RGB triple, each channel 0–255. Used by the ambient canvas widgets. */
+export type Rgb = readonly [number, number, number];
+
+/**
+ * T116 — CSS colour → RGB triplet for canvas painting. Accepts `#rrggbb`
+ * (and `#rgb`) plus `rgb(r,g,b)`, ignores whitespace and falls back unchanged
+ * when the value is malformed. Pure: no DOM, no globals.
+ */
+export function parseCssColor(value: string, fallback: Rgb): Rgb {
+	const normalise = (input: string): Rgb | null => {
+		if (typeof input !== "string") return null;
+		const text = input.trim();
+		const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(text);
+		if (hex) {
+			const digits = hex[1]!;
+			const full = digits.length === 3 ? digits.split("").map((c) => c + c).join("") : digits;
+			return [
+				parseInt(full.slice(0, 2), 16),
+				parseInt(full.slice(2, 4), 16),
+				parseInt(full.slice(4, 6), 16),
+			];
+		}
+		const fn = /^rgb\(\s*([^)]*)\)$/i.exec(text);
+		if (fn) {
+			const parts = fn[1]!.split(/[\s,/]+/).filter(Boolean);
+			if (parts.length !== 3) return null;
+			const channels = parts.slice(0, 3).map((part) => Number(part));
+			if (channels.some((channel) => !Number.isFinite(channel))) return null;
+			return channels.map((channel) => Math.min(255, Math.max(0, Math.round(channel)))) as unknown as Rgb;
+		}
+		return null;
+	};
+	const parsed = normalise(value);
+	return parsed ?? fallback;
+}
+
 export type MiniMapNodeKind = "subject" | "topic" | "idea";
 
 /** T91 — topic/idea dots are faded so the subject labels stay readable. */

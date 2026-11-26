@@ -110,8 +110,30 @@
 	75% { transform:rotate(0.6deg); }
 }
 
-@media (prefers-reduced-motion:reduce) {
+@media (prefers-reduced-motion: reduce) {
 	.editingTile { animation:none; }
+	.tile { transition:none; }
+}
+
+/* T116 — ambient canvases. The tile stays a normal grid occupant; the canvas
+   only fills its own body. Pixelated upscaling is deliberate for clouds/pond. */
+.widgetCanvasFill {
+	position:absolute;
+	inset:0;
+	min-width:0;
+	min-height:0;
+}
+
+.widgetCanvas {
+	image-rendering:pixelated;
+}
+
+/* Pond glass: the time and date sit in the bottom-left, over the water. The
+   positioning comes from the tile's utility classes; CSS only adds the scrim
+   shadow so the glyphs stay legible on the brightest ripples. */
+.pondGlass {
+	pointer-events:none;
+	text-shadow:0 1px 2px var(--lh-scrim);
 }
 
 .badge {

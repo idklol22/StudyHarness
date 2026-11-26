@@ -46,7 +46,7 @@ describe("widgetLayoutReducer", () => {
 	it("toggles a widget off to hidden and back on to its default page", () => {
 		const off = widgetLayoutReducer(DEFAULT_WIDGET_LAYOUT, { type: "toggle", id: "date" });
 		assert.equal(off.pages.more.includes("date"), false);
-		assert.deepEqual(off.hidden, ["date"]);
+		assert.equal(off.hidden.at(-1), "date");
 		assertInvariant(off);
 
 		const on = widgetLayoutReducer(off, { type: "toggle", id: "date" });
@@ -137,10 +137,11 @@ describe("packWidgetLayout", () => {
 		]);
 	});
 
-	it("packs the full default eight-widget set with no overlaps", () => {
+	it("packs every registered widget with no overlaps", () => {
 		const placed = packWidgetLayout(ALL_IDS, {});
+		assert.equal(placed.length, WIDGET_REGISTRY.length);
 		assert.deepEqual(placed.map((entry) => [entry.row, entry.col]), [
-			[0, 0], [1, 0], [1, 1], [2, 0], [4, 0], [5, 0], [6, 0], [6, 1],
+			[0, 0], [1, 0], [1, 1], [2, 0], [4, 0], [5, 0], [6, 0], [6, 1], [7, 0], [8, 0], [9, 0],
 		]);
 		const cells = new Set<string>();
 		for (const entry of placed) {

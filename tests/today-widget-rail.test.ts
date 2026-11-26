@@ -66,18 +66,19 @@ describe("widget page geometry", () => {
 });
 
 describe("widget layout state", () => {
-	it("registers eight widgets and leaves the decorative tile out", () => {
+	it("registers the eleven widgets and leaves the decorative tile out", () => {
 		assert.deepEqual(WIDGET_REGISTRY.map((meta) => meta.id), [
 			"readiness", "flashcards", "nextExam", "map", "continue", "leastRead", "date", "focus",
+			"pond", "swirl", "clouds",
 		]);
 		assert.equal(WIDGET_REGISTRY.some((meta) => (meta.id as string) === "decorative"), false);
 		assert.deepEqual(DEFAULT_WIDGET_LAYOUT.pages.study, ["readiness", "flashcards", "nextExam", "map", "continue"]);
 		assert.deepEqual(DEFAULT_WIDGET_LAYOUT.pages.more, ["leastRead", "date", "focus"]);
-		assert.deepEqual(DEFAULT_WIDGET_LAYOUT.hidden, []);
+		assert.deepEqual(DEFAULT_WIDGET_LAYOUT.hidden, ["pond", "swirl", "clouds"]);
 		assert.deepEqual(DEFAULT_WIDGET_LAYOUT.sizes, {});
 		assert.equal(DEFAULT_WIDGET_LAYOUT.page, 0);
 		assert.deepEqual(WIDGET_REGISTRY.map((meta) => meta.defaultPage), [
-			"study", "study", "study", "study", "study", "more", "more", "more",
+			"study", "study", "study", "study", "study", "more", "more", "more", "more", "more", "more",
 		]);
 	});
 
@@ -97,7 +98,7 @@ describe("widget layout state", () => {
 		assert.equal(state.page, 1);
 		assert.deepEqual(state.pages.study, ["readiness", "flashcards"]);
 		assert.deepEqual(state.pages.more, ["map"]);
-		assert.deepEqual(state.hidden, ["date", "nextExam", "continue", "leastRead", "focus"]);
+		assert.deepEqual(state.hidden, ["date", "nextExam", "continue", "leastRead", "focus", "pond", "swirl", "clouds"]);
 		const listed = [...state.pages.study, ...state.pages.more, ...state.hidden];
 		assert.equal(listed.length, WIDGET_REGISTRY.length);
 		assert.equal(new Set(listed).size, WIDGET_REGISTRY.length);

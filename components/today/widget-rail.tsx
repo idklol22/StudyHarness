@@ -31,6 +31,9 @@ import {
 	type WidgetSize,
 } from "@/src/core/today/widget-layout";
 import { MiniMap } from "./mini-map";
+import { CloudsWidget } from "./widgets/clouds-widget";
+import { PondWidget } from "./widgets/pond-widget";
+import { SwirlWidget } from "./widgets/swirl-widget";
 import type { TodayWidgets } from "./types";
 import styles from "./widget-rail.module.css";
 
@@ -70,6 +73,9 @@ const SIZE_ORDER: readonly WidgetSize[] = ["sq", "wide", "big"];
 const TILE_CLASS: Partial<Record<WidgetId, string>> = {
 	map: "p-0",
 	date: "items-center justify-center",
+	pond: "p-0",
+	swirl: "p-0",
+	clouds: "p-0",
 };
 
 type Drag = { x: number; y: number; left: number; page: 0 | 1; armed: boolean; pointerId: number };
@@ -890,6 +896,12 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 				);
 			case "focus":
 				return <FocusTile />;
+			case "pond":
+				return <PondWidget date={date} />;
+			case "swirl":
+				return <SwirlWidget />;
+			case "clouds":
+				return <CloudsWidget />;
 			default:
 				return null;
 		}

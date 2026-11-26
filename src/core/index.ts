@@ -172,5 +172,9 @@ export * from "./today/route.ts";
 export * from "./today/calendar.ts";
 // T65: the tasks card's pure heading and optimistic group reducers.
 export * from "./today/tasks-view.ts";
+// T116: ambient widget colour parsing (pure, browser-safe).
+export { parseCssColor } from "./today/widgets.ts";
+export type { Rgb } from "./today/widgets.ts";
+
 // T66: widget formatting and the deterministic mini-map layout. Pure/browser-safe.
 export * from "./today/widgets.ts";

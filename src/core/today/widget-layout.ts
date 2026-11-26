@@ -14,7 +14,10 @@ export type WidgetId =
 	| "continue"
 	| "leastRead"
 	| "date"
-	| "focus";
+	| "focus"
+	| "pond"
+	| "swirl"
+	| "clouds";
 
 export type WidgetMeta = {
 	id: WidgetId;
@@ -36,6 +39,9 @@ export const WIDGET_REGISTRY: readonly WidgetMeta[] = [
 	{ id: "leastRead", label: "Least read", preview: "Least-read subject progress", allowedSizes: ["wide", "sq", "big"], defaultSize: "wide", defaultPage: "more", testId: "widget-least-read" },
 	{ id: "date", label: "Date", preview: "Today's date", allowedSizes: ["sq", "wide"], defaultSize: "sq", defaultPage: "more", testId: "widget-date" },
 	{ id: "focus", label: "Focus", preview: "Focus timer", allowedSizes: ["sq", "wide", "big"], defaultSize: "sq", defaultPage: "more", testId: "widget-focus" },
+	{ id: "pond", label: "Water clock", preview: "Live water with the time in glass", allowedSizes: ["wide", "big", "sq"], defaultSize: "wide", defaultPage: "more", testId: "widget-pond" },
+	{ id: "swirl", label: "Swirl", preview: "A slow spiral", allowedSizes: ["sq", "wide", "big"], defaultSize: "sq", defaultPage: "more", testId: "widget-swirl" },
+	{ id: "clouds", label: "Clouds", preview: "Halftone clouds drifting", allowedSizes: ["wide", "big", "sq"], defaultSize: "wide", defaultPage: "more", testId: "widget-clouds" },
 ];
 
 export type WidgetLayoutState = {
@@ -52,7 +58,7 @@ export const DEFAULT_WIDGET_LAYOUT: WidgetLayoutState = {
 		study: ["readiness", "flashcards", "nextExam", "map", "continue"],
 		more: ["leastRead", "date", "focus"],
 	},
-	hidden: [],
+	hidden: ["pond", "swirl", "clouds"],
 	sizes: {},
 };
 
