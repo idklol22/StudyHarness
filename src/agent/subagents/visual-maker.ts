@@ -12,6 +12,7 @@ import type { LearnerImage } from "../tools/learner-image.ts";
 import { embedLearnerImage, LEARNER_IMAGE_HREF } from "../../core/learner-image-svg.ts";
 import { annotationPlacementProblem } from "./annotation-svg.ts";
 import { getHeadless, type HeadlessApi } from "./headless.ts";
+import { DIAGRAM_TYPES, diagramGuide } from "../skills/diagram-design.ts";
 
 /**
  * The visual-maker sub-agent (vision §2.5): authors ONE precise SVG from a
@@ -40,12 +41,18 @@ import { getHeadless, type HeadlessApi } from "./headless.ts";
  * href (LEARNER_IMAGE_HREF); the loop embeds bytes only for rendering.
  * Delivered SVGs retain the placeholder and a session snapshot reference.
  * The maker receives native image content, never base64 in SVG text/edits.
+ *
+ * DIAGRAM MODE (T68): with a diagramType and no image the caller injects the
+ * T67 guide into the system prompt and the result carries its id and title.
+ * The plain and annotation prompts stay byte-for-byte unchanged.
  */
 
 export interface VisualMakerInput {
 	brief: string;
 	/** The learner image to annotate, already bounded for storage. */
 	image?: LearnerImage;
+	/** T68: Diagram Design type id; ignored when a learner image is present. */
+	diagramType?: string;
 }
 
 /** The placeholder href the model gives the learner's picture. */
@@ -55,7 +62,8 @@ export interface VisualMakerOptions {
 	/** Test seam: scripted engine; production uses the visualMaker role. */
 	engine?: PiEngine;
 	headless?: HeadlessApi;
-	/** Max model rounds (write/render cycles + final answer). Default 8. */
+	/** Max model rounds (write/render cycles + final answer). Default 8, or
+	 *  10 in Diagram Design mode; an explicit value always wins. */
 	maxIterations?: number;
 	/** Live activity-line callback (updates the job record). */
 	onActivity?: (line: string) => void;
@@ -110,6 +118,9 @@ Your FINAL message: 1-2 sentences of notes for the teacher (what the figure show
 NEVER the SVG source itself. If you genuinely cannot make a correct picture of the brief, say exactly
 that in your final message and why.`;
 
+/** Public, byte-identical view of the plain-figure instructions (T68). */
+export const VISUAL_INSTRUCTIONS: string = INSTRUCTIONS;
+
 const IMAGE_INSTRUCTIONS = `ANNOTATING THE LEARNER'S IMAGE — this brief comes with one of the learner's own pictures. Your
 figure is that picture with marks on it, not a new drawing:
 
@@ -126,6 +137,40 @@ figure is that picture with marks on it, not a new drawing:
 - Never hide what the brief is about under a label or a fill.
 - If a feature the brief names is not in the picture, never guess where it is: leave it unmarked and say
   so in your notes.`;
+
+/** Public, byte-identical view of the annotation instructions (T68). */
+export const LEARNER_IMAGE_INSTRUCTIONS: string = IMAGE_INSTRUCTIONS;
+
+/** The only prompt-side change in Diagram Design mode: it replaces the SVG
+ *  requirements block; the rest of the instructions stay byte-for-byte. */
+const DIAGRAM_MODE_INSTRUCTIONS =
+	"Diagram Design mode — follow the rules below. Output ONLY the <svg> element (not the HTML page around it); no external fonts or links (drop Google Fonts, use font-family 'IBM Plex Sans', system-ui, sans-serif); no scripts or animation; inline styles/attributes ok; keep the paper background and the single accent from the style guide.";
+
+/**
+ * Pure system-prompt selection (T68): plain, annotation (byte-for-byte
+ * unchanged), or Diagram Design with the full guide text injected by the
+ * caller. This builder never reads files or calls a model.
+ */
+export function buildVisualSystemPrompt(input: { image?: boolean; diagramGuide?: string | null }): string {
+	if (input.image) return `${VISUAL_INSTRUCTIONS}\n\n${LEARNER_IMAGE_INSTRUCTIONS}`;
+	if (input.diagramGuide != null) {
+		return replaceSvgRequirements(
+			VISUAL_INSTRUCTIONS,
+			`${DIAGRAM_MODE_INSTRUCTIONS}\n\n${input.diagramGuide}\n\n`,
+		);
+	}
+	return VISUAL_INSTRUCTIONS;
+}
+
+/** Splice only the `SVG requirements:` block through the blank line before
+ *  `Your FINAL message:` — pure, so tests can use a short instructions fixture. */
+export function replaceSvgRequirements(instructions: string, replacement: string): string {
+	const start = instructions.indexOf("SVG requirements:");
+	if (start < 0) return instructions;
+	const end = instructions.indexOf("Your FINAL message:", start);
+	if (end < 0) return instructions;
+	return instructions.slice(0, start) + replacement + instructions.slice(end);
+}
 
 /** The wire declarations (pi-ai Tool, TypeBox parameters): this loop owns
  *  execution itself — write/edit dispatch inline below, render feeds the
@@ -164,7 +209,17 @@ const UNLOOKED_FINISH_MESSAGE =
 export async function runVisualMaker(input: VisualMakerInput, opts: VisualMakerOptions = {}): Promise<VisualResult> {
 	const headless = opts.headless ?? getHeadless();
 	const brief = input.brief.trim() || "(no brief)";
-	const maxIterations = opts.maxIterations ?? 8;
+	// The caller loads the guide (T67); only it knows the diagram id. An image
+	// always wins: annotation keeps its prompt, metadata and iteration budget.
+	const guide = !input.image && input.diagramType ? diagramGuide(input.diagramType) : null;
+	const diagramMode = guide !== null;
+	const diagramInfo = diagramMode && input.diagramType
+		? {
+				diagramType: input.diagramType,
+				diagramTitle: DIAGRAM_TYPES.find((d) => d.id === input.diagramType)?.title ?? input.diagramType,
+			}
+		: undefined;
+	const maxIterations = opts.maxIterations ?? (diagramMode ? 10 : 8);
 
 	const reason = headless.unavailableReason();
 	if (reason) {
@@ -181,7 +236,7 @@ export async function runVisualMaker(input: VisualMakerInput, opts: VisualMakerO
 	const capture = createBackgroundCapture({ role: "visualMaker", runId: sessionId, sourceId: opts.chatId });
 	const streamEngine = { ...engine, streamFn: backgroundCaptureStream(workerRequestStream(engine.streamFn), capture) };
 	const learnerImage = input.image;
-	const systemPrompt = learnerImage ? `${INSTRUCTIONS}\n\n${IMAGE_INSTRUCTIONS}` : INSTRUCTIONS;
+	const systemPrompt = buildVisualSystemPrompt({ image: !!learnerImage, diagramGuide: guide });
 	const prompt = [
 		learnerImage
 			? "Brief for ONE annotated image (from the teacher, verbatim — it is everything you know):"
@@ -283,7 +338,7 @@ export async function runVisualMaker(input: VisualMakerInput, opts: VisualMakerO
 					];
 					continue;
 				}
-				return finish(currentSvg, finalText, learnerImage);
+				return finish(currentSvg, finalText, learnerImage, diagramInfo);
 			}
 
 			const toolResults: ToolResultMessage[] = [];
@@ -389,7 +444,7 @@ export async function runVisualMaker(input: VisualMakerInput, opts: VisualMakerO
 
 	// Iteration limit: deliver the last written SVG only if it was looked at.
 	if (currentSvg && renderedSvg === currentSvg) {
-		return finish(currentSvg, finalText || "Iteration limit reached — delivering the last verified SVG.", learnerImage);
+		return finish(currentSvg, finalText || "Iteration limit reached — delivering the last verified SVG.", learnerImage, diagramInfo);
 	}
 	return { svg: "", notes: `FAILED: iteration limit (${maxIterations}) reached without a verified SVG.` };
 }
@@ -468,12 +523,22 @@ function snippetAround(svg: string, target: string): string {
 		.join("\n");
 }
 
-function finish(svg: string | null, finalText: string, image?: LearnerImage): VisualResult {
+function finish(
+	svg: string | null,
+	finalText: string,
+	image?: LearnerImage,
+	diagramInfo?: { diagramType: string; diagramTitle: string },
+): VisualResult {
 	if (!svg) {
 		return {
 			svg: "",
 			notes: `FAILED: the maker never wrote an SVG.${finalText ? ` (${finalText.slice(0, 300)})` : ""}`,
 		};
 	}
-	return { svg, notes: finalText || undefined, ...(image ? { image: { path: image.path, snapshotId: image.snapshotId } } : {}) };
+	return {
+		svg,
+		notes: finalText || undefined,
+		...(image ? { image: { path: image.path, snapshotId: image.snapshotId } } : {}),
+		...(diagramInfo ?? {}),
+	};
 }

@@ -253,6 +253,10 @@ export interface VisualResult {
 	/** Present when the figure annotates a learner image: its absolute
 	 *  path. Photos never invert, so the card hides the switch. */
 	image?: { path: string; snapshotId: string };
+	/** Present when the figure was authored from the Diagram Design guide (T68). */
+	diagramType?: string;
+	/** Human title of diagramType (falls back to the id); T69 shows it on the card. */
+	diagramTitle?: string;
 }
 
 /** The pdf-reader (sources v0, 2026-09): reads a learner-provided PDF on
