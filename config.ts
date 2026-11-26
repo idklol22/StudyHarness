@@ -37,6 +37,8 @@ export const PATHS = {
 	/** Study (Study overhaul, 2026-11): subjects/topics library, managed PDF copies
 	 * (data/study/materials/<sha256>.pdf), per-file page memory, page images, notebooks and cards. */
 	study: path.join(/* turbopackIgnore: true */ DATA_ROOT, "study"),
+	/** Today home: cached Planner task/category rows plus the local task mirror. */
+	today: path.join(/* turbopackIgnore: true */ DATA_ROOT, "today"),
 } as const;
 
 // ─── Models ────────────────────────────────────────────────────────────────
@@ -162,3 +164,8 @@ export const THEMES_DIR = path.join(/* turbopackIgnore: true */ DATA_ROOT, "them
 export const AUTH_FILE = process.env.LH_AUTH_FILE
 	? path.resolve(/* turbopackIgnore: true */ process.env.LH_AUTH_FILE)
 	: path.join(/* turbopackIgnore: true */ ROOT, "auth.json");
+
+/** Today's Planner hub cache (cursor + task/category rows). The in-process pull gate is never stored here. */
+export const TODAY_HUB_CACHE_FILE = path.join(/* turbopackIgnore: true */ PATHS.today, "hub-cache.json");
+/** Today's local task mirror; the source of truth whenever the hub is unreachable or unconfigured. */
+export const TODAY_TASKS_FILE = path.join(/* turbopackIgnore: true */ PATHS.today, "tasks.json");

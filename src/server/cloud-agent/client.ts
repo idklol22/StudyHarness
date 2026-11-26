@@ -8,6 +8,8 @@ import type {
 	HubCommand,
 	HubFile,
 	HubOp,
+	HubPullChange,
+	HubPullResult,
 	MirrorHubClient,
 	NewHubEvent,
 	OpsResult,
@@ -104,6 +106,27 @@ export class HubClient implements MirrorHubClient, CommandsHubClient {
 
 	pushOps(ops: readonly HubOp[]): Promise<OpsResult> {
 		return this.post<OpsResult>("/ops", { ops });
+	}
+
+	/**
+	 * GET /sync since a cursor, following `more` pages (at most 10). A non-ok
+	 * response throws HubError from send(), exactly like every other hub call.
+	 */
+	async pull(since = 0): Promise<HubPullResult> {
+		const changes: HubPullChange[] = [];
+		let cursor = since;
+		let more = false;
+		for (let page = 0; page < 10; page++) {
+			const result = await this.json<HubPullResult>({ method: "GET", path: `/sync?since=${encodeURIComponent(String(cursor))}` });
+			if (!result || !Array.isArray(result.changes) || typeof result.cursor !== "number" || typeof result.more !== "boolean") {
+				throw new HubError("Hub returned a malformed sync page");
+			}
+			changes.push(...result.changes);
+			cursor = result.cursor;
+			more = result.more;
+			if (!more) break;
+		}
+		return { changes, cursor, more };
 	}
 
 	async claimCommand(device: string): Promise<HubCommand | null> {
