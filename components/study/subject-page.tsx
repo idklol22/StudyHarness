@@ -16,8 +16,8 @@ import {
 	type ChatListItem, type Library, type Material, type MaterialProgress,
 } from "@/src/core";
 import { LAST_CHOICE_KEY } from "./placement";
-import { FilesTable } from "./files-table";
 import { ScopeTabs, tabFromHash } from "./scope-tabs";
+import { SubjectFiles } from "./subject-files";
 import { SubjectColor } from "./subject-color";
 import { SubjectMap } from "./subject-map";
 import { useServerEvent } from "@/components/server-events";
@@ -203,16 +203,13 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 				<div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border bg-card max-lg:min-h-[480px]">
 					<ScopeTabs panel tabs={tabs} active={active} onChange={setActiveTab} />
 					{active === "files" && (
-						<div className="min-h-0 flex-1 overflow-y-auto px-[18px] pb-[18px]" data-testid="materials-section">
-							<FilesTable
+						<div className="flex min-h-0 flex-1 flex-col" data-testid="materials-section">
+							<SubjectFiles
 								library={library}
 								subjectId={subjectId}
 								files={files}
-								topicPage={false}
-								act={async (body) => { await run(body); }}
-								onMessage={setMessage}
+								progress={progress}
 								onAddFiles={addFiles}
-								onDropFiles={(list) => { void upload(list); }}
 								busy={busy}
 							/>
 						</div>
