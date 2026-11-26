@@ -175,7 +175,7 @@ export function TasksCard({
 	return (
 		<div
 			data-testid="today-tasks-card"
-			className={`${styles.tasksCard} flex-1 min-w-0 flex flex-col min-h-0 overflow-hidden`}
+			className={`${styles.tasksCard} ${styles.glass} flex-1 min-w-0 flex flex-col min-h-0 overflow-hidden px-7 pt-6 pb-3`}
 		>
 			<div className="flex shrink-0 items-end justify-between gap-3">
 				<div className="min-w-0">

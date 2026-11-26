@@ -19,15 +19,15 @@ type Case = {
 };
 
 const cases: Case[] = [
-	{ available: 1240, mode: "three", calendarWidth: 354, railWidth: 348, gridTemplateColumns: "354px minmax(420px, 1fr) 348px", railBelow: false },
-	{ available: 1186, mode: "three", calendarWidth: 354, railWidth: 348, gridTemplateColumns: "354px minmax(420px, 1fr) 348px", railBelow: false },
-	{ available: 1170, mode: "three", calendarWidth: 354, railWidth: 332, gridTemplateColumns: "354px minmax(420px, 1fr) 332px", railBelow: false },
-	{ available: 1130, mode: "three", calendarWidth: 346, railWidth: 300, gridTemplateColumns: "346px minmax(420px, 1fr) 300px", railBelow: false },
-	{ available: 1114, mode: "three", calendarWidth: 330, railWidth: 300, gridTemplateColumns: "330px minmax(420px, 1fr) 300px", railBelow: false },
-	{ available: 1113, mode: "two", calendarWidth: 354, railWidth: 1113, gridTemplateColumns: "354px minmax(420px, 1fr)", railBelow: true },
+	{ available: 1200, mode: "three", calendarWidth: 354, railWidth: 348, gridTemplateColumns: "354px minmax(420px, 1fr) 348px", railBelow: false },
+	{ available: 1142, mode: "three", calendarWidth: 354, railWidth: 348, gridTemplateColumns: "354px minmax(420px, 1fr) 348px", railBelow: false },
+	{ available: 1130, mode: "three", calendarWidth: 354, railWidth: 336, gridTemplateColumns: "354px minmax(420px, 1fr) 336px", railBelow: false },
+	{ available: 1090, mode: "three", calendarWidth: 350, railWidth: 300, gridTemplateColumns: "350px minmax(420px, 1fr) 300px", railBelow: false },
+	{ available: 1070, mode: "three", calendarWidth: 330, railWidth: 300, gridTemplateColumns: "330px minmax(420px, 1fr) 300px", railBelow: false },
+	{ available: 1069, mode: "two", calendarWidth: 354, railWidth: 1069, gridTemplateColumns: "354px minmax(420px, 1fr)", railBelow: true },
 	{ available: 900, mode: "two", calendarWidth: 354, railWidth: 900, gridTemplateColumns: "354px minmax(420px, 1fr)", railBelow: true },
-	{ available: 806, mode: "two", calendarWidth: 354, railWidth: 806, gridTemplateColumns: "354px minmax(420px, 1fr)", railBelow: true },
-	{ available: 805, mode: "one", calendarWidth: 0, railWidth: 805, gridTemplateColumns: "minmax(0, 1fr)", railBelow: true },
+	{ available: 784, mode: "two", calendarWidth: 354, railWidth: 784, gridTemplateColumns: "354px minmax(420px, 1fr)", railBelow: true },
+	{ available: 783, mode: "one", calendarWidth: 0, railWidth: 783, gridTemplateColumns: "minmax(0, 1fr)", railBelow: true },
 	{ available: 0, mode: "one", calendarWidth: 0, railWidth: 0, gridTemplateColumns: "minmax(0, 1fr)", railBelow: true },
 	{ available: NaN, mode: "one", calendarWidth: 0, railWidth: 0, gridTemplateColumns: "minmax(0, 1fr)", railBelow: true },
 ];
@@ -39,7 +39,7 @@ describe("todayLayout", () => {
 			assert.equal(layout.mode, entry.mode, `mode at ${entry.available}`);
 			assert.equal(layout.calendarWidth, entry.calendarWidth, `calendar at ${entry.available}`);
 			assert.equal(layout.railWidth, entry.railWidth, `rail at ${entry.available}`);
-			assert.equal(layout.gap, 32, `gap at ${entry.available}`);
+			assert.equal(layout.gap, 10, `gap at ${entry.available}`);
 			assert.equal(layout.gridTemplateColumns, entry.gridTemplateColumns, `template at ${entry.available}`);
 			assert.equal(layout.railBelow, entry.railBelow, `railBelow at ${entry.available}`);
 		}
@@ -58,7 +58,7 @@ describe("todayLayout", () => {
 	});
 
 	it("matches the template to the mode and only drops the rail in two/one", () => {
-		const widths = [NaN, 0, -40, 805, 806, 900, 1113, 1114, 1130, 1170, 1185, 1186, 1240, 1600];
+		const widths = [NaN, 0, -40, 783, 784, 900, 1069, 1070, 1090, 1130, 1141, 1142, 1200, 1600];
 		for (const available of widths) {
 			const layout = todayLayout(available);
 			const expected = layout.mode === "three"

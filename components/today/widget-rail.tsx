@@ -51,7 +51,7 @@ const clampPage = (value: number): 0 | 1 => {
 const GHOST =
 	"flex h-[24px] w-[24px] items-center justify-center rounded-md text-muted-foreground cursor-pointer hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
 const TILE =
-	"border border-border rounded-xl bg-card p-3.5 min-w-0 min-h-0 flex flex-col gap-1 hover:border-border-strong focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
+	`${styles.tile} p-4 min-w-0 min-h-0 flex flex-col gap-1 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring`;
 const LABEL = "truncate text-[11px] font-semibold uppercase tracking-[.08em] text-muted-foreground";
 const VALUE = "truncate text-[24px] font-semibold leading-none";
 const MUTED = "text-muted-foreground";
@@ -1040,7 +1040,7 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 								<div
 									data-testid="widget-decorative"
 									aria-hidden="true"
-									className={`${styles.tileTall ?? ""} ${styles.decorative ?? ""} border border-border rounded-xl bg-card min-w-0 min-h-0 p-0`}
+									className={`${styles.tileTall ?? ""} ${styles.decorative ?? ""} ${styles.tile} min-w-0 min-h-0 p-0`}
 								/>
 							)}
 						</section>

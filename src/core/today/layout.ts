@@ -3,11 +3,11 @@
  * drive the grid template and the widget rail's width, so the rail can never
  * disagree with the column it sits in. No DOM, no React, no side effects.
  *
- * The columns have no card boxes, so they are separated by air (a 32px gap)
- * instead of borders. The calendar is 354px (5% under the original 372px).
+ * The columns are glass panels packed close together (a 10px gap, like the
+ * LetCode tiles). The calendar is 354px (5% under the original 372px).
  */
 
-export const TODAY_GAP = 32;
+export const TODAY_GAP = 10;
 export const TODAY_CALENDAR = 354;
 const CALENDAR_MIN = 330;
 const TASKS_MIN = 420;
@@ -27,8 +27,8 @@ export function todayLayout(available: number): TodayLayout {
 	/** A non-layout DOM (tests) can hand us NaN; treat it and ≤0 as zero. */
 	const width = Number.isFinite(available) && available > 0 ? available : 0;
 	const gap = TODAY_GAP;
-	const full = TODAY_CALENDAR + TASKS_MIN + RAIL + 2 * gap; // 1186
-	const squeezed = CALENDAR_MIN + TASKS_MIN + RAIL_MIN + 2 * gap; // 1114
+	const full = TODAY_CALENDAR + TASKS_MIN + RAIL + 2 * gap; // 1142
+	const squeezed = CALENDAR_MIN + TASKS_MIN + RAIL_MIN + 2 * gap; // 1070
 
 	if (width >= full) {
 		return {

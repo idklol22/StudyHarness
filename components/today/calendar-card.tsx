@@ -40,13 +40,20 @@ export function CalendarCard({
 	onSelect: (date: string) => void;
 }) {
 	const cells = buildCalendarCells(month, today);
+	/** Tasks per day for the heatmap shade. Until the API sends counts, a day
+	 *  with any task counts as one. */
+	const counts = (month as TodayMonth & { counts?: Record<string, number> }).counts;
+	const levelOf = (date: string, kinds: readonly TodayMarkKind[]): number => {
+		const n = counts?.[date] ?? (kinds.includes("task") ? 1 : 0);
+		return n <= 0 ? 0 : n === 1 ? 1 : n <= 3 ? 2 : n <= 5 ? 3 : 4;
+	};
 
 	return (
 		<div
 			data-testid="today-calendar-card"
-			className={`${styles.card} w-[354px] max-w-full flex flex-col min-h-0`}
+			className={`${styles.card} ${styles.glass} w-[354px] max-w-full flex flex-col min-h-0 px-4 pt-4 pb-3`}
 		>
-			<div className="-mt-1 flex h-[26px] items-center justify-between gap-2 px-1">
+			<div className="flex h-[28px] items-center justify-between gap-2 px-0.5">
 				<span data-testid="calendar-month-title" className="text-[17px] font-semibold tracking-tight">
 					{monthTitle(month)}
 				</span>
@@ -89,9 +96,11 @@ export function CalendarCard({
 				))}
 			</div>
 
-			<div data-testid="calendar-grid" className={styles.calendarGrid}>
+			<div data-testid="calendar-grid" className={`${styles.calendarGrid} !gap-[4px]`}>
 				{cells.map((cell) => {
 					const isSelected = cell.date === selected;
+					const level = cell.inMonth ? levelOf(cell.date, cell.kinds) : 0;
+					const flags = cell.kinds.filter((kind) => kind !== "task");
 					return (
 						<button
 							key={cell.date}
@@ -101,20 +110,23 @@ export function CalendarCard({
 							aria-label={cell.date}
 							aria-pressed={isSelected}
 							onClick={() => onSelect(cell.date)}
-							className={`group relative flex h-[47.5px] flex-col items-center justify-center rounded-md cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ${cell.inMonth ? "" : "text-faint"}`}
+							data-level={level}
+							data-out={cell.inMonth ? undefined : "true"}
+							title={counts?.[cell.date] ? `${counts[cell.date]} planned` : undefined}
+							className={`${styles.day} relative flex h-[42px] items-center justify-center rounded-[9px] cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ${cell.inMonth ? "" : "text-faint"}`}
 						>
 							<span
-								className={`flex h-[30px] w-[30px] items-center justify-center rounded-full text-[13.5px] tabular-nums transition-colors duration-150 ${cell.isToday ? "bg-foreground text-background font-semibold" : isSelected ? "bg-accent text-foreground font-semibold ring-1 ring-border-strong" : "group-hover:bg-accent group-hover:text-foreground"}`}
+								className={`flex h-[26px] w-[26px] items-center justify-center rounded-full text-[13px] tabular-nums ${cell.isToday ? "bg-foreground text-background font-semibold" : isSelected ? "font-semibold" : ""}`}
 							>
 								{cell.day}
 							</span>
-							{cell.kinds.length > 0 && (
-								<span className="absolute bottom-[3px] flex gap-[3px]">
-									{cell.kinds.map((kind) => (
+							{flags.length > 0 && (
+								<span className="absolute right-[5px] top-[5px] flex gap-[3px]">
+									{flags.map((kind) => (
 										<span
 											key={kind}
 											data-kind={kind}
-											className="h-[4px] w-[4px] rounded-full"
+											className="h-[5px] w-[5px] rounded-full"
 											style={{ backgroundColor: DOT_COLOR[kind] }}
 										/>
 									))}
@@ -125,7 +137,7 @@ export function CalendarCard({
 				})}
 			</div>
 
-			<div data-testid="coming-up" className={`${styles.comingUp} mt-8 px-1`}>
+			<div data-testid="coming-up" className={`${styles.comingUp} mt-5 border-t border-border/60 pt-4 px-0.5`}>
 				<span className="mb-2 text-[11px] font-semibold uppercase tracking-[.08em] text-muted-foreground">
 					COMING UP
 				</span>

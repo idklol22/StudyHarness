@@ -7,7 +7,7 @@
 	grid-template-columns: var(--today-columns);
 	grid-template-rows: minmax(0, 1fr);
 	gap: var(--today-gap, 32px);
-	padding: 28px 32px 24px;
+	padding: 10px 12px 12px;
 	flex: 1;
 	min-height: 0;
 	overflow-x: hidden;
@@ -131,4 +131,61 @@
 @media (prefers-reduced-motion: reduce) {
 	.rise, .check[aria-checked="true"] { animation: none; }
 	.check, .taskTitle, .progressFill, .enterHint { transition: none; }
+}
+
+/* ---- Glass panels (LetCode tiles): frosted, 18px corners, packed close ---- */
+.glass {
+	background: color-mix(in srgb, var(--color-card) 66%, transparent);
+	-webkit-backdrop-filter: blur(18px) saturate(1.15);
+	backdrop-filter: blur(18px) saturate(1.15);
+	border-radius: 18px;
+	box-shadow:
+		inset 0 1px 0 color-mix(in srgb, var(--color-foreground) 8%, transparent),
+		inset 0 0 0 1px color-mix(in srgb, var(--color-foreground) 6%, transparent),
+		0 18px 50px rgb(0 0 0 / .32);
+}
+
+/* Glass off ("modular"): solid panels, and the scene behind is darkened more. */
+:global(html[data-glass="off"]) .glass {
+	background: var(--color-card);
+	-webkit-backdrop-filter: none;
+	backdrop-filter: none;
+}
+
+/* The moving scene stays visible but dimmed behind the panels, so text never
+   sits on a busy picture. isolation keeps the dim layer under the panels. */
+.dim {
+	position: relative;
+	isolation: isolate;
+}
+
+.dim::before {
+	content: "";
+	position: fixed;
+	inset: 0;
+	z-index: -1;
+	pointer-events: none;
+	background: rgb(3 4 10 / .34);
+}
+
+:global(html[data-glass="off"]) .dim::before {
+	background: rgb(3 4 10 / .62);
+}
+
+/* Heatmap calendar: a day's shade follows how much is planned on it. */
+.day {
+	transition: background-color 160ms ease, box-shadow 160ms ease;
+}
+
+.day[data-level="0"] { background: color-mix(in srgb, var(--color-foreground) 3%, transparent); }
+.day[data-level="1"] { background: color-mix(in srgb, var(--color-foreground) 9%, transparent); }
+.day[data-level="2"] { background: color-mix(in srgb, var(--color-foreground) 16%, transparent); }
+.day[data-level="3"] { background: color-mix(in srgb, var(--color-foreground) 25%, transparent); }
+.day[data-level="4"] { background: color-mix(in srgb, var(--color-foreground) 36%, transparent); }
+.day[data-out="true"] { background: transparent; }
+.day:hover { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-foreground) 30%, transparent); }
+.day[aria-pressed="true"] { box-shadow: inset 0 0 0 1.5px var(--color-foreground); }
+
+@media (prefers-reduced-motion: reduce) {
+	.day { transition: none; }
 }

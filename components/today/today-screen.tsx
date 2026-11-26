@@ -116,7 +116,7 @@ export function TodayScreen({
 		if (!grid) return;
 		let lastWidth: number | null = null;
 		const measure = () => {
-			const width = grid.clientWidth - 64;
+			const width = grid.clientWidth - 24;
 			if (Object.is(width, lastWidth)) return;
 			lastWidth = width;
 			setLayout(todayLayout(width));
@@ -133,19 +133,19 @@ export function TodayScreen({
 	};
 
 	return (
-		<div className="flex h-dvh min-h-0 flex-col">
+		<div className={`${styles.dim} flex h-dvh min-h-0 flex-col`}>
 			<header
 				data-testid="today-header"
-				className="flex h-[60px] shrink-0 items-center gap-3 border-b border-border px-5"
+				className="flex h-[58px] shrink-0 items-center gap-2.5 px-3 pt-2"
 			>
 				<SidebarToggle />
-				<span className="shrink-0 text-[20px] font-semibold">Today</span>
+				<span className="shrink-0 px-2 text-[19px] font-semibold tracking-tight">Today</span>
 				<button
 					type="button"
 					data-testid="today-search"
 					aria-label="Search"
 					onClick={onSearch}
-					className="flex h-[38px] min-w-0 flex-1 items-center gap-2 rounded-md border border-border bg-card px-3 text-left cursor-pointer"
+					className={`${styles.glass} flex h-[40px] min-w-0 flex-1 items-center gap-2.5 !rounded-full px-5 text-left cursor-pointer transition-shadow hover:shadow-[inset_0_0_0_1px_var(--color-border-strong)]`}
 				>
 					<SearchIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
 					<span className="min-w-0 flex-1 truncate text-[14px] text-muted-foreground">
@@ -159,7 +159,7 @@ export function TodayScreen({
 					type="button"
 					data-testid="today-new-chat"
 					onClick={() => setNewChatOpen(true)}
-					className="h-[34px] shrink-0 rounded-md border border-foreground bg-foreground px-4 text-[13px] font-semibold text-background cursor-pointer"
+					className="h-[40px] shrink-0 rounded-full bg-foreground px-5 text-[13px] font-semibold text-background cursor-pointer transition-opacity hover:opacity-90"
 				>
 					New chat
 				</button>
