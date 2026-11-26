@@ -280,8 +280,9 @@ function parseHexOrNull(value: unknown, field: string): { color?: string | null;
 }
 
 /** appearance: { theme?, background?, colors?, fontFamily?,
- *  proseFontSize?, codeLigatures?, sessionNameSerif?, mdRendering? } —
- *  `theme` is shape-checked here (slug); whether it EXISTS is the route's check. */
+ *  proseFontSize?, codeLigatures?, glassEffects?, glassPanels?,
+ *  sessionNameSerif?, mdRendering? } — `theme` is shape-checked here (slug);
+ *  whether it EXISTS is the route's check. */
 export function parseAppearanceSettingsBody(body: unknown): SettingsBodyResult<AppearanceSettings> {
 	const raw = asRecord(body);
 	if (!raw) return { ok: false, error: "Invalid JSON body" };
@@ -343,6 +344,12 @@ export function parseAppearanceSettingsBody(body: unknown): SettingsBodyResult<A
 			return { ok: false, error: "glassEffects must be a boolean" };
 		}
 		settings.glassEffects = raw.glassEffects;
+	}
+	if (raw.glassPanels !== undefined) {
+		if (typeof raw.glassPanels !== "boolean") {
+			return { ok: false, error: "glassPanels must be a boolean" };
+		}
+		settings.glassPanels = raw.glassPanels;
 	}
 	if (raw.sessionNameSerif !== undefined) {
 		if (typeof raw.sessionNameSerif !== "boolean") {
