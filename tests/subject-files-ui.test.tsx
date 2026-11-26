@@ -1,7 +1,8 @@
 /**
  * T86 — a real static render of the Files tab. Two library materials carry the same SHA-256:
  * one has the legacy stored title "13 (1" and the other has no meta. The tab must show ONE card
- * with the closing bracket intact, not two cards (one truncated, one raw).
+ * with the closing bracket intact, not two cards (one truncated, one raw). A third, separate file
+ * has no extension, so its card must keep the hyphen in "no-ext".
  *
  * tsx uses the classic JSX transform, so `React` must be a resolvable global. No CSS stub, router
  * or browser is needed: SubjectFiles renders with useEffect/useState/useMemo support from React
@@ -36,11 +37,20 @@ const raw: Material = {
 	meta: undefined,
 };
 
-const library: Library = { ...emptyLibrary(), materials: [legacy, raw] };
+// A separate hash so it gets its own card: its name has no extension and must keep its hyphen.
+const noExt: Material = {
+	...legacy,
+	id: "z",
+	sha256: "f".repeat(64),
+	fileName: "no-ext",
+	meta: undefined,
+};
 
-function render() {
+const library: Library = { ...emptyLibrary(), materials: [legacy, raw, noExt] };
+
+function render(files: readonly Material[] = [legacy, raw]) {
 	const html = renderToStaticMarkup(
-		<SubjectFiles library={library} subjectId="s1" files={[legacy, raw]} progress={[]} />,
+		<SubjectFiles library={library} subjectId="s1" files={files} progress={[]} />,
 	);
 	const doc = parseHTML(`<html><body>${html}</body></html>`).document;
 	return { html, doc };
@@ -68,5 +78,17 @@ describe("SubjectFiles — shared-hash cards", () => {
 		assert.equal(ids.length, 1);
 		assert.deepEqual(ids, ["x"]);
 		assert.equal(new Set(ids).size, ids.length, "no duplicate id");
+	});
+
+	it("shows an extension-less file name with its hyphen intact", () => {
+		const { doc } = render([noExt]);
+		const cards = [...doc.querySelectorAll('[data-testid="file-card"]')];
+		assert.equal(cards.length, 1);
+		const card = cards[0]!;
+		assert.equal(card.getAttribute("data-material-id"), "z");
+		const name = card.querySelector("span")!; // first span is the 15px semibold file name
+		assert.equal(name.textContent, "no-ext", "the card reads 'no-ext', never the truncated 'no ext'");
+		assert.match(name.className, /text-\[15px\]/);
+		assert.match(name.className, /font-semibold/);
 	});
 });

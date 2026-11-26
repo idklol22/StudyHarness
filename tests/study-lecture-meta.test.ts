@@ -73,8 +73,8 @@ describe("formatFileName", () => {
 		assert.equal(formatFileName("(1).pdf"), "(1)");
 		assert.equal(formatFileName("a.b.pdf"), "a.b");
 		assert.equal(formatFileName("notes.md"), "notes");
-		// No dot means no extension; the existing [_-]+ rule still turns the separator into a space.
-		assert.equal(formatFileName("no-ext"), "no ext");
+		// No dot means no extension: the name is literal, so its hyphen is kept.
+		assert.equal(formatFileName("no-ext"), "no-ext");
 		assert.equal(formatFileName("C:\\dir\\13 (1).PDF"), "13 (1)");
 	});
 

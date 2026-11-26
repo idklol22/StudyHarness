@@ -67,13 +67,20 @@ function kindOf(fileName: string, firstPageText: string): MaterialKind {
 /**
  * A readable title from a file name: basename, only the final extension removed, lecture/date tokens
  * stripped and separators turned into spaces. Only edge whitespace/dashes/dots are trimmed — brackets
- * are content, so "13 (1).pdf" reads "13 (1)" rather than "13 (1". Pure: the input is never mutated.
+ * are content, so "13 (1).pdf" reads "13 (1)" rather than "13 (1". A name without a dot-suffix is
+ * already literal, so its hyphen is kept: "no-ext" stays "no-ext". Pure: the input is never mutated.
  */
 export function formatFileName(fileName: string): string {
-	const base = fileName.replace(/^.*[\\/]/, "").replace(/\.[^./\\]+$/, "");
+	const base = fileName.replace(/^.*[\\/]/, "");
+	const withoutExtension = base.replace(/\.[^./\\]+$/, "");
 	const strip = (s: string) => s.replace(lectureRe(), " ").replace(isoRe(), " ").replace(numericRe(), " ").replace(textRe(), " ");
-	// Strip tokens before and after separator normalisation: "2026-11-12_Lec05" and "12-Nov-2026" both work.
-	const withoutTokens = strip(strip(base).replace(/[_-]+/g, " "))
+	// Strip tokens before separator normalisation so a hyphenated ISO date in "2026-11-12_Lec05" is
+	// removed whole; a second pass after normalisation catches "12 Nov 2026" style dates.
+	const preStripped = strip(withoutExtension);
+	// Only a real extension marks a name as one to format: "threads-cv (1).pdf" reads "threads cv (1)".
+	// With no extension the name is literal, so "no-ext" keeps its hyphen instead of becoming "no ext".
+	const name = withoutExtension === base ? preStripped : preStripped.replace(/[_-]+/g, " ");
+	const withoutTokens = strip(name)
 		.replace(/\s+/g, " ")
 		.trim()
 		.replace(/^[\s\-–—._]+|[\s\-–—._]+$/g, "")
