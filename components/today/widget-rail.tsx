@@ -7,7 +7,7 @@
  * local state and never leaves this component.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { formatCountdown, formatCount, formatDateTile, formatPercent, formatTimer } from "@/src/core";
 import { MiniMap } from "./mini-map";
 import type { TodayWidgets } from "./types";
@@ -16,6 +16,7 @@ import styles from "./today.module.css";
 const MAP_HREF = "/?view=map";
 const FOCUS_START = 1500;
 const PAGES = ["Study", "More"] as const;
+const clampPage = (value: number): number => Math.min(PAGES.length - 1, Math.max(0, Math.round(value)));
 
 const GHOST =
 	"flex h-[24px] w-[24px] items-center justify-center rounded-md text-muted-foreground cursor-pointer hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
@@ -72,25 +73,82 @@ function FocusTile() {
 export function WidgetRail({ date, widgets }: { date: string; widgets: TodayWidgets }) {
 	const scroller = useRef<HTMLDivElement>(null);
 	const [page, setPage] = useState(0);
+	/** Authoritative page for the callbacks below (which must not re-subscribe on every render). */
+	const pageRef = useRef(page);
+	/** Non-null while a programmatic smooth scroll is in flight: the page it is heading to. */
+	const pendingRef = useRef<number | null>(null);
+	/** Last observed scroller width, so the observer only reacts to real width changes. */
+	const widthRef = useRef(0);
 
-	const goTo = (next: number): void => {
-		const target = Math.min(PAGES.length - 1, Math.max(0, next));
+	/** Move the scroller to a page. "auto" suppresses the stylesheet's smooth scroll. */
+	const scrollToPage = useCallback((target: number, smooth: boolean): void => {
 		const element = scroller.current;
-		if (element) {
-			const left = target * element.clientWidth;
-			if (typeof element.scrollTo === "function") element.scrollTo({ left, behavior: "smooth" });
-			else element.scrollLeft = left;
+		if (!element) return;
+		const left = target * (element.clientWidth || 1);
+		if (smooth && typeof element.scrollTo === "function") {
+			element.scrollTo({ left, behavior: "smooth" });
+			return;
 		}
-		setPage(target);
-	};
+		const previous = element.style.scrollBehavior;
+		element.style.scrollBehavior = "auto";
+		element.scrollLeft = left;
+		element.style.scrollBehavior = previous;
+	}, []);
 
-	/** The dots follow the real scroll position, including a finger swipe. */
-	const onScroll = (): void => {
+	/** Re-derive the page from the live scroll position, but not mid-animation. */
+	const syncFromScroll = useCallback((): void => {
 		const element = scroller.current;
 		if (!element) return;
 		const width = element.clientWidth || 1;
-		setPage(Math.min(PAGES.length - 1, Math.max(0, Math.round(element.scrollLeft / width))));
+		const derived = clampPage(element.scrollLeft / width);
+		if (pendingRef.current !== null) {
+			// Ignore the in-between smooth-scroll frames so the name, dots and arrows
+			// cannot flash back to the previous page; a swipe overrides the target.
+			if (derived !== pendingRef.current) return;
+			pendingRef.current = null;
+		}
+		if (derived !== pageRef.current) {
+			pageRef.current = derived;
+			setPage(derived);
+		}
+	}, []);
+
+	const goTo = (next: number): void => {
+		const target = clampPage(next);
+		// Clicking the current page starts no scroll, so it must not strand a pending target.
+		if (target !== pageRef.current) pendingRef.current = target;
+		pageRef.current = target;
+		setPage(target);
+		scrollToPage(target, true);
 	};
+
+	// Keep the *page*, not the pixel offset, when the rail is resized. Reapply
+	// page*clientWidth with smooth scrolling suppressed so a wider rail cannot
+	// resolve the old scrollLeft to page 1 while the header still says "More".
+	useEffect(() => {
+		const element = scroller.current;
+		if (!element || typeof ResizeObserver === "undefined") return;
+		widthRef.current = element.clientWidth;
+		const observer = new ResizeObserver(() => {
+			const width = element.clientWidth;
+			if (!width || width === widthRef.current) return;
+			widthRef.current = width;
+			pendingRef.current = null; // the correction lands instantly at the target
+			scrollToPage(pageRef.current, false);
+			syncFromScroll();
+		});
+		observer.observe(element);
+		return () => observer.disconnect();
+	}, [scrollToPage, syncFromScroll]);
+
+	// `scrollend` is the definitive end of a programmatic or user scroll. Browsers
+	// without it still settle through the target match in syncFromScroll.
+	useEffect(() => {
+		const element = scroller.current;
+		if (!element) return;
+		element.addEventListener("scrollend", syncFromScroll);
+		return () => element.removeEventListener("scrollend", syncFromScroll);
+	}, [syncFromScroll]);
 
 	const dateParts = formatDateTile(date);
 	const exam = widgets.nextExam;
@@ -136,7 +194,7 @@ export function WidgetRail({ date, widgets }: { date: string; widgets: TodayWidg
 			<div
 				ref={scroller}
 				data-testid="widget-scroller"
-				onScroll={onScroll}
+				onScroll={syncFromScroll}
 				className={`${styles.railScroller} flex-1 min-h-0 overflow-x-auto overscroll-x-contain`}
 			>
 				<section data-testid="widget-page-study" aria-label="Study widgets" className={`${styles.widgetPage} h-full`}>
