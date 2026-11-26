@@ -8,6 +8,7 @@ import type { Card } from "../study/cards.ts";
 import { isDue } from "../study/fsrs.ts";
 import type { ChatPlacement, Deadline, Library, Material } from "../study/model.ts";
 import { daysUntil, materialTitle } from "../study/overview.ts";
+import { readingTotals, uniqueMaterialsByHash, type FileReading } from "../study/reading-totals.ts";
 import { dateKeyOf, parseDateISO } from "./date.ts";
 import type { TodayContinue, TodayExam, TodayWidgets } from "./model.ts";
 
@@ -117,11 +118,9 @@ export function continueReading(library: Library, memories: MemoryReads, mtimes:
 	// Shared copies belong to the first subject by the leastRead rules, so the
 	// fallback considers exactly the files each least-read subject was built from.
 	const owned = new Map<string, Material[]>();
-	const seen = new Set<string>();
-	for (const material of [...library.materials].sort((a, b) =>
-		a.scope.subjectId.localeCompare(b.scope.subjectId) || a.id.localeCompare(b.id))) {
-		if (seen.has(material.sha256)) continue;
-		seen.add(material.sha256);
+	const ordered = [...library.materials].sort((a, b) =>
+		a.scope.subjectId.localeCompare(b.scope.subjectId) || a.id.localeCompare(b.id));
+	for (const material of uniqueMaterialsByHash(ordered, "first")) {
 		const list = owned.get(material.scope.subjectId) ?? [];
 		list.push(material);
 		owned.set(material.scope.subjectId, list);
@@ -146,22 +145,27 @@ export function leastReadSubjects(
 	library: Library, memories: MemoryReads,
 ): Array<{ subjectId: string; subject: string; read: number; total: number }> {
 	const byId = new Map(library.subjects.map((subject) => [subject.id, subject.name]));
-	const seen = new Set<string>();
-	const groups = new Map<string, { subjectId: string; subject: string; read: number; total: number }>();
-	const ordered = [...library.materials].sort((a, b) =>
-		a.scope.subjectId.localeCompare(b.scope.subjectId) || a.id.localeCompare(b.id));
-	for (const material of ordered) {
-		if (seen.has(material.sha256)) continue;
-		seen.add(material.sha256);
-		const group = groups.get(material.scope.subjectId) ?? {
+	const ordered = [...library.materials]
+		.filter((material) => material.kind !== "text")
+		.sort((a, b) => a.scope.subjectId.localeCompare(b.scope.subjectId) || a.id.localeCompare(b.id));
+	// The first copy in sorted order owns a shared file, across subjects and topics alike.
+	const groups = new Map<string, FileReading[]>();
+	for (const material of uniqueMaterialsByHash(ordered, "first")) {
+		const readings = groups.get(material.scope.subjectId) ?? [];
+		readings.push({
+			sha256: material.sha256,
 			subjectId: material.scope.subjectId,
-			subject: byId.get(material.scope.subjectId) ?? "", read: 0, total: 0,
-		};
-		group.read += (memories[material.sha256]?.read ?? []).length;
-		group.total += material.pageCount;
-		groups.set(material.scope.subjectId, group);
+			materialId: material.id,
+			pages: material.pageCount,
+			readPages: (memories[material.sha256]?.read ?? []).length,
+		});
+		groups.set(material.scope.subjectId, readings);
 	}
-	return [...groups.values()].sort((a, b) =>
+	const rows = [...groups].map(([subjectId, readings]) => {
+		const totals = readingTotals(readings, "first");
+		return { subjectId, subject: byId.get(subjectId) ?? "", read: totals.readPages, total: totals.pages };
+	});
+	return rows.sort((a, b) =>
 		a.read / Math.max(1, a.total) - b.read / Math.max(1, b.total) || a.subject.localeCompare(b.subject));
 }
 

@@ -5,6 +5,7 @@
 import { readMaterialMeta, sortMaterials } from "./lecture-meta.ts";
 import { upcoming } from "./deadlines.ts";
 import { materialsUnder, placementIncludesTopic, type Deadline, type Library, type Material, type StudyScope } from "./model.ts";
+import { readingTotals, type FileReading } from "./reading-totals.ts";
 
 const DAY = 86_400_000;
 
@@ -137,26 +138,21 @@ export interface SubjectFileTotals { files: number; pages: number; readPages: nu
  * read count among its copies win. Missing progress means zero read pages — never a guess.
  */
 export function subjectFileTotals(files: readonly Material[], progress: readonly MaterialProgress[]): SubjectFileTotals {
-	const byId = new Map(progress.map((p) => [p.id, p]));
-	const byHash = new Map<string, { pages: number; readPages: number }>();
+	const byId = new Map<string, MaterialProgress>();
+	for (const p of progress) if (!byId.has(p.id)) byId.set(p.id, p);
+	const readings: FileReading[] = [];
 	for (const m of files) {
 		if (m.kind === "text") continue;
-		const pages = Math.max(0, m.pageCount);
-		const readPages = clamp(byId.get(m.id)?.readPages ?? 0, pages);
-		const kept = byHash.get(m.sha256);
-		if (!kept) byHash.set(m.sha256, { pages, readPages });
-		else {
-			kept.pages = Math.max(kept.pages, pages);
-			kept.readPages = Math.max(kept.readPages, readPages);
-		}
+		readings.push({
+			sha256: m.sha256,
+			subjectId: m.scope.subjectId,
+			materialId: m.id,
+			pages: Math.max(0, m.pageCount),
+			readPages: byId.get(m.id)?.readPages ?? 0,
+		});
 	}
-	let filesCount = 0, allPages = 0, allReadPages = 0;
-	for (const kept of byHash.values()) {
-		filesCount += 1;
-		allPages += kept.pages;
-		allReadPages += kept.readPages;
-	}
-	return { files: filesCount, pages: allPages, readPages: allReadPages };
+	const { files: filesCount, pages, readPages } = readingTotals(readings, "largest");
+	return { files: filesCount, pages, readPages };
 }
 
 /** `No files yet` / `1 file, 3 of 8 pages read` / `20 files, 332 of 517 pages read`. */

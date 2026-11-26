@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { formatSubjectFileMeta, subjectFileTotals, type MaterialProgress } from "../src/core/study/overview.ts";
+import { progressTotals } from "../src/core/study/subject-view.ts";
 import type { Material } from "../src/core/study/model.ts";
 
 const pdf = (id: string, sha256: string, pageCount: number, extra: Partial<Material> = {}): Material => ({
@@ -68,6 +69,30 @@ describe("subjectFileTotals", () => {
 		];
 		const rows = [progress("a1", 8, 3), progress("b1", 20, 29), progress("c1", 489, 309)];
 		assert.deepEqual(subjectFileTotals(files, rows), { files: 3, pages: 517, readPages: 332 });
+	});
+
+	it("agrees exactly with the subject page's progressTotals for the same files and rows", () => {
+		const files = [
+			pdf("a1", "a".repeat(64), 8, { scope: { subjectId: "s", topicId: "t1" } }),
+			pdf("a2", "a".repeat(64), 10, { scope: { subjectId: "s", topicId: "t2" } }),
+			pdf("b1", "b".repeat(64), 20),
+			pdf("c1", "c".repeat(64), 489),
+			pdf("t1", "d".repeat(64), 5, { kind: "text" }),
+		];
+		const rows = [
+			progress("a1", 8, 8), progress("a1", 8, 1), progress("a2", 10, 2),
+			progress("b1", 20, 29), progress("c1", 489, 304), progress("t1", 5, 5),
+		];
+		const listed = subjectFileTotals(files, rows);
+		assert.deepEqual(listed, { files: 3, pages: 519, readPages: 332 });
+		assert.deepEqual(
+			{
+				pages: listed.pages,
+				readPages: listed.readPages,
+				readPct: Math.round((listed.readPages / listed.pages) * 100),
+			},
+			progressTotals(files, rows),
+		);
 	});
 });
 

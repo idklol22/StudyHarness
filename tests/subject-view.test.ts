@@ -35,24 +35,24 @@ const chat = (id: string, updatedAt: string, subjectId: string): PickUpChat => (
 });
 
 describe("progressTotals", () => {
-	it("returns zeros for no files or no matching progress rows", () => {
+	it("returns zeros for no files and counts material pages with zero read when progress is missing", () => {
 		assert.deepEqual(progressTotals([], []), { pages: 0, readPages: 0, readPct: 0 });
-		assert.deepEqual(progressTotals([material("a", "s1", 10)], []), { pages: 0, readPages: 0, readPct: 0 });
-		assert.deepEqual(progressTotals([material("a", "s1", 10)], [row("other", 10, 5)]), { pages: 0, readPages: 0, readPct: 0 });
+		assert.deepEqual(progressTotals([material("a", "s1", 10)], []), { pages: 10, readPages: 0, readPct: 0 });
+		assert.deepEqual(progressTotals([material("a", "s1", 10)], [row("other", 10, 5)]), { pages: 10, readPages: 0, readPct: 0 });
 	});
 
-	it("sums only matching ids and caps reads at each file's page count", () => {
+	it("sums every file's pages, caps reads at each file's page count, and treats no row as zero", () => {
 		const files = [material("a", "s1", 10), material("b", "s1", 20), material("c", "s1", 5)];
 		const progress = [row("a", 10, 4), row("b", 20, 25), row("missing", 100, 100)];
-		assert.deepEqual(progressTotals(files, progress), { pages: 30, readPages: 24, readPct: 80 });
+		assert.deepEqual(progressTotals(files, progress), { pages: 35, readPages: 24, readPct: 69 });
 	});
 
-	it("counts a material id once even with duplicate progress rows and shared copies", () => {
+	it("counts a shared hash once with the largest pages and reads, even with duplicate progress rows", () => {
 		const shared = material("a", "s1", 8);
 		const topicCopy = { ...material("b", "s1", 8), sha256: shared.sha256 };
 		assert.deepEqual(
 			progressTotals([shared, topicCopy], [row("a", 8, 2), row("a", 8, 6), row("b", 8, 4)]),
-			{ pages: 16, readPages: 6, readPct: 38 },
+			{ pages: 8, readPages: 4, readPct: 50 },
 		);
 	});
 });

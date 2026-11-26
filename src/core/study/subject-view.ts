@@ -5,30 +5,31 @@
  */
 import type { Library, Material } from "./model.ts";
 import { clamp, materialTitle, timeAgo, type MaterialProgress } from "./overview.ts";
+import { readingTotals, type FileReading } from "./reading-totals.ts";
 
 export interface ProgressTotals { pages: number; readPages: number; readPct: number }
 
 /**
- * Whole-subject reading numbers. Only library materials with a progress row
- * count, once per material id; a shared file stored for several scopes has a
- * separate id for each reference and each is counted on its own.
+ * Whole-subject reading numbers, via the same hash-deduplicated helper as the
+ * subjects list: a shared file counts once, with the largest pages and reads.
+ * Files without a progress row still count their pages with zero read.
  */
 export function progressTotals(files: readonly Material[], progress: readonly MaterialProgress[]): ProgressTotals {
 	const byId = new Map<string, MaterialProgress>();
 	for (const p of progress) if (!byId.has(p.id)) byId.set(p.id, p);
-	const seen = new Set<string>();
-	let pages = 0;
-	let readPages = 0;
+	const readings: FileReading[] = [];
 	for (const m of files) {
-		if (seen.has(m.id)) continue;
-		const row = byId.get(m.id);
-		if (!row) continue;
-		seen.add(m.id);
-		const count = Math.max(1, m.pageCount);
-		pages += count;
-		readPages += clamp(row.readPages, count);
+		if (m.kind === "text") continue;
+		readings.push({
+			sha256: m.sha256,
+			subjectId: m.scope.subjectId,
+			materialId: m.id,
+			pages: Math.max(0, m.pageCount),
+			readPages: byId.get(m.id)?.readPages ?? 0,
+		});
 	}
-	return { pages, readPages, readPct: pages ? Math.round((readPages / pages) * 100) : 0 };
+	const { pages, readPages, readPct } = readingTotals(readings, "largest");
+	return { pages, readPages, readPct };
 }
 
 /** The narrow chat shape the subject page needs (ChatListItem is assignable to it). */
