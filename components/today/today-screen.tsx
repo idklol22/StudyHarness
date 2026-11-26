@@ -11,7 +11,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type React from "react";
 import { SearchIcon } from "lucide-react";
 import { SidebarToggle } from "@/components/sidebar";
-import { openModelPicker } from "@/components/setup-cta";
+import { openSearchPalette } from "@/components/search-palette";
 import { countDone, countTasks, insertTaskView, localDateISO, replaceTaskView } from "@/src/core";
 import { todayLayout } from "@/src/core/today/layout";
 import { CalendarCard } from "./calendar-card";
@@ -129,13 +129,7 @@ export function TodayScreen({
 	}, []);
 
 	const onSearch = () => {
-		openModelPicker();
-		// The picker's fuzzy field already focuses itself on mount; nudge it
-		// after the event's React commit so the click lands in the same place
-		// as the unchanged global Ctrl+K path.
-		window.setTimeout(() => {
-			document.querySelector<HTMLInputElement>('[data-testid="model-search"]')?.focus();
-		}, 0);
+		openSearchPalette();
 	};
 
 	return (

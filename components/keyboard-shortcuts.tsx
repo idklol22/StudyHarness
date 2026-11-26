@@ -164,6 +164,11 @@ export function KeyboardShortcuts() {
 					e.preventDefault();
 					window.dispatchEvent(new CustomEvent(kbdEventForAction(action)));
 					break;
+				case "open-search-palette":
+					// Claim Mod+K so the browser's own quick-search never fires too.
+					e.preventDefault();
+					window.dispatchEvent(new CustomEvent(kbdEventForAction(action)));
+					break;
 				default:
 					if (action.startsWith("ws-")) {
 						// Includes T33's ws-scroll-prev/next: page the tiling row

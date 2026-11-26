@@ -9,6 +9,7 @@ import { ServerEventsProvider } from "@/components/server-events";
 import { AppearanceProvider } from "@/components/settings/appearance";
 import UpdateBanner from "@/components/update-banner";
 import { PluginsProvider } from "@/components/plugins";
+import { SearchPalette } from "@/components/search-palette";
 import { ThemeScene } from "@/components/theme-scene";
 import { effectiveTune } from "@/src/core";
 import { readThemeBoot } from "@/src/server";
@@ -52,6 +53,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 						<SidebarProvider>
 							<ActivityProvider>
 								<AppShell>{children}</AppShell>
+								{/* 01-T83: the one global search-and-ask palette, mounted once
+								    for the whole shell (Ctrl/Cmd+K and the Today search box). */}
+								<SearchPalette />
 							</ActivityProvider>
 						</SidebarProvider>
 					</AppearanceProvider>
