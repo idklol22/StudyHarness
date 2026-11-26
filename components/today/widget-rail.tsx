@@ -1,22 +1,41 @@
 "use client";
 
 /**
- * T66 — the right Today slot: two scroll-snapped pages of study widgets and
+ * T74 — the right Today slot: two snap-scrolled pages of study widgets and
  * quieter "More" tiles. Every value comes from GET /api/today; a missing study
  * value renders `—` rather than an invented one. The focus timer is the only
- * local state and never leaves this component.
+ * local data state and never leaves this component. The current page is the
+ * only persisted bit; T75 extends the same stored layout with an editor.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import type React from "react";
 import { formatCountdown, formatCount, formatDateTile, formatPercent, formatTimer } from "@/src/core";
+import {
+	DEFAULT_WIDGET_LAYOUT,
+	WIDGET_LAYOUT_STORAGE_KEY,
+	WIDGET_PAGE_GUTTER,
+	readWidgetLayout,
+	widgetPageAfterDrag,
+	widgetPageFromOffset,
+	widgetScrollOffset,
+	writeWidgetLayout,
+	type WidgetLayoutState,
+} from "@/src/core/today/widget-layout";
 import { MiniMap } from "./mini-map";
 import type { TodayWidgets } from "./types";
-import styles from "./today.module.css";
+import styles from "./widget-rail.module.css";
+
+/** CSS-module lookups are `string | undefined` under noUncheckedIndexedAccess. */
+const DRAGGING = styles.dragging ?? "dragging";
 
 const MAP_HREF = "/?view=map";
 const FOCUS_START = 1500;
 const PAGES = ["Study", "More"] as const;
-const clampPage = (value: number): number => Math.min(PAGES.length - 1, Math.max(0, Math.round(value)));
+const clampPage = (value: number): 0 | 1 => {
+	const next = Number.isFinite(value) ? Math.round(value) : 0;
+	return Math.min(PAGES.length - 1, Math.max(0, next)) as 0 | 1;
+};
 
 const GHOST =
 	"flex h-[24px] w-[24px] items-center justify-center rounded-md text-muted-foreground cursor-pointer hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
@@ -25,6 +44,8 @@ const TILE =
 const LABEL = "truncate text-[11px] font-semibold uppercase tracking-[.08em] text-muted-foreground";
 const VALUE = "truncate text-[24px] font-semibold leading-none";
 const MUTED = "text-muted-foreground";
+
+type Drag = { x: number; y: number; left: number; page: 0 | 1; armed: boolean };
 
 function FocusTile() {
 	const [seconds, setSeconds] = useState(FOCUS_START);
@@ -72,19 +93,25 @@ function FocusTile() {
 
 export function WidgetRail({ date, widgets, width }: { date: string; widgets: TodayWidgets; width: number }) {
 	const scroller = useRef<HTMLDivElement>(null);
-	const [page, setPage] = useState(0);
+	const [page, setPage] = useState<0 | 1>(0);
 	/** Authoritative page for the callbacks below (which must not re-subscribe on every render). */
 	const pageRef = useRef(page);
 	/** Non-null while a programmatic smooth scroll is in flight: the page it is heading to. */
 	const pendingRef = useRef<number | null>(null);
 	/** Last observed scroller width, so the observer only reacts to real width changes. */
 	const widthRef = useRef(0);
+	/** A mouse drag in progress; armed only once it passes the 8px/axis threshold. */
+	const dragRef = useRef<Drag | null>(null);
+	/** True only for the click that follows an armed drag, which must not reach a tile. */
+	const swallowClickRef = useRef(false);
+	/** The persisted page is restored once; the first render must not overwrite it. */
+	const firstPersistRef = useRef(true);
 
 	/** Move the scroller to a page. "auto" suppresses the stylesheet's smooth scroll. */
 	const scrollToPage = useCallback((target: number, smooth: boolean): void => {
 		const element = scroller.current;
 		if (!element) return;
-		const left = target * (element.clientWidth || 1);
+		const left = widgetScrollOffset(target, element.clientWidth, WIDGET_PAGE_GUTTER);
 		if (smooth && typeof element.scrollTo === "function") {
 			element.scrollTo({ left, behavior: "smooth" });
 			return;
@@ -99,8 +126,7 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 	const syncFromScroll = useCallback((): void => {
 		const element = scroller.current;
 		if (!element) return;
-		const width = element.clientWidth || 1;
-		const derived = clampPage(element.scrollLeft / width);
+		const derived = clampPage(widgetPageFromOffset(element.scrollLeft, element.clientWidth, PAGES.length, WIDGET_PAGE_GUTTER));
 		if (pendingRef.current !== null) {
 			// Ignore the in-between smooth-scroll frames so the name, dots and arrows
 			// cannot flash back to the previous page; a swipe overrides the target.
@@ -113,18 +139,76 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 		}
 	}, []);
 
-	const goTo = (next: number): void => {
+	const goTo = useCallback((next: number): void => {
 		const target = clampPage(next);
 		// Clicking the current page starts no scroll, so it must not strand a pending target.
 		if (target !== pageRef.current) pendingRef.current = target;
 		pageRef.current = target;
 		setPage(target);
 		scrollToPage(target, true);
-	};
+	}, [scrollToPage]);
+
+	const clearDrag = useCallback((swallowClick: boolean): void => {
+		dragRef.current = null;
+		scroller.current?.classList.remove(DRAGGING);
+		if (swallowClick) {
+			swallowClickRef.current = true;
+			// `click` is dispatched after `pointerup` but before a 0ms timer.
+			window.setTimeout(() => { swallowClickRef.current = false; }, 0);
+		}
+	}, []);
+
+	/** An interrupted drag lands on the page the browser is already showing. */
+	const snapToCurrent = useCallback((): void => {
+		if (!dragRef.current?.armed) {
+			dragRef.current = null;
+			return;
+		}
+		clearDrag(true);
+		const element = scroller.current;
+		if (!element) return;
+		const current = widgetPageFromOffset(element.scrollLeft, element.clientWidth, PAGES.length, WIDGET_PAGE_GUTTER);
+		goTo(current);
+	}, [clearDrag, goTo]);
+
+	// Restore the persisted page before the observer can reinterpret a stale
+	// pixel offset, and land it instantly rather than animating on every load.
+	useEffect(() => {
+		let restored: 0 | 1 = 0;
+		try {
+			if (typeof window !== "undefined" && typeof window.localStorage !== "undefined") {
+				restored = readWidgetLayout(window.localStorage.getItem(WIDGET_LAYOUT_STORAGE_KEY)).page;
+			}
+		} catch {
+			restored = 0;
+		}
+		pageRef.current = restored;
+		setPage(restored);
+		const element = scroller.current;
+		if (element) {
+			widthRef.current = element.clientWidth;
+			scrollToPage(restored, false);
+		}
+	}, [scrollToPage]);
+
+	// T74 persists only the page; T75 writes the rest of this same state.
+	useEffect(() => {
+		if (firstPersistRef.current) {
+			firstPersistRef.current = false;
+			return;
+		}
+		try {
+			if (typeof window === "undefined" || typeof window.localStorage === "undefined") return;
+			const state: WidgetLayoutState = { ...DEFAULT_WIDGET_LAYOUT, page };
+			window.localStorage.setItem(WIDGET_LAYOUT_STORAGE_KEY, writeWidgetLayout(state));
+		} catch {
+			// Corrupt or unavailable storage must never blank the rail.
+		}
+	}, [page]);
 
 	// Keep the *page*, not the pixel offset, when the rail is resized. Reapply
-	// page*clientWidth with smooth scrolling suppressed so a wider rail cannot
-	// resolve the old scrollLeft to page 1 while the header still says "More".
+	// page*(clientWidth+gutter) with smooth scrolling suppressed so a wider rail
+	// cannot resolve the old scrollLeft to page 1 while the header still says "More".
 	useEffect(() => {
 		const element = scroller.current;
 		if (!element || typeof ResizeObserver === "undefined") return;
@@ -150,6 +234,66 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 		return () => element.removeEventListener("scrollend", syncFromScroll);
 	}, [syncFromScroll]);
 
+	useEffect(() => {
+		window.addEventListener("blur", snapToCurrent);
+		return () => window.removeEventListener("blur", snapToCurrent);
+	}, [snapToCurrent]);
+
+	const onPointerDown = (event: React.PointerEvent<HTMLDivElement>): void => {
+		// Touch/trackpad keep their native snap-scroll; this is a mouse-only drag.
+		if (event.pointerType !== "mouse" || event.button !== 0) return;
+		const target = event.target;
+		if (target instanceof Element && target.closest("input,textarea,button,a,select,[data-widget-badge]")) return;
+		const element = scroller.current;
+		if (!element) return;
+		swallowClickRef.current = false;
+		dragRef.current = {
+			x: event.clientX,
+			y: event.clientY,
+			left: element.scrollLeft,
+			page: pageRef.current,
+			armed: false,
+		};
+	};
+
+	const onPointerMove = (event: React.PointerEvent<HTMLDivElement>): void => {
+		const drag = dragRef.current;
+		const element = scroller.current;
+		if (!drag || !element || !(event.buttons & 1)) return;
+		const dx = event.clientX - drag.x;
+		const dy = event.clientY - drag.y;
+		if (!drag.armed) {
+			if (Math.abs(dx) < 8 || Math.abs(dx) <= Math.abs(dy)) return;
+			drag.armed = true;
+			element.classList.add(DRAGGING);
+		}
+		event.preventDefault();
+		element.scrollLeft = drag.left - dx;
+	};
+
+	const onPointerUp = (event: React.PointerEvent<HTMLDivElement>): void => {
+		const drag = dragRef.current;
+		if (!drag) return;
+		const armed = drag.armed;
+		clearDrag(armed);
+		if (armed) goTo(widgetPageAfterDrag(drag.page, event.clientX - drag.x));
+	};
+
+	const onClickCapture = (event: React.MouseEvent<HTMLDivElement>): void => {
+		if (!swallowClickRef.current) return;
+		swallowClickRef.current = false;
+		event.preventDefault();
+		event.stopPropagation();
+	};
+
+	const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
+		if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+		const target = event.target;
+		if (target instanceof Element && target.closest("input,textarea,select,[contenteditable='true']")) return;
+		event.preventDefault();
+		goTo(pageRef.current + (event.key === "ArrowRight" ? 1 : -1));
+	};
+
 	const dateParts = formatDateTile(date);
 	const exam = widgets.nextExam;
 	const continued = widgets.continue;
@@ -172,7 +316,7 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 				<span className={`min-w-0 truncate text-[11px] font-semibold uppercase tracking-[.08em] ${MUTED}`}>
 					{PAGES[page]}
 				</span>
-				<div data-testid="widget-page-dots" className="ml-auto flex shrink-0 items-center gap-1.5">
+				<div data-testid="widget-page-dots" className="flex flex-1 items-center justify-center gap-1.5">
 					{PAGES.map((name, index) => (
 						<button
 							key={name}
@@ -198,10 +342,18 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 			<div
 				ref={scroller}
 				data-testid="widget-scroller"
+				tabIndex={0}
+				aria-label="Widget pages"
 				onScroll={syncFromScroll}
-				className={`${styles.railScroller} w-full min-w-0 flex-1 min-h-0 overflow-x-auto overscroll-x-contain`}
+				onPointerDown={onPointerDown}
+				onPointerMove={onPointerMove}
+				onPointerUp={onPointerUp}
+				onPointerCancel={snapToCurrent}
+				onClickCapture={onClickCapture}
+				onKeyDown={onKeyDown}
+				className={`${styles.railScroller} w-full min-w-0 flex-1 min-h-0`}
 			>
-				<section data-testid="widget-page-study" aria-label="Study widgets" className={`${styles.widgetPage} h-full`}>
+				<section data-testid="widget-page-study" aria-label="Study widgets" className={`${styles.page} h-full`}>
 					<div data-testid="widget-readiness" className={`${TILE} ${styles.tileWide}`}>
 						<span className={LABEL}>Readiness</span>
 						<span className={`${VALUE} ${widgets.readiness == null ? MUTED : ""}`}>
@@ -274,7 +426,7 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 					</div>
 				</section>
 
-				<section data-testid="widget-page-more" aria-label="More widgets" className={`${styles.widgetPage} h-full`}>
+				<section data-testid="widget-page-more" aria-label="More widgets" className={`${styles.page} h-full`}>
 					<div data-testid="widget-least-read" className={`${TILE} ${styles.tileWide}`}>
 						<span className={LABEL}>Least read</span>
 						{least ? (
