@@ -76,7 +76,7 @@ export function MiniMap() {
 		context.setTransform(dpr, 0, 0, dpr, 0, 0);
 		context.clearRect(0, 0, size.width, size.height);
 
-		const layout = layoutMiniMap(graph, size.width, size.height);
+		const layout = layoutMiniMap(graph, size.width, size.height, { mode: "mini" });
 		const edgeColor = cssVar("--color-border-strong", "currentColor");
 		const foreground = cssVar("--color-foreground", "currentColor");
 		const muted = cssVar("--color-muted-foreground", "currentColor");
@@ -84,12 +84,14 @@ export function MiniMap() {
 
 		context.lineWidth = 1;
 		context.strokeStyle = edgeColor;
+		context.globalAlpha = 0.35;
 		for (const edge of layout.edges) {
 			context.beginPath();
 			context.moveTo(edge.x1, edge.y1);
 			context.lineTo(edge.x2, edge.y2);
 			context.stroke();
 		}
+		context.globalAlpha = 1;
 
 		context.font = `10px ${font}`;
 		context.textAlign = "center";
@@ -97,14 +99,16 @@ export function MiniMap() {
 		for (const node of layout.nodes) {
 			context.beginPath();
 			context.arc(node.x, node.y, node.r, 0, 2 * Math.PI);
-			context.fillStyle = node.kind === "idea" ? muted : foreground;
+			context.fillStyle = node.kind === "subject" ? foreground : muted;
 			context.fill();
-			if (node.kind !== "idea") {
+			if (node.showLabel === true) {
+				const hx = Math.min(LABEL_LENGTH, node.label.length) * 5.2 / 2;
 				context.fillStyle = foreground;
 				context.fillText(
 					truncate(node.label),
-					Math.min(Math.max(node.x, 0), size.width),
-					Math.min(Math.max(node.y + node.r + 2, 0), size.height),
+					Math.min(Math.max(node.x, hx), size.width - hx),
+					Math.min(Math.max(node.y + node.r + 2, 0), size.height - 12),
+					2 * hx,
 				);
 			}
 		}
@@ -113,7 +117,7 @@ export function MiniMap() {
 	return (
 		<div ref={holder} data-testid="mini-map" className={`${styles.miniMap} flex items-center justify-center`}>
 			{graph ? (
-				<canvas ref={canvas} aria-hidden="true" className="block size-full" />
+				<canvas ref={canvas} aria-hidden="true" className="pointer-events-none block size-full" />
 			) : (
 				<span className="text-[13px] text-muted-foreground">—</span>
 			)}
