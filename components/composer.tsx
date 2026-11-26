@@ -68,6 +68,7 @@ export function ChatSessionComposer({
 	onImagesAdd,
 	onImagesRemove,
 	imageError,
+	onTestMe,
 }: {
 	busy: boolean;
 	value: string;
@@ -89,6 +90,8 @@ export function ChatSessionComposer({
 	onImagesAdd?: (files: readonly File[]) => void;
 	onImagesRemove?: (index: number) => void;
 	imageError?: string;
+	/** The placed study chat's "Test me" action; absent everywhere else. */
+	onTestMe?: () => void;
 }) {
 	const [draft, setDraft] = useState(value);
 	useLayoutEffect(() => { setDraft(value); }, [revision, value]);
@@ -116,6 +119,7 @@ export function ChatSessionComposer({
 			onImagesAdd={onImagesAdd}
 			onImagesRemove={onImagesRemove}
 			imageError={imageError}
+			onTestMe={onTestMe}
 		/>
 	);
 }
@@ -139,6 +143,7 @@ export function Composer({
 	onImagesAdd,
 	onImagesRemove,
 	imageError,
+	onTestMe,
 }: {
 	busy: boolean;
 	value: string;
@@ -171,6 +176,8 @@ export function Composer({
 	onImagesAdd?: (files: readonly File[]) => void;
 	onImagesRemove?: (index: number) => void;
 	imageError?: string;
+	/** Renders the compact "Test me" action as the form's first child. */
+	onTestMe?: () => void;
 }) {
 	const controller = useOptionalInteractionLayers();
 	const act = () => {
@@ -210,6 +217,22 @@ export function Composer({
 				onImagesAdd(pictures);
 			}}
 		>
+			{/* Test me (T82): a draft-write affordance, first in the form so
+				 it sits above the attachments and input row, left-aligned. The
+				 prop is absent outside placed study chats and while a turn or
+				 compaction is in flight; busy keeps it visible but inert. */}
+			{onTestMe && (
+				<button
+					type="button"
+					data-testid="study-test-me"
+					aria-label="Test me"
+					disabled={busy}
+					onClick={onTestMe}
+					className="mb-1.5 h-7 cursor-pointer self-start rounded-md border border-border bg-transparent px-2 font-ui text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:border-ring focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+				>
+					Test me
+				</button>
+			)}
 			<ImageAttachments images={images} onRemove={(index) => onImagesRemove?.(index)} error={imageError} />
 			<div className="flex items-end gap-1.5 p-1.5">
 			<PathInput

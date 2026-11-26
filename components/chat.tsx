@@ -37,6 +37,7 @@ import { AnsweredCard } from "@/components/answered-card";
 import { MalformedQuestion } from "@/components/malformed-question";
 import { SubagentSteerCard } from "@/components/artifacts/steer-card";
 import { ChatSessionComposer } from "@/components/composer";
+import { TEST_ME_PROMPT } from "@/src/core/study/test-me";
 import { useImageAttachments } from "@/components/image-attachments";
 import { useEnterSubmits } from "@/components/enter-submits";
 import { blurAfterPointerClick } from "@/components/focus-hygiene";
@@ -2382,6 +2383,9 @@ export function Chat({
 							// applies.
 							nextProblem={nextReady}
 							onNext={sendNext}
+							onTestMe={plainStudy && !busy && !compacting
+								? () => { applyText(TEST_ME_PROMPT); composerInputRef.current?.focus(); }
+								: undefined}
 							placeholder={nextReady ? "Ask anything, or press Enter for the next one." : undefined}
 							images={imageState.images}
 							onImagesAdd={(files) => { void imageState.add(files); }}
