@@ -68,50 +68,100 @@ export function nextExam(deadlines: readonly Deadline[], now?: Date | number): T
 	return first ? { title: first.deadline.title, date: first.date, days: first.days } : null;
 }
 
-/** The file memory touched most recently; page is the highest read page clamped into the file. */
+/**
+ * The most recently touched unfinished file: a read file is finished once its
+ * highest read page reaches the file's page count, so the tile never offers
+ * `p. N / N`. When nothing read is still unfinished, fall back to the least-read
+ * subject's oldest-touched unfinished file; never-read files start at page 1.
+ */
 export function continueReading(library: Library, memories: MemoryReads, mtimes: MemoryTimes): TodayContinue | null {
-	let best: { material: Material; mtime: number; page: number } | null = null;
-	for (const material of library.materials) {
+	type FileState = { raw: number | null; pages: number; page: number; finished: boolean };
+	const stateOf = (material: Material): FileState => {
 		const read = memories[material.sha256]?.read ?? [];
-		if (!read.length) continue;
-		const mtime = mtimes[material.sha256] ?? 0;
-		let highest = 0;
-		for (const page of read) if (Number.isFinite(page) && page > highest) highest = page;
-		const page = Math.min(Math.max(Math.round(highest), 1), Math.max(1, material.pageCount));
-		if (!best || mtime > best.mtime || (mtime === best.mtime && material.id < best.material.id)) {
-			best = { material, mtime, page };
-		}
-	}
-	if (!best) return null;
-	const material = best.material;
-	return {
+		let raw: number | null = null;
+		for (const page of read) if (Number.isFinite(page) && (raw === null || page > raw)) raw = page;
+		const pages = Math.max(1, material.pageCount);
+		return {
+			raw,
+			pages,
+			page: raw === null ? 1 : Math.min(Math.max(raw, 1), pages - 1),
+			finished: raw !== null && raw >= material.pageCount,
+		};
+	};
+	const tile = (material: Material, state: FileState): TodayContinue => ({
 		fileId: material.id,
 		name: materialTitle(material),
-		page: best.page,
-		pages: Math.max(1, material.pageCount),
+		page: state.page,
+		pages: state.pages,
 		subjectId: material.scope.subjectId,
-	};
+	});
+
+	let primary: { material: Material; mtime: number; state: FileState } | null = null;
+	for (const material of library.materials) {
+		const state = stateOf(material);
+		if (state.raw === null || state.finished) continue;
+		const mtime = mtimes[material.sha256] ?? 0;
+		if (!primary || mtime > primary.mtime || (mtime === primary.mtime && material.id < primary.material.id)) {
+			primary = { material, mtime, state };
+		}
+	}
+	if (primary) return tile(primary.material, primary.state);
+
+	// Shared copies belong to the first subject by the leastRead rules, so the
+	// fallback considers exactly the files each least-read subject was built from.
+	const owned = new Map<string, Material[]>();
+	const seen = new Set<string>();
+	for (const material of [...library.materials].sort((a, b) =>
+		a.scope.subjectId.localeCompare(b.scope.subjectId) || a.id.localeCompare(b.id))) {
+		if (seen.has(material.sha256)) continue;
+		seen.add(material.sha256);
+		const list = owned.get(material.scope.subjectId) ?? [];
+		list.push(material);
+		owned.set(material.scope.subjectId, list);
+	}
+	for (const row of leastReadSubjects(library, memories)) {
+		let fallback: { material: Material; mtime: number; state: FileState } | null = null;
+		for (const material of owned.get(row.subjectId) ?? []) {
+			const state = stateOf(material);
+			if (state.finished) continue;
+			const mtime = mtimes[material.sha256] ?? 0;
+			if (!fallback || mtime < fallback.mtime || (mtime === fallback.mtime && material.id < fallback.material.id)) {
+				fallback = { material, mtime, state };
+			}
+		}
+		if (fallback) return tile(fallback.material, fallback.state);
+	}
+	return null;
 }
 
-/** Shared file copies count once (first by subject id, then material id); lowest read share wins. */
-export function leastRead(library: Library, memories: MemoryReads): { subject: string; read: number; total: number } | null {
+/** Shared file copies count once (first by subject id, then material id); lowest read share first. */
+export function leastReadSubjects(
+	library: Library, memories: MemoryReads,
+): Array<{ subjectId: string; subject: string; read: number; total: number }> {
 	const byId = new Map(library.subjects.map((subject) => [subject.id, subject.name]));
 	const seen = new Set<string>();
-	const groups = new Map<string, { subject: string; read: number; total: number }>();
+	const groups = new Map<string, { subjectId: string; subject: string; read: number; total: number }>();
 	const ordered = [...library.materials].sort((a, b) =>
 		a.scope.subjectId.localeCompare(b.scope.subjectId) || a.id.localeCompare(b.id));
 	for (const material of ordered) {
 		if (seen.has(material.sha256)) continue;
 		seen.add(material.sha256);
-		const group = groups.get(material.scope.subjectId) ?? { subject: byId.get(material.scope.subjectId) ?? "", read: 0, total: 0 };
+		const group = groups.get(material.scope.subjectId) ?? {
+			subjectId: material.scope.subjectId,
+			subject: byId.get(material.scope.subjectId) ?? "", read: 0, total: 0,
+		};
 		group.read += (memories[material.sha256]?.read ?? []).length;
 		group.total += material.pageCount;
 		groups.set(material.scope.subjectId, group);
 	}
-	if (!groups.size) return null;
-	const rows = [...groups.values()].sort((a, b) =>
+	return [...groups.values()].sort((a, b) =>
 		a.read / Math.max(1, a.total) - b.read / Math.max(1, b.total) || a.subject.localeCompare(b.subject));
-	return rows[0] ?? null;
+}
+
+/** The least-read subject, unchanged: shared files count once, lowest read share wins. */
+export function leastRead(library: Library, memories: MemoryReads): { subject: string; read: number; total: number } | null {
+	const first = leastReadSubjects(library, memories)[0];
+	return first ? { subject: first.subject, read: first.read, total: first.total } : null;
 }
 
 /** Subject with the most due cards; omitted entirely when no cards exist. */

@@ -106,18 +106,26 @@ describe("continue reading", () => {
 		],
 	};
 
-	it("uses the newest memory mtime and clamps the highest read page", () => {
+	it("skips the newest finished file and keeps the page below pages", () => {
 		const memories = { [sha1]: { read: [1, 2, 30] }, [sha2]: { read: [4] } };
-		assert.deepEqual(continueReading(lib, memories, { [sha1]: 100, [sha2]: 200 }), {
+		const first = continueReading(lib, memories, { [sha1]: 100, [sha2]: 200 });
+		assert.deepEqual(first, {
 			fileId: "m2", name: "Two.pdf", page: 4, pages: 20, subjectId: "s1",
 		});
-		assert.deepEqual(continueReading(lib, memories, { [sha1]: 300, [sha2]: 200 }), {
-			fileId: "m1", name: "One.pdf", page: 10, pages: 10, subjectId: "s1",
+		// The 10-page file is finished (read page 30), even with the newest mtime.
+		const second = continueReading(lib, memories, { [sha1]: 300, [sha2]: 200 });
+		assert.deepEqual(second, {
+			fileId: "m2", name: "Two.pdf", page: 4, pages: 20, subjectId: "s1",
 		});
+		for (const result of [first, second]) {
+			assert.ok(result && result.page < result.pages, `expected an unfinished page, got ${JSON.stringify(result)}`);
+		}
 	});
 
-	it("is null when no memory has read pages", () => {
-		assert.equal(continueReading(lib, { [sha1]: { read: [] } }, { [sha1]: 5 }), null);
+	it("falls back to page 1 when no memory has read pages, and is null for an empty library", () => {
+		assert.deepEqual(continueReading(lib, { [sha1]: { read: [] } }, { [sha1]: 5 }), {
+			fileId: "m2", name: "Two.pdf", page: 1, pages: 20, subjectId: "s1",
+		});
 		assert.equal(continueReading(emptyLibrary(), {}, {}), null);
 	});
 });
