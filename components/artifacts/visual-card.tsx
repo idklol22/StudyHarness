@@ -52,6 +52,14 @@ export function VisualOutputCard({
 	initialInverted?: boolean;
 }) {
 	const result = output as VisualResult | undefined;
+	// T69: a successful diagram result carries its type and human title; show
+	// the title as a quiet caption suffix. Absent for plain figures, failures
+	// and annotations (those never carry diagram metadata).
+	const diagramLabel =
+		typeof result?.diagramType === "string" && result.diagramType.length > 0 &&
+		typeof result?.diagramTitle === "string" && result.diagramTitle.length > 0
+			? result.diagramTitle
+			: null;
 	const snapshot = useImageSnapshot(result?.image?.snapshotId);
 	const svg = result?.image && snapshot.image ? embedLearnerImage(result.svg, snapshot.image) : result?.svg ?? "";
 	const overlay = useSessionMermaid();
@@ -140,7 +148,17 @@ export function VisualOutputCard({
 					? "mt-2 flex w-0 min-w-full flex-wrap items-center justify-between gap-2"
 					: "mt-2 flex items-center justify-between gap-2"
 			}>
-				<div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Figure</div>
+				<div className="flex items-center gap-1.5">
+					<div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Figure</div>
+					{diagramLabel && (
+						<span
+							data-testid="visual-diagram-type"
+							className="text-[11px] font-normal normal-case tracking-normal text-muted-foreground"
+						>
+							{diagramLabel}
+						</span>
+					)}
+				</div>
 				<div className={!invertible ? "ml-auto flex items-center gap-1.5" : "flex items-center gap-1.5"}>
 					{/* The invert affordance (owner round, 2026-10-07): the disc IS
 					    the half-filled contrast circle; the tooltip names it. */}
