@@ -142,6 +142,8 @@ export * from "./study/colors.ts";
 export * from "./study/deadlines.ts";
 export * from "./study/inbox.ts";
 export * from "./study/overview.ts";
+// T78: subject page's pure progress totals and pick-up suggestions.
+export * from "./study/subject-view.ts";
 export * from "./study/board.ts";
 export * from "./study/lecture-meta.ts";
 export * from "./study/notes.ts";

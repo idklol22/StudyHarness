@@ -8,7 +8,16 @@ import { materialsUnder, placementIncludesTopic, type Deadline, type Library, ty
 
 const DAY = 86_400_000;
 
-export interface MaterialProgress { id: string; pageCount: number; readPages: number; notedPages: number }
+export interface MaterialProgress {
+	id: string;
+	pageCount: number;
+	readPages: number;
+	notedPages: number;
+	/** Highest valid read page, clamped to `1..pageCount`; 0 when none. Added by T78 for the subject page. */
+	lastReadPage?: number;
+	/** mtime of the file's page-memory JSON; 0 when that file is missing. */
+	lastReadAt?: number;
+}
 
 export interface TodoItem {
 	id: string;
