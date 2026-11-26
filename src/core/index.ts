@@ -146,6 +146,8 @@ export * from "./study/overview.ts";
 export * from "./study/subject-view.ts";
 // T79: subject Files tab's idea-aware cards and toolbar rules.
 export * from "./study/subject-files.ts";
+// T80: the picked map idea's source overlay text and placed-chat prompt.
+export * from "./study/idea-actions.ts";
 export * from "./study/board.ts";
 export * from "./study/lecture-meta.ts";
 export * from "./study/notes.ts";

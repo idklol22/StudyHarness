@@ -12,14 +12,16 @@ import { useRouter } from "next/navigation";
 import { EllipsisIcon, MessageSquarePlusIcon, Trash2Icon, UploadIcon } from "lucide-react";
 import { TopBar } from "@/components/top-bar";
 import {
-	materialsUnder, pickUps, progressTotals, subjectOf, timeAgo,
-	type ChatListItem, type Library, type Material, type MaterialProgress,
+	ideaAction, materialsUnder, pickUps, progressTotals, subjectOf, timeAgo,
+	type ChatListItem, type Library, type MapIdea, type MapSubject, type MapTopic, type Material, type MaterialProgress,
 } from "@/src/core";
-import { LAST_CHOICE_KEY } from "./placement";
+import { SessionStarter } from "@/components/start-session";
+import { LAST_CHOICE_KEY, placementFromChoice } from "./placement";
 import { ScopeTabs, tabFromHash } from "./scope-tabs";
 import { SubjectFiles } from "./subject-files";
 import { SubjectColor } from "./subject-color";
 import { SubjectMap } from "./subject-map";
+import { SubjectIdeaOverlay } from "./subject-idea-overlay";
 import { useServerEvent } from "@/components/server-events";
 import { CardsPanel } from "./cards-panel";
 
@@ -45,7 +47,16 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 	const [menuOpen, setMenuOpen] = useState(false);
 	const [activeTab, setActiveTab] = useState(() => tabFromHash(typeof window === "undefined" ? "" : window.location.hash, SUBJECT_TAB_IDS, "files"));
 	const [filesTrigger, setFilesTrigger] = useState(false);
+	const [pickedIdea, setPickedIdea] = useState<{ idea: MapIdea; subject: MapSubject; topic?: MapTopic } | null>(null);
+	const [startingIdeaChat, setStartingIdeaChat] = useState(false);
 	const picker = useRef<HTMLInputElement>(null);
+	const filesPanel = useRef<HTMLDivElement>(null);
+	const ideaStarter = useRef(new SessionStarter());
+	const action = pickedIdea ? ideaAction(pickedIdea) : null;
+	const highlightMaterialId = action?.materialId ?? "";
+	const onIdeaPick = useCallback((picked: { idea: MapIdea; subject: MapSubject; topic?: MapTopic } | null) => {
+		setPickedIdea(picked);
+	}, []);
 
 	const load = useCallback(async () => {
 		try {
@@ -70,6 +81,17 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 		picker.current?.click();
 		setFilesTrigger(false);
 	}, [activeTab, filesTrigger]);
+
+	// A picked idea's file is highlighted on the Files tab, where its card is visible.
+	useEffect(() => {
+		if (highlightMaterialId) setActiveTab("files");
+	}, [highlightMaterialId]);
+	useEffect(() => {
+		if (!highlightMaterialId || activeTab !== "files") return;
+		const cards = filesPanel.current?.querySelectorAll<HTMLElement>("[data-material-id]");
+		const card = cards && Array.from(cards).find((el) => el.dataset.materialId === highlightMaterialId);
+		card?.scrollIntoView?.({ block: "nearest" });
+	}, [highlightMaterialId, activeTab]);
 
 	if (!library) return <div className="p-6 text-sm text-muted-foreground">Loading…</div>;
 	const subject = subjectOf(library, subjectId);
@@ -117,6 +139,28 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 		router.push("/");
 	};
 	const addFiles = () => { setFilesTrigger(true); setActiveTab("files"); };
+	const closeIdea = () => setPickedIdea(null);
+	const openIdeaFile = () => {
+		if (!action?.materialId) return;
+		setActiveTab("files");
+		// A stale idea link must not open a reader route for a file no longer here.
+		if (!files.some((m) => m.id === action.materialId)) return;
+		router.push(`/subjects/${subjectId}/read/${action.materialId}?page=${action.firstPage ?? 1}`);
+	};
+	const askAboutIdea = async () => {
+		if (!action || startingIdeaChat) return;
+		const placement = placementFromChoice(library, { subjectId, topicIds: action.topicIds, startMode: "scratch" });
+		if (!placement) { setMessage("Couldn't start a chat about this idea."); return; }
+		const prompt = action.prompt;
+		setStartingIdeaChat(true); setMessage("");
+		try {
+			const href = await ideaStarter.current.start({ title: prompt, placement }, fetch);
+			router.push(href);
+		} catch {
+			// Keep the overlay open: no half-created chat is navigated to.
+			setMessage("Couldn't start a chat about this idea.");
+		} finally { setStartingIdeaChat(false); }
+	};
 	const deleteSubject = () => {
 		setMenuOpen(false);
 		if (!confirm(`Delete the subject “${subject.name}” with all its topics, its files and notes? Chats are kept but become unfiled. This cannot be undone.`)) return;
@@ -163,7 +207,17 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 				<div className="flex w-[440px] min-w-0 shrink-0 flex-col gap-3 max-lg:w-full">
 					<div className="relative min-h-0 flex-1 overflow-hidden rounded-lg border bg-card max-lg:h-[320px] max-lg:flex-none">
 						<span className="absolute left-[14px] top-[12px] z-[2] text-[11px] uppercase tracking-widest text-muted-foreground">Map</span>
-						<SubjectMap subjectId={subjectId} compact />
+						<SubjectMap subjectId={subjectId} compact onIdeaPick={onIdeaPick} hideIdeaCard />
+						{pickedIdea && action && (
+							<SubjectIdeaOverlay
+								name={pickedIdea.idea.name}
+								action={action}
+								starting={startingIdeaChat}
+								onOpen={openIdeaFile}
+								onAsk={() => { void askAboutIdea(); }}
+								onClose={closeIdea}
+							/>
+						)}
 					</div>
 					<div className="shrink-0 rounded-lg border bg-card p-4">
 						<div className="flex flex-col gap-3">
@@ -203,12 +257,13 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 				<div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border bg-card max-lg:min-h-[480px]">
 					<ScopeTabs panel tabs={tabs} active={active} onChange={setActiveTab} />
 					{active === "files" && (
-						<div className="flex min-h-0 flex-1 flex-col" data-testid="materials-section">
+						<div ref={filesPanel} className="flex min-h-0 flex-1 flex-col" data-testid="materials-section">
 							<SubjectFiles
 								library={library}
 								subjectId={subjectId}
 								files={files}
 								progress={progress}
+								highlightMaterialId={highlightMaterialId}
 								onAddFiles={addFiles}
 								busy={busy}
 							/>
