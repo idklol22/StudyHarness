@@ -31,14 +31,19 @@ export function TodayScreen({
 	/** Same resolved graph setting the map branch passes to Home. */
 	rendering?: boolean;
 }) {
-	const [date, setDate] = useState(() => localDateISO());
-	/** A click selects immediately; until one happens, the API's date is selected. */
+	/** One stable real today, captured at mount. Never read it from the API:
+	 *  GET /api/today echoes the requested date, so after navigation that
+	 *  echoed date would move the cream "today" circle and make the header's
+	 *  Today button a no-op. */
+	const [today] = useState(() => localDateISO());
+	const [date, setDate] = useState(today);
+	/** A click selects immediately; until one happens, the requested date
+	 *  (the date the API echoes) is selected. */
 	const [pickedDate, setPickedDate] = useState<string | null>(null);
 	const [reloadKey, setReloadKey] = useState(0);
 	const [state, setState] = useState<FetchState>({ data: null, loading: true, error: null });
 	const [newChatOpen, setNewChatOpen] = useState(false);
-	const today = state.data?.date ?? date;
-	const selected = pickedDate ?? today;
+	const selected = pickedDate ?? date;
 	const onSelect = useCallback((next: string) => {
 		setPickedDate(next);
 		setDate(next);
