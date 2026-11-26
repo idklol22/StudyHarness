@@ -20,6 +20,7 @@ import {
 	flattenPalette,
 	kbdEventForAction,
 	movePaletteCursor,
+	paletteActions,
 	type PaletteAction,
 	type PaletteHit,
 	type PaletteRow,
@@ -67,7 +68,6 @@ export function SearchPalette() {
 	const rows = useMemo(() => flattenPalette(sections), [sections]);
 	const activeRow: PaletteRow | undefined = rows[selected];
 	const hasHits = sections.files.length + sections.ideas.length + sections.chats.length > 0;
-	const noSections = !hasHits && sections.do.length === 0;
 
 	// The one open seam (registry keyboard event or Today's search box).
 	useEffect(() => {
@@ -96,6 +96,9 @@ export function SearchPalette() {
 		}
 		const controller = new AbortController();
 		setLoading(true);
+		// Do rows are pure: refresh them for the new query while the last-good
+		// hits stay in place, so they remain usable even if the GET never lands.
+		setSections((current) => ({ ...current, do: paletteActions(query) }));
 		const timer = window.setTimeout(() => {
 			fetch(`/api/search?q=${encodeURIComponent(query.slice(0, PALETTE_QUERY_MAX))}`, {
 				cache: "no-store",
@@ -114,6 +117,9 @@ export function SearchPalette() {
 				.catch(() => {
 					if (requestRef.current !== id || controller.signal.aborted) return;
 					setFailed(true); // keep the last good sections, if any
+					// Seed the offline Do rows (Test me / map) without the network.
+					setSections((current) => ({ ...current, do: paletteActions(query) }));
+					setSelected(0);
 				})
 				.finally(() => {
 					if (requestRef.current === id) setLoading(false);
@@ -150,6 +156,12 @@ export function SearchPalette() {
 
 	const activate = useCallback((row: PaletteRow | undefined) => {
 		close(); // every activation closes the palette first
+		if (loading) {
+			// Only skeletons are visible while in flight: ask the current text,
+			// never an invisible, stale hit from the previous query.
+			if (query) void createAndOpen(query, query);
+			return;
+		}
 		if (!row || row.kind !== "action") {
 			if (row) router.push(row.href); // a hit row just opens its URL
 			else if (query) void createAndOpen(query, query); // Enter with no rows = Ask
@@ -163,12 +175,13 @@ export function SearchPalette() {
 		const title = row.id === "ask" ? (row.prompt ?? query) : row.title;
 		const prompt = row.prompt ?? query;
 		void createAndOpen(title, prompt);
-	}, [close, createAndOpen, query, router]);
+	}, [close, createAndOpen, loading, query, router]);
 
 	const onKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
 		if (event.key === "ArrowDown" || event.key === "ArrowUp") {
 			event.preventDefault(); // arrows walk rows, never the text caret
 			event.stopPropagation();
+			if (loading) return; // no rows are displayed while skeletons are up
 			setSelected((current) => movePaletteCursor(rows, current, event.key === "ArrowDown" ? 1 : -1));
 		} else if (event.key === "Enter") {
 			event.preventDefault();
@@ -269,7 +282,7 @@ export function SearchPalette() {
 								{sections.chats.map(nextRow)}
 							</section>
 						)}
-						{failed && noSections && query && (
+						{failed && !hasHits && query && (
 							<p className="py-2 text-center text-[12px] text-muted-foreground">Search is unavailable.</p>
 						)}
 						{!failed && !hasHits && query && !loading && (
@@ -289,7 +302,7 @@ export function SearchPalette() {
 
 			<footer className="flex h-9 items-center gap-3 border-t border-border px-4 text-[11px] text-muted-foreground">
 				<span className="flex items-center gap-1"><kbd className={KBD_CLASS}>↑↓</kbd> move</span>
-				<span className="flex items-center gap-1"><kbd className={KBD_CLASS}>↵</kbd> open</span>
+				<span className="flex items-center gap-1"><kbd className={KBD_CLASS}>Enter</kbd> open</span>
 				<span className="flex items-center gap-1"><kbd className={KBD_CLASS}>Esc</kbd> close</span>
 			</footer>
 		</HostDialog>
