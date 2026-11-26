@@ -116,7 +116,7 @@ export function TodayScreen({
 		if (!grid) return;
 		let lastWidth: number | null = null;
 		const measure = () => {
-			const width = grid.clientWidth - 40;
+			const width = grid.clientWidth - 64;
 			if (Object.is(width, lastWidth)) return;
 			lastWidth = width;
 			setLayout(todayLayout(width));
@@ -169,9 +169,9 @@ export function TodayScreen({
 				ref={gridRef}
 				data-layout={layout.mode}
 				className={styles.grid}
-				style={{ "--today-columns": layout.gridTemplateColumns, "--today-rail": `${layout.railWidth}px` } as React.CSSProperties}
+				style={{ "--today-columns": layout.gridTemplateColumns, "--today-rail": `${layout.railWidth}px`, "--today-gap": `${layout.gap}px` } as React.CSSProperties}
 			>
-				<section className={styles.calendar} data-testid="today-calendar-slot">
+				<section className={`${styles.calendar} ${styles.rise}`} data-testid="today-calendar-slot">
 					{state.data ? (
 						<CalendarCard
 							month={state.data.month}
@@ -186,7 +186,7 @@ export function TodayScreen({
 						<p className="text-[13px] text-muted-foreground">Loading…</p>
 					)}
 				</section>
-				<section className={styles.tasks} data-testid="today-tasks-slot">
+				<section className={`${styles.tasks} ${styles.rise}`} style={{ "--rise-delay": "50ms" } as React.CSSProperties} data-testid="today-tasks-slot">
 					{state.data ? (
 						<TasksCard
 							date={date}
@@ -204,7 +204,7 @@ export function TodayScreen({
 						<p className="text-[13px] text-muted-foreground">Loading…</p>
 					)}
 				</section>
-				<section className={`${styles.rail} ${layout.railBelow ? styles.railBelow : ""}`} data-testid="today-rail-slot">
+				<section className={`${styles.rail} ${styles.rise} ${layout.railBelow ? styles.railBelow : ""}`} style={{ "--rise-delay": "100ms" } as React.CSSProperties} data-testid="today-rail-slot">
 					{state.data ? (
 						<WidgetRail date={date} widgets={state.data.widgets} width={layout.railWidth} />
 					) : state.error ? (

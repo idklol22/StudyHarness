@@ -22,8 +22,11 @@ const month = (date: Date): string => MONTHS[date.getMonth()] ?? "";
 export function taskHeading(date: string, today: string): string {
 	const at = parseDateISO(date);
 	if (date === today) return `TODAY, ${weekday(at)}`;
-	if (date === addDays(today, 1)) return "TOMORROW";
-	return `${weekday(at)}, ${at.getDate()} ${upper(month(at))}`;
+	// The big title under this label already shows the day and month, so the
+	// label only adds what the title lacks: the relative day and the weekday.
+	if (date === addDays(today, 1)) return `TOMORROW, ${weekday(at)}`;
+	if (date === addDays(today, -1)) return `YESTERDAY, ${weekday(at)}`;
+	return weekday(at);
 }
 
 /** The card's title: local day and full month, no year. */

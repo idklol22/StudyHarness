@@ -6,8 +6,8 @@
 	display: grid;
 	grid-template-columns: var(--today-columns);
 	grid-template-rows: minmax(0, 1fr);
-	gap: 16px;
-	padding: 20px;
+	gap: var(--today-gap, 32px);
+	padding: 28px 32px 24px;
 	flex: 1;
 	min-height: 0;
 	overflow-x: hidden;
@@ -16,7 +16,7 @@
 
 /* One column stacks the slots, so the page scrolls instead of the grid.
    The grid class sits on <main> itself, so target that element directly. */
-main[data-layout="one"] {
+.grid[data-layout="one"] {
 	grid-template-rows: none;
 	overflow-y: auto;
 }
@@ -32,7 +32,7 @@ main[data-layout="one"] {
 	min-height: 0;
 }
 
-main[data-layout="one"] .tasks {
+.grid[data-layout="one"] .tasks {
 	min-height: 420px;
 }
 
@@ -76,4 +76,59 @@ main[data-layout="one"] .tasks {
 .comingUp {
 	display: flex;
 	flex-direction: column;
+}
+/* ---- Motion: quiet, and off for people who ask for less ---- */
+
+/* Columns rise in once on load, staggered by --rise-delay. */
+.rise {
+	animation: rise 360ms cubic-bezier(.2, .7, .2, 1) both;
+	animation-delay: var(--rise-delay, 0ms);
+}
+
+@keyframes rise {
+	from { opacity: 0; transform: translateY(6px); }
+	to { opacity: 1; transform: none; }
+}
+
+/* A ticked checkbox pops once; the title fades to muted. */
+.check {
+	transition: background-color 160ms ease, border-color 160ms ease, transform 160ms ease;
+}
+
+.check[aria-checked="true"] {
+	animation: pop 220ms cubic-bezier(.3, 1.6, .5, 1);
+}
+
+@keyframes pop {
+	0% { transform: scale(.8); }
+	100% { transform: scale(1); }
+}
+
+.taskTitle {
+	transition: color 200ms ease, text-decoration-color 200ms ease;
+	text-decoration-thickness: 1px;
+}
+
+/* Done-progress hairline under the date. */
+.progress {
+	height: 2px;
+	background: var(--color-border);
+	border-radius: 2px;
+	overflow: hidden;
+}
+
+.progressFill {
+	height: 100%;
+	background: var(--color-foreground);
+	transition: width 400ms cubic-bezier(.2, .7, .2, 1);
+}
+
+/* The Enter hint only shows while there is something to add. */
+.enterHint {
+	transition: opacity 150ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.rise, .check[aria-checked="true"] { animation: none; }
+	.check, .taskTitle, .progressFill, .enterHint { transition: none; }
 }

@@ -44,10 +44,10 @@ export function CalendarCard({
 	return (
 		<div
 			data-testid="today-calendar-card"
-			className={`${styles.card} w-[372px] max-w-full border border-border rounded-lg bg-card p-4 flex flex-col min-h-0`}
+			className={`${styles.card} w-[354px] max-w-full flex flex-col min-h-0`}
 		>
-			<div className="flex items-center justify-between gap-2">
-				<span data-testid="calendar-month-title" className="text-[16px] font-semibold">
+			<div className="-mt-1 flex h-[26px] items-center justify-between gap-2 px-1">
+				<span data-testid="calendar-month-title" className="text-[17px] font-semibold tracking-tight">
 					{monthTitle(month)}
 				</span>
 				<div className="flex items-center gap-1">
@@ -78,11 +78,11 @@ export function CalendarCard({
 				</div>
 			</div>
 
-			<div data-testid="calendar-weekdays" className={`${styles.weekdays} mb-1`}>
+			<div data-testid="calendar-weekdays" className={`${styles.weekdays} mt-2 mb-1`}>
 				{WEEKDAYS.map((label) => (
 					<span
 						key={label}
-						className="text-[11px] uppercase tracking-[.08em] text-muted-foreground text-center"
+						className="text-[11px] uppercase tracking-[.08em] text-faint text-center"
 					>
 						{label}
 					</span>
@@ -101,20 +101,20 @@ export function CalendarCard({
 							aria-label={cell.date}
 							aria-pressed={isSelected}
 							onClick={() => onSelect(cell.date)}
-							className={`flex h-[50px] flex-col items-center justify-center gap-1 rounded-lg cursor-pointer hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ${cell.inMonth ? "" : "text-muted-foreground"} ${isSelected ? "ring-1 ring-border-strong" : ""}`}
+							className={`group relative flex h-[47.5px] flex-col items-center justify-center rounded-md cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ${cell.inMonth ? "" : "text-faint"}`}
 						>
 							<span
-								className={`flex h-[22px] w-[22px] items-center justify-center rounded-full text-[13px] ${cell.isToday ? "bg-foreground text-background" : ""}`}
+								className={`flex h-[30px] w-[30px] items-center justify-center rounded-full text-[13.5px] tabular-nums transition-colors duration-150 ${cell.isToday ? "bg-foreground text-background font-semibold" : isSelected ? "bg-accent text-foreground font-semibold ring-1 ring-border-strong" : "group-hover:bg-accent group-hover:text-foreground"}`}
 							>
 								{cell.day}
 							</span>
 							{cell.kinds.length > 0 && (
-								<span className="flex gap-[2px]">
+								<span className="absolute bottom-[3px] flex gap-[3px]">
 									{cell.kinds.map((kind) => (
 										<span
 											key={kind}
 											data-kind={kind}
-											className="h-[5px] w-[5px] rounded-full"
+											className="h-[4px] w-[4px] rounded-full"
 											style={{ backgroundColor: DOT_COLOR[kind] }}
 										/>
 									))}
@@ -125,14 +125,12 @@ export function CalendarCard({
 				})}
 			</div>
 
-			<div className="my-3 h-px bg-border" />
-
-			<div data-testid="coming-up" className={styles.comingUp}>
-				<span className="text-[11px] font-semibold uppercase tracking-[.08em] text-muted-foreground">
+			<div data-testid="coming-up" className={`${styles.comingUp} mt-8 px-1`}>
+				<span className="mb-2 text-[11px] font-semibold uppercase tracking-[.08em] text-muted-foreground">
 					COMING UP
 				</span>
 				{comingUp.length === 0 ? (
-					<p className="text-[13px] text-muted-foreground">Nothing coming up.</p>
+					<p className="py-2 text-[14px] text-muted-foreground">Nothing in the next two weeks.</p>
 				) : (
 					comingUp.map((row) => (
 						<button
@@ -141,17 +139,17 @@ export function CalendarCard({
 							data-date={row.date}
 							data-testid="coming-up-row"
 							onClick={() => onSelect(row.date)}
-							className="min-h-[50px] w-full flex items-center gap-3 rounded-md hover:bg-accent text-left cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+							className="group -mx-2 flex min-h-[46px] items-center gap-3 rounded-md px-2 text-left cursor-pointer transition-colors duration-150 hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
 						>
-							<span className="flex w-[56px] shrink-0 flex-col text-center">
-								<span className="text-[18px] font-semibold text-foreground">
+							<span className="flex w-[40px] shrink-0 items-baseline gap-1 tabular-nums">
+								<span className="text-[15px] font-semibold text-foreground">
 									{Number(row.date.slice(8, 10))}
 								</span>
-								<span className="text-[10px] uppercase tracking-[.1em] text-muted-foreground">
+								<span className="text-[10px] uppercase tracking-[.08em] text-faint">
 									{MONTH_SHORT[Number(row.date.slice(5, 7)) - 1] ?? ""}
 								</span>
 							</span>
-							<span className="min-w-0 flex-1 truncate text-[14px]">{row.title}</span>
+							<span className={`min-w-0 flex-1 truncate text-[14px] ${row.kind === "exam" ? "font-semibold" : ""}`}>{row.title}</span>
 						</button>
 					))
 				)}

@@ -175,37 +175,41 @@ export function TasksCard({
 	return (
 		<div
 			data-testid="today-tasks-card"
-			className={`${styles.tasksCard} flex-1 min-w-0 border border-border rounded-lg bg-card px-6 pt-5 pb-2 flex flex-col min-h-0 overflow-hidden`}
+			className={`${styles.tasksCard} flex-1 min-w-0 flex flex-col min-h-0 overflow-hidden`}
 		>
-			<div className="flex shrink-0 items-start justify-between gap-3">
+			<div className="flex shrink-0 items-end justify-between gap-3">
 				<div className="min-w-0">
 					<div
 						data-testid="tasks-kicker"
-						className="text-[11px] uppercase tracking-[.08em] text-muted-foreground"
+						className="text-[12px] font-semibold uppercase tracking-[.1em] text-muted-foreground"
 					>
 						{taskHeading(date, today)}
 					</div>
 					<h2
 						data-testid="tasks-date"
-						className="mt-1 text-[28px] font-semibold tracking-tight"
+						className="mt-1.5 text-[36px] font-semibold leading-[1.1] tracking-[-0.02em]"
 					>
 						{formatLongDate(date)}
 					</h2>
 				</div>
-				<div className="flex shrink-0 items-center gap-2 pt-1">
+				<div className="flex shrink-0 items-center gap-2 pb-1.5 tabular-nums">
 					{synced === false && (
 						<span data-testid="tasks-offline" className="text-[11px] text-muted-foreground">
 							Offline
 						</span>
 					)}
-					<span data-testid="tasks-count" className="text-[13px] text-muted-foreground">
+					<span data-testid="tasks-count" className={`text-[13px] text-muted-foreground ${total === 0 ? "invisible" : ""}`}>
 						{done} of {total}
 					</span>
 				</div>
 			</div>
 
-			<div className="mt-4 flex h-[46px] shrink-0 items-center gap-3 border-b border-border">
-				<span aria-hidden="true" className="text-[20px] text-muted-foreground">
+			<div className={`${styles.progress} mt-4 shrink-0 ${total === 0 ? "invisible" : ""}`} aria-hidden="true">
+				<div className={styles.progressFill} style={{ width: total > 0 ? `${(done / total) * 100}%` : "0%" }} />
+			</div>
+
+			<div className="group mt-3 flex h-[48px] shrink-0 items-center gap-3 border-b border-border transition-colors focus-within:border-border-strong">
+				<span aria-hidden="true" className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border border-dashed border-border-strong text-[13px] leading-none text-muted-foreground transition-colors group-focus-within:border-foreground group-focus-within:text-foreground">
 					+
 				</span>
 				<input
@@ -215,9 +219,9 @@ export function TasksCard({
 					onChange={(event) => setDraft(event.target.value)}
 					onKeyDown={add}
 					placeholder="Add a task"
-					className="min-w-0 flex-1 border-0 bg-transparent p-0 text-[15px] outline-none placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+					className="min-w-0 flex-1 border-0 bg-transparent p-0 text-[15px] outline-none placeholder:text-muted-foreground focus-visible:outline-none"
 				/>
-				<kbd className="shrink-0 rounded border border-border px-1.5 py-0.5 font-ui text-[11px] text-muted-foreground">
+				<kbd className={`${styles.enterHint} shrink-0 rounded border border-border px-1.5 py-0.5 font-ui text-[11px] text-muted-foreground ${draft.trim() ? "opacity-100" : "opacity-0"}`}>
 					Enter
 				</kbd>
 			</div>
@@ -230,7 +234,7 @@ export function TasksCard({
 
 			<div className={`${styles.taskList} min-h-0 flex-1`}>
 				{total === 0 ? (
-					<p data-testid="tasks-empty" className="py-6 text-[15px] text-muted-foreground">
+					<p data-testid="tasks-empty" className="py-8 text-[15px] text-muted-foreground">
 						Nothing planned.
 					</p>
 				) : (
@@ -241,10 +245,10 @@ export function TasksCard({
 							data-category={group.categoryId ?? ""}
 							className="shrink-0"
 						>
-							<div className="mt-1.5 flex h-[30px] items-center gap-2">
+							<div className="mt-5 mb-0.5 flex h-[24px] items-center gap-2">
 								<span
 									aria-hidden="true"
-									className="h-2 w-2 shrink-0"
+									className="h-[7px] w-[7px] shrink-0 rounded-[2px]"
 									style={{ background: group.color || "var(--color-faint)" }}
 								/>
 								<span className="text-[11px] font-semibold uppercase tracking-[.08em] text-muted-foreground">
@@ -263,7 +267,7 @@ export function TasksCard({
 											toggle(task, group.categoryId);
 										}
 									}}
-									className={`flex h-[44px] items-center gap-3 border-b border-border ${task.id === lastRowId ? "last:border-b-0" : ""} hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring`}
+									className={`group -mx-2 flex h-[46px] items-center gap-3 rounded-md border-b border-border/60 px-2 transition-colors duration-150 ${task.id === lastRowId ? "last:border-b-0" : ""} hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring`}
 								>
 									<button
 										type="button"
@@ -271,12 +275,14 @@ export function TasksCard({
 										aria-checked={task.done}
 										aria-label={`Toggle ${task.title}`}
 										onClick={() => toggle(task, group.categoryId)}
-										className={`flex h-[18px] w-[18px] shrink-0 cursor-pointer items-center justify-center rounded-full border border-border-strong text-[12px] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ${task.done ? "border-foreground bg-foreground text-background" : ""}`}
+										className={`${styles.check} flex h-[19px] w-[19px] shrink-0 cursor-pointer items-center justify-center rounded-full border text-background focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ${task.done ? "border-foreground bg-foreground" : "border-border-strong group-hover:border-muted-foreground"}`}
 									>
-										{task.done ? "✓" : null}
+										{task.done ? (
+											<svg aria-hidden="true" width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M2.5 6.2 5 8.5l4.5-5" /></svg>
+										) : null}
 									</button>
 									<span
-										className={`min-w-0 flex-1 truncate text-[15px] ${task.done ? "line-through text-muted-foreground" : ""}`}
+										className={`${styles.taskTitle} min-w-0 flex-1 truncate text-[15px] ${task.done ? "line-through text-muted-foreground decoration-muted-foreground" : ""}`}
 									>
 										{task.title}
 									</span>
