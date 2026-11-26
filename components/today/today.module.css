@@ -14,8 +14,9 @@
 	overflow-y: hidden;
 }
 
-/* One column stacks the slots, so the page scrolls instead of the grid. */
-main[data-layout="one"] .grid {
+/* One column stacks the slots, so the page scrolls instead of the grid.
+   The grid class sits on <main> itself, so target that element directly. */
+main[data-layout="one"] {
 	grid-template-rows: none;
 	overflow-y: auto;
 }
