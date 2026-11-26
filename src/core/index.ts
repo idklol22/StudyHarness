@@ -161,3 +161,5 @@ export * from "./today/route.ts";
 export * from "./today/calendar.ts";
 // T65: the tasks card's pure heading and optimistic group reducers.
 export * from "./today/tasks-view.ts";
+// T66: widget formatting and the deterministic mini-map layout. Pure/browser-safe.
+export * from "./today/widgets.ts";

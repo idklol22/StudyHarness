@@ -15,6 +15,7 @@ import { countDone, countTasks, insertTaskView, localDateISO, replaceTaskView } 
 import { CalendarCard } from "./calendar-card";
 import { NewChatDialog } from "./new-chat-dialog";
 import { TasksCard } from "./tasks-card";
+import { WidgetRail } from "./widget-rail";
 import type { TodayResponse, TodayTaskView } from "./types";
 import styles from "./today.module.css";
 
@@ -178,7 +179,15 @@ export function TodayScreen({
 						<p className="text-[13px] text-muted-foreground">Loading…</p>
 					)}
 				</section>
-				<section className={styles.rail} data-testid="today-rail-slot" />
+				<section className={styles.rail} data-testid="today-rail-slot">
+					{state.data ? (
+						<WidgetRail date={date} widgets={state.data.widgets} />
+					) : state.error ? (
+						<p className="text-[13px] text-muted-foreground">{state.error}</p>
+					) : (
+						<p className="text-[13px] text-muted-foreground">Loading…</p>
+					)}
+				</section>
 			</main>
 
 			<NewChatDialog

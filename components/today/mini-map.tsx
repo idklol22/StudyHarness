@@ -1,0 +1,122 @@
+"use client";
+
+/**
+ * T66 — a quiet, non-interactive miniature of the study map. It reads the map
+ * API once on mount, folds it through the same knowledge graph as the 3D view,
+ * and paints a static canvas. Navigation belongs to the tile that owns this
+ * canvas; there is no drag, zoom, hover, animation or local state to persist.
+ */
+
+import { useEffect, useRef, useState } from "react";
+import { knowledgeGraph, layoutMiniMap, type KnowledgeGraphData, type StudyMap } from "@/src/core";
+import styles from "./today.module.css";
+
+const LABEL_LENGTH = 14;
+
+/** Canvas cannot resolve `var(...)`, so read the live theme token with a safe fallback. */
+function cssVar(name: string, fallback: string): string {
+	if (typeof window === "undefined" || typeof window.getComputedStyle !== "function") return fallback;
+	return window.getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+}
+
+function truncate(label: string): string {
+	return label.length > LABEL_LENGTH ? `${label.slice(0, LABEL_LENGTH - 1)}…` : label;
+}
+
+export function MiniMap() {
+	const [graph, setGraph] = useState<KnowledgeGraphData | null>(null);
+	const [size, setSize] = useState({ width: 0, height: 0 });
+	const holder = useRef<HTMLDivElement>(null);
+	const canvas = useRef<HTMLCanvasElement>(null);
+
+	useEffect(() => {
+		const controller = new AbortController();
+		let live = true;
+		fetch("/api/study/map", { cache: "no-store", signal: controller.signal })
+			.then(async (response) => {
+				if (!response.ok) throw new Error("Map request failed.");
+				return (await response.json()) as { map?: StudyMap };
+			})
+			.then((payload) => {
+				if (!live) return;
+				const map = payload?.map;
+				setGraph(map && Array.isArray(map.subjects) && map.subjects.length > 0 ? knowledgeGraph(map) : null);
+			})
+			.catch(() => { if (live) setGraph(null); });
+		return () => { live = false; controller.abort(); };
+	}, []);
+
+	useEffect(() => {
+		const element = holder.current;
+		if (!element) return;
+		const measure = () => {
+			const width = element.clientWidth || 0;
+			const height = element.clientHeight || 0;
+			setSize((previous) => (previous.width === width && previous.height === height ? previous : { width, height }));
+		};
+		measure();
+		if (typeof ResizeObserver === "undefined") return;
+		const observer = new ResizeObserver(measure);
+		observer.observe(element);
+		return () => observer.disconnect();
+	}, []);
+
+	useEffect(() => {
+		const element = canvas.current;
+		if (!element || !graph || size.width < 1 || size.height < 1) return;
+		const context = element.getContext("2d");
+		if (!context) return;
+		const dpr = Math.min(typeof window === "undefined" ? 1 : (window.devicePixelRatio || 1), 2);
+		const pixelWidth = Math.round(size.width * dpr);
+		const pixelHeight = Math.round(size.height * dpr);
+		if (element.width !== pixelWidth) element.width = pixelWidth;
+		if (element.height !== pixelHeight) element.height = pixelHeight;
+		element.style.width = `${size.width}px`;
+		element.style.height = `${size.height}px`;
+		context.setTransform(dpr, 0, 0, dpr, 0, 0);
+		context.clearRect(0, 0, size.width, size.height);
+
+		const layout = layoutMiniMap(graph, size.width, size.height);
+		const edgeColor = cssVar("--color-border-strong", "currentColor");
+		const foreground = cssVar("--color-foreground", "currentColor");
+		const muted = cssVar("--color-muted-foreground", "currentColor");
+		const font = cssVar("--font-ui", "sans-serif");
+
+		context.lineWidth = 1;
+		context.strokeStyle = edgeColor;
+		for (const edge of layout.edges) {
+			context.beginPath();
+			context.moveTo(edge.x1, edge.y1);
+			context.lineTo(edge.x2, edge.y2);
+			context.stroke();
+		}
+
+		context.font = `10px ${font}`;
+		context.textAlign = "center";
+		context.textBaseline = "top";
+		for (const node of layout.nodes) {
+			context.beginPath();
+			context.arc(node.x, node.y, node.r, 0, 2 * Math.PI);
+			context.fillStyle = node.kind === "idea" ? muted : foreground;
+			context.fill();
+			if (node.kind !== "idea") {
+				context.fillStyle = foreground;
+				context.fillText(
+					truncate(node.label),
+					Math.min(Math.max(node.x, 0), size.width),
+					Math.min(Math.max(node.y + node.r + 2, 0), size.height),
+				);
+			}
+		}
+	}, [graph, size.width, size.height]);
+
+	return (
+		<div ref={holder} data-testid="mini-map" className={`${styles.miniMap} flex items-center justify-center`}>
+			{graph ? (
+				<canvas ref={canvas} aria-hidden="true" className="block size-full" />
+			) : (
+				<span className="text-[13px] text-muted-foreground">—</span>
+			)}
+		</div>
+	);
+}
