@@ -8,7 +8,7 @@ import { buildSubjectBoard } from "../src/core/study/board.ts";
 import type { Card } from "../src/core/study/cards.ts";
 import { createSchedule, type Schedule } from "../src/core/study/fsrs.ts";
 import { createSubject, createTopic, emptyLibrary, type Deadline, type Library } from "../src/core/study/model.ts";
-import { buildWidgets, cardsDue, continueReading, leastRead, nextExam, readiness, reviewHrefFor } from "../src/core/today/metrics.ts";
+import { buildWidgets, cardsDue, continueReading, leastRead, leastReadSubjects, nextExam, readiness, reviewHrefFor } from "../src/core/today/metrics.ts";
 
 const NOW = new Date(2026, 10, 26, 12, 0, 0);
 const DAY = 86_400_000;
@@ -171,6 +171,21 @@ describe("least read", () => {
 			materials: [material("m1", sha1, "s1", 10), material("m2", sha2, "s2", 10)],
 		};
 		assert.deepEqual(leastRead(lib, {}), { subject: "Algebra", read: 0, total: 10 });
+	});
+
+	it("counts one hash in two topics of the same subject once, owned by the first material", () => {
+		const lib: Library = {
+			version: 1,
+			subjects: [{ id: "s1", name: "Math", createdAt: "", context: "" }],
+			topics: [],
+			materials: [
+				{ ...material("m2", sha1, "s1", 20), scope: { subjectId: "s1", topicId: "t2" } },
+				{ ...material("m1", sha1, "s1", 8), scope: { subjectId: "s1", topicId: "t1" } },
+			],
+		};
+		assert.deepEqual(leastReadSubjects(lib, { [sha1]: { read: [1, 2, 3, 4] } }), [
+			{ subjectId: "s1", subject: "Math", read: 4, total: 8 },
+		]);
 	});
 });
 

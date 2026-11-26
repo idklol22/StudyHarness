@@ -144,6 +144,9 @@ export * from "./study/colors.ts";
 export * from "./study/deadlines.ts";
 export * from "./study/inbox.ts";
 export * from "./study/overview.ts";
+// T85: the one hash-deduplicated reading-totals helper shared by the subject
+// page, the subjects list and Today.
+export * from "./study/reading-totals.ts";
 // T78: subject page's pure progress totals and pick-up suggestions.
 export * from "./study/subject-view.ts";
 // T79: subject Files tab's idea-aware cards and toolbar rules.

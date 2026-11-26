@@ -24,6 +24,8 @@ import { SubjectMap } from "./subject-map";
 import { SubjectIdeaOverlay } from "./subject-idea-overlay";
 import { useServerEvent } from "@/components/server-events";
 import { CardsPanel } from "./cards-panel";
+import { SubjectProgressCard } from "./subject-progress-card";
+import { SubjectPageLeftColumn } from "./subject-page-layout";
 
 const SUBJECT_TAB_IDS: readonly string[] = ["files", "flashcards", "chats"];
 
@@ -168,7 +170,6 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 	};
 
 	const btn = "inline-flex h-8 items-center gap-1.5 rounded-md border border-border px-3 text-xs transition-colors hover:bg-accent disabled:opacity-50";
-	const emptyPick = "border-t py-3 text-xs text-muted-foreground";
 	return (
 		<div className="flex h-dvh min-w-0 flex-col">
 			<TopBar>
@@ -204,56 +205,25 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 				onDrop={(e) => { if (e.dataTransfer.files.length) { e.preventDefault(); setDragging(false); void upload(e.dataTransfer.files); } }}
 			>
 				{message && <p role="status" className="absolute bottom-3 left-3 z-20 max-w-[calc(100%-1.5rem)] rounded-md border bg-card px-3 py-2 text-xs shadow-lg">{message}</p>}
-				<div className="flex w-[440px] min-w-0 shrink-0 flex-col gap-3 max-lg:w-full">
-					<div className="relative min-h-0 flex-1 overflow-hidden rounded-lg border bg-card max-lg:h-[320px] max-lg:flex-none">
-						<span className="absolute left-[14px] top-[12px] z-[2] text-[11px] uppercase tracking-widest text-muted-foreground">Map</span>
-						<SubjectMap subjectId={subjectId} compact onIdeaPick={onIdeaPick} hideIdeaCard />
-						{pickedIdea && action && (
-							<SubjectIdeaOverlay
-								name={pickedIdea.idea.name}
-								action={action}
-								starting={startingIdeaChat}
-								onOpen={openIdeaFile}
-								onAsk={() => { void askAboutIdea(); }}
-								onClose={closeIdea}
-							/>
-						)}
-					</div>
-					<div className="shrink-0 rounded-lg border bg-card p-4">
-						<div className="flex flex-col gap-3">
-							<div>
-								<div className="flex items-center justify-between gap-3">
-									<span className="text-[13px] text-muted-foreground">Pages read</span>
-									<span className="font-mono text-xs">{totals.readPages} / {totals.pages}</span>
-								</div>
-								<div className="mt-2 h-[5px] overflow-hidden rounded-full bg-muted">
-									<div className="h-full rounded-full bg-primary" style={{ width: `${totals.readPct}%` }} />
-								</div>
-							</div>
-							<div>
-								<p className="mb-1 text-[11px] font-medium uppercase tracking-widest text-muted-foreground">Pick up</p>
-								{pick.file ? (
-									<Link href={pick.file.href} className="flex min-h-[46px] items-center gap-3 border-t outline-none transition-colors hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring">
-										<span className="min-w-0 flex-1">
-											<span className="block truncate text-[13.5px]">{pick.file.title}</span>
-											<span className="block truncate text-xs text-muted-foreground">{pick.file.sub}</span>
-										</span>
-										<span className="shrink-0 text-xs text-muted-foreground">{pick.file.cta}</span>
-									</Link>
-								) : <p className={emptyPick}>No file to pick up.</p>}
-								{pick.chat ? (
-									<Link href={pick.chat.href} className="flex min-h-[46px] items-center gap-3 border-t outline-none transition-colors hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring">
-										<span className="min-w-0 flex-1">
-											<span className="block truncate text-[13.5px]">{pick.chat.title}</span>
-											<span className="block truncate text-xs text-muted-foreground">{pick.chat.sub}</span>
-										</span>
-										<span className="shrink-0 text-xs text-muted-foreground">{pick.chat.cta}</span>
-									</Link>
-								) : <p className={emptyPick}>No chats here yet.</p>}
-							</div>
-						</div>
-					</div>
-				</div>
+				<SubjectPageLeftColumn
+					map={
+						<>
+							<span className="absolute left-[14px] top-[12px] z-[2] text-[11px] uppercase tracking-widest text-muted-foreground">Map</span>
+							<SubjectMap subjectId={subjectId} compact onIdeaPick={onIdeaPick} hideIdeaCard />
+							{pickedIdea && action && (
+								<SubjectIdeaOverlay
+									name={pickedIdea.idea.name}
+									action={action}
+									starting={startingIdeaChat}
+									onOpen={openIdeaFile}
+									onAsk={() => { void askAboutIdea(); }}
+									onClose={closeIdea}
+								/>
+							)}
+						</>
+					}
+					progress={<SubjectProgressCard totals={totals} pick={pick} />}
+				/>
 				<div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border bg-card max-lg:min-h-[480px]">
 					<ScopeTabs panel tabs={tabs} active={active} onChange={setActiveTab} />
 					{active === "files" && (

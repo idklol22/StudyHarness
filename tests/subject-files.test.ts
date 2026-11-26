@@ -6,7 +6,7 @@ import {
 	type SubjectFileCard,
 } from "../src/core/study/subject-files.ts";
 import { topicsOf, type Idea, type Library, type Material, type Topic } from "../src/core/study/model.ts";
-import type { MaterialProgress } from "../src/core/study/overview.ts";
+import { materialTitle, type MaterialProgress } from "../src/core/study/overview.ts";
 
 const idea = (name: string, materialId: string): Idea => ({
 	id: `i_${name}`, name, summary: "", files: [{ materialId }], chats: [],
@@ -66,7 +66,52 @@ describe("fileCardState", () => {
 	});
 });
 
+describe("materialTitle legacy repair", () => {
+	it("restores one lost closing bracket without touching a learner's edit", () => {
+		assert.equal(materialTitle(material("m1", { fileName: "13 (1).pdf", meta: { title: "13 (1" } })), "13 (1)");
+		assert.equal(materialTitle(material("m1", { fileName: "notes [draft].pdf", meta: { title: "notes [draft" } })), "notes [draft]");
+		assert.equal(materialTitle(material("m1", { fileName: "summary {final}.pdf", meta: { title: "summary {final" } })), "summary {final}");
+		assert.equal(materialTitle(material("m1", { fileName: "13 (1).pdf", meta: { title: "13 (1)" } })), "13 (1)", "an already-correct title stays");
+		assert.equal(materialTitle(material("m1", { fileName: "13 (1).pdf", meta: { title: "Exam notes" } })), "Exam notes", "an unrelated edit stays");
+		assert.equal(materialTitle(material("m1", { fileName: "13 (1).pdf" })), "13 (1).pdf", "no meta still falls back to the raw file name");
+	});
+});
+
 describe("subjectFileCards", () => {
+	it("shows one card per sha256, repairing the legacy title of the winning copy", () => {
+		const sha = "b".repeat(64);
+		const first = material("x", { sha256: sha, fileName: "13 (1).pdf", meta: { title: "13 (1" }, scope: { subjectId: "s1", topicId: "t1" } });
+		const second = material("y", { sha256: sha, fileName: "13 (1).pdf", scope: { subjectId: "s1", topicId: "t2" } });
+		const lib = libraryOf([], [topic("t1", "Genetics"), topic("t2", "Chemistry")], [first, second]);
+		const cards = subjectFileCards(lib, [first, second], [progress("x", 4), progress("y", 9)]);
+		assert.equal(cards.length, 1, "two materials sharing a hash produce one card");
+		assert.equal(cards[0]?.id, "x", "ties keep the first input material");
+		assert.equal(cards[0]?.name, "13 (1)", "the closing bracket is repaired even when the other copy has no meta");
+		assert.equal(cards[0]?.topicName, "Genetics", "the winner supplies the topic");
+		assert.equal(cards[0]?.pp, "4 / 10 pp", "the winner's own progress row is used, not a merge");
+		assert.equal(cards.some((c) => c.id === "y"), false);
+	});
+
+	it("lets the largest copy win and deduplicates notes too", () => {
+		const sha = "c".repeat(64);
+		const small = material("x", { sha256: sha, fileName: "13 (1).pdf", pageCount: 5 });
+		const large = material("y", { sha256: sha, fileName: "13 (1).pdf", pageCount: 20, meta: { title: "13 (1" } });
+		const cards = subjectFileCards(libraryOf([], [], [small, large]), [small, large], []);
+		assert.equal(cards.length, 1);
+		assert.equal(cards[0]?.id, "y", "largest page count wins");
+		assert.equal(cards[0]?.name, "13 (1)");
+
+		const noteSha = "d".repeat(64);
+		const notes = [
+			material("n1", { sha256: noteSha, kind: "text", fileName: "note.md", pageCount: 1 }),
+			material("n2", { sha256: noteSha, kind: "text", fileName: "note.md", pageCount: 3 }),
+		];
+		const noteCards = subjectFileCards(libraryOf([], [], notes), notes, []);
+		assert.equal(noteCards.length, 1, "de-duplication applies to notes");
+		assert.equal(noteCards[0]?.id, "n2");
+		assert.equal(noteCards[0]?.state, "Note");
+	});
+
 	it("clamps the reader page to the file and falls back to the material's first page", () => {
 		const lib = libraryOf(
 			[idea("DNA replication", "m1")],

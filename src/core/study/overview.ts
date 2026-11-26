@@ -2,9 +2,10 @@
  * Subject/topic Overview (Task 4): pure composition of the To-do list, the coverage numbers and the recent-activity
  * list. No IO, no React — the client component feeds it the library plus the small progress/cards payloads.
  */
-import { readMaterialMeta, sortMaterials } from "./lecture-meta.ts";
+import { formatFileName, readMaterialMeta, sortMaterials } from "./lecture-meta.ts";
 import { upcoming } from "./deadlines.ts";
 import { materialsUnder, placementIncludesTopic, type Deadline, type Library, type Material, type StudyScope } from "./model.ts";
+import { readingTotals, type FileReading } from "./reading-totals.ts";
 
 const DAY = 86_400_000;
 
@@ -32,7 +33,14 @@ export const scopePath = (scope: StudyScope): string => `/subjects/${scope.subje
 /** A file's display title: the learner's edited lecture title when there is one, else its file name. */
 export function materialTitle(m: Material): string {
 	if (!m.meta) return m.fileName;
-	try { return readMaterialMeta(m.meta).title ?? m.fileName; } catch { return m.fileName; }
+	try {
+		const t = readMaterialMeta(m.meta).title;
+		const fromName = formatFileName(m.fileName);
+		// Legacy titles stored by the old trimmer lost one closing bracket. Repair only that exact
+		// one-character difference; every learner-chosen title is returned untouched.
+		if (t !== undefined && (fromName === `${t})` || fromName === `${t}]` || fromName === `${t}}`)) return fromName;
+		return t ?? m.fileName;
+	} catch { return m.fileName; }
 }
 
 export const clamp = (n: number, max: number): number => (Number.isFinite(n) ? Math.max(0, Math.min(max, Math.round(n))) : 0);
@@ -137,26 +145,21 @@ export interface SubjectFileTotals { files: number; pages: number; readPages: nu
  * read count among its copies win. Missing progress means zero read pages — never a guess.
  */
 export function subjectFileTotals(files: readonly Material[], progress: readonly MaterialProgress[]): SubjectFileTotals {
-	const byId = new Map(progress.map((p) => [p.id, p]));
-	const byHash = new Map<string, { pages: number; readPages: number }>();
+	const byId = new Map<string, MaterialProgress>();
+	for (const p of progress) if (!byId.has(p.id)) byId.set(p.id, p);
+	const readings: FileReading[] = [];
 	for (const m of files) {
 		if (m.kind === "text") continue;
-		const pages = Math.max(0, m.pageCount);
-		const readPages = clamp(byId.get(m.id)?.readPages ?? 0, pages);
-		const kept = byHash.get(m.sha256);
-		if (!kept) byHash.set(m.sha256, { pages, readPages });
-		else {
-			kept.pages = Math.max(kept.pages, pages);
-			kept.readPages = Math.max(kept.readPages, readPages);
-		}
+		readings.push({
+			sha256: m.sha256,
+			subjectId: m.scope.subjectId,
+			materialId: m.id,
+			pages: Math.max(0, m.pageCount),
+			readPages: byId.get(m.id)?.readPages ?? 0,
+		});
 	}
-	let filesCount = 0, allPages = 0, allReadPages = 0;
-	for (const kept of byHash.values()) {
-		filesCount += 1;
-		allPages += kept.pages;
-		allReadPages += kept.readPages;
-	}
-	return { files: filesCount, pages: allPages, readPages: allReadPages };
+	const { files: filesCount, pages, readPages } = readingTotals(readings, "largest");
+	return { files: filesCount, pages, readPages };
 }
 
 /** `No files yet` / `1 file, 3 of 8 pages read` / `20 files, 332 of 517 pages read`. */
