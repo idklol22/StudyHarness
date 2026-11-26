@@ -165,13 +165,20 @@ export function SettingsDialogProvider({
 	 * need a URL at all. */
 	useEffect(() => {
 		if (urlSettingsConsumed.current) return;
-		const url = new URL(window.location.href);
+		const href = typeof window.location?.href === "string" ? window.location.href : "";
+		if (!href) return;
+		let url: URL;
+		try { url = new URL(href); } catch { return; }
 		if (url.searchParams.get("settings") !== "1") return;
 		urlSettingsConsumed.current = true;
 		open();
 		url.searchParams.delete("settings");
 		const query = url.searchParams.toString();
-		window.history.replaceState(window.history.state, "", `${url.pathname}${query ? `?${query}` : ""}${url.hash}`);
+		const path = `${url.pathname}${query ? `?${query}` : ""}${url.hash}`;
+		if (typeof window.history?.replaceState === "function") {
+			try { window.history.replaceState(window.history.state, "", path); }
+			catch { /* a DOM without navigation keeps its URL */ }
+		}
 	}, [open]);
 	return (
 		<ChatGPTUIProvider><NativeSubscriptionUIProvider><WriteOrderContext.Provider value={writeOrder}><DialogContext.Provider value={{ open }}>

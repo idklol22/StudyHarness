@@ -10,6 +10,7 @@ import { installModalDom } from "./modal-dom.ts";
 
 let root: Root | undefined;
 let restore: (() => void) | undefined;
+let restoreUrl: (() => void) | undefined;
 const originalFetch = globalThis.fetch;
 const byTest = (id: string) => {
 	const element = document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
@@ -61,6 +62,7 @@ function fixture() {
 	}
 	root = createRoot(document.querySelector("#root")!);
 	return {
+		dom,
 		controller: () => controller,
 		closeCalls,
 		settingsReads: () => settingsReads,
@@ -83,6 +85,7 @@ function fixture() {
 afterEach(async () => {
 	await act(async () => root?.unmount()); root = undefined;
 	await new Promise(resolve => setTimeout(resolve, 5));
+	restoreUrl?.(); restoreUrl = undefined;
 	restore?.(); restore = undefined; globalThis.fetch = originalFetch;
 });
 
@@ -155,4 +158,47 @@ it("same-instance Settings retarget synchronously invalidates an older pending o
 	await f.open();
 	assert.equal(f.controller().isOpeningCurrent(intent), false);
 	assert.equal(f.settingsReads(), 1);
+});
+
+it("URL entry point is inert when the DOM has no browser navigation", async () => {
+	const rejections: unknown[] = [];
+	const onRejection = (reason: unknown) => { rejections.push(reason); };
+	process.on("unhandledRejection", onRejection);
+	try {
+		const f = fixture();
+		await f.mount();
+		assert.equal(document.querySelector('[data-testid="settings-dialog"]'), null);
+		await new Promise(resolve => setTimeout(resolve, 5));
+		assert.deepEqual(rejections, []);
+	} finally {
+		process.off("unhandledRejection", onRejection);
+	}
+});
+
+it("URL entry point opens once and strips only ?settings=1 with a browser-like DOM", async () => {
+	const f = fixture();
+	const calls: unknown[][] = [];
+	const locationDescriptor = Object.getOwnPropertyDescriptor(f.dom.window, "location");
+	const historyDescriptor = Object.getOwnPropertyDescriptor(f.dom.window, "history");
+	Object.defineProperty(f.dom.window, "location", {
+		configurable: true,
+		value: { href: "https://app.test/chat/new?settings=1&x=2#hash" },
+	});
+	Object.defineProperty(f.dom.window, "history", {
+		configurable: true,
+		value: { state: null, replaceState(...args: unknown[]) { calls.push(args); } },
+	});
+	restoreUrl = () => {
+		if (locationDescriptor) Object.defineProperty(f.dom.window, "location", locationDescriptor);
+		else Reflect.deleteProperty(f.dom.window, "location");
+		if (historyDescriptor) Object.defineProperty(f.dom.window, "history", historyDescriptor);
+		else Reflect.deleteProperty(f.dom.window, "history");
+	};
+	await f.mount();
+	const frame = byTest("settings-dialog");
+	assert.deepEqual(calls, [[null, "", "/chat/new?x=2#hash"]]);
+	await f.mount();
+	assert.equal(document.querySelectorAll('[data-testid="settings-dialog"]').length, 1);
+	assert.ok(byTest("settings-dialog") === frame);
+	assert.equal(calls.length, 1, "a later mount must not re-open or re-navigate");
 });
