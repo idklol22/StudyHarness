@@ -64,17 +64,26 @@ function kindOf(fileName: string, firstPageText: string): MaterialKind {
 	return "other";
 }
 
-/** A readable title: no extension, no lecture/date tokens, separators turned into spaces. */
-function titleOf(fileName: string): string {
+/**
+ * A readable title from a file name: basename, only the final extension removed, lecture/date tokens
+ * stripped and separators turned into spaces. Only edge whitespace/dashes/dots are trimmed — brackets
+ * are content, so "13 (1).pdf" reads "13 (1)" rather than "13 (1". Pure: the input is never mutated.
+ */
+export function formatFileName(fileName: string): string {
 	const base = fileName.replace(/^.*[\\/]/, "").replace(/\.[^./\\]+$/, "");
 	const strip = (s: string) => s.replace(lectureRe(), " ").replace(isoRe(), " ").replace(numericRe(), " ").replace(textRe(), " ");
 	// Strip tokens before and after separator normalisation: "2026-11-12_Lec05" and "12-Nov-2026" both work.
 	const withoutTokens = strip(strip(base).replace(/[_-]+/g, " "))
 		.replace(/\s+/g, " ")
 		.trim()
-		.replace(/^[\s\-–—._()[\]]+|[\s\-–—._()[\]]+$/g, "")
+		.replace(/^[\s\-–—._]+|[\s\-–—._]+$/g, "")
 		.trim();
 	return withoutTokens || fileName;
+}
+
+/** A readable title: the name formatter, kept as the thin wrapper used by guessLectureMeta. */
+function titleOf(fileName: string): string {
+	return formatFileName(fileName);
 }
 
 /** Guess a file's lecture number, date, kind and title. File name wins over first-page text. */

@@ -5,6 +5,7 @@
  */
 import { materialTopicName, subjectOf, topicsOf, type Idea, type Library, type Material } from "./model.ts";
 import { materialTitle, type MaterialProgress } from "./overview.ts";
+import { uniqueMaterialsByHash } from "./reading-totals.ts";
 
 export interface FileCardState {
 	label: string;
@@ -80,6 +81,9 @@ export function fileCardState(m: Material, progress?: MaterialProgress): FileCar
 
 /** Cards for the subject's files, in the given order, with notes included. */
 export function subjectFileCards(library: Library, files: readonly Material[], progress: readonly MaterialProgress[]): SubjectFileCard[] {
+	// One card per content hash: the winning material supplies its own id, href, topic, description
+	// and progress row. There is no synthetic material and no progress merge.
+	const unique = uniqueMaterialsByHash(files, "largest");
 	const byId = new Map(progress.map((p) => [p.id, p]));
 	const ideasBySubject = new Map<string, readonly Idea[]>();
 	const ideasFor = (subjectId: string): readonly Idea[] => {
@@ -94,7 +98,7 @@ export function subjectFileCards(library: Library, files: readonly Material[], p
 		return ideas;
 	};
 
-	return files.map((m) => {
+	return unique.map((m) => {
 		const p = byId.get(m.id);
 		const pageCount = Math.max(1, p?.pageCount ?? m.pageCount ?? 1);
 		const readPages = clamp(p?.readPages ?? 0, 0, pageCount);

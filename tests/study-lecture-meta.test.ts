@@ -1,7 +1,7 @@
 /** Pure lecture metadata: guesses from names/first pages, validation of learner edits, and library sorting. */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { guessLectureMeta, readMaterialMeta, sortMaterials } from "../src/core/study/lecture-meta.ts";
+import { formatFileName, guessLectureMeta, readMaterialMeta, sortMaterials } from "../src/core/study/lecture-meta.ts";
 import { emptyLibrary, setMaterialMeta, type Library, type Material } from "../src/core/study/model.ts";
 
 const material = (id: string, fileName: string, meta?: Material["meta"], addedAt = "2026-01-01T00:00:00Z"): Material => ({
@@ -68,11 +68,36 @@ describe("guessLectureMeta — date and kind", () => {
 	});
 });
 
+describe("formatFileName", () => {
+	it("strips only the final extension, keeping dots, brackets and readable separators", () => {
+		assert.equal(formatFileName("(1).pdf"), "(1)");
+		assert.equal(formatFileName("a.b.pdf"), "a.b");
+		assert.equal(formatFileName("notes.md"), "notes");
+		// No dot means no extension; the existing [_-]+ rule still turns the separator into a space.
+		assert.equal(formatFileName("no-ext"), "no ext");
+		assert.equal(formatFileName("C:\\dir\\13 (1).PDF"), "13 (1)");
+	});
+
+	it("keeps closing brackets that the old trimmer used to eat", () => {
+		assert.equal(formatFileName("13 (1).pdf"), "13 (1)");
+		assert.equal(formatFileName("threads-cv (1).pdf"), "threads cv (1)");
+		assert.equal(formatFileName("Lecture_5_-_13_(1).pdf"), "13 (1)");
+		assert.equal(formatFileName("notes [draft].pdf"), "notes [draft]");
+		assert.equal(formatFileName("summary {final}.pdf"), "summary {final}");
+	});
+});
+
 describe("guessLectureMeta — title", () => {
 	it("drops the extension, separators, lecture and date tokens", () => {
 		assert.equal(guessLectureMeta("Lecture_5_-_Intro_to_Maths.pdf").title, "Intro to Maths");
 		assert.equal(guessLectureMeta("2026-11-12_Lec05_-_Derivatives.pdf").title, "Derivatives");
 		assert.equal(guessLectureMeta("12-Nov-2026__Week_3_notes.md").title, "notes");
+	});
+
+	it("keeps the closing bracket in a suffixed file name", () => {
+		assert.equal(guessLectureMeta("13 (1).pdf").title, "13 (1)");
+		assert.equal(guessLectureMeta("threads-cv (1).pdf").title, "threads cv (1)");
+		assert.equal(guessLectureMeta("Lecture_5_-_13_(1).pdf").title, "13 (1)");
 	});
 
 	it("falls back to the original name when nothing readable is left", () => {
