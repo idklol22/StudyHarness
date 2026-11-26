@@ -93,6 +93,7 @@ export {
 	type PlannerNoteMap,
 } from "./planner-notes.ts";
 // T98: the Planner↔Harness phone conversation (hub sync + /api/phone routes).
+export { loadCloudAgentConfig, type CloudAgentConfig } from "./cloud-agent/config.ts";
 export {
 	PhoneInputError,
 	createPhoneMessage,

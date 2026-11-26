@@ -18,6 +18,7 @@
  * gutter; Windows/Linux WCO gutters are untouched.
  */
 
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -25,11 +26,18 @@ import {
 	FileCheck2Icon,
 	MessageSquareIcon,
 	SettingsIcon,
+	SmartphoneIcon,
 	WaypointsIcon,
 } from "lucide-react";
 import { useSidebar } from "@/components/sidebar";
 import { LhMark } from "@/components/lh-mark";
 import { Hint } from "@/components/ui/hint";
+import {
+	PHONE_CACHE_KEY,
+	PHONE_EVENT,
+	PHONE_LAST_SEEN_KEY,
+} from "@/components/phone/keys";
+import { countUnread } from "@/src/core";
 import { cn } from "@/lib/utils";
 
 const RAIL_CLASS = "relative z-30 w-16 shrink-0 h-dvh border-r border-border bg-background";
@@ -37,16 +45,19 @@ const ITEM_CLASS = "lh-no-drag flex h-[50px] w-[52px] flex-col items-center just
 const ACTIVE_CLASS = "bg-accent text-foreground shadow-[inset_2px_0_0_var(--primary)]";
 const ICON_CLASS = "size-[18px]";
 const LABEL_CLASS = "text-[11px] leading-none";
+const BADGE_CLASS = "absolute -right-1 -top-1 z-10 flex min-w-4 h-4 items-center justify-center rounded-full bg-destructive px-1 text-destructive-foreground text-[10px] tabular-nums";
 
 export interface AppRailViewProps {
 	pathname: string;
 	drawerOpen: boolean;
 	onToggleDrawer: () => void;
+	phoneUnread: number;
 }
 
-export function AppRailView({ pathname, drawerOpen, onToggleDrawer }: AppRailViewProps) {
+export function AppRailView({ pathname, drawerOpen, onToggleDrawer, phoneUnread = 0 }: AppRailViewProps) {
 	const onToday = pathname === "/";
 	const onSubjects = pathname === "/subjects" || pathname.startsWith("/subjects/");
+	const onPhone = pathname === "/phone";
 	const item = (active: boolean) => cn(ITEM_CLASS, active && ACTIVE_CLASS);
 	const current = (active: boolean) => (active ? "page" : undefined);
 
@@ -83,6 +94,23 @@ export function AppRailView({ pathname, drawerOpen, onToggleDrawer }: AppRailVie
 				<Link href="/subjects" aria-label="Subjects" aria-current={current(onSubjects)} className={item(onSubjects)}>
 					<WaypointsIcon className={ICON_CLASS} aria-hidden="true" />
 					<span className={LABEL_CLASS}>Subjects</span>
+				</Link>
+
+				{/* T99 — the phone lives between Subjects and the Exams door.
+				    The badge sits outside the label flow so 0 hides it and N
+				    never shifts the icon; the whole control stays an lh-no-drag
+				    island for Electron. */}
+				<Link
+					href="/phone"
+					aria-label={`Phone, ${phoneUnread} unread`}
+					aria-current={current(onPhone)}
+					className={cn(item(onPhone), "relative")}
+				>
+					<SmartphoneIcon className={ICON_CLASS} aria-hidden="true" />
+					<span className={LABEL_CLASS}>Phone</span>
+					{phoneUnread > 0 && (
+						<span aria-hidden="true" className={BADGE_CLASS}>{phoneUnread > 99 ? "99+" : phoneUnread}</span>
+					)}
 				</Link>
 
 				{/* A reserved door, not a disabled button: no href, no handler,
@@ -124,9 +152,58 @@ export function AppRailView({ pathname, drawerOpen, onToggleDrawer }: AppRailVie
 	);
 }
 
-/** The connected rail — the only T76 code that reads navigation/chrome state. */
+/**
+ * The connected rail — the only T76 code that reads navigation/chrome state.
+ * It also owns the Phone unread badge: the phone screen publishes each poll as
+ * a `phone-messages-changed` window event, and while the learner is elsewhere
+ * the rail re-reads T98's cache every 30 s so the badge stays honest.
+ */
 export function AppRail() {
 	const pathname = usePathname();
 	const { open, toggle } = useSidebar();
-	return <AppRailView pathname={pathname} drawerOpen={open} onToggleDrawer={toggle} />;
+	const [phoneUnread, setPhoneUnread] = useState(0);
+
+	useEffect(() => {
+		const readCache = () => {
+			try {
+				const raw = window.localStorage.getItem(PHONE_CACHE_KEY);
+				const cache: unknown = raw ? JSON.parse(raw) : [];
+				setPhoneUnread(countUnread(Array.isArray(cache) ? cache : [], window.localStorage.getItem(PHONE_LAST_SEEN_KEY)));
+			} catch {
+				setPhoneUnread(0);
+			}
+		};
+			const onChanged = (event: Event) => {
+			const messages = (event as CustomEvent<{ messages?: unknown }>).detail?.messages;
+			if (Array.isArray(messages)) {
+				setPhoneUnread(countUnread(messages, window.localStorage.getItem(PHONE_LAST_SEEN_KEY)));
+			} else {
+				readCache();
+			}
+		};
+		readCache();
+		window.addEventListener(PHONE_EVENT, onChanged);
+		return () => {
+			window.removeEventListener(PHONE_EVENT, onChanged);
+		};
+	}, []);
+
+	useEffect(() => {
+		// While the thread is open the phone screen keeps the badge current
+		// through the event; elsewhere we poll storage so a background tab
+		// (or another window) cannot leave a stale number behind.
+		if (pathname === "/phone") return;
+		const timer = window.setInterval(() => {
+			try {
+				const raw = window.localStorage.getItem(PHONE_CACHE_KEY);
+				const cache: unknown = raw ? JSON.parse(raw) : [];
+				setPhoneUnread(countUnread(Array.isArray(cache) ? cache : [], window.localStorage.getItem(PHONE_LAST_SEEN_KEY)));
+			} catch {
+				setPhoneUnread(0);
+			}
+		}, 30_000);
+		return () => window.clearInterval(timer);
+	}, [pathname]);
+
+	return <AppRailView pathname={pathname} drawerOpen={open} onToggleDrawer={toggle} phoneUnread={phoneUnread} />;
 }

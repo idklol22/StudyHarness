@@ -18,7 +18,7 @@ import { AppRailView } from "../components/app-rail.tsx";
 
 function render(pathname: string, drawerOpen = false) {
 	const html = renderToStaticMarkup(
-		<AppRailView pathname={pathname} drawerOpen={drawerOpen} onToggleDrawer={() => {}} />,
+		<AppRailView pathname={pathname} drawerOpen={drawerOpen} onToggleDrawer={() => {}} phoneUnread={0} />,
 	);
 	const doc = parseHTML(`<html><body>${html}</body></html>`).document;
 	return { html, doc, nav: doc.querySelector("nav")! };
@@ -40,31 +40,31 @@ describe("T76 app rail markup", () => {
 		assert.doesNotMatch(nav.className, /backdrop-blur|bg-\[#/, "no glass, no hard-coded hex");
 	});
 
-	it("puts the logo first, then Today, Subjects, Exams, the spacer, Chats and Settings", () => {
+	it("puts the logo first, then Today, Subjects, Phone, Exams, the spacer, Chats and Settings", () => {
 		const { doc } = render("/chat/new");
 		const items = children("/chat/new");
-		assert.equal(items.length, 7, "logo + five items + the flex-1 spacer");
+		assert.equal(items.length, 8, "logo + six items + the flex-1 spacer");
 		assert.deepEqual(items.map((el) => el.textContent?.trim()), [
-			"", "Today", "Subjects", "Exams", "", "Chats", "Settings",
+			"", "Today", "Subjects", "Phone", "Exams", "", "Chats", "Settings",
 		]);
 		assert.deepEqual(items.map((el) => el.tagName), [
-			"A", "A", "A", "SPAN", "DIV", "BUTTON", "A",
+			"A", "A", "A", "A", "SPAN", "DIV", "BUTTON", "A",
 		]);
-		assert.match(items[4]!.className, /flex-1/, "the spacer keeps Chats/Settings bottom-pinned");
+		assert.match(items[5]!.className, /flex-1/, "the spacer keeps Chats/Settings bottom-pinned");
 
 		const links = [...doc.querySelectorAll("a")];
-		assert.deepEqual(links.map((a) => a.getAttribute("href")), ["/", "/", "/subjects", "/settings"]);
-		assert.deepEqual(links.map((a) => a.getAttribute("aria-label")), ["Home", "Today", "Subjects", "Settings"]);
+		assert.deepEqual(links.map((a) => a.getAttribute("href")), ["/", "/", "/subjects", "/phone", "/settings"]);
+		assert.deepEqual(links.map((a) => a.getAttribute("aria-label")), ["Home", "Today", "Subjects", "Phone, 0 unread", "Settings"]);
 		assert.match(links[0]!.querySelector("svg")!.getAttribute("class") ?? "", /size-6/, "LhMark at 24px");
 
 		const source = readFileSync(new URL("../components/app-rail.tsx", import.meta.url), "utf8");
-		for (const icon of ["CalendarIcon", "WaypointsIcon", "FileCheck2Icon", "MessageSquareIcon", "SettingsIcon"]) {
+		for (const icon of ["CalendarIcon", "WaypointsIcon", "SmartphoneIcon", "FileCheck2Icon", "MessageSquareIcon", "SettingsIcon"]) {
 			assert.match(source, new RegExp(icon), `${icon} is the item glyph`);
 		}
 	});
 
 	it("reserves Exams as a non-interactive door: title, no href, no focus, never active", () => {
-		const exams = children("/")[3]!;
+		const exams = children("/")[4]!;
 		assert.equal(exams.tagName, "SPAN");
 		assert.equal(exams.getAttribute("title"), "Exams come later");
 		assert.equal(exams.getAttribute("aria-disabled"), "true");
@@ -73,7 +73,7 @@ describe("T76 app rail markup", () => {
 		assert.equal(exams.hasAttribute("aria-current"), false);
 		assert.match(exams.className, /opacity-35 cursor-default/);
 		for (const pathname of ["/", "/subjects", "/subjects/x", "/chat/new"]) {
-			assert.equal(children(pathname)[3]!.hasAttribute("aria-current"), false);
+			assert.equal(children(pathname)[4]!.hasAttribute("aria-current"), false);
 		}
 	});
 
@@ -99,10 +99,10 @@ describe("T76 app rail markup", () => {
 	});
 
 	it("reports the drawer state on the Chats handle and highlights it while open", () => {
-		const closed = children("/chat/new")[5]!;
+		const closed = children("/chat/new")[6]!;
 		assert.equal(closed.getAttribute("aria-expanded"), "false");
 		assert.equal(closed.hasAttribute("aria-current"), false);
-		const open = children("/chat/new", true)[5]!;
+		const open = children("/chat/new", true)[6]!;
 		assert.equal(open.getAttribute("aria-expanded"), "true");
 		assert.equal(open.getAttribute("aria-current"), "page");
 		assert.match(open.className, /bg-accent text-foreground/);

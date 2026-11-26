@@ -164,6 +164,24 @@ export * from "./study/ideas.ts";
 export * from "./study/coverage.ts";
 export * from "./study/fields.ts";
 export * from "./study/knowledge-graph.ts";
+// T98/T99: pure phone-message rules and browser-safe wire types (the shell
+// imports these from the core barrel; the node:crypto import in the module is
+// only used by messageFromUpload, which the browser never calls).
+export {
+	countUnread,
+	PHONE_MAX_ATTACHMENTS,
+	PHONE_MAX_FILE_BYTES,
+	PHONE_MAX_TEXT,
+} from "./phone/messages.ts";
+export type {
+	MessageAttachment,
+	MessageRow,
+	MessageSender,
+	MessageStatus,
+	MessageUploadInput,
+	MessageView,
+	PhoneState,
+} from "./phone/messages.ts";
 // T62/T63/T64 Today: local dates, wire shapes, the `/?view=map` escape hatch
 // and the pure calendar grid. All are pure and browser-safe.
 export * from "./today/date.ts";

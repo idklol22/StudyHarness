@@ -159,6 +159,28 @@ export function phoneMessageViews(state: PhoneState): MessageView[] {
 		.map((row) => ({ ...row, status: statusOf(row, outbox) }));
 }
 
+/**
+ * How many live planner messages arrived after `lastSeen`. Own rows, deleted
+ * rows and anything at or before the watermark are ignored; a missing or
+ * unparseable watermark counts every live planner row. Accepts the compact
+ * cache rows the rail keeps as well as full message views.
+ */
+export function countUnread(
+	messages: readonly (Pick<MessageRow, "sender" | "createdAt"> & { deletedAt?: string | null })[],
+	lastSeenISO: string | null | undefined,
+): number {
+	const mark = typeof lastSeenISO === "string" && !Number.isNaN(Date.parse(lastSeenISO))
+		? Date.parse(lastSeenISO)
+		: Number.NEGATIVE_INFINITY;
+	let unread = 0;
+	for (const row of messages) {
+		if (!row || row.sender !== "planner" || row.deletedAt) continue;
+		const at = Date.parse(row.createdAt);
+		if (Number.isFinite(at) && at > mark) unread++;
+	}
+	return unread;
+}
+
 /** Build a harness row from a validated upload; the server owns id and stamps. */
 export function messageFromUpload(input: MessageUploadInput, now: Date | string): MessageRow {
 	const at = iso(now);
