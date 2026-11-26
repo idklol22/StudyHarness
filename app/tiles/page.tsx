@@ -25,13 +25,13 @@ export default async function TilesPage({
 		const chat = getChat(id);
 		if (!chat) continue; // a stale/unknown id is dropped, never an error card
 		const placementIds = chat.placement ? placementTopicIds(chat.placement) : [];
-		const notesTopic = placementIds.length === 1 ? placementIds[0] : undefined;
+		const filesTopic = placementIds.length === 1 ? placementIds[0] : undefined;
 		chats[id] = {
 			id: chat.id,
 			title: chat.title,
 			kind: chat.kind ?? "teach",
 			startMode: chat.placement?.startMode,
-			notesHref: chat.placement ? `/subjects/${chat.placement.subjectId}${notesTopic ? `/${notesTopic}` : ""}#notes` : undefined,
+			filesHref: chat.placement ? `/subjects/${chat.placement.subjectId}${filesTopic ? `/${filesTopic}` : ""}#files` : undefined,
 			placement: chat.placement,
 			// The record IS native agent history — the client derives the view.
 			initialMessages: chat.messages,
@@ -49,7 +49,7 @@ export default async function TilesPage({
 		title={host.title}
 		kind={host.kind ?? "teach"}
 		startMode={host.startMode}
-		notesHref={host.notesHref}
+		filesHref={host.filesHref}
 		placement={host.placement}
 		initialMessages={host.initialMessages}
 		initialError={host.initialError}

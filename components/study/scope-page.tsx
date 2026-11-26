@@ -2,15 +2,15 @@
 
 /**
  * The subject page and the topic page (Study overhaul, owner 2026-11-19; tabs, Round 5). One component, two scopes:
- *   - SUBJECT: a compact map, then topics / files / notes / flashcards / chats / knowledge;
- *   - TOPIC: files / ideas / notes / flashcards / chats / knowledge (no map).
- * The header handles rename, colour, "New chat here", "Create notes", "Add files" and delete. Tabs remember their
+ *   - SUBJECT: a compact map, then topics / files / flashcards / chats / knowledge;
+ *   - TOPIC: files / ideas / flashcards / chats / knowledge (no map).
+ * Notes live as Markdown files in the Files tab. The header handles rename, colour, "New chat here", "Add files" and delete. Tabs remember their
  * place in the URL hash; upload still works by dropping files anywhere on the page or attaching them in a chat.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { EllipsisIcon, MessageSquarePlusIcon, SparklesIcon, Trash2Icon, UploadIcon } from "lucide-react";
+import { EllipsisIcon, MessageSquarePlusIcon, Trash2Icon, UploadIcon } from "lucide-react";
 import { TopBar } from "@/components/top-bar";
 import { materialsIn, materialsUnder, subjectOf, topicOf, topicsOf, type Library, type Material } from "@/src/core";
 import type { ChatListItem } from "@/src/core";
@@ -22,7 +22,6 @@ import { ScopeTabs, tabFromHash } from "./scope-tabs";
 import { SubjectColor } from "./subject-color";
 import { SubjectMap } from "./subject-map";
 import { useServerEvent } from "@/components/server-events";
-import { NotesPanel } from "./notes-view";
 import { CardsPanel } from "./cards-panel";
 import { SubjectOverview } from "./subject-overview";
 import { SubjectBoard } from "./subject-board";
@@ -32,7 +31,6 @@ const SUBJECT_TABS = [
 	{ id: "overview", label: "Overview" },
 	{ id: "topics", label: "Topics" },
 	{ id: "files", label: "Files" },
-	{ id: "notes", label: "Notes" },
 	{ id: "flashcards", label: "Flashcards" },
 	{ id: "chats", label: "Chats" },
 	{ id: "knowledge", label: "Knowledge" },
@@ -41,7 +39,6 @@ const TOPIC_TABS = [
 	{ id: "overview", label: "Overview" },
 	{ id: "files", label: "Files" },
 	{ id: "ideas", label: "Ideas" },
-	{ id: "notes", label: "Notes" },
 	{ id: "flashcards", label: "Flashcards" },
 	{ id: "chats", label: "Chats" },
 	{ id: "knowledge", label: "Knowledge" },
@@ -75,11 +72,9 @@ export function ScopePage({ subjectId, topicId }: { subjectId: string; topicId?:
 	const [dragging, setDragging] = useState(false);
 	const [menuOpen, setMenuOpen] = useState(false);
 	const [activeTab, setActiveTab] = useState(() => tabFromHash(typeof window === "undefined" ? "" : window.location.hash, ALL_TABS, "overview"));
-	// A header action can ask a tab to open something (the notes composer / the file picker) once it is visible.
-	const [notesTrigger, setNotesTrigger] = useState(false);
+	// A header action can ask a tab to open something (the file picker) once it is visible.
 	const [filesTrigger, setFilesTrigger] = useState(false);
 	const picker = useRef<HTMLInputElement>(null);
-	const notesWrap = useRef<HTMLDivElement>(null);
 
 	const load = useCallback(async () => {
 		try {
@@ -95,12 +90,6 @@ export function ScopePage({ subjectId, topicId }: { subjectId: string; topicId?:
 	// Background work (files understood, topics suggested, ideas added) lands here without a reload.
 	useServerEvent("sources-changed", () => { void load(); });
 
-	useEffect(() => {
-		if (activeTab !== "notes" || !notesTrigger) return;
-		// NotesPanel owns its composer; pressing its own button is the way in without coupling the two components.
-		notesWrap.current?.querySelector<HTMLButtonElement>('[data-testid="generate-notes"]')?.click();
-		setNotesTrigger(false);
-	}, [activeTab, notesTrigger]);
 	useEffect(() => {
 		if (activeTab !== "files" || !filesTrigger) return;
 		picker.current?.focus();
@@ -154,7 +143,6 @@ export function ScopePage({ subjectId, topicId }: { subjectId: string; topicId?:
 		try { localStorage.setItem(LAST_CHOICE_KEY, JSON.stringify({ subjectId, topicIds: topic ? [topic.id] : [] })); } catch { /* best-effort */ }
 		router.push("/");
 	};
-	const createNotes = () => { setNotesTrigger(true); setActiveTab("notes"); };
 	const addFiles = () => { setFilesTrigger(true); setActiveTab("files"); };
 	const deleteScope = () => {
 		setMenuOpen(false);
@@ -184,7 +172,6 @@ export function ScopePage({ subjectId, topicId }: { subjectId: string; topicId?:
 				</div>
 				<div className="flex shrink-0 items-center gap-2">
 					<button type="button" className={btn} onClick={newChatHere} data-testid="new-chat-here"><MessageSquarePlusIcon className="size-3.5" />New chat here</button>
-					<button type="button" className={btn} onClick={createNotes} data-testid="create-notes"><SparklesIcon className="size-3.5" />Create notes</button>
 					<button type="button" className={btn} onClick={addFiles} data-testid="header-add-files"><UploadIcon className="size-3.5" />Add files</button>
 					<div className="relative">
 						<button type="button" aria-label="More actions" aria-expanded={menuOpen} data-testid="scope-more" onClick={() => setMenuOpen((o) => !o)} className="inline-flex size-8 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"><EllipsisIcon className="size-4" /></button>
@@ -235,14 +222,13 @@ export function ScopePage({ subjectId, topicId }: { subjectId: string; topicId?:
 									{topicsOf(library, subjectId).map((t) => {
 										const tFiles = materialsIn(library, { subjectId, topicId: t.id }).length;
 										const tIdeas = t.ideas?.length ?? 0;
-										const tNotes = notebooks.filter((n) => n.topicId === t.id).length;
 										const lastChat = group?.topics.find((gt) => gt.topic.id === t.id)?.chats[0];
 										return (
 											<li key={t.id} className="rounded-lg border transition-colors hover:bg-accent/40">
 													<Link href={`/subjects/${subjectId}/${t.id}`} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 px-3 py-2 text-sm">
 														<span className="min-w-0 truncate font-medium">{t.name}</span>
 														<span className="flex flex-wrap items-center gap-x-3 text-xs text-muted-foreground">
-															<span>{tFiles} files</span><span>{tIdeas} ideas</span><span>{tNotes} notes</span>
+															<span>{tFiles} files</span><span>{tIdeas} ideas</span>
 															<span>{lastChat ? `Chat · ${fmtDate(lastChat.updatedAt)}` : "No chats yet"}</span>
 														</span>
 													</Link>
@@ -255,7 +241,7 @@ export function ScopePage({ subjectId, topicId }: { subjectId: string; topicId?:
 												</li>
 										);
 									})}
-									{topicsOf(library, subjectId).length === 0 && <li className="text-sm text-muted-foreground">No topics yet. A topic groups one part of the subject: its files, notes and chats.</li>}
+									{topicsOf(library, subjectId).length === 0 && <li className="text-sm text-muted-foreground">No topics yet. A topic groups one part of the subject: its files and chats.</li>}
 								</ul>
 								<form className="mt-2 flex gap-2" onSubmit={(e) => { e.preventDefault(); if (newTopic.trim()) void run({ action: "create-topic", subjectId, name: newTopic }, () => setNewTopic("")); }}>
 									<input value={newTopic} onChange={(e) => setNewTopic(e.target.value)} placeholder="New topic" aria-label="New topic name" maxLength={120} className="h-8 flex-1 rounded-md border border-border bg-background px-2 text-sm outline-none focus-visible:border-ring" />
@@ -285,12 +271,6 @@ export function ScopePage({ subjectId, topicId }: { subjectId: string; topicId?:
 
 						{active === "ideas" && topic && (
 							<IdeasSection library={library} subjectId={subjectId} topicId={topic.id} chatTitles={new Map(chats.map((c) => [c.id, c.title]))} act={async (body) => { await run(body); }} />
-						)}
-
-						{active === "notes" && (
-							<div ref={notesWrap} className={section}>
-								<NotesPanel subjectId={subjectId} topicId={topicId} label={title} files={topic ? [...materialsIn(library, scope), ...materialsIn(library, { subjectId })] : files} chats={here.map(({ chat }) => ({ id: chat.id, title: chat.title }))} />
-							</div>
 						)}
 
 						{active === "flashcards" && <div className={section}><CardsPanel subjectId={subjectId} topicId={topicId} /></div>}

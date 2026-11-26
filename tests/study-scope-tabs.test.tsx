@@ -11,16 +11,16 @@ import { tabFromHash } from "../components/study/scope-tabs.tsx";
 import { sortFiles, type FileRow } from "../components/study/files-table.tsx";
 
 describe("tabFromHash", () => {
-	const allowed = ["files", "notes", "flashcards", "chats", "knowledge"];
+	const allowed = ["files", "flashcards", "chats", "knowledge"];
 
 	it("reads a tab id from a hash with or without the leading #", () => {
-		assert.equal(tabFromHash("#notes", allowed, "files"), "notes");
-		assert.equal(tabFromHash("files", allowed, "notes"), "files");
+		assert.equal(tabFromHash("#files", allowed, "chats"), "files");
+		assert.equal(tabFromHash("files", allowed, "chats"), "files");
 		assert.equal(tabFromHash("#flashcards", allowed, "files"), "flashcards");
 	});
 
 	it("ignores a query suffix and surrounding whitespace", () => {
-		assert.equal(tabFromHash("#notes?notebookId=123", allowed, "files"), "notes");
+		assert.equal(tabFromHash("#files?materialId=123", allowed, "chats"), "files");
 		assert.equal(tabFromHash("  #chats  ", allowed, "files"), "chats");
 	});
 
@@ -28,7 +28,8 @@ describe("tabFromHash", () => {
 		assert.equal(tabFromHash("", allowed, "topics"), "topics");
 		assert.equal(tabFromHash("#", allowed, "topics"), "topics");
 		assert.equal(tabFromHash("#ideas", allowed, "files"), "files");
-		assert.equal(tabFromHash("#bogus", ["files", "notes"], "files"), "files");
+		assert.equal(tabFromHash("#notes", allowed, "files"), "files");
+		assert.equal(tabFromHash("#bogus", ["files", "flashcards"], "files"), "files");
 	});
 });
 

@@ -142,6 +142,17 @@ export function restorePathSelection(root: HTMLElement, selection: TextSelection
 	browserSelection.setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset);
 }
 
+/** Focus a composer input and collapse its caret to the end of the text it
+ *  currently shows. A controlled write that follows (PathInput.external)
+ *  treats an end caret as "append" and extends it to the new text's end;
+ *  a stale mid-draft offset would instead be clamped into the new draft. */
+export function focusPathInputAtEnd(root: HTMLElement | null): void {
+	if (!root) return;
+	root.focus();
+	const end = readPathInput(root).length;
+	restorePathSelection(root, { anchor: end, focus: end });
+}
+
 /** Returns portal hosts. React owns only their visual contents, never the editable tree. */
 export function renderPathInput(root: HTMLElement, value: string): ChipHost[] {
 	const document = root.ownerDocument;

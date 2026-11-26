@@ -37,6 +37,8 @@ import { AnsweredCard } from "@/components/answered-card";
 import { MalformedQuestion } from "@/components/malformed-question";
 import { SubagentSteerCard } from "@/components/artifacts/steer-card";
 import { ChatSessionComposer } from "@/components/composer";
+import { TEST_ME_PROMPT } from "@/src/core/study/test-me";
+import { focusPathInputAtEnd } from "@/components/path-input-dom";
 import { useImageAttachments } from "@/components/image-attachments";
 import { useEnterSubmits } from "@/components/enter-submits";
 import { blurAfterPointerClick } from "@/components/focus-hygiene";
@@ -316,7 +318,7 @@ export function Chat({
 	initialConfigured = false,
 	kind = "teach",
 	startMode,
-	notesHref,
+	filesHref,
 	placement,
 	tiled,
 	idPrefix,
@@ -334,8 +336,8 @@ export function Chat({
 	kind?: "teach" | "practice";
 	/** Study: a chat started "from scratch" has no probe, so its phases begin at planning. */
 	startMode?: "scratch" | "check";
-	/** Study: where this chat's notes live (its topic or subject page). */
-	notesHref?: string;
+	/** Study: where this chat's files live (its topic or subject page). */
+	filesHref?: string;
 	/** Study: this chat's place in the library — the read-only context chip in the dock. */
 	placement?: ChatPlacement;
 	initialPrompt?: string;
@@ -1181,7 +1183,7 @@ export function Chat({
 			title={payload.title}
 			kind={payload.kind ?? "teach"}
 			startMode={payload.startMode}
-			notesHref={payload.notesHref}
+			filesHref={payload.filesHref}
 			placement={payload.placement}
 			initialMessages={payload.initialMessages}
 			initialError={payload.initialError}
@@ -1930,13 +1932,13 @@ export function Chat({
 					) : (
 						<PhaseChip phase={phases.at(-1) ?? "probe"} />
 					)}
+					{filesHref && <a href={filesHref} data-testid="chat-files-link" className="inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs transition-colors hover:bg-accent">Files</a>}
 					{plainStudy && (
 						<Button type="button" variant="outline" size="xs" data-testid="end-save-notes"
 							disabled={busy || compacting} onClick={() => { void prepareText(SAVE_NOTES_PROMPT); }}>
 							End &amp; save notes
 						</Button>
 					)}
-					{notesHref && <a href={notesHref} data-testid="chat-notes-link" className="inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs transition-colors hover:bg-accent">Notes</a>}
 					<PluginSessionTopBarActions readContext={actionContext} captureContext={captureActionContext} refreshRef={refreshPluginActions} />
 					<SessionPanelToggle />
 					{/* Tiled chats (T17): a one-click board from a standalone chat.
@@ -2382,6 +2384,9 @@ export function Chat({
 							// applies.
 							nextProblem={nextReady}
 							onNext={sendNext}
+							onTestMe={plainStudy && !busy && !compacting
+								? () => { applyText(TEST_ME_PROMPT); focusPathInputAtEnd(composerInputRef.current); }
+								: undefined}
 							placeholder={nextReady ? "Ask anything, or press Enter for the next one." : undefined}
 							images={imageState.images}
 							onImagesAdd={(files) => { void imageState.add(files); }}

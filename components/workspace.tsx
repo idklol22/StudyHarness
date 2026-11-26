@@ -35,7 +35,7 @@ export interface TiledChatPayload {
 	title: string;
 	kind?: "teach" | "practice";
 	startMode?: "scratch" | "check";
-	notesHref?: string;
+	filesHref?: string;
 	placement?: ChatPlacement;
 	initialMessages: LhMessage[];
 	initialError?: string;

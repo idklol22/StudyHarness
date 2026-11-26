@@ -121,6 +121,9 @@ export function readMaterialMeta(raw: unknown): MaterialMeta {
 	if (r.source === "planner") {
 		meta.source = "planner";
 		if (typeof r.finished === "boolean") meta.finished = r.finished;
+	} else if (r.source === "notes") {
+		meta.source = "notes";
+		if (typeof r.notebookId === "string" && r.notebookId.trim()) meta.notebookId = r.notebookId.trim();
 	}
 	return meta;
 }
