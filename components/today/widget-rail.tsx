@@ -3,24 +3,32 @@
 /**
  * T74 — the right Today slot: two snap-scrolled pages of study widgets and
  * quieter "More" tiles. Every value comes from GET /api/today; a missing study
- * value renders `—` rather than an invented one. The focus timer is the only
- * local data state and never leaves this component. The current page is the
- * only persisted bit; T75 extends the same stored layout with an editor.
+ * value renders `—` rather than an invented one. T75 adds phone-home-screen
+ * Edit mode: badges, an inline picker, tile reorder/resize and per-page moves.
+ * All pure layout decisions live in src/core/today/widget-layout.ts.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { formatCountdown, formatCount, formatDateTile, formatPercent, formatTimer } from "@/src/core";
 import {
 	DEFAULT_WIDGET_LAYOUT,
 	WIDGET_LAYOUT_STORAGE_KEY,
 	WIDGET_PAGE_GUTTER,
+	WIDGET_REGISTRY,
+	activeWidgetPages,
 	readWidgetLayout,
+	widgetLayoutReducer,
 	widgetPageAfterDrag,
 	widgetPageFromOffset,
 	widgetScrollOffset,
+	widgetSize,
 	writeWidgetLayout,
+	type PageId,
+	type WidgetId,
+	type WidgetLayoutAction,
 	type WidgetLayoutState,
+	type WidgetSize,
 } from "@/src/core/today/widget-layout";
 import { MiniMap } from "./mini-map";
 import type { TodayWidgets } from "./types";
@@ -32,6 +40,7 @@ const DRAGGING = styles.dragging ?? "dragging";
 const MAP_HREF = "/?view=map";
 const FOCUS_START = 1500;
 const PAGES = ["Study", "More"] as const;
+const PAGE_IDS: readonly PageId[] = ["study", "more"];
 /** Safety net for browsers that never fire `scrollend` after a programmatic scroll. */
 const PENDING_SCROLL_FALLBACK_MS = 600;
 const clampPage = (value: number): 0 | 1 => {
@@ -47,7 +56,106 @@ const LABEL = "truncate text-[11px] font-semibold uppercase tracking-[.08em] tex
 const VALUE = "truncate text-[24px] font-semibold leading-none";
 const MUTED = "text-muted-foreground";
 
+/** Edit-mode thresholds: a long press, a tile drag and the corner resize. */
+const LONG_PRESS_MS = 550;
+const LONG_PRESS_MOVE = 3;
+const DRAG_THRESHOLD = 6;
+const RESIZE_COL_SPLIT = 1.3;
+const RESIZE_WIDE_MAX_ROWS = 1.45;
+const RESIZE_BIG_MAX_ROWS = 2.7;
+const GRID_GAP = 8;
+
+const SIZE_LABEL: Record<WidgetSize, string> = { sq: "1×1", wide: "2×1", big: "2×2" };
+const SIZE_ORDER: readonly WidgetSize[] = ["sq", "wide", "big"];
+const TILE_CLASS: Partial<Record<WidgetId, string>> = {
+	map: "p-0",
+	date: "items-center justify-center",
+};
+
 type Drag = { x: number; y: number; left: number; page: 0 | 1; armed: boolean; pointerId: number };
+type LongPress = { pointerId: number; x: number; y: number; timer: number; fired: boolean };
+type TileDrag = { id: WidgetId; page: PageId; x: number; y: number; pointerId: number; armed: boolean };
+type DropTarget = { kind: "tile"; id: WidgetId; page: PageId } | { kind: "page"; page: PageId };
+type ResizeDrag = {
+	id: WidgetId;
+	pointerId: number;
+	gridLeft: number;
+	col: number;
+	tileTop: number;
+	allowed: readonly WidgetSize[];
+	fallback: WidgetSize;
+	element: HTMLElement | null;
+};
+
+function isGestureTarget(target: EventTarget | null, selector: string): boolean {
+	return target instanceof Element && typeof target.closest === "function" && !!target.closest(selector);
+}
+
+/** Nearest allowed size, rounding down when a widget cannot use the raw size. */
+function clampAllowedSize(size: WidgetSize, allowed: readonly WidgetSize[], fallback: WidgetSize): WidgetSize {
+	if (allowed.includes(size)) return size;
+	const index = SIZE_ORDER.indexOf(size);
+	for (let i = index; i >= 0; i -= 1) {
+		const candidate = SIZE_ORDER[i];
+		if (candidate && allowed.includes(candidate)) return candidate;
+	}
+	return allowed[0] ?? fallback;
+}
+
+/** The pointer-to-tile-size rule: one column is square, two decide rows. */
+function sizeFromResize(x: number, y: number, resize: ResizeDrag): WidgetSize {
+	if (!Number.isFinite(resize.col) || resize.col <= 0) return resize.fallback;
+	const cols = x - resize.gridLeft > RESIZE_COL_SPLIT * resize.col ? 2 : 1;
+	const rows = (y - resize.tileTop) / resize.col;
+	const raw: WidgetSize = cols === 1
+		? "sq"
+		: rows < RESIZE_WIDE_MAX_ROWS
+			? "wide"
+			: rows < RESIZE_BIG_MAX_ROWS
+				? "big"
+				: "big";
+	return clampAllowedSize(raw, resize.allowed, resize.fallback);
+}
+
+function releasePointerCapture(resize: ResizeDrag): void {
+	const element = resize.element;
+	if (!element || typeof element.releasePointerCapture !== "function") return;
+	try {
+		if (typeof element.hasPointerCapture !== "function" || element.hasPointerCapture(resize.pointerId)) {
+			element.releasePointerCapture(resize.pointerId);
+		}
+	} catch {
+		// A stale capture must never stop the editor from committing.
+	}
+}
+
+function dropTargetFromElement(element: Element | null): DropTarget | null {
+	if (!element || typeof element.closest !== "function") return null;
+	const dot = element.closest("[data-widget-page-dot]");
+	if (dot) return { kind: "page", page: dot.getAttribute("data-widget-page-dot") === "1" ? "more" : "study" };
+	const tile = element.closest("[data-widget-id]");
+	if (tile) {
+		return {
+			kind: "tile",
+			id: tile.getAttribute("data-widget-id") as WidgetId,
+			page: (tile.getAttribute("data-widget-page") as PageId) ?? "study",
+		};
+	}
+	const section = element.closest("[data-widget-page]");
+	if (section) return { kind: "page", page: (section.getAttribute("data-widget-page") as PageId) ?? "study" };
+	return null;
+}
+
+/**
+ * The ghost must not intercept its own drop; read the element underneath it.
+ * A headless DOM may have no `elementFromPoint`, so the event target is a fallback.
+ */
+function dropTargetFromPoint(x: number, y: number, target?: EventTarget | null): DropTarget | null {
+	const underneath = typeof document !== "undefined" && typeof document.elementFromPoint === "function"
+		? document.elementFromPoint(x, y)
+		: null;
+	return dropTargetFromElement(underneath) ?? dropTargetFromElement(target instanceof Element ? target : null);
+}
 
 function FocusTile() {
 	const [seconds, setSeconds] = useState(FOCUS_START);
@@ -65,7 +173,7 @@ function FocusTile() {
 	}, [running, seconds]);
 
 	return (
-		<div data-testid="widget-focus" className={TILE}>
+		<div className="min-w-0 min-h-0 flex flex-col gap-1">
 			<span className={LABEL}>Focus</span>
 			<span data-testid="focus-timer" className="text-[28px] font-semibold leading-none tabular-nums">
 				{formatTimer(seconds)}
@@ -95,21 +203,55 @@ function FocusTile() {
 
 export function WidgetRail({ date, widgets, width }: { date: string; widgets: TodayWidgets; width: number }) {
 	const scroller = useRef<HTMLDivElement>(null);
-	const [page, setPage] = useState<0 | 1>(0);
+	const [layout, setLayout] = useState<WidgetLayoutState>(() => ({
+		page: DEFAULT_WIDGET_LAYOUT.page,
+		pages: {
+			study: [...DEFAULT_WIDGET_LAYOUT.pages.study],
+			more: [...DEFAULT_WIDGET_LAYOUT.pages.more],
+		},
+		hidden: [...DEFAULT_WIDGET_LAYOUT.hidden],
+		sizes: { ...DEFAULT_WIDGET_LAYOUT.sizes },
+	}));
+	const page = layout.page;
 	/** Authoritative page for the callbacks below (which must not re-subscribe on every render). */
 	const pageRef = useRef(page);
+	const layoutRef = useRef(layout);
+	layoutRef.current = layout;
+	const [editing, setEditing] = useState(false);
+	const editingRef = useRef(false);
+	editingRef.current = editing;
+	const [pickerPage, setPickerPage] = useState<PageId | null>(null);
+	const [previewSizes, setPreviewSizes] = useState<Partial<Record<WidgetId, WidgetSize>>>({});
+	const [ghost, setGhost] = useState<{ id: WidgetId; x: number; y: number } | null>(null);
+	const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
 	/** Non-null while a programmatic smooth scroll is in flight: the page it is heading to. */
 	const pendingRef = useRef<number | null>(null);
 	/** Timeout that finalises a pending scroll on browsers without `scrollend`. */
 	const pendingTimeoutRef = useRef<number | null>(null);
 	/** Last observed scroller width, so the observer only reacts to real width changes. */
 	const widthRef = useRef(0);
-	/** A mouse drag in progress; armed only once it passes the 8px/axis threshold. */
+	/** A mouse page-drag in progress; armed only once it passes the 8px/axis threshold. */
 	const dragRef = useRef<Drag | null>(null);
 	/** True only for the click that follows an armed drag, which must not reach a tile. */
 	const swallowClickRef = useRef(false);
-	/** The persisted page is restored once; the first render must not overwrite it. */
+	/** The persisted state is restored once; the first render must not overwrite it. */
 	const firstPersistRef = useRef(true);
+	const longPressRef = useRef<LongPress | null>(null);
+	const tileDragRef = useRef<TileDrag | null>(null);
+	const resizeRef = useRef<ResizeDrag | null>(null);
+
+	const activePages = useMemo(() => activeWidgetPages(layout, editing), [layout, editing]);
+	const sizesForRender: Partial<Record<WidgetId, WidgetSize>> = { ...layout.sizes, ...previewSizes };
+
+	const dispatch = useCallback((action: WidgetLayoutAction): void => {
+		setLayout((current) => widgetLayoutReducer(current, action));
+	}, []);
+
+	const swallowClick = useCallback((): void => {
+		swallowClickRef.current = true;
+		// `click` is dispatched after `pointerup` but before a 0ms timer.
+		window.setTimeout(() => { swallowClickRef.current = false; }, 0);
+	}, []);
 
 	/** Move the scroller to a page. "auto" suppresses the stylesheet's smooth scroll. */
 	const scrollToPage = useCallback((target: number, smooth: boolean): void => {
@@ -126,16 +268,26 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 		element.style.scrollBehavior = previous;
 	}, []);
 
+	/** Persist the page only; scrolling itself never changes the layout order. */
+	const commitPage = useCallback((next: number): void => {
+		const target = clampPage(next);
+		pageRef.current = target;
+		dispatch({ type: "setPage", page: target });
+	}, [dispatch]);
+
+	const pageAllowed = useCallback((target: number): boolean => {
+		const active = activeWidgetPages(layoutRef.current, editingRef.current);
+		const allowed = active.length > 0 ? active : PAGE_IDS;
+		return allowed.includes(target === 0 ? "study" : "more");
+	}, []);
+
 	/** Apply whatever page the scroller is showing right now. */
 	const applyDerivedPage = useCallback((): void => {
 		const element = scroller.current;
 		if (!element) return;
 		const derived = clampPage(widgetPageFromOffset(element.scrollLeft, element.clientWidth, PAGES.length, WIDGET_PAGE_GUTTER));
-		if (derived !== pageRef.current) {
-			pageRef.current = derived;
-			setPage(derived);
-		}
-	}, []);
+		if (derived !== pageRef.current) commitPage(derived);
+	}, [commitPage]);
 
 	/** Drop the pending programmatic target and its safety timer. */
 	const clearPending = useCallback((): void => {
@@ -166,8 +318,17 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 		applyDerivedPage();
 	}, [applyDerivedPage, clearPending]);
 
+	/** Set the page and land the scroller there; hidden pages cannot be selected. */
+	const setPageState = useCallback((target: number, smooth = true): void => {
+		const next = clampPage(target);
+		if (!pageAllowed(next)) return;
+		commitPage(next);
+		scrollToPage(next, smooth);
+	}, [commitPage, pageAllowed, scrollToPage]);
+
 	const goTo = useCallback((next: number): void => {
 		const target = clampPage(next);
+		if (!pageAllowed(target)) return;
 		clearPending(); // a new command supersedes any scroll still in flight
 		if (target !== pageRef.current) {
 			pendingRef.current = target;
@@ -175,26 +336,22 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 			pendingTimeoutRef.current = window.setTimeout(finishScroll, PENDING_SCROLL_FALLBACK_MS);
 		}
 		pageRef.current = target;
-		setPage(target);
+		commitPage(target);
 		scrollToPage(target, true);
-	}, [clearPending, finishScroll, scrollToPage]);
+	}, [clearPending, commitPage, finishScroll, pageAllowed, scrollToPage]);
 
-	const clearDrag = useCallback((swallowClick: boolean): void => {
+	const clearDrag = useCallback((swallow: boolean): void => {
 		dragRef.current = null;
 		scroller.current?.classList.remove(DRAGGING);
-		if (swallowClick) {
-			swallowClickRef.current = true;
-			// `click` is dispatched after `pointerup` but before a 0ms timer.
-			window.setTimeout(() => { swallowClickRef.current = false; }, 0);
-		}
-	}, []);
+		if (swallow) swallowClick();
+	}, [swallowClick]);
 
-	/** Finish an armed drag: release capture, restore the tiles and snap. */
+	/** Finish an armed page drag: release capture, restore the tiles and snap. */
 	const finishDrag = useCallback((pointerId: number, clientX?: number): void => {
 		const drag = dragRef.current;
 		if (!drag || drag.pointerId !== pointerId) return;
 		const element = scroller.current;
-		if (element?.hasPointerCapture(pointerId)) element.releasePointerCapture(pointerId);
+		if (element?.hasPointerCapture?.(pointerId)) element.releasePointerCapture(pointerId);
 		const armed = drag.armed;
 		clearDrag(armed);
 		if (!armed || !element) return;
@@ -205,33 +362,83 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 		goTo(target);
 	}, [clearDrag, goTo]);
 
-	/** An interrupted drag (blur, pointercancel) lands on the page already shown. */
+	/** An interrupted page drag (blur, pointercancel) lands on the page already shown. */
 	const snapToCurrent = useCallback((): void => {
 		const drag = dragRef.current;
 		if (drag) finishDrag(drag.pointerId);
 	}, [finishDrag]);
 
-	// Restore the persisted page before the observer can reinterpret a stale
-	// pixel offset, and land it instantly rather than animating on every load.
+	const cancelLongPress = useCallback((swallow: boolean): boolean => {
+		const press = longPressRef.current;
+		if (!press) return false;
+		if (press.timer) window.clearTimeout(press.timer);
+		longPressRef.current = null;
+		if (swallow && press.fired) swallowClick();
+		return press.fired;
+	}, [swallowClick]);
+
+	const enterEdit = useCallback((): void => {
+		setPickerPage(null);
+		editingRef.current = true;
+		setEditing(true);
+	}, []);
+
+	const exitEdit = useCallback((): void => {
+		setPickerPage(null);
+		tileDragRef.current = null;
+		resizeRef.current = null;
+		setPreviewSizes({});
+		setGhost(null);
+		setDropTarget(null);
+		editingRef.current = false;
+		setEditing(false);
+	}, []);
+
+	const cancelTileDrag = useCallback((): void => {
+		tileDragRef.current = null;
+		setGhost(null);
+		setDropTarget(null);
+	}, []);
+
+	const clearPreview = useCallback((id: WidgetId): void => {
+		setPreviewSizes((previous) => {
+			if (!(id in previous)) return previous;
+			const next = { ...previous };
+			delete next[id];
+			return next;
+		});
+	}, []);
+
+	// Restore the whole persisted layout before the observer can reinterpret a
+	// stale pixel offset, and land it instantly rather than animating on every load.
 	useEffect(() => {
-		let restored: 0 | 1 = 0;
+		let restored: WidgetLayoutState = {
+			page: DEFAULT_WIDGET_LAYOUT.page,
+			pages: {
+				study: [...DEFAULT_WIDGET_LAYOUT.pages.study],
+				more: [...DEFAULT_WIDGET_LAYOUT.pages.more],
+			},
+			hidden: [...DEFAULT_WIDGET_LAYOUT.hidden],
+			sizes: { ...DEFAULT_WIDGET_LAYOUT.sizes },
+		};
 		try {
 			if (typeof window !== "undefined" && typeof window.localStorage !== "undefined") {
-				restored = readWidgetLayout(window.localStorage.getItem(WIDGET_LAYOUT_STORAGE_KEY)).page;
+				restored = readWidgetLayout(window.localStorage.getItem(WIDGET_LAYOUT_STORAGE_KEY));
 			}
 		} catch {
-			restored = 0;
+			// Denied storage still leaves the in-memory layout usable.
 		}
-		pageRef.current = restored;
-		setPage(restored);
+		layoutRef.current = restored;
+		setLayout(restored);
+		pageRef.current = restored.page;
 		const element = scroller.current;
 		if (element) {
 			widthRef.current = element.clientWidth;
-			scrollToPage(restored, false);
+			scrollToPage(restored.page, false);
 		}
 	}, [scrollToPage]);
 
-	// T74 persists only the page; T75 writes the rest of this same state.
+	// Every reducer change is persisted: pages, hidden ids and sizes together.
 	useEffect(() => {
 		if (firstPersistRef.current) {
 			firstPersistRef.current = false;
@@ -239,12 +446,22 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 		}
 		try {
 			if (typeof window === "undefined" || typeof window.localStorage === "undefined") return;
-			const state: WidgetLayoutState = { ...DEFAULT_WIDGET_LAYOUT, page };
-			window.localStorage.setItem(WIDGET_LAYOUT_STORAGE_KEY, writeWidgetLayout(state));
+			window.localStorage.setItem(WIDGET_LAYOUT_STORAGE_KEY, writeWidgetLayout(layout));
 		} catch {
 			// Corrupt or unavailable storage must never blank the rail.
 		}
-	}, [page]);
+	}, [layout]);
+
+	// A page emptied by the editor is hidden outside edit mode; clamp to the
+	// last visible page and persist that choice through the same reducer.
+	useEffect(() => {
+		const visible = activePages.length > 0 ? activePages : PAGE_IDS;
+		const current: PageId = page === 0 ? "study" : "more";
+		if (!visible.includes(current)) {
+			const last = visible[visible.length - 1] ?? "study";
+			setPageState(last === "study" ? 0 : 1, false);
+		}
+	}, [activePages, page, setPageState]);
 
 	// Keep the *page*, not the pixel offset, when the rail is resized. Reapply
 	// page*(clientWidth+gutter) with smooth scrolling suppressed so a wider rail
@@ -277,28 +494,103 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 
 	// Pointer capture normally delivers pointerup to the scroller even when the
 	// mouse is released elsewhere; these window listeners cover browsers that
-	// drop the capture, so a drag can never stay armed and snap-less.
+	// drop the capture, and drive long press, tile reorder and corner resize.
 	useEffect(() => {
-		const finishUp = (event: PointerEvent): void => {
-			const drag = dragRef.current;
-			if (drag && drag.pointerId === event.pointerId) finishDrag(drag.pointerId, event.clientX);
+		const onMove = (event: PointerEvent): void => {
+			const press = longPressRef.current;
+			if (press && press.pointerId === event.pointerId &&
+				Math.hypot(event.clientX - press.x, event.clientY - press.y) > LONG_PRESS_MOVE) {
+				cancelLongPress(false);
+			}
+			const resize = resizeRef.current;
+			if (resize && resize.pointerId === event.pointerId &&
+				(typeof event.buttons !== "number" || (event.buttons & 1) !== 0)) {
+				const next = sizeFromResize(event.clientX, event.clientY, resize);
+				setPreviewSizes((previous) => previous[resize.id] === next ? previous : { ...previous, [resize.id]: next });
+			}
+			const tile = tileDragRef.current;
+			if (!tile || tile.pointerId !== event.pointerId) return;
+			if (typeof event.buttons === "number" && (event.buttons & 1) === 0) return;
+			if (!tile.armed && Math.hypot(event.clientX - tile.x, event.clientY - tile.y) <= DRAG_THRESHOLD) return;
+			tile.armed = true;
+			setGhost({ id: tile.id, x: event.clientX, y: event.clientY });
+			setDropTarget(dropTargetFromPoint(event.clientX, event.clientY, event.target));
 		};
-		const finishCancel = (event: PointerEvent): void => {
-			const drag = dragRef.current;
-			if (drag && drag.pointerId === event.pointerId) finishDrag(drag.pointerId);
+		const onUp = (event: PointerEvent): void => {
+			cancelLongPress(true);
+			const resize = resizeRef.current;
+			if (resize && resize.pointerId === event.pointerId) {
+				const size = sizeFromResize(event.clientX, event.clientY, resize);
+				resizeRef.current = null;
+				releasePointerCapture(resize);
+				clearPreview(resize.id);
+				dispatch({ type: "resize", id: resize.id, size });
+				swallowClick();
+			}
+			const tile = tileDragRef.current;
+			if (tile && tile.pointerId === event.pointerId) {
+				tileDragRef.current = null;
+				const target = dropTargetFromPoint(event.clientX, event.clientY, event.target);
+				if (tile.armed && target) {
+					if (target.kind === "tile") {
+						if (target.id !== tile.id) dispatch({ type: "reorder", id: tile.id, page: target.page, before: target.id });
+					} else {
+						dispatch({ type: "movePage", id: tile.id, page: target.page });
+					}
+					swallowClick();
+				}
+				setGhost(null);
+				setDropTarget(null);
+			}
+			const pager = dragRef.current;
+			if (pager && pager.pointerId === event.pointerId) finishDrag(pager.pointerId, event.clientX);
 		};
-		window.addEventListener("pointerup", finishUp);
-		window.addEventListener("pointercancel", finishCancel);
+		const onCancel = (event: PointerEvent): void => {
+			cancelLongPress(false);
+			const resize = resizeRef.current;
+			if (resize && resize.pointerId === event.pointerId) {
+				resizeRef.current = null;
+				releasePointerCapture(resize);
+				clearPreview(resize.id);
+			}
+			if (tileDragRef.current?.pointerId === event.pointerId) cancelTileDrag();
+			const pager = dragRef.current;
+			if (pager && pager.pointerId === event.pointerId) finishDrag(pager.pointerId);
+		};
+		window.addEventListener("pointermove", onMove);
+		window.addEventListener("pointerup", onUp);
+		window.addEventListener("pointercancel", onCancel);
 		return () => {
-			window.removeEventListener("pointerup", finishUp);
-			window.removeEventListener("pointercancel", finishCancel);
+			window.removeEventListener("pointermove", onMove);
+			window.removeEventListener("pointerup", onUp);
+			window.removeEventListener("pointercancel", onCancel);
 		};
-	}, [finishDrag]);
+	}, [cancelLongPress, cancelTileDrag, clearPreview, dispatch, finishDrag, swallowClick]);
 
 	useEffect(() => {
 		window.addEventListener("blur", snapToCurrent);
 		return () => window.removeEventListener("blur", snapToCurrent);
 	}, [snapToCurrent]);
+
+	// Esc layering: cancel a drag, then close the picker, then leave edit mode.
+	useEffect(() => {
+		if (!editing && !pickerPage) return;
+		const onKey = (event: KeyboardEvent): void => {
+			if (event.key !== "Escape") return;
+			if (tileDragRef.current) { cancelTileDrag(); return; }
+			const resize = resizeRef.current;
+			if (resize) {
+				resizeRef.current = null;
+				releasePointerCapture(resize);
+				clearPreview(resize.id);
+				return;
+			}
+			if (pickerPage) { setPickerPage(null); return; }
+			exitEdit();
+		};
+		window.addEventListener("keydown", onKey);
+		return () => window.removeEventListener("keydown", onKey);
+	}, [cancelTileDrag, clearPreview, editing, exitEdit, pickerPage]);
 
 	useEffect(() => () => {
 		if (pendingTimeoutRef.current !== null) window.clearTimeout(pendingTimeoutRef.current);
@@ -311,9 +603,11 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 		if (element) {
 			element.classList.remove(DRAGGING);
 			const stale = dragRef.current;
-			if (stale && element.hasPointerCapture(stale.pointerId)) element.releasePointerCapture(stale.pointerId);
+			if (stale && element.hasPointerCapture?.(stale.pointerId)) element.releasePointerCapture(stale.pointerId);
 			dragRef.current = null;
 		}
+		// Edit mode belongs to tile reorder / resize, not to page swiping.
+		if (editingRef.current) return;
 		// Touch/trackpad keep their native snap-scroll; this is a mouse-only drag.
 		if (event.pointerType !== "mouse" || event.button !== 0) return;
 		const target = event.target;
@@ -375,6 +669,80 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 		goTo(pageRef.current + (event.key === "ArrowRight" ? 1 : -1));
 	};
 
+	const onTilePointerDown = (event: React.PointerEvent<HTMLDivElement>, id: WidgetId, tilePage: PageId): void => {
+		if (editingRef.current) {
+			if (event.button !== 0) return;
+			if (isGestureTarget(event.target, "button,input,textarea,select,[data-widget-badge],[data-widget-add]")) return;
+			tileDragRef.current = {
+				id,
+				page: tilePage,
+				x: event.clientX,
+				y: event.clientY,
+				pointerId: event.pointerId,
+				armed: false,
+			};
+			return;
+		}
+		if (event.button !== 0) return;
+		if (isGestureTarget(event.target, "button,input,textarea,select,[data-widget-badge]")) return;
+		cancelLongPress(false);
+		const timer = window.setTimeout(() => {
+			const press = longPressRef.current;
+			if (!press) return;
+			// Keep the record so the following click can be swallowed: a long
+			// press on the map or flashcards link must not navigate away.
+			press.fired = true;
+			press.timer = 0;
+			enterEdit();
+		}, LONG_PRESS_MS);
+		longPressRef.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, timer, fired: false };
+	};
+
+	const onTileContextMenu = (event: React.MouseEvent<HTMLDivElement>): void => {
+		event.preventDefault();
+		cancelLongPress(false);
+		if (editingRef.current) return;
+		if (isGestureTarget(event.target, "button,input,textarea,select")) return;
+		enterEdit();
+	};
+
+	const onResizePointerDown = (event: React.PointerEvent<HTMLButtonElement>, id: WidgetId): void => {
+		event.preventDefault();
+		event.stopPropagation();
+		cancelLongPress(false);
+		cancelTileDrag();
+		const tile = event.currentTarget.closest<HTMLElement>("[data-widget-id]");
+		const grid = event.currentTarget.closest<HTMLElement>("[data-widget-grid]");
+		if (!tile || !grid || typeof grid.getBoundingClientRect !== "function" || typeof tile.getBoundingClientRect !== "function") return;
+		const gridRect = grid.getBoundingClientRect();
+		const tileRect = tile.getBoundingClientRect();
+		const meta = WIDGET_REGISTRY.find((entry) => entry.id === id);
+		const resize: ResizeDrag = {
+			id,
+			pointerId: event.pointerId,
+			gridLeft: gridRect.left,
+			col: (gridRect.width - GRID_GAP) / 2,
+			tileTop: tileRect.top,
+			allowed: meta?.allowedSizes ?? ["sq"],
+			fallback: widgetSize(id, layoutRef.current.sizes),
+			element: event.currentTarget,
+		};
+		resizeRef.current = resize;
+		setPreviewSizes((previous) => ({ ...previous, [id]: sizeFromResize(event.clientX, event.clientY, resize) }));
+		try {
+			if (typeof event.currentTarget.setPointerCapture === "function") event.currentTarget.setPointerCapture(event.pointerId);
+		} catch {
+			// The window listeners still deliver the final pointerup.
+		}
+	};
+
+	const pickWidget = (id: WidgetId): void => {
+		if (!pickerPage) return;
+		dispatch({ type: "toggle", id, page: pickerPage });
+		setPickerPage(null);
+		setPageState(pickerPage === "more" ? 1 : 0, false);
+	};
+
 	const dateParts = formatDateTile(date);
 	const exam = widgets.nextExam;
 	const continued = widgets.continue;
@@ -387,55 +755,12 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 		</>
 	);
 
-	return (
-		<div
-			data-testid="widget-rail"
-			className="w-full min-w-0 flex flex-col gap-2 min-h-0"
-			style={{ width: `${width}px`, maxWidth: "100%" }}
-		>
-			<div data-testid="widget-rail-header" className="h-[28px] flex items-center gap-1.5">
-				<span className={`min-w-0 truncate text-[11px] font-semibold uppercase tracking-[.08em] ${MUTED}`}>
-					{PAGES[page]}
-				</span>
-				<div data-testid="widget-page-dots" className="flex flex-1 items-center justify-center gap-1.5">
-					{PAGES.map((name, index) => (
-						<button
-							key={name}
-							type="button"
-							data-testid={`widget-page-dot-${index}`}
-							aria-label={`${name} page`}
-							aria-current={page === index ? "page" : undefined}
-							onClick={() => goTo(index)}
-							className={`h-[6px] rounded-full cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ${page === index ? "w-[16px] bg-foreground" : "w-[6px] bg-border"}`}
-						/>
-					))}
-				</div>
-				<div className="flex shrink-0 items-center">
-					<button type="button" data-testid="widget-prev-page" aria-label="Previous page" onClick={() => goTo(page - 1)} className={GHOST}>
-						‹
-					</button>
-					<button type="button" data-testid="widget-next-page" aria-label="Next page" onClick={() => goTo(page + 1)} className={GHOST}>
-						›
-					</button>
-				</div>
-			</div>
-
-			<div
-				ref={scroller}
-				data-testid="widget-scroller"
-				tabIndex={0}
-				aria-label="Widget pages"
-				onScroll={syncFromScroll}
-				onPointerDown={onPointerDown}
-				onPointerMove={onPointerMove}
-				onPointerUp={onPointerUp}
-				onPointerCancel={onPointerCancel}
-				onClickCapture={onClickCapture}
-				onKeyDown={onKeyDown}
-				className={`${styles.railScroller} w-full min-w-0 flex-1 min-h-0`}
-			>
-				<section data-testid="widget-page-study" aria-label="Study widgets" className={`${styles.page} h-full`}>
-					<div data-testid="widget-readiness" className={`${TILE} ${styles.tileWide}`}>
+	/** Registry ids map to the eight existing tile bodies; ids stay their own keys. */
+	const renderBody = (id: WidgetId): React.ReactNode => {
+		switch (id) {
+			case "readiness":
+				return (
+					<>
 						<span className={LABEL}>Readiness</span>
 						<span className={`${VALUE} ${widgets.readiness == null ? MUTED : ""}`}>
 							{formatPercent(widgets.readiness)}
@@ -445,41 +770,38 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 								<div className="h-full rounded bg-foreground" style={{ width: `${widgets.readiness}%` }} />
 							</div>
 						)}
-					</div>
-
-					{widgets.cardsDue === null ? (
-						<div data-testid="widget-flashcards" className={TILE}>{flashcards}</div>
-					) : (
-						<a
-							data-testid="widget-flashcards"
-							href={widgets.reviewHref ?? MAP_HREF}
-							className={TILE}
-						>
+					</>
+				);
+			case "flashcards":
+				return widgets.cardsDue === null
+					? <div className="min-w-0 min-h-0 flex flex-col gap-1">{flashcards}</div>
+					: (
+						<a href={widgets.reviewHref ?? MAP_HREF} className="min-w-0 min-h-0 flex flex-col gap-1">
 							{flashcards}
 						</a>
-					)}
-
-					<div data-testid="widget-exam" className={TILE}>
+					);
+			case "nextExam":
+				return (
+					<>
 						<span className={LABEL}>Next exam</span>
 						<span className={`${VALUE} ${exam == null ? MUTED : ""}`}>{formatCountdown(exam?.days ?? null)}</span>
 						{exam && <span className="mt-auto truncate text-[12px]">{exam.title}</span>}
 						{exam && <span className={`truncate text-[11px] ${MUTED}`}>{exam.date}</span>}
-					</div>
-
-					<a
-						data-testid="widget-map"
-						href={MAP_HREF}
-						aria-label="Open study map"
-						className={`${TILE} ${styles.tileBig} p-0`}
-					>
+					</>
+				);
+			case "map":
+				return (
+					<a href={MAP_HREF} aria-label="Open study map" className="absolute inset-0 min-w-0 min-h-0">
 						<MiniMap />
 						<span className={`${LABEL} pointer-events-none absolute left-3.5 top-3.5`}>Map</span>
 						<span className={`${GHOST} pointer-events-none absolute right-2 top-2`} aria-hidden="true">
 							↗
 						</span>
 					</a>
-
-					<div data-testid="widget-continue" className={`${TILE} ${styles.tileWide}`}>
+				);
+			case "continue":
+				return (
+					<>
 						<span className={LABEL}>Continue</span>
 						{continued ? (
 							<a
@@ -504,11 +826,11 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 								</div>
 							</div>
 						)}
-					</div>
-				</section>
-
-				<section data-testid="widget-page-more" aria-label="More widgets" className={`${styles.page} h-full`}>
-					<div data-testid="widget-least-read" className={`${TILE} ${styles.tileWide}`}>
+					</>
+				);
+			case "leastRead":
+				return (
+					<>
 						<span className={LABEL}>Least read</span>
 						{least ? (
 							<>
@@ -528,23 +850,215 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 						) : (
 							<span className={`text-[15px] font-semibold ${MUTED}`}>—</span>
 						)}
-					</div>
-
-					<div data-testid="widget-date" className={`${TILE} items-center justify-center`}>
+					</>
+				);
+			case "date":
+				return (
+					<>
 						<span className={LABEL}>{dateParts.weekday}</span>
 						<span className="text-[44px] font-semibold leading-none">{dateParts.day}</span>
 						<span className={`text-[12px] ${MUTED}`}>{dateParts.month}</span>
-					</div>
+					</>
+				);
+			case "focus":
+				return <FocusTile />;
+			default:
+				return null;
+		}
+	};
 
-					<FocusTile />
-
-					<div
-						data-testid="widget-decorative"
-						aria-hidden="true"
-						className={`${styles.tileTall} ${styles.decorative} border border-border rounded-xl bg-card min-w-0 min-h-0 p-0`}
-					/>
-				</section>
+	const renderTile = (id: WidgetId, tilePage: PageId): React.ReactNode => {
+		const meta = WIDGET_REGISTRY.find((entry) => entry.id === id);
+		if (!meta) return null;
+		const size = widgetSize(id, sizesForRender);
+		const sizeClass = size === "wide" ? styles.tileWide : size === "big" ? styles.tileBig : "";
+		const isDragging = ghost?.id === id;
+		const isTarget = dropTarget?.kind === "tile" && dropTarget.id === id;
+		return (
+			<div
+				key={id}
+				data-widget-id={id}
+				data-widget-page={tilePage}
+				data-testid={meta.testId}
+				className={`${TILE} ${TILE_CLASS[id] ?? ""} ${id === "map" ? styles.mapTile : ""} ${sizeClass ?? ""} ${editing ? styles.editingTile ?? "" : ""} ${isDragging ? styles.draggingTile ?? "" : ""} ${isTarget ? styles.dropTarget ?? "" : ""}`}
+				onPointerDown={(event) => onTilePointerDown(event, id, tilePage)}
+				onPointerLeave={() => { if (!editingRef.current) cancelLongPress(false); }}
+				onContextMenu={onTileContextMenu}
+			>
+				{renderBody(id)}
+				{editing && (
+					<>
+						<button
+							type="button"
+							data-widget-badge="remove"
+							aria-label={`Remove ${meta.label} widget`}
+							title="Remove widget"
+							className={`${styles.badge ?? ""} ${styles.badgeRemove ?? ""}`}
+							onClick={() => dispatch({ type: "toggle", id, page: tilePage })}
+						>×</button>
+						<button
+							type="button"
+							data-widget-badge="size"
+							aria-label={`Cycle ${meta.label} widget size`}
+							title="Cycle size"
+							className={`${styles.badge ?? ""} ${styles.badgeSize ?? ""}`}
+							onClick={() => dispatch({ type: "cycleSize", id })}
+						>
+							{SIZE_LABEL[size]}
+						</button>
+						<button
+							type="button"
+							data-widget-badge="resize"
+							aria-label={`Resize ${meta.label} widget`}
+							title="Resize widget"
+							className={`${styles.badge ?? ""} ${styles.badgeResize ?? ""}`}
+							onPointerDown={(event) => onResizePointerDown(event, id)}
+						/>
+					</>
+				)}
 			</div>
+		);
+	};
+
+	const hiddenWidgets = WIDGET_REGISTRY.filter((meta) => layout.hidden.includes(meta.id));
+
+	return (
+		<div
+			data-testid="widget-rail"
+			className="relative w-full min-w-0 flex flex-col gap-2 min-h-0"
+			style={{ width: `${width}px`, maxWidth: "100%" }}
+		>
+			<div data-testid="widget-rail-header" className="h-[28px] flex items-center gap-1.5">
+				<span className={`min-w-0 truncate text-[11px] font-semibold uppercase tracking-[.08em] ${MUTED}`}>
+					{PAGES[page]}
+				</span>
+				<div data-testid="widget-page-dots" className="flex flex-1 items-center justify-center gap-1.5">
+					{PAGES.map((name, index) => (
+						<button
+							key={name}
+							type="button"
+							data-testid={`widget-page-dot-${index}`}
+							data-widget-page-dot={index}
+							aria-label={`${name} page`}
+							aria-current={page === index ? "page" : undefined}
+							onClick={() => goTo(index)}
+							className={`h-[6px] rounded-full cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ${page === index ? "w-[16px] bg-foreground" : "w-[6px] bg-border"} ${dropTarget?.kind === "page" && dropTarget.page === (index === 0 ? "study" : "more") ? styles.dotDropTarget ?? "" : ""}`}
+						/>
+					))}
+				</div>
+				<div className="flex shrink-0 items-center">
+					<button type="button" data-testid="widget-prev-page" aria-label="Previous page" onClick={() => goTo(page - 1)} className={GHOST}>
+						‹
+					</button>
+					<button type="button" data-testid="widget-next-page" aria-label="Next page" onClick={() => goTo(page + 1)} className={GHOST}>
+						›
+					</button>
+					<button
+						type="button"
+						data-testid="widget-edit"
+						aria-pressed={editing}
+						aria-label={editing ? "Done editing widgets" : "Edit widgets"}
+						title={editing ? "Done" : "Edit"}
+						onClick={() => { if (editingRef.current) exitEdit(); else enterEdit(); }}
+						className={`${GHOST} ${editing ? "bg-accent text-foreground" : ""}`}
+					>
+						<span aria-hidden="true">{editing ? "✓" : "✎"}</span>
+					</button>
+				</div>
+			</div>
+
+			<div
+				ref={scroller}
+				data-testid="widget-scroller"
+				tabIndex={0}
+				aria-label="Widget pages"
+				onScroll={syncFromScroll}
+				onPointerDown={onPointerDown}
+				onPointerMove={onPointerMove}
+				onPointerUp={onPointerUp}
+				onPointerCancel={onPointerCancel}
+				onClickCapture={onClickCapture}
+				onKeyDown={onKeyDown}
+				className={`${styles.railScroller} w-full min-w-0 flex-1 min-h-0`}
+			>
+				{PAGE_IDS.map((tilePage, index) => {
+					const visible = activePages.includes(tilePage);
+					return (
+						<section
+							key={tilePage}
+							data-testid={`widget-page-${tilePage}`}
+							data-widget-page={tilePage}
+							data-widget-grid=""
+							aria-label={index === 0 ? "Study widgets" : "More widgets"}
+							hidden={!visible}
+							className={`${styles.page ?? ""} h-full ${editing ? styles.editing ?? "" : ""} ${visible ? "" : styles.pageHidden ?? ""}`}
+						>
+							{layout.pages[tilePage].map((id) => renderTile(id, tilePage))}
+							{editing && (
+								<button
+									type="button"
+									data-testid={tilePage === "study" ? "widget-add-study" : "widget-add-more"}
+									data-widget-add=""
+									className={styles.addTile ?? ""}
+									onClick={() => { cancelLongPress(false); setPickerPage(tilePage); }}
+								>
+									+ Add widget
+								</button>
+							)}
+							{tilePage === "more" && (
+								<div
+									data-testid="widget-decorative"
+									aria-hidden="true"
+									className={`${styles.tileTall ?? ""} ${styles.decorative ?? ""} border border-border rounded-xl bg-card min-w-0 min-h-0 p-0`}
+								/>
+							)}
+						</section>
+					);
+				})}
+			</div>
+
+			{pickerPage && (
+				<div data-testid="widget-picker" role="dialog" aria-label="Add a widget" className={styles.picker ?? ""}>
+					<div className="flex items-center justify-between gap-2">
+						<span className={LABEL}>Add widget</span>
+						<button
+							type="button"
+							data-testid="widget-picker-close"
+							aria-label="Close widget picker"
+							className={`${GHOST} ${styles.pickerClose ?? ""}`}
+							onClick={() => setPickerPage(null)}
+						>
+							×
+						</button>
+					</div>
+					{hiddenWidgets.length === 0 ? (
+						<p className="min-w-0 text-[11px] text-muted-foreground">Every widget is already on your rail.</p>
+					) : (
+						hiddenWidgets.map((meta) => (
+							<button
+								key={meta.id}
+								type="button"
+								data-testid={`widget-pick-${meta.id}`}
+								className={styles.pickerCard ?? ""}
+								onClick={() => pickWidget(meta.id)}
+							>
+								<span className="truncate text-[12px] font-semibold">{meta.label}</span>
+								<span className="truncate text-[10px] text-muted-foreground">{meta.preview}</span>
+							</button>
+						))
+					)}
+				</div>
+			)}
+
+			{ghost && (
+				<div
+					data-testid="widget-drag-ghost"
+					className={styles.ghost ?? ""}
+					style={{ left: `${ghost.x}px`, top: `${ghost.y}px` }}
+				>
+					{WIDGET_REGISTRY.find((meta) => meta.id === ghost.id)?.label ?? ""}
+				</div>
+			)}
 		</div>
 	);
 }

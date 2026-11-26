@@ -174,3 +174,154 @@ export function writeWidgetLayout(state: WidgetLayoutState): string {
 		return JSON.stringify(DEFAULT_WIDGET_LAYOUT);
 	}
 }
+
+/* T75 — the editor's pure decisions. No DOM, no React, no persistence here. */
+
+/** Stored sizes are hints: an id may only ever use one of its registry sizes. */
+export function widgetSize(id: WidgetId, sizes: WidgetLayoutState["sizes"]): WidgetSize {
+	const meta = META_BY_ID.get(id);
+	const fallback: WidgetSize = meta?.defaultSize ?? "sq";
+	const stored = sizes?.[id];
+	return meta && stored && meta.allowedSizes.includes(stored) ? stored : fallback;
+}
+
+export type WidgetLayoutAction =
+	| { type: "setPage"; page: 0 | 1 }
+	| { type: "toggle"; id: WidgetId; page?: PageId }
+	| { type: "resize"; id: WidgetId; size: WidgetSize }
+	| { type: "cycleSize"; id: WidgetId }
+	| { type: "reorder"; id: WidgetId; page: PageId; before: WidgetId | null }
+	| { type: "movePage"; id: WidgetId; page: PageId; before?: WidgetId | null };
+
+/**
+ * Rebuild the invariants before applying an action: unknown ids are gone,
+ * duplicates keep only their first occurrence, and every registered widget
+ * belongs to exactly one of study / more / hidden.
+ */
+function canonicalLayout(state: WidgetLayoutState): WidgetLayoutState {
+	const seen = new Set<WidgetId>();
+	const unique = (ids: readonly WidgetId[]): WidgetId[] => ids.filter((id) => {
+		if (!KNOWN_IDS.has(id) || seen.has(id)) return false;
+		seen.add(id);
+		return true;
+	});
+	const study = unique(state.pages?.study ?? []);
+	const more = unique(state.pages?.more ?? []);
+	const hidden = unique(state.hidden ?? []);
+	for (const meta of WIDGET_REGISTRY) {
+		if (seen.has(meta.id)) continue;
+		hidden.push(meta.id);
+		seen.add(meta.id);
+	}
+	const sizes: Partial<Record<WidgetId, WidgetSize>> = {};
+	if (state.sizes && typeof state.sizes === "object") {
+		for (const id of Object.keys(state.sizes) as WidgetId[]) {
+			if (KNOWN_IDS.has(id)) sizes[id] = widgetSize(id, state.sizes);
+		}
+	}
+	return { page: readPage(state.page), pages: { study, more }, hidden, sizes };
+}
+
+/** Atomic placement: remove id from *everywhere* first, then insert once. */
+function placeWidget(
+	base: WidgetLayoutState,
+	id: WidgetId,
+	page: PageId | null,
+	before: WidgetId | null,
+): WidgetLayoutState {
+	const study = base.pages.study.filter((entry) => entry !== id);
+	const more = base.pages.more.filter((entry) => entry !== id);
+	const hidden = base.hidden.filter((entry) => entry !== id);
+	if (page === null) {
+		hidden.push(id);
+	} else {
+		const target = page === "study" ? study : more;
+		const index = before && before !== id ? target.indexOf(before) : -1;
+		if (index >= 0) target.splice(index, 0, id);
+		else target.push(id);
+	}
+	return { ...base, pages: { study, more }, hidden };
+}
+
+/** Pure, atomic editor transitions; every result keeps each id exactly once. */
+export function widgetLayoutReducer(state: WidgetLayoutState, action: WidgetLayoutAction): WidgetLayoutState {
+	const base = canonicalLayout(state);
+	switch (action.type) {
+		case "setPage":
+			return { ...base, page: readPage(action.page) };
+		case "toggle": {
+			if (base.hidden.includes(action.id)) {
+				const meta = META_BY_ID.get(action.id);
+				return placeWidget(base, action.id, action.page ?? meta?.defaultPage ?? "study", null);
+			}
+			return placeWidget(base, action.id, null, null);
+		}
+		case "resize": {
+			const meta = META_BY_ID.get(action.id);
+			if (!meta || !meta.allowedSizes.includes(action.size)) return base;
+			return { ...base, sizes: { ...base.sizes, [action.id]: action.size } };
+		}
+		case "cycleSize": {
+			const meta = META_BY_ID.get(action.id);
+			if (!meta || meta.allowedSizes.length === 0) return base;
+			const current = widgetSize(action.id, base.sizes);
+			const index = meta.allowedSizes.indexOf(current);
+			const size = meta.allowedSizes[(index + 1) % meta.allowedSizes.length] ?? meta.defaultSize;
+			return { ...base, sizes: { ...base.sizes, [action.id]: size } };
+		}
+		case "reorder":
+		case "movePage": {
+			// Dropping onto itself must not shift it to the end of the page.
+			if (action.before === action.id) return base;
+			return placeWidget(base, action.id, action.page, action.before ?? null);
+		}
+		default:
+			return base;
+	}
+}
+
+/**
+ * First-fit dense 2-column packing: row-major scan, first free rectangle.
+ * Later 1x1 tiles can backfill holes left by earlier wide/big tiles.
+ */
+export function packWidgetLayout(
+	ids: readonly WidgetId[],
+	sizes: WidgetLayoutState["sizes"],
+): { id: WidgetId; size: WidgetSize; row: number; col: number }[] {
+	const occupied = new Set<string>();
+	const placed: { id: WidgetId; size: WidgetSize; row: number; col: number }[] = [];
+	for (const id of ids) {
+		const size = widgetSize(id, sizes);
+		const width = size === "sq" ? 1 : 2;
+		const height = size === "big" ? 2 : 1;
+		for (let row = 0; ; row += 1) {
+			let found = false;
+			for (let col = 0; col <= 2 - width; col += 1) {
+				let free = true;
+				for (let r = row; r < row + height && free; r += 1) {
+					for (let c = col; c < col + width; c += 1) {
+						if (occupied.has(`${r}:${c}`)) { free = false; break; }
+					}
+				}
+				if (!free) continue;
+				for (let r = row; r < row + height; r += 1) {
+					for (let c = col; c < col + width; c += 1) occupied.add(`${r}:${c}`);
+				}
+				placed.push({ id, size, row, col });
+				found = true;
+				break;
+			}
+			if (found) break;
+		}
+	}
+	return placed;
+}
+
+/** Editing shows both pages as drop targets; otherwise empty pages are gone. */
+export function activeWidgetPages(state: WidgetLayoutState, editing: boolean): PageId[] {
+	if (editing) return ["study", "more"];
+	const active: PageId[] = [];
+	if (state.pages.study.length > 0) active.push("study");
+	if (state.pages.more.length > 0) active.push("more");
+	return active;
+}
