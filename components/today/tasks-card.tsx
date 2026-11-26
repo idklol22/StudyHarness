@@ -19,6 +19,7 @@ import {
 	removeTaskView,
 	replaceTaskView,
 	taskHeading,
+	visibleTaskGroups,
 } from "@/src/core";
 import type { RetainedTask } from "@/src/core";
 import type { TodayGroup, TodayTaskView, TodayWriteResponse } from "./types";
@@ -168,7 +169,7 @@ export function TasksCard({
 	 *  retained done view can never make the count lag behind the screen. */
 	const total = countTasks(rows);
 	const done = countDone(rows);
-	const visible = rows.filter((group) => group.tasks.length > 0);
+	const visible = visibleTaskGroups(rows);
 	const lastRowId = visible.flatMap((group) => group.tasks).at(-1)?.id;
 
 	return (

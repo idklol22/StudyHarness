@@ -15,6 +15,7 @@ import {
 	removeTaskView,
 	replaceTaskView,
 	taskHeading,
+	visibleTaskGroups,
 } from "../src/core/today/tasks-view.ts";
 
 const view = (id: string, over: Partial<TodayTaskView> = {}): TodayTaskView => ({
@@ -143,6 +144,49 @@ describe("mergeRetainedTasks", () => {
 			mergeRetainedTasks(input, [{ task: view("gone", { done: true }), categoryId: null }]),
 			input,
 		);
+	});
+});
+
+describe("visibleTaskGroups", () => {
+	it("drops empty groups immutably, keeping order and object identity", () => {
+		const input = deepFreeze([
+			day(),
+			{ categoryId: "empty", name: "Empty", color: "", tasks: [] },
+			{ categoryId: null, name: "Uncategorized", color: "", tasks: [view("c")] },
+		]);
+		const next = visibleTaskGroups(input);
+
+		assert.deepEqual(next.map((group) => group.categoryId), ["c1", null]);
+		assert.equal(next[0], input[0], "surviving groups are the same objects");
+		assert.equal(next[1], input[2]);
+		assert.equal(next[0]!.tasks[0], input[0]!.tasks[0], "tasks are never rebuilt");
+		assert.deepEqual(input, [
+			day(),
+			{ categoryId: "empty", name: "Empty", color: "", tasks: [] },
+			{ categoryId: null, name: "Uncategorized", color: "", tasks: [view("c")] },
+		]);
+	});
+
+	it("returns [] when every group is empty", () => {
+		const input = deepFreeze([
+			{ categoryId: "a", name: "A", color: "", tasks: [] },
+			{ categoryId: null, name: "Uncategorized", color: "", tasks: [] },
+		]);
+		assert.deepEqual(visibleTaskGroups(input), []);
+	});
+
+	it("keeps a group whose only task is done", () => {
+		const done = view("z", { done: true });
+		const input = deepFreeze([
+			{ categoryId: "done", name: "Done", color: "", tasks: [done] },
+			{ categoryId: "empty", name: "Empty", color: "", tasks: [] },
+		]);
+		const next = visibleTaskGroups(input);
+
+		assert.equal(next.length, 1);
+		assert.equal(next[0], input[0]);
+		assert.equal(next[0]!.tasks[0], done);
+		assert.equal(next[0]!.tasks[0]!.done, true);
 	});
 });
 

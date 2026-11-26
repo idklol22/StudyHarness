@@ -5,11 +5,18 @@
 .grid {
 	display: grid;
 	grid-template-columns: var(--today-columns);
+	grid-template-rows: minmax(0, 1fr);
 	gap: 16px;
 	padding: 20px;
 	flex: 1;
 	min-height: 0;
 	overflow-x: hidden;
+	overflow-y: hidden;
+}
+
+/* One column stacks the slots, so the page scrolls instead of the grid. */
+main[data-layout="one"] .grid {
+	grid-template-rows: none;
 	overflow-y: auto;
 }
 
@@ -17,6 +24,15 @@
 .tasks,
 .rail {
 	min-width: 0;
+}
+
+.tasks {
+	display: flex;
+	min-height: 0;
+}
+
+main[data-layout="one"] .tasks {
+	min-height: 420px;
 }
 
 /* Two/one column modes put the rail on its own row, spanning the grid. */
@@ -35,6 +51,8 @@
 /* T65 — the tasks card fills its slot; only the grouped list scrolls. */
 .tasksCard {
 	min-width: 0;
+	height: 100%;
+	min-height: 0;
 }
 
 .taskList {

@@ -46,6 +46,16 @@ export function countDone(groups: readonly TodayGroup[]): number {
 }
 
 /**
+ * View-only: drop API groups with no tasks, keeping the same groups in the
+ * same order with identical group/task object identity. No sorting, renaming,
+ * recolouring or task changes. Counts read the unfiltered rows so retained
+ * done tasks still count.
+ */
+export function visibleTaskGroups(groups: readonly TodayGroup[]): TodayGroup[] {
+	return groups.filter((group) => group.tasks.length > 0);
+}
+
+/**
  * Apply a patch to one task id, leaving every other task (and group) as it
  * was. Used both for the optimistic tick and for its by-id rollback.
  */
