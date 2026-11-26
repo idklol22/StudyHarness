@@ -1,7 +1,8 @@
 /**
- * T71: pure tests for the decluttered mini-map layout. The mini mode keeps the
- * graph and its deduplicated edges, shrinks every node, fits circles and subject
- * labels inside the tile padding, and never labels topics or ideas.
+ * T71/T91: pure tests for the decluttered mini-map layout. The mini mode keeps
+ * the graph and its deduplicated edges, shrinks every node, fits circles and
+ * cluster-aware subject labels inside the tile padding, and never labels topics
+ * or ideas.
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -31,11 +32,12 @@ const fixture = (): KnowledgeGraphData => ({
 const IDS = ["s1", "s2", "t1", "t2", "i1", "i2"];
 const SIZES = [[320, 180], [160, 120]] as const;
 
-/** The same estimate the canvas uses to keep a subject label from spilling. */
+/** The same cluster-based box the canvas paints (12px tall, centred on labelX). */
 function labelBox(node: MiniMapNode): { left: number; right: number; top: number; bottom: number } {
 	const hx = Math.min(14, node.label.length) * 5.2 / 2;
-	const top = node.y + node.r + 2;
-	return { left: node.x - hx, right: node.x + hx, top, bottom: top + 12 };
+	const centre = node.labelX ?? node.x;
+	const top = node.labelY ?? node.y + node.r + 8;
+	return { left: centre - hx, right: centre + hx, top, bottom: top + 12 };
 }
 
 describe("layoutMiniMap in mini mode", () => {
