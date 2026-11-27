@@ -192,7 +192,7 @@ export function SubjectsOverviewView({
 						))}
 					</div>
 				</header>
-				<div className="flex-1 min-h-0 m-3 relative overflow-hidden rounded-lg border border-border bg-card">
+				<div data-testid="subjects-graph-panel" className="flex-1 min-h-0 m-3 relative overflow-hidden rounded-lg border border-border bg-card">
 					{graph}
 					{libraryLoaded && library.subjects.length === 0 && (
 						<div className="absolute inset-0 z-10 flex items-center justify-center px-6 text-center text-sm text-muted-foreground" data-testid="subjects-graph-empty">

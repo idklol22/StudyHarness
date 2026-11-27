@@ -34,12 +34,14 @@
 import { useEffect, useRef, useState } from "react";
 import {
 	EXTRACTION_CHUNK_TOKENS_FLOOR,
+	glassPanelAttr,
 	resolveSettings,
 	THEME_COLOR_KEYS,
 	type AppearanceSettings,
 	type GraphSettings,
 	type ThemeColorKey,
 } from "@/src/core";
+import { cn } from "@/lib/utils";
 import { MenuShell } from "@/components/menu-shell";
 import { useInteractionLayers } from "@/components/interaction-layers";
 import { Hint } from "@/components/ui/hint";
@@ -92,6 +94,26 @@ export function composeFontFamily(
 ): AppearanceSettings {
 	const value = family?.trim() ?? "";
 	return { ...appearance, fontFamily: value === "" ? null : value };
+}
+
+/** T115 — the ONE Style switch. The stored field stays `glassPanels` (old
+ *  records keep working): false = the flat Modular look, everything else —
+ *  absent, true or junk the sanitizer dropped — = Glass. Pure — exported for
+ *  tests. */
+export type StyleSetting = "glass" | "minimal";
+
+export function styleFromAppearance(appearance: AppearanceSettings | undefined): StyleSetting {
+	return glassPanelAttr(appearance) === "off" ? "minimal" : "glass";
+}
+
+/** Compose a Style pick into the section: Glass stores true, Minimal stores
+ *  false. Every sibling field rides along untouched. Pure — exported for
+ *  tests. */
+export function composeStyle(
+	appearance: AppearanceSettings | undefined,
+	style: StyleSetting,
+): AppearanceSettings {
+	return { ...appearance, glassPanels: style === "glass" };
 }
 
 /** The Colors grid's labels and the one hint that explains a key. */
@@ -410,18 +432,38 @@ export function AppearanceSection({
 					onChange={(on) => onSectionChange({ ...appearance, codeLigatures: on })}
 				/>
 			</SettingsRow>
-			<SettingsRow label="Glass & animated backgrounds" hint="Off: every theme is solid, no scenes" testid="row-glass-effects">
+			{/* T115 — ONE Style switch. Glass is the factory look (glassPanels
+			    true/absent); Minimal is the flat, solid look (glassPanels
+			    false). Both names are UI only — the stored field stays boolean. */}
+			<SettingsRow label="Style" hint="Glass: frosted panels · Minimal: flat panels" testid="row-style">
+				<div role="radiogroup" aria-label="Style" data-testid="style-radiogroup" className="flex rounded-lg border border-border/60 bg-muted/30 p-0.5">
+					{(["glass", "minimal"] as const).map((style) => {
+						const active = styleFromAppearance(resolved) === style;
+						return (
+							<button
+								key={style}
+								type="button"
+								role="radio"
+								aria-checked={active}
+								aria-label={style === "glass" ? "Glass" : "Minimal"}
+								data-testid={`style-${style}`}
+								onClick={() => onSectionChange(composeStyle(appearance, style))}
+								className={cn(
+									"h-8 rounded-md px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+									active ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
+								)}
+							>
+								{style === "glass" ? "Glass" : "Minimal"}
+							</button>
+						);
+					})}
+				</div>
+			</SettingsRow>
+			<SettingsRow label="Animated background" hint="Off: every theme is solid, no scenes" testid="row-animated-background">
 				<Toggle
 					checked={resolved.glassEffects}
-					label="glass and animated backgrounds"
+					label="Animated background"
 					onChange={(on) => onSectionChange({ ...appearance, glassEffects: on })}
-				/>
-			</SettingsRow>
-			<SettingsRow label="Glass panels" hint="Today's panels: frosted when on, solid when off" testid="row-glass-panels">
-				<Toggle
-					checked={resolved.glassPanels}
-					label="glass panels"
-					onChange={(on) => onSectionChange({ ...appearance, glassPanels: on })}
 				/>
 			</SettingsRow>
 			<SettingsRow label="Background animation" hint="Scene themes only" testid="row-background-animation">
