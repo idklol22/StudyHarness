@@ -756,8 +756,12 @@ export function clusterBounds(nodes: Iterable<FramingNode>): ClusterBounds {
 }
 
 /** The Study fit margin (T113): ~8% breathing room, tightly framing the visible subjects.
- *  The non-Study margin (0.92) lives in the renderer; these numbers belong here only. */
+ *  The non-Study margin lives here too; these numbers belong here only. */
 export const STUDY_FIT_MARGIN = 1.08;
+/** Home's graph keeps its existing margin (the renderer no longer holds a copy). */
+export const DEFAULT_FIT_MARGIN = 0.92;
+/** Radius floor for a fit: an empty / tiny library must never put the camera at the origin with zero distance. */
+export const FIT_RADIUS_FLOOR = 40;
 
 /** The part of a saved 3D camera the stale check needs (structurally satisfied by `Camera3DState`). */
 export interface FramingCamera { target: [number, number, number]; position?: [number, number, number] }
@@ -788,6 +792,40 @@ export function isStaleCamera(camera: FramingCamera | null | undefined, b: Clust
 
 const finiteTarget = (v: unknown): v is [number, number, number] =>
 	Array.isArray(v) && v.length === 3 && v.every((n) => typeof n === "number" && Number.isFinite(n));
+
+/**
+ * Pure counterpart of the renderer's `fitTarget()` decision: the orbit target, enclosing radius
+ * and camera distance for one fit. The frame tests call this same helper the renderer uses, so
+ * they exercise the real margin, radius floor and first-view target rather than a copied formula.
+ *
+ *   - Study first view (including the refit when the layout settles): orbit the visible subject
+ *     hubs' centre and frame just those hubs, so a label drawn up to 220px wide stays on screen
+ *     with ~8% breathing room.
+ *   - Every other fit (Home, later Study fits, the Fit button): orbit the centre of everything on
+ *     screen and frame the whole graph, preserving the pre-T113 behaviour.
+ *   - An empty / tiny frame still gets the radius floor: the camera never sits at the origin with
+ *     zero distance.
+ */
+export function fitTargetFrame(o: {
+	study: boolean;
+	firstView: boolean;
+	nodes: Iterable<FramingNode>;
+	subjects: ClusterBounds;
+	fovDegrees: number;
+	aspect: number;
+}): { target: [number, number, number]; radius: number; dist: number } {
+	const useSubjects = o.study && o.firstView;
+	const list = [...o.nodes];
+	const b = useSubjects ? o.subjects : clusterBounds(list);
+	const target: [number, number, number] = useSubjects ? firstViewTarget(b) : [b.cx, b.cy, b.cz];
+	// Later fits measure the furthest node centre from the barycentre (node radii are drawn
+	// separately); the subject fit already includes hub radii in its bounding sphere.
+	const radius = useSubjects
+		? Math.max(FIT_RADIUS_FLOOR, b.radius)
+		: Math.max(FIT_RADIUS_FLOOR, ...list.map((n) => Math.hypot(n.x - target[0], n.y - target[1], n.z - target[2])));
+	const margin = o.study ? STUDY_FIT_MARGIN : DEFAULT_FIT_MARGIN;
+	return { target, radius, dist: fitDistance(radius, o.fovDegrees, o.aspect, margin) };
+}
 
 /**
  * Camera distance at which a sphere of `radius` fills `fill` of the viewport height (diameter /

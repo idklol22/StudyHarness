@@ -28,7 +28,7 @@ import { effectiveGraphPixelRatio, type PowerState } from "@/src/core";
 import type { CanvasData, GraphRenderSettings, RendererCallbacks } from "./graph-canvas.ts";
 import { clusterHue } from "./cluster-geometry.ts";
 import { subscribePowerState } from "./power-mode.ts";
-import { DEFAULT_TUNING, FRAME_FILL, Layout3D, NODE_HUB, NODE_JUNCTION, NODE_ROOT, STUDY_FIT_MARGIN, clusterBounds, fitDistance, firstViewTarget, focusDistance, focusGroup, focusSet, frameDistance, hash01, hubId, isStaleCamera, pickNearest3D, placeLabels, screenPixelsToWorld, subjectBounds, type ClusterBounds, type GraphTuning, type LabelCandidate } from "./graph-3d-layout.ts";
+import { DEFAULT_TUNING, FRAME_FILL, Layout3D, NODE_HUB, NODE_JUNCTION, NODE_ROOT, clusterBounds, fitTargetFrame, focusDistance, focusGroup, focusSet, hash01, hubId, isStaleCamera, pickNearest3D, placeLabels, screenPixelsToWorld, subjectBounds, type ClusterBounds, type GraphTuning, type LabelCandidate } from "./graph-3d-layout.ts";
 import { clampPixelRatio } from "./graph-resolution.ts";
 
 export { FOCUS_MIN_FIT, FRAME_FILL, clusterBounds, focusDistance, frameDistance, screenPixelsToWorld, type FocusKind } from "./graph-3d-layout.ts";
@@ -303,9 +303,8 @@ export class Graph3DRenderer {
 				if (isStaleCamera(this.savedCamera, this.subjectViewBounds())) {
 					this.fitNow(); this.emitCamera(); // persist via the existing onCamera3D path
 					this.savedCamera = null; this.refitOnSettle = !this.reducedMotion;
-				}
+				} else this.firstView = false; // valid saved camera: restore byte-for-byte, no first-view override later
 			}
-			this.firstView = false;
 		}
 		this.kick();
 	}
@@ -506,11 +505,13 @@ export class Graph3DRenderer {
 		const kind = this.layout.kind;
 		const isIdea = (i: number) => kind[i] !== NODE_JUNCTION && kind[i] !== NODE_HUB && kind[i] !== NODE_ROOT;
 		for (let i = 0; i < n; i++) if (isIdea(i)) this.nodeVisible[i] = this.visible.has(ids[i]!);
-		// A junction is visible when any idea it joins is; a hub when any idea of its topic is; the centre always.
+		// A junction is visible when any idea it joins is; a hub when any idea of its topic is.
+		// A subject with no topics/ideas at all still gets its hub (and its label) drawn: buildKnowledgeTree
+		// creates it via extraGroups, and T113 requires its label to stay on screen in the first view.
 		for (let i = 0; i < n; i++) if (kind[i] === NODE_JUNCTION) this.nodeVisible[i] = this.adjacency[i]!.some((j) => kind[j] !== NODE_JUNCTION && this.nodeVisible[j]);
 		const shownGroups = new Set<string>();
 		for (let i = 0; i < n; i++) if (isIdea(i) && this.nodeVisible[i] && this.clusterOf[i]) shownGroups.add(this.clusterOf[i]!);
-		for (let i = 0; i < n; i++) if (kind[i] === NODE_HUB) this.nodeVisible[i] = shownGroups.has(this.clusterOf[i]!);
+		for (let i = 0; i < n; i++) if (kind[i] === NODE_HUB) this.nodeVisible[i] = shownGroups.has(this.clusterOf[i]!) || !this.children[i]?.length;
 		if (this.hoverIdx >= 0 && !this.nodeVisible[this.hoverIdx]) this.setHover(-1);
 	}
 
@@ -713,31 +714,32 @@ export class Graph3DRenderer {
 
 	// ── Camera ───────────────────────────────────────────────────────────────────
 
-	/** Bounds of the currently visible subject hubs (never ideas/topics). Empty → origin, radius 0. */
+	/** Bounds of the currently visible subject hubs (never ideas/topics). A subject whose group has no
+	 *  topics/ideas yet still has a hub and a label, so it is included too. Empty → origin, radius 0. */
 	private subjectViewBounds(): ClusterBounds {
-		const hubs = this.real.filter((li) => this.layout.kind[li] === NODE_HUB && this.nodeVisible[li]);
+		const hubs = this.real.filter((li) => this.layout.kind[li] === NODE_HUB && (this.nodeVisible[li] || !this.children[li]?.length));
 		return subjectBounds(hubs.map((li) => ({
 			x: this.layout.pos[li * 3]!, y: this.layout.pos[li * 3 + 1]!, z: this.layout.pos[li * 3 + 2]!, radius: this.radiusOf(li),
 		})));
 	}
 
 	private fitTarget(): { pos: THREE.Vector3; target: THREE.Vector3; dist: number } {
-		// Frame everything that is visible (the centre included when shown): its middle is the orbit centre.
+		// Frame everything that is visible (the centre included when shown). The pure helper owns the
+		// margins, the radius floor and the first-view target, so the frame tests exercise these inputs.
 		const shown = this.real.filter((li) => this.nodeVisible[li] && (this.showCentre || this.layout.kind[li] !== NODE_ROOT));
-		const b = this.layout.bounds(shown.length ? shown : undefined);
-		let target = new THREE.Vector3(b.cx, b.cy, b.cz);
-		// First visit: aim at the centre of the visible SUBJECTS' bounding sphere, not the origin,
-		// so a label drawn at a hub (up to 220px wide) stays on screen. Later fits (the button,
-		// focus changes) keep the ordinary whole-graph centre.
-		if (this.study && this.firstView) {
-			const sb = this.subjectViewBounds();
-			if (sb) { const [tx, ty, tz] = firstViewTarget(sb); target = new THREE.Vector3(tx, ty, tz); }
-		}
-		let radius = 40;
-		for (const li of shown) radius = Math.max(radius, Math.hypot(this.layout.pos[li * 3]! - target.x, this.layout.pos[li * 3 + 1]! - target.y, this.layout.pos[li * 3 + 2]! - target.z));
-		this.fogRadius = radius;
 		const rect = this.canvas.getBoundingClientRect();
-		const dist = fitDistance(radius, FOV, rect.width / Math.max(rect.height, 1), this.study ? STUDY_FIT_MARGIN : 0.92);
+		const f = fitTargetFrame({
+			study: this.study,
+			// A later fit (Fit button, focus, centre toggle) frames the whole graph again.
+			firstView: this.firstView && !this.interacted,
+			nodes: shown.map((li) => ({ x: this.layout.pos[li * 3]!, y: this.layout.pos[li * 3 + 1]!, z: this.layout.pos[li * 3 + 2]! })),
+			subjects: this.subjectViewBounds(),
+			fovDegrees: FOV,
+			aspect: rect.width / Math.max(rect.height, 1),
+		});
+		const target = new THREE.Vector3(...f.target);
+		this.fogRadius = f.radius;
+		const dist = f.dist;
 		const dir = this.camera.position.clone().sub(this.controls.target); if (dir.lengthSq() < 1e-6) dir.set(0.35, 0.25, 1);
 		// Study: the subjects ring the centre, so the first view looks down onto the ring (subjects all around, none hidden).
 		if (this.study && !this.hasInitialCamera) dir.set(0.22, 1, 0.42);
@@ -935,7 +937,14 @@ export class Graph3DRenderer {
 		if (this.refitForce && this.layout.count) { this.refitForce = false; this.tweenToFit(); again = true; }
 		const layoutMoving = this.layout.tick(this.layout.count > 400 ? 2 : 3);
 		if (layoutMoving) { this.geometryDirty = this.screenDirty = this.labelsDirty = true; again = true; }
-		if (!layoutMoving && this.refitOnSettle) { this.refitOnSettle = false; if (!this.interacted && this.layout.count) { this.tweenToFit(); again = true; } }
+		if (!layoutMoving && this.refitOnSettle) {
+			this.refitOnSettle = false;
+			if (!this.interacted && this.layout.count) {
+				this.tweenToFit(); // first-view flag is still set, so this keeps the subject-centred target
+				this.firstView = false; // the settle re-fit is the last first-view framing
+				again = true;
+			}
+		}
 
 		if (this.tween) {
 			const glide = glideTuples(this.tween);
