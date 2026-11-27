@@ -17,13 +17,15 @@
  *   - the centre and topic hubs are always labelled; idea names fade in as you move closer;
  *   - drag rotates, wheel/pinch zooms, shift-drag pans, right-click is the node menu (as in 2D);
  *   - labels are DOM text over the canvas (crisp, theme-aware, greedy no-overlap placement);
- *   - the loop only runs while something moves: layout settling, camera inertia, tweens, a gentle
- *     idle rotation that stops on any interaction (and never runs with reduced motion). Idle is zero cost.
+ *   - the loop only runs while something moves: layout settling, camera inertia, tweens, and a
+ *     gentle idle rotation that pauses only while dragging (and never with reduced motion, on
+ *     battery or when locked). Idle is zero cost.
  * Node dragging and the persisted 2D positions are 2D-only: the 3D layout is derived from them.
  */
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { MOTION_MS, glideDone, glideProgress, startGlide, type GlideState, type Vec3 } from "@/src/core/graph-3d-motion.ts";
+import { AUTO_ROTATE_SPEED, initialRotationState, rotationOutput, rotationReducer, type RotationState } from "@/src/core/graph-3d-rotation.ts";
 import { effectiveGraphPixelRatio, type PowerState } from "@/src/core";
 import { subjectActivation } from "../src/core/graph-3d-focus.ts";
 import type { CanvasData, GraphRenderSettings, RendererCallbacks } from "./graph-canvas.ts";
@@ -56,8 +58,6 @@ export interface Graph3DCallbacks extends RendererCallbacks {
 const isImp = (id: string): boolean => id.startsWith("arg_");
 const FOV = 50;
 const MAX_NODE_LABELS = 70;
-/** The idle rotation resumes this long after the last interaction (unless locked). */
-const IDLE_RESUME_MS = 3_500;
 const RADIUS_PER_SIZE = 2.1; // world units of sphere radius per unit of the nodeSize setting
 const HOVER_FADE_MS = 160;
 /** The left info card in the Study view (Tailwind `w-[380px]`). */
@@ -140,9 +140,11 @@ export class Graph3DRenderer {
 	private showCentre = true;
 	private dust: THREE.Points | null = null;
 	private resumeTimer: ReturnType<typeof setTimeout> | null = null;
+	/** T144: rotation is driven by the pure state machine — only a real drag pauses it. */
+	private rotationState: RotationState = initialRotationState();
+	private dragging = false;
 	/** A soft halo around the centre node. */
 	private halo: THREE.Mesh;
-	private idleSince = performance.now();
 	private tween: CameraGlide | null = null;
 	/** The camera at the start of the current selection, restored by Escape. */
 	private selectionCamera: { position: THREE.Vector3; target: THREE.Vector3 } | null = null;
@@ -200,7 +202,8 @@ export class Graph3DRenderer {
 		// Right-click opens the node menu (as in 2D), so it must not also pan; shift+left pans.
 		this.controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: -1 as unknown as THREE.MOUSE };
 		this.controls.autoRotate = false;
-		this.controls.autoRotateSpeed = 0.55;
+		this.controls.autoRotateSpeed = AUTO_ROTATE_SPEED;
+		this.rotationState = rotationReducer(this.rotationState, { type: "reduced-motion", reduced: this.reducedMotion }, performance.now());
 
 		if (initialCamera && finite3(initialCamera.position) && finite3(initialCamera.target)) {
 			this.camera.position.set(...initialCamera.position); this.controls.target.set(...initialCamera.target); this.hasInitialCamera = true;
@@ -224,6 +227,11 @@ export class Graph3DRenderer {
 		on(canvas, "pointerdown", (e) => this.onPointerDown(e));
 		on(canvas, "pointermove", (e) => this.onPointerMove(e));
 		on(canvas, "pointerup", (e) => this.onPointerUp(e));
+		on(canvas, "pointercancel", () => this.endDrag());
+		// A drag that leaves the canvas still ends on the window (and is idempotent with the canvas one).
+		const onWindowEnd = () => this.endDrag();
+		window.addEventListener("pointerup", onWindowEnd); window.addEventListener("pointercancel", onWindowEnd);
+		this.cleanup.push(() => { window.removeEventListener("pointerup", onWindowEnd); window.removeEventListener("pointercancel", onWindowEnd); });
 		on(canvas, "pointerleave", () => this.setHover(-1));
 		on(canvas, "contextmenu", (e) => this.onContextMenu(e));
 		on(canvas, "keydown", (e) => this.onKey(e));
@@ -233,7 +241,7 @@ export class Graph3DRenderer {
 		}) as never);
 		on(canvas, "webglcontextlost" as keyof HTMLElementEventMap, ((e: Event) => { e.preventDefault(); this.callbacks.onUnavailable?.("The graphics context was lost."); }) as never);
 		const controlsStart = () => { this.userInteracting = true; this.interacted = true; this.tween = null; this.callbacks.onCameraMove({ k: 1, x: 0, y: 0 }); this.kick(); };
-		const controlsEnd = () => { this.userInteracting = false; this.idleSince = performance.now(); this.emitCamera(); this.kick(); };
+		const controlsEnd = () => { this.userInteracting = false; this.emitCamera(); this.kick(); };
 		const controlsChange = () => { this.screenDirty = true; this.labelsDirty = true; this.kick(); };
 		this.controls.addEventListener("start", controlsStart);
 		this.controls.addEventListener("end", controlsEnd);
@@ -379,11 +387,12 @@ export class Graph3DRenderer {
 		this.interacted = true; this.tweenToFit(); this.kick();
 	}
 
-	/** T24: lower resolution and stop idle rotation on battery; restore on AC.
+	/** T24: lower resolution and stop rotation on battery; AC restores it after a short delay.
 	 *  The persisted resolution slider is the user ratio; battery still caps it at 1.
 	 *  One frame is kicked so the change is visible even when the graph is idle. */
 	setPowerState(state: PowerState): void {
 		this.powerState = state;
+		this.rotationState = rotationReducer(this.rotationState, { type: "power", battery: state === "battery" }, performance.now());
 		this.applyPixelRatio();
 		this.screenDirty = true;
 		this.kick();
@@ -519,7 +528,7 @@ export class Graph3DRenderer {
 
 	setRotationLocked(locked: boolean): void {
 		this.rotationLocked = locked;
-		this.idleSince = performance.now();
+		this.rotationState = rotationReducer(this.rotationState, { type: "lock", locked }, performance.now());
 		this.kick();
 	}
 
@@ -960,12 +969,31 @@ export class Graph3DRenderer {
 	private onPointerDown(e: PointerEvent): void {
 		this.down = { ...this.local(e), t: performance.now(), button: e.button }; this.interacted = true; this.canvas.focus({ preventScroll: true });
 	}
+	/** Only a real drag (left button held, >5px) pauses rotation; hover/move never does. */
 	private onPointerMove(e: PointerEvent): void {
-		if (this.down || e.buttons) return;
-		const { x, y } = this.local(e); this.setHover(this.pick(x, y)); this.idleSince = performance.now(); this.interacted = true;
+		const d = this.down;
+		if (d && (e.buttons & 1)) {
+			const { x, y } = this.local(e);
+			if (!this.dragging && Math.hypot(x - d.x, y - d.y) > 5) {
+				this.dragging = true;
+				this.rotationState = rotationReducer(this.rotationState, { type: "drag-start" }, performance.now());
+				if (this.resumeTimer !== null) { clearTimeout(this.resumeTimer); this.resumeTimer = null; }
+			}
+			return;
+		}
+		if (!d && !e.buttons) {
+			const { x, y } = this.local(e); this.setHover(this.pick(x, y)); this.interacted = true;
+		}
+	}
+	/** Ends an armed drag wherever it ends (canvas, window, or cancel): resume timer starts now. */
+	private endDrag(): void {
+		this.down = null;
+		if (!this.dragging) return;
+		this.dragging = false;
+		this.rotationState = rotationReducer(this.rotationState, { type: "drag-end" }, performance.now());
 	}
 	private onPointerUp(e: PointerEvent): void {
-		const d = this.down; this.down = null; if (!d || d.button !== 0) return;
+		const d = this.down; this.endDrag(); if (!d || d.button !== 0) return;
 		const { x, y } = this.local(e);
 		if (Math.hypot(x - d.x, y - d.y) > 5 || performance.now() - d.t > 600) return; // a drag, not a click
 		const i = this.pick(x, y);
@@ -1102,18 +1130,20 @@ export class Graph3DRenderer {
 			this.colorsDirty = this.geometryDirty = true; if (t < 1) again = true; else this.hoverT = this.hoverTarget;
 		}
 
-		// A gentle idle rotation: unless locked, while nothing is selected or hovered and nothing is being dragged; it
-		// resumes a few seconds after the last interaction. Never with reduced motion.
-		const canRotate = !this.rotationLocked && !this.selectedId && this.hoverIdx < 0 && !this.reducedMotion && this.powerState !== "battery" && !this.userInteracting && !this.tween;
-		const idle = canRotate && now - this.idleSince > IDLE_RESUME_MS;
-		if (canRotate && !idle && !this.resumeTimer) {
-			this.resumeTimer = setTimeout(() => { this.resumeTimer = null; this.kick(); }, Math.max(50, IDLE_RESUME_MS - (now - this.idleSince) + 20));
+		// T144: idle rotation is paused ONLY by a real drag (or lock/battery/reduced motion).
+		// Hover, wheel and click-to-focus leave the rotation state untouched; the glide itself is
+		// held off locally by `!this.tween` so it cannot fight the camera tween. OrbitControls
+		// already orbits around the current controls.target, so focus keeps the new centre.
+		const out = rotationOutput(this.rotationState, now);
+		this.controls.autoRotate = out.autoRotate && !this.tween && !this.destroyed;
+		this.controls.autoRotateSpeed = out.speed;
+		if (out.resumeAt !== null && out.resumeAt > now && !this.rotationState.dragging && !this.rotationState.locked && !this.rotationState.battery && !this.rotationState.reducedMotion && this.resumeTimer === null) {
+			this.resumeTimer = setTimeout(() => { this.resumeTimer = null; this.kick(); }, Math.max(50, out.resumeAt - now + 20));
 		}
-		this.controls.autoRotate = idle;
-		if (idle && now - this.lastFrame < 30) { this.kick(); return; } // ~30 fps while only rotating
+		if (out.autoRotate && now - this.lastFrame < 30) { this.kick(); return; } // ~30 fps while only rotating
 		this.lastFrame = now;
 		if (this.controls.update()) again = true; // damping inertia / autorotate
-		if (idle || this.userInteracting) again = true;
+		if (out.autoRotate || this.dragging) again = true;
 
 		if (this.colorsDirty) { this.syncColors(); this.colorsDirty = false; }
 		if (this.geometryDirty) { this.syncGeometry(); this.geometryDirty = false; }
