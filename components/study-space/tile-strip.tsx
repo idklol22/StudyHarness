@@ -5,6 +5,9 @@
  * `--strip-width` unit, lays out columns (with at most two stacked tiles),
  * and owns every pointer gesture: background pan, title-bar drag/drop,
  * trackpad scrolling and split-height dragging.
+ *
+ * T139 — floating tiles render in fixed-position shells above the strip;
+ * drag, resize and edge-snap live here so the pure store stays DOM-free.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
@@ -13,6 +16,8 @@ import {
 	COLUMN_FRACTIONS,
 	type Column,
 	type DropTarget,
+	type FloatRect,
+	type FloatingTile,
 	type OpenTileOptions,
 	type StudySpaceAction,
 	type StudySpaceState,
@@ -51,6 +56,205 @@ interface SplitGesture { columnId: string; pointerId: number; rect: Rect }
 
 const DRAG_THRESHOLD = 5;
 const FALLBACK_STRIP_WIDTH = 1200;
+const FLOAT_SNAP_MARGIN = 24;
+const FLOAT_MIN_WIDTH = 200;
+const FLOAT_MIN_HEIGHT = 120;
+
+export type FloatEdge = "left" | "right" | "top" | null;
+
+/** Shift forces free placement; otherwise a pointer within 24px of the
+ * strip's left/right/top edge claims that edge (same band as snapEdgeForDrag). */
+export function floatSnapEdge(point: { x: number; y: number }, strip: Rect, shift: boolean): FloatEdge {
+	if (shift) return null;
+	if (Math.abs(point.x - strip.left) <= FLOAT_SNAP_MARGIN) return "left";
+	if (Math.abs(point.x - strip.right) <= FLOAT_SNAP_MARGIN) return "right";
+	if (Math.abs(point.y - strip.top) <= FLOAT_SNAP_MARGIN) return "top";
+	return null;
+}
+
+const hasPointerCapture = (target: EventTarget | null, pointerId: number): boolean =>
+	Boolean(target && typeof (target as Element).hasPointerCapture === "function"
+		&& (target as Element).hasPointerCapture(pointerId));
+
+interface FloatGesture {
+	pointerId: number;
+	startX: number;
+	startY: number;
+	frame: FloatRect;
+	started: boolean;
+}
+interface ResizeGesture { pointerId: number; startX: number; startY: number; frame: FloatRect }
+
+/** One floating tile: fixed shell, pointer drag with a 5px threshold,
+ * bottom-right resize grip, edge snap on drop, double-click to re-dock. */
+function FloatingWindow({
+	tile, entry, columns, focused, subject, onDispatch, onSetState, onOpenTile, stripRef,
+}: {
+	tile: TileRef;
+	entry: FloatingTile;
+	columns: readonly Column[];
+	focused: boolean;
+	subject?: Subject;
+	onDispatch: (action: StudySpaceAction) => void;
+	onSetState: (id: string, partial: Record<string, unknown>) => void;
+	onOpenTile: (ref: TileRef, opts?: OpenTileOptions) => void;
+	stripRef: React.RefObject<HTMLElement | null>;
+}) {
+	const initial = (): FloatRect => ({ x: entry.x, y: entry.y, width: entry.width, height: entry.height });
+	const [frame, setFrame] = useState<FloatRect>(initial);
+	const [preview, setPreview] = useState<FloatEdge>(null);
+	const drag = useRef<FloatGesture | null>(null);
+	const resize = useRef<ResizeGesture | null>(null);
+
+	useEffect(() => {
+		setFrame((current) => current.x === entry.x && current.y === entry.y
+			&& current.width === entry.width && current.height === entry.height
+			? current : initial());
+	}, [entry.x, entry.y, entry.width, entry.height]);
+
+	const clampFrame = (next: FloatRect): FloatRect => {
+		if (typeof window === "undefined" || typeof window.matchMedia !== "function"
+			|| !window.matchMedia("(max-width: 719px)").matches) return next;
+		return {
+			...next,
+			x: Math.max(0, Math.min(next.x, Math.max(0, window.innerWidth - next.width))),
+			y: Math.max(0, Math.min(next.y, Math.max(0, window.innerHeight - next.height))),
+		};
+	};
+
+	const onTitleDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+		if (event.button !== 0) return;
+		event.preventDefault();
+		event.currentTarget.setPointerCapture(event.pointerId);
+		onDispatch({ type: "focus", id: tile.id });
+		onDispatch({ type: "raiseFloat", id: tile.id });
+		drag.current = {
+			pointerId: event.pointerId, startX: event.clientX, startY: event.clientY,
+			frame: { ...frame }, started: false,
+		};
+	};
+	const onTitleMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+		const gesture = drag.current;
+		if (!gesture || gesture.pointerId !== event.pointerId) return;
+		const distance = Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY);
+		if (!gesture.started && distance <= DRAG_THRESHOLD) return;
+		gesture.started = true;
+		const next = clampFrame({
+			...gesture.frame,
+			x: gesture.frame.x + (event.clientX - gesture.startX),
+			y: gesture.frame.y + (event.clientY - gesture.startY),
+		});
+		setFrame(next);
+		const strip = stripRef.current;
+		setPreview(strip ? floatSnapEdge({ x: event.clientX, y: event.clientY }, rectOf(strip), event.shiftKey) : null);
+	};
+	const dockTo = (edge: FloatEdge, event: ReactPointerEvent<HTMLDivElement>) => {
+		const first = columns[0];
+		const last = columns[columns.length - 1];
+		let columnId = entry.originColumnId ?? first?.id;
+		let index = entry.index;
+		if (edge === "left" && first) {
+			columnId = first.id;
+			index = 0;
+		} else if (edge === "right" && last) {
+			columnId = last.id;
+			index = last.tileIds.length;
+		} else if (edge === "top") {
+			columnId = columnId ?? first?.id;
+			index = 0;
+		}
+		if (!columnId) return;
+		onDispatch({ type: "dockTile", id: tile.id, columnId, ...(typeof index === "number" && Number.isFinite(index) ? { index } : {}) });
+		if (edge) onDispatch({ type: "resizeColumn", columnId, width: "half" });
+		if (hasPointerCapture(event.currentTarget, event.pointerId)) {
+			event.currentTarget.releasePointerCapture(event.pointerId);
+		}
+	};
+	const onTitleUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+		const gesture = drag.current;
+		if (!gesture || gesture.pointerId !== event.pointerId) return;
+		drag.current = null;
+		if (gesture.started && preview) dockTo(preview, event);
+		else if (gesture.started) onDispatch({ type: "setFloatFrame", id: tile.id, ...frame });
+		setPreview(null);
+		if (hasPointerCapture(event.currentTarget, event.pointerId)) {
+			event.currentTarget.releasePointerCapture(event.pointerId);
+		}
+	};
+
+	const onResizeDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+		if (event.button !== 0) return;
+		event.preventDefault();
+		event.stopPropagation();
+		event.currentTarget.setPointerCapture(event.pointerId);
+		resize.current = {
+			pointerId: event.pointerId, startX: event.clientX, startY: event.clientY,
+			frame: { ...frame },
+		};
+	};
+	const onResizeMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+		const gesture = resize.current;
+		if (!gesture || gesture.pointerId !== event.pointerId || !(event.buttons & 1)) return;
+		event.stopPropagation();
+		setFrame(clampFrame({
+			...gesture.frame,
+			width: Math.max(FLOAT_MIN_WIDTH, gesture.frame.width + (event.clientX - gesture.startX)),
+			height: Math.max(FLOAT_MIN_HEIGHT, gesture.frame.height + (event.clientY - gesture.startY)),
+		}));
+	};
+	const onResizeUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+		if (!resize.current) return;
+		resize.current = null;
+		event.stopPropagation();
+		if (hasPointerCapture(event.currentTarget, event.pointerId)) {
+			event.currentTarget.releasePointerCapture(event.pointerId);
+		}
+		onDispatch({ type: "setFloatFrame", id: tile.id, ...frame });
+	};
+
+	return (
+		<div
+			className={styles.floatingShell}
+			style={{
+				left: frame.x, top: frame.y, width: frame.width, height: frame.height,
+				zIndex: 40 + entry.z,
+			}}
+			data-testid={`floating-${tile.id}`}
+			data-tile-id={tile.id}
+			onPointerDown={() => onDispatch({ type: "focus", id: tile.id })}
+		>
+			<TileWindow
+				tile={tile}
+				focused={focused}
+				subject={subject}
+				onFocus={() => onDispatch({ type: "focus", id: tile.id })}
+				onClose={() => onDispatch({ type: "close", id: tile.id })}
+				onCycleWidth={() => undefined}
+				onMoveNewColumn={() => undefined}
+				onStackPrevious={() => undefined}
+				onSetState={onSetState}
+				onOpenTile={onOpenTile}
+				onTitlePointerDown={onTitleDown}
+				onTitlePointerMove={onTitleMove}
+				onTitlePointerUp={onTitleUp}
+				floating
+				onDock={() => dockTo(null, {} as ReactPointerEvent<HTMLDivElement>)}
+				onResizePointerDown={onResizeDown}
+				onResizePointerMove={onResizeMove}
+				onResizePointerUp={onResizeUp}
+			/>
+			{preview && (
+				<div
+					className={styles.floatSnapPreview}
+					style={preview === "top"
+						? { left: 0, top: 0, width: "100vw", height: 2 }
+						: { left: preview === "left" ? 0 : "calc(100vw - 2px)", top: 0, width: 2, height: "100vh" }}
+					aria-hidden="true"
+				/>
+			)}
+		</div>
+	);
+}
 
 function rectOf(element: Element): Rect {
 	const r = element.getBoundingClientRect();
@@ -111,7 +315,6 @@ export function TileStrip({
 	useEffect(() => {
 		const element = stripRef.current;
 		if (!element) return;
-		// Content width: clientWidth includes the strip's own horizontal padding.
 		const update = () => {
 			const cs = getComputedStyle(element);
 			const pad = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
@@ -140,7 +343,7 @@ export function TileStrip({
 	const onBackgroundPointerDown = (event: ReactPointerEvent<HTMLElement>) => {
 		if (event.button !== 0) return;
 		const target = event.target as HTMLElement;
-		if (target.closest("[data-column-id]")) return;
+		if (target.closest("[data-column-id], [data-floating-tile]")) return;
 		pan.current = { x: event.clientX, scrollLeft: event.currentTarget.scrollLeft };
 		setPanning(true);
 	};
@@ -172,7 +375,7 @@ export function TileStrip({
 		element.scrollLeft += delta;
 	};
 
-	/* ---- Title-bar drag / drop ---- */
+	/* ---- Title-bar drag / drop (docked tiles) ---- */
 	const measure = () => {
 		const strip = stripRef.current;
 		if (!strip) return { columns: [] as ColumnBox[], tiles: [] as TileBox[] };
@@ -227,7 +430,7 @@ export function TileStrip({
 		const gesture = tileGesture.current;
 		if (!gesture || gesture.pointerId !== event.pointerId) return;
 		tileGesture.current = null;
-		if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+		if (hasPointerCapture(event.currentTarget, event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
 		const target = dragging?.target ?? null;
 		if (gesture.started && target) {
 			if (target.kind === "stack") onDispatch({ type: "stackTile", id: gesture.id, ontoId: target.tileId });
@@ -259,7 +462,7 @@ export function TileStrip({
 		if (!splitGesture.current) return;
 		splitGesture.current = null;
 		event.stopPropagation();
-		if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+		if (hasPointerCapture(event.currentTarget, event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
 	};
 
 	const hasTiles = Object.keys(state.tiles).length > 0;
@@ -337,6 +540,25 @@ export function TileStrip({
 					);
 				})
 			)}
+
+			{Object.entries(state.floating).map(([id, entry]) => {
+				const tile = state.tiles[id];
+				if (!tile) return null;
+				return (
+					<FloatingWindow
+						key={id}
+						tile={tile}
+						entry={entry}
+						columns={state.columns}
+						focused={state.focusedTileId === id}
+						subject={subjectOf(tile.subjectId)}
+						onDispatch={onDispatch}
+						onSetState={onSetState}
+						onOpenTile={openFromRenderer}
+						stripRef={stripRef}
+					/>
+				);
+			})}
 
 			{dragging && (
 				<>

@@ -41,6 +41,14 @@ export interface TileWindowProps {
 	onTitlePointerDown: (event: ReactPointerEvent<HTMLDivElement>, id: string) => void;
 	onTitlePointerMove: (event: ReactPointerEvent<HTMLDivElement>) => void;
 	onTitlePointerUp: (event: ReactPointerEvent<HTMLDivElement>) => void;
+	/** T139 — set on a floating tile: the shell owns drag, dock and resize. */
+	floating?: boolean;
+	onDock?: () => void;
+	onRaise?: () => void;
+	onResizePointerDown?: (event: ReactPointerEvent<HTMLDivElement>) => void;
+	onResizePointerMove?: (event: ReactPointerEvent<HTMLDivElement>) => void;
+	onResizePointerUp?: (event: ReactPointerEvent<HTMLDivElement>) => void;
+	onRaisePointerDown?: (event: ReactPointerEvent<HTMLDivElement>) => void;
 }
 
 const MENU_ITEMS = [
@@ -55,6 +63,8 @@ export function TileWindow({
 	onFocus, onClose, onCycleWidth, onMoveNewColumn, onStackPrevious,
 	onSetState, onOpenTile,
 	onTitlePointerDown, onTitlePointerMove, onTitlePointerUp,
+	floating, onDock, onRaise, onRaisePointerDown,
+	onResizePointerDown, onResizePointerMove, onResizePointerUp,
 }: TileWindowProps) {
 	const [menuOpen, setMenuOpen] = useState(false);
 	const menuRoot = useRef<HTMLDivElement | null>(null);
@@ -105,9 +115,14 @@ export function TileWindow({
 			onPointerDown={onFocus}
 		>
 			<div
-				className={`${styles.titleBar} lh-no-drag`}
+				className={`${styles.titleBar} ${floating ? styles.floatingTitleBar : ""} lh-no-drag`}
+				onDoubleClick={() => onDock?.()}
 				onPointerDown={(event) => {
 					event.preventDefault();
+					if (onRaisePointerDown) {
+						onRaisePointerDown(event);
+						return;
+					}
 					onFocus();
 					event.currentTarget.setPointerCapture(event.pointerId);
 					onTitlePointerDown(event, tile.id);
@@ -171,6 +186,18 @@ export function TileWindow({
 			<div className={styles.tileBody}>
 				{Body ? <Body {...bodyProps} /> : null}
 			</div>
+			{floating && (
+				<div
+					className={styles.floatResizeGrip}
+					role="separator"
+					aria-label="Resize floating window"
+					data-testid={`float-resize-${tile.id}`}
+					onPointerDown={onResizePointerDown}
+					onPointerMove={onResizePointerMove}
+					onPointerUp={onResizePointerUp}
+					onPointerCancel={onResizePointerUp}
+				/>
+			)}
 		</article>
 	);
 }

@@ -4,6 +4,8 @@ export * from "./files.ts";
 export * from "./kinds.ts";
 /** T125 — layout reducer + persistence for the scrolling tile strip. */
 export * from "./layout.ts";
+/** T139 — pure ws-* shortcut mapping + follow-up/float helpers. */
+export * from "./shortcuts.ts";
 /** T129 — pure block model, serializers, slash commands and typing shortcuts. */
 export * from "./markdown-blocks.ts";
 /** 01-T128 — the cross-tile ask-about event, moved here from tile-content.ts. */

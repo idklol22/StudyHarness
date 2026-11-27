@@ -10,19 +10,30 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
 	ASK_ABOUT_EVENT,
 	blocksToMarkdown,
+	FOLLOW_UP_MAX_DEPTH,
+	followUpDepth,
+	followUpOpenAction,
+	followUpTitle,
+	kbdEventForAction,
+	KEYBOARD_ACTIONS,
 	makeTileId,
 	nearestChatTile,
 	openFileOptions,
 	parseAskAboutDetail,
 	readStudySpace,
 	readingOrder,
+	rowPageScroll,
+	scrollDeltaFor,
 	STUDY_SPACE_STORAGE_KEY,
+	studySpaceActionForWorkspace,
 	studySpaceReducer,
 	visibleContext,
+	workspaceActionForBinding,
 	writeStudySpace,
 	type AskAboutDetail,
 	type Column,
 	type FileEntry,
+	type KeyAction,
 	type Library,
 	type OpenTileOptions,
 	type StudySpaceAction,
@@ -175,6 +186,8 @@ export interface StudySpaceViewProps {
 	onOpenTile: (ref: TileRef, opts?: OpenTileOptions) => void;
 	onDispatch: (action: StudySpaceAction) => void;
 	onDraggingChange: (next: DragDescriptor | null) => void;
+	/** Chat tiles call this with the parent tile id and the captured selection. */
+	onFollowUp?: (parentTileId: string, selection: string) => void;
 }
 
 /** Pure shell: no hooks, no router, no browser access beyond the strip itself. */
@@ -190,6 +203,7 @@ export function StudySpaceView({
 	onNewNote,
 	onOpenChat,
 	onAddChat,
+	onFollowUp,
 	onFocusColumn,
 	onSetState,
 	onOpenTile,
@@ -202,6 +216,7 @@ export function StudySpaceView({
 		closeTile: (id) => onDispatch({ type: "close", id }),
 		focusTile: (id) => onDispatch({ type: "focus", id }),
 		visibleContext: () => visibleContext(state),
+		followUp: onFollowUp,
 	};
 	const stripPaneRef = useRef<HTMLDivElement | null>(null);
 	// T134 — keep the focused tile (notably a freshly opened chat column) in
@@ -534,6 +549,135 @@ export function StudySpace() {
 		if (narrow && !stateRef.current.filesCollapsed) dispatch({ type: "toggleFilesCollapsed" });
 	}, [dispatch, narrow]);
 
+	/**
+	 * T139 — open a follow-up chat as its OWN tile in a new column right of the
+	 * parent. The parent stays open and focused; the new tile carries the
+	 * selection and the parent link in its private state. Depth/cycle checks
+	 * live in the pure helper so they can be pinned by tests.
+	 */
+	const onFollowUp = useCallback(async (parentId: string, selection: string) => {
+		const current = stateRef.current;
+		const parent = current.tiles[parentId];
+		if (!parent) return;
+		const column = current.columns.find((candidate) => candidate.tileIds.includes(parentId));
+		const depth = followUpDepth(current, parentId);
+		if (depth >= FOLLOW_UP_MAX_DEPTH) {
+			// Too deep: focus the nearest ancestor instead of opening another.
+			let cursor: string | undefined = parentId;
+			const seen = new Set<string>();
+			while (cursor && !seen.has(cursor)) {
+				seen.add(cursor);
+				const link: unknown = current.tiles[cursor]?.state?.parentTileId;
+				cursor = typeof link === "string" && current.tiles[link] ? link : undefined;
+			}
+			if (cursor) dispatch({ type: "focus", id: cursor });
+			let ancestor: string | undefined = parentId;
+			const visited = new Set<string>();
+			while (ancestor && !visited.has(ancestor)) {
+				visited.add(ancestor);
+				const link: unknown = current.tiles[ancestor]?.state?.parentTileId;
+				ancestor = typeof link === "string" && current.tiles[link] ? link : undefined;
+			}
+			if (ancestor) dispatch({ type: "focus", id: ancestor });
+			return;
+		}
+		let chatId: string;
+		try {
+			const starter = new SessionStarter();
+			const path = await starter.start(
+				{ title: followUpTitle(selection), placement: { subjectId: parent.subjectId, topicIds: [], startMode: "scratch" } },
+				(...args) => fetch(...args),
+			);
+			chatId = path.slice("/chat/".length);
+			clearOpeningPrompt(chatId);
+		} catch {
+			setChatError("Couldn’t open a follow-up here. Try again.");
+			return;
+		}
+		const ref: TileRef = {
+			id: `chat_${chatId}`,
+			kind: "chat",
+			subjectId: parent.subjectId,
+			chatId,
+			title: followUpTitle(selection),
+			state: {
+				parentTileId: parentId,
+				parentTitle: parent.title,
+				selection,
+				depth: depth + 1,
+			},
+		};
+		const action = followUpOpenAction(current, parentId, selection, ref);
+		if (action) dispatch(action);
+	}, [dispatch]);
+
+	/**
+	 * T139 — ONE bubble listener for every `ws-*` action, mirroring
+	 * components/workspace.tsx. `kbdEventForAction` honours remapped bindings;
+	 * the global dispatcher has already applied the typing guard, and we keep a
+	 * defensive `isTypingSurface` check for direct CustomEvent emitters.
+	 */
+	const workspaceKeyRef = useRef<(action: KeyAction) => void>(() => {});
+	workspaceKeyRef.current = (action: KeyAction) => {
+		const current = stateRef.current;
+		const focused = current.focusedTileId;
+		const column = focused ? current.columns.find((c) => c.tileIds.includes(focused)) : undefined;
+		if (action === "ws-scroll-prev" || action === "ws-scroll-next") {
+			const area = document.querySelector<HTMLElement>('[data-testid="study-strip"]');
+			if (!area) return;
+			const slot = area.querySelector<HTMLElement>("[data-column-id]");
+			const width = slot?.getBoundingClientRect().width ?? area.clientWidth;
+			const index = scrollDeltaFor(current, action === "ws-scroll-next" ? 1 : -1);
+			// `index` is the target column the pure rule computed; the DOM
+			// scroller itself advances one measured column width.
+			void index;
+			area.scrollLeft = rowPageScroll(area.scrollLeft, area.scrollWidth, area.clientWidth, width,
+				action === "ws-scroll-next" ? 1 : -1);
+			return;
+		}
+		if (action === "ws-new-chat") {
+			const subjectId = focused ? current.tiles[focused]?.subjectId : library.subjects[0]?.id;
+			if (subjectId) void onOpenChat(subjectId, { newColumn: true, focus: true, ignorePendingColumn: true });
+			return;
+		}
+		if (action === "ws-new-note") {
+			const subjectId = focused ? current.tiles[focused]?.subjectId : library.subjects[0]?.id;
+			if (subjectId) onNewNote(subjectId);
+			return;
+		}
+		const mapped = studySpaceActionForWorkspace(action, current);
+		if (!mapped) return;
+		if (mapped.type === "floatTile" && typeof document !== "undefined") {
+			const element = document.querySelector<HTMLElement>(`[data-tile-id="${mapped.id}"]`);
+			const rect = element?.getBoundingClientRect();
+			if (rect && Number.isFinite(rect.width) && Number.isFinite(rect.height)) {
+				dispatch({
+					type: "floatTile",
+					id: mapped.id,
+					rect: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
+				});
+				return;
+			}
+		}
+		dispatch(mapped);
+	};
+	useEffect(() => {
+		const handlers = new Map<KeyAction, (event: Event) => void>();
+		const onEvent = (action: KeyAction) => (event: Event) => {
+			if (event.defaultPrevented) return;
+			workspaceKeyRef.current(action);
+		};
+		for (const def of KEYBOARD_ACTIONS) {
+			if (def.scope !== "workspace" || def.displayOnly) continue;
+			const handler = onEvent(def.id);
+			handlers.set(def.id, handler);
+			window.addEventListener(kbdEventForAction(def.id), handler);
+		}
+		return () => {
+			for (const [action, handler] of handlers) window.removeEventListener(kbdEventForAction(action), handler);
+		};
+	}, []);
+
 	const filesPanel: FilesPanelState = {
 		width: state.filesWidth,
 		collapsed: state.filesCollapsed,
@@ -563,6 +707,7 @@ export function StudySpace() {
 			onNewNote={onNewNote}
 			onOpenChat={onOpenChat}
 			onAddChat={onAddChat}
+			onFollowUp={onFollowUp}
 			onFocusColumn={onFocusColumn}
 			onSetState={onSetState}
 			onOpenTile={onOpenTile}

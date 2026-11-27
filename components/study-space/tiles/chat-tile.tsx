@@ -18,7 +18,7 @@ import { FilesIcon } from "lucide-react";
 import { createPortal } from "react-dom";
 import { Chat as ChatEngine } from "@/components/chat";
 import { useLibrary } from "@/components/study/subject-panel";
-import { buildContextHeader, contextListOf, contextSetOf, type ChatPlacement, type TileComponentProps } from "@/src/core";
+import { buildContextHeader, contextListOf, contextSetOf, type ChatPlacement, type TileComponentProps, type TileRef } from "@/src/core";
 import { useStudySpace } from "../tile-registry.tsx";
 import { registerTileKind } from "../tile-registry.tsx";
 import styles from "../study-space.module.css";
@@ -203,6 +203,48 @@ function ContextChip({ api, subjectNames }: {
 	);
 }
 
+/** The follow-up chip shown in a child tile's header: "of <parent title>". */
+function FollowUpChip({ tile }: { tile: TileRef }) {
+	const state = tile.state;
+	const parentTitle = typeof state?.parentTitle === "string" ? state.parentTitle : "";
+	return (
+		<span className={styles.followUpChip} title={`Follow-up of ${parentTitle}`}>
+			of {parentTitle}
+		</span>
+	);
+}
+
+/** The "Follow up" action in a chat tile's header. It captures the current
+ *  text selection (the same contract as the subject-chat selection toolbar)
+ *  and asks the shell to open a fresh tile beside this one. No chat engine is
+ *  forked: the new tile renders the same `<Chat>` through this component. */
+function FollowUpButton({ tile }: { tile: TileRef }) {
+	const studySpace = useStudySpace();
+	const [busy, setBusy] = useState(false);
+	const onClick = useCallback(() => {
+		if (busy || !studySpace.followUp) return;
+		const selection = typeof window === "undefined" ? "" : (window.getSelection()?.toString() ?? "").trim();
+		setBusy(true);
+		try {
+			studySpace.followUp(tile.id, selection);
+		} finally {
+			setBusy(false);
+		}
+	}, [busy, studySpace, tile.id]);
+	return (
+		<button
+			type="button"
+			className={styles.followUpButton}
+			aria-label="Follow up"
+			title="Follow up"
+			disabled={busy || !studySpace.followUp}
+			onClick={onClick}
+		>
+			Follow up
+		</button>
+	);
+}
+
 export function ChatTile({ tile, focused, subject }: TileComponentProps) {
 	const studySpace = useStudySpace();
 	const { library } = useLibrary();
@@ -238,6 +280,26 @@ export function ChatTile({ tile, focused, subject }: TileComponentProps) {
 	const retry = useCallback(() => setAttempt((n) => n + 1), []);
 	const Engine = ChatView;
 	const chip = <ContextChip api={studySpace} subjectNames={subjectNames} />;
+	const parentTitle = typeof tile.state?.parentTitle === "string" ? tile.state.parentTitle : null;
+	const header = (
+		<>
+			{parentTitle && <span className={styles.followUpChip} title={`Follow-up of ${parentTitle}`}>of {parentTitle}</span>}
+			<button
+				type="button"
+				className={styles.followUpButton}
+				data-testid="chat-tile-follow-up"
+				aria-label="Follow up"
+				title="Follow up"
+				onClick={() => {
+					const selected = typeof window === "undefined" ? "" : (window.getSelection()?.toString() ?? "").trim();
+					studySpace.followUp?.(tile.id, selected);
+				}}
+			>
+				Follow up
+			</button>
+			{chip}
+		</>
+	);
 
 	return (
 		<div data-testid="tile-chat" className="relative flex h-full min-h-0 flex-col">
