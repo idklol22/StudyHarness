@@ -153,6 +153,64 @@ test("ChatTile loads the record and feeds the visible-context header to Chat", a
 	);
 });
 
+test("ChatTile exposes Follow up in the loaded chat header and calls studySpace.followUp", async () => {
+	const calls: Array<[string, string]> = [];
+	setChatTileEngineForTests((props) => React.createElement("div", null, props.topBarExtra));
+	globalThis.fetch = chatFetch([], "f1");
+	host = document.createElement("div");
+	document.body.append(host);
+	const { createRoot } = await import("react-dom/client");
+	root = createRoot(host);
+	const tile = { id: "chat_f1", kind: "chat" as const, subjectId: "physics", chatId: "f1", title: "Parent chat" };
+	const api: StudySpaceApi = {
+		...apiWithContext(),
+		tiles: [tile],
+		followUp: (id, selection) => { calls.push([id, selection]); },
+	};
+	await act(async () => {
+		root!.render(
+			React.createElement(
+				StudySpaceProvider,
+				{ value: api, children: React.createElement(ChatTile, { tile, focused: true, setState: () => {}, openTile: () => {} }) },
+			),
+		);
+	});
+	const button = host!.querySelector<HTMLElement>('[data-testid="chat-tile-follow-up"]');
+	assert.ok(button, "the follow-up action is rendered in the real chat header");
+	await act(async () => { button!.click(); });
+	assert.equal(calls.length, 1);
+	assert.equal(calls[0]![0], "chat_f1");
+	assert.equal(typeof calls[0]![1], "string", "the current selection is passed through");
+});
+
+test("ChatTile keeps the Follow up entry point while the chat record fails to load", async () => {
+	const calls: string[] = [];
+	setChatTileEngineForTests(FakeChat);
+	globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
+		if (String(input) === "/api/chats/missing") return new Response("not found", { status: 404 });
+		throw new Error(`Unexpected fetch: ${String(input)}`);
+	}) as typeof fetch;
+	host = document.createElement("div");
+	document.body.append(host);
+	const { createRoot } = await import("react-dom/client");
+	root = createRoot(host);
+	const tile = { id: "chat_missing", kind: "chat" as const, subjectId: "physics", chatId: "missing", title: "Parent chat" };
+	const api: StudySpaceApi = { ...apiWithContext(), tiles: [tile], followUp: (id) => { calls.push(id); } };
+	await act(async () => {
+		root!.render(
+			React.createElement(
+				StudySpaceProvider,
+				{ value: api, children: React.createElement(ChatTile, { tile, focused: true, setState: () => {}, openTile: () => {} }) },
+			),
+		);
+	});
+	assert.ok(host!.textContent?.includes("Couldn't load chat"));
+	const button = host!.querySelector<HTMLElement>('[data-testid="chat-tile-follow-up"]');
+	assert.ok(button, "follow-up stays reachable in the failed/loading branch");
+	await act(async () => { button!.click(); });
+	assert.deepEqual(calls, ["chat_missing"]);
+});
+
 test("ChatTile shows a muted error card with Retry for a stale chat id", async () => {
 	setChatTileEngineForTests(FakeChat);
 	await mount("missing", (async (input: Parameters<typeof fetch>[0]) => {

@@ -203,48 +203,6 @@ function ContextChip({ api, subjectNames }: {
 	);
 }
 
-/** The follow-up chip shown in a child tile's header: "of <parent title>". */
-function FollowUpChip({ tile }: { tile: TileRef }) {
-	const state = tile.state;
-	const parentTitle = typeof state?.parentTitle === "string" ? state.parentTitle : "";
-	return (
-		<span className={styles.followUpChip} title={`Follow-up of ${parentTitle}`}>
-			of {parentTitle}
-		</span>
-	);
-}
-
-/** The "Follow up" action in a chat tile's header. It captures the current
- *  text selection (the same contract as the subject-chat selection toolbar)
- *  and asks the shell to open a fresh tile beside this one. No chat engine is
- *  forked: the new tile renders the same `<Chat>` through this component. */
-function FollowUpButton({ tile }: { tile: TileRef }) {
-	const studySpace = useStudySpace();
-	const [busy, setBusy] = useState(false);
-	const onClick = useCallback(() => {
-		if (busy || !studySpace.followUp) return;
-		const selection = typeof window === "undefined" ? "" : (window.getSelection()?.toString() ?? "").trim();
-		setBusy(true);
-		try {
-			studySpace.followUp(tile.id, selection);
-		} finally {
-			setBusy(false);
-		}
-	}, [busy, studySpace, tile.id]);
-	return (
-		<button
-			type="button"
-			className={styles.followUpButton}
-			aria-label="Follow up"
-			title="Follow up"
-			disabled={busy || !studySpace.followUp}
-			onClick={onClick}
-		>
-			Follow up
-		</button>
-	);
-}
-
 export function ChatTile({ tile, focused, subject }: TileComponentProps) {
 	const studySpace = useStudySpace();
 	const { library } = useLibrary();
@@ -291,7 +249,7 @@ export function ChatTile({ tile, focused, subject }: TileComponentProps) {
 				aria-label="Follow up"
 				title="Follow up"
 				onClick={() => {
-					const selected = typeof window === "undefined" ? "" : (window.getSelection()?.toString() ?? "").trim();
+					const selected = typeof window === "undefined" ? "" : (window.getSelection?.()?.toString() ?? "").trim();
 					studySpace.followUp?.(tile.id, selected);
 				}}
 			>
@@ -305,7 +263,7 @@ export function ChatTile({ tile, focused, subject }: TileComponentProps) {
 		<div data-testid="tile-chat" className="relative flex h-full min-h-0 flex-col">
 			{!loaded && (
 				<>
-					<div className={styles.contextChipBar}>{chip}</div>
+					<div className={styles.contextChipBar}>{header}</div>
 					<div className="flex h-full flex-col items-center justify-center gap-2 p-4 text-center">
 						{failed ? (
 							<>
@@ -335,7 +293,7 @@ export function ChatTile({ tile, focused, subject }: TileComponentProps) {
 					tiled={{ index: 0, focused }}
 					idPrefix={`tile-${tile.id}-`}
 					viewContext={viewContext}
-					topBarExtra={chip}
+					topBarExtra={header}
 				/>
 			)}
 		</div>

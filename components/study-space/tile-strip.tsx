@@ -14,6 +14,7 @@ import type { PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent }
 import type { Library, Subject } from "@/src/core";
 import {
 	COLUMN_FRACTIONS,
+	STUDY_SPACE_FLOAT_KEY,
 	type Column,
 	type DropTarget,
 	type FloatRect,
@@ -221,7 +222,11 @@ function FloatingWindow({
 			}}
 			data-testid={`floating-${tile.id}`}
 			data-tile-id={tile.id}
-			onPointerDown={() => onDispatch({ type: "focus", id: tile.id })}
+			data-floating-tile={STUDY_SPACE_FLOAT_KEY}
+			onPointerDown={() => {
+				onDispatch({ type: "focus", id: tile.id });
+				onDispatch({ type: "raiseFloat", id: tile.id });
+			}}
 		>
 			<TileWindow
 				tile={tile}

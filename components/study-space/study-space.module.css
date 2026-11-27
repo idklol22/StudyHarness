@@ -1016,7 +1016,6 @@
 /* ---- T139: floating tile shell (fixed above the strip, below dialogs) ---- */
 .floatingShell {
 	position: fixed;
-	z-index: 40;
 	display: flex;
 	min-width: 200px;
 	min-height: 120px;
