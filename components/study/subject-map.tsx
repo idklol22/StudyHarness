@@ -15,7 +15,7 @@ import { tokenHex } from "@/components/graph-view";
 import { ZOOM_MAX } from "@/components/pan-zoom";
 import { useServerEvent } from "@/components/server-events";
 import { useAppearance } from "@/components/settings/appearance";
-import { findMapIdea, findMapTopic, layoutStudyMap, subjectColor, type MapIdea, type MapLayout, type MapSubject, type MapTopic, type StudyMap } from "@/src/core";
+import { findMapIdea, findMapTopic, ideaAction, layoutStudyMap, subjectColor, type MapIdea, type MapLayout, type MapSubject, type MapTopic, type StudyMap } from "@/src/core";
 import { IdeaCard, TopicCard } from "./idea-card";
 import {
 	collideRadius,
@@ -28,6 +28,15 @@ import {
 	type LabelCandidate,
 } from "./subject-map-graph";
 import { fitView } from "./subject-map-fit";
+import {
+	focusAction,
+	focusAlpha,
+	focusCameraForNode,
+	mapFocusEffect,
+	FOCUS_FADE_MS,
+	type FocusEffect,
+} from "./subject-map-focus.ts";
+import { MOTION_MS, easeInOutCubic } from "../../src/core/graph-3d-motion.ts";
 import { visibleGraph, type MoreChip, type VisibleGraph } from "./subject-map-visibility";
 import {
 	MAP_ZOOM_MIN,
@@ -72,6 +81,7 @@ interface Focus {
 }
 
 const NO_FOCUS: Focus = { id: null, ids: new Set() };
+const EMPTY_FOCUS_EFFECT: FocusEffect = { branch: new Set(), dimmed: new Set(), brightLinks: new Set(), glowId: null };
 const LEAF_R = nodeRadius("idea");
 
 /** The canvas "+N more" chips also need to be exposed to assistive tech on the host. */
@@ -197,6 +207,17 @@ export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCar
 	const labels = useRef(new Map<string, number>());
 	const theme = useRef({ label: "#888888", bright: "#dddddd", edge: "#666666", bg: "#000000", ring: "#888888", font: "system-ui" });
 	const selectedRef = useRef<string | null>(null);
+	// T123 click focus (subject page only): `focusIdRef` is the single still-focused
+	// node id (mirrors selectedRef), `focusCameraRef` remembers the camera the focus
+	// episode started from so Escape/empty-click can glide home. The effect, its
+	// fade ramp and the camera glide are refs because the canvas paint callbacks
+	// are installed once on mount and must never close over stale state.
+	const focusIdRef = useRef<string | null>(null);
+	const focusCameraRef = useRef<MapCamera | null>(null);
+	const focusEffectRef = useRef<FocusEffect | null>(null);
+	const focusAlphaRef = useRef(0);
+	const focusRaf = useRef<number | null>(null);
+	const glideRaf = useRef<number | null>(null);
 	// Handlers are registered once on mount; read the latest map/callback through
 	// refs so an idea click never resolves against the mount-time (empty) map.
 	const mapRef = useRef<StudyMap>({ subjects: [], links: [] });
@@ -324,6 +345,9 @@ export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCar
 				// The whole neighbourhood reveals a topic's ideas, but only the one
 				// hovered idea (if any) may skip the cap.
 				focusIdeaId: focus.current.id,
+				// On the subject page a click focus must never change which nodes or
+				// links exist; only expansion, zoom/viewport and the chip may reveal.
+				focusReveals: !subjectId,
 				zoom: cameraRef.current.zoom,
 				viewport: {
 					x: [Math.min(t0.x, t1.x) - margin, Math.max(t0.x, t1.x) + margin],
@@ -367,6 +391,67 @@ export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCar
 		g.centerAt(next.centerX, next.centerY, ms);
 		cameraRef.current = next;
 	}, []);
+
+	// ── Subject-page click focus (T123) ──────────────────────────────────────
+	// On `/subjects/<id>` a click never changes visibility: it glides the camera
+	// onto the node and paints a branch-focus effect. A second click of the same,
+	// still-focused node opens. All of the pure decisions live in
+	// subject-map-focus.ts; the refs above drive the two rAF animations.
+
+	const cancelFocusAnimations = useCallback(() => {
+		if (focusRaf.current !== null) { cancelAnimationFrame(focusRaf.current); focusRaf.current = null; }
+		if (glideRaf.current !== null) { cancelAnimationFrame(glideRaf.current); glideRaf.current = null; }
+	}, []);
+
+	/** Fade the focus paint in (entering) or out (clearing) over 300 ms. */
+	const fadeFocus = useCallback((entering: boolean) => {
+		if (focusRaf.current !== null) { cancelAnimationFrame(focusRaf.current); focusRaf.current = null; }
+		const paint = (alpha: number) => { focusAlphaRef.current = alpha; redraw(); };
+		if (reducedRef.current) { paint(entering ? 1 : 0); return; }
+		const start = performance.now();
+		const step = (now: number) => {
+			const alpha = focusAlpha(now - start, entering);
+			paint(alpha);
+			if (alpha === (entering ? 1 : 0)) focusRaf.current = null;
+			else focusRaf.current = requestAnimationFrame(step);
+		};
+		focusRaf.current = requestAnimationFrame(step);
+	}, [redraw]);
+
+	/** Glide the camera from its LIVE position to `to` (an interruption starts
+	 *  where the camera actually is). Reduced motion jumps straight to `to`. */
+	const glideCamera = useCallback((to: MapCamera) => {
+		if (glideRaf.current !== null) { cancelAnimationFrame(glideRaf.current); glideRaf.current = null; }
+		if (reducedRef.current) { applyCamera(to); return; }
+		const from = { ...cameraRef.current };
+		const start = performance.now();
+		const step = (now: number) => {
+			const p = easeInOutCubic(Math.min(1, (now - start) / MOTION_MS));
+			// Interruption-safe: read the live camera each frame so a new glide
+			// continues from where the camera actually is, never a stale start.
+			const live = cameraRef.current;
+			applyCamera({
+				zoom: from.zoom + (to.zoom - from.zoom) * p,
+				centerX: live.centerX + (from.centerX + (to.centerX - from.centerX) * p - live.centerX) * 1,
+				centerY: live.centerY + (from.centerY + (to.centerY - from.centerY) * p - live.centerY) * 1,
+			});
+			if (p < 1) glideRaf.current = requestAnimationFrame(step);
+			else glideRaf.current = null;
+		};
+		glideRaf.current = requestAnimationFrame(step);
+	}, [applyCamera]);
+
+	/** Clear focus: fade the paint out and glide back to the pre-click camera. */
+	const clearFocus = useCallback(() => {
+		if (!focusIdRef.current) return;
+		focusIdRef.current = null;
+		focusEffectRef.current = EMPTY_FOCUS_EFFECT;
+		fadeFocus(false);
+		const back = focusCameraRef.current;
+		focusCameraRef.current = null;
+		if (back) glideCamera(back);
+		redraw();
+	}, [fadeFocus, glideCamera, redraw]);
 
 	// Hidden ideas must not blow up the fit: frame only the semantic hubs/visible ideas.
 	const computeFloor = useCallback((): number => {
@@ -531,8 +616,17 @@ export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCar
 				.nodeCanvasObject((n, ctx, scale) => {
 					const x = n.x ?? 0, y = n.y ?? 0;
 					const focused = focus.current;
-					const nodeOpacity = focused.id && !focused.ids.has(n.id) ? 0.15 : 1;
+					const effect = focusEffectRef.current ?? EMPTY_FOCUS_EFFECT;
+					const alpha = focusAlphaRef.current;
+					// Subject-page click focus ramps the dim in/out; hover focus on the
+					// other maps keeps its original binary neighbourhood fade.
+					const nodeOpacity = effect.glowId
+						? (effect.dimmed.has(n.id) ? 1 - 0.75 * alpha : 1)
+						: (focused.id && !focused.ids.has(n.id) ? 0.15 : 1);
 					const chosen = selectedRef.current === n.id;
+					const bright = effect.glowId
+						? effect.branch.has(n.id)
+						: !!(focused.id && focused.ids.has(n.id));
 					ctx.save();
 					ctx.globalAlpha = nodeOpacity;
 					if (n.kind === "subject") {
@@ -547,8 +641,20 @@ export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCar
 					ctx.beginPath();
 					ctx.arc(x, y, chosen ? n.r + 3 / scale : n.r, 0, 2 * Math.PI);
 					ctx.fill();
+					// The clicked node wears a soft --ring glow while the branch effect
+					// is painted. Screen-space radius/width keep it constant as we zoom.
+					if (effect.glowId === n.id && alpha > 0) {
+						ctx.save();
+						ctx.globalAlpha = 0.35 * alpha;
+						ctx.strokeStyle = theme.current.ring;
+						ctx.lineWidth = 2 / scale;
+						ctx.beginPath();
+						ctx.arc(x, y, n.r + 4 / scale, 0, 2 * Math.PI);
+						ctx.stroke();
+						ctx.restore();
+					}
 					if (n.kind !== "idea" || chosen) {
-						ctx.strokeStyle = focused.id && focused.ids.has(n.id) ? theme.current.bright : n.color;
+						ctx.strokeStyle = bright ? theme.current.bright : n.color;
 						ctx.lineWidth = (chosen ? 2 : 1.5) / scale;
 						ctx.stroke();
 					}
@@ -573,7 +679,7 @@ export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCar
 						ctx.strokeStyle = theme.current.bg;
 						ctx.globalAlpha = nodeOpacity * labelOpacity;
 						ctx.strokeText(shortLabel(n.label), x, y + (n.r + 5) / scale);
-						ctx.fillStyle = focused.id && focused.ids.has(n.id) ? theme.current.bright : theme.current.label;
+						ctx.fillStyle = bright ? theme.current.bright : theme.current.label;
 						ctx.fillText(shortLabel(n.label), x, y + (n.r + 5) / scale);
 					}
 					ctx.restore();
@@ -589,12 +695,22 @@ export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCar
 					const a = endpointNode(l.source), b = endpointNode(l.target);
 					if (!a || !b) return;
 					const focused = focus.current;
+					const effect = focusEffectRef.current ?? EMPTY_FOCUS_EFFECT;
+					const alpha = focusAlphaRef.current;
 					const lit = focused.id !== null && (a.id === focused.id || b.id === focused.id);
-					const opacity = focused.id ? (lit ? 1 : 0.15) : edgeOpacity(l.kind, scale);
+					// Subject-page click focus: only branch hub/leaf links brighten; cross
+					// links never do. Everything else fades with the same ramp as nodes.
+					const bright = effect.glowId !== null && effect.brightLinks.has(l.id);
+					const opacity = effect.glowId
+						? (bright ? 1 : 0.25 * alpha)
+						: (focused.id ? (lit ? 1 : 0.15) : edgeOpacity(l.kind, scale));
+					const tone = effect.glowId
+						? (bright ? theme.current.bright : theme.current.edge)
+						: (lit ? theme.current.bright : l.kind === "cross" ? theme.current.edge : theme.current.label);
 					ctx.save();
 					ctx.globalAlpha = opacity;
-					ctx.strokeStyle = lit ? theme.current.bright : l.kind === "cross" ? theme.current.edge : theme.current.label;
-					ctx.lineWidth = (lit ? 2 : 1) / scale;
+					ctx.strokeStyle = tone;
+					ctx.lineWidth = (bright || lit ? 2 : 1) / scale;
 					if (l.kind === "cross") ctx.setLineDash([6 / scale, 5 / scale]);
 					ctx.beginPath();
 					ctx.moveTo(a.x ?? 0, a.y ?? 0);
@@ -685,6 +801,55 @@ export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCar
 				})
 				.onNodeClick((n) => {
 					if (Date.now() - draggedAt.current < 200) return;
+					if (subjectId) {
+						// Subject page: a click never changes visibility. It focuses the
+						// branch, glides the camera onto the node and paints a soft dim;
+						// a second click of the still-focused node opens it.
+						const action = focusAction(focusIdRef.current, n.id, false);
+						if (action === "open") {
+							clearFocus(); // fades/clears the paint and glides home
+							focusIdRef.current = null;
+							if (n.kind === "idea") {
+								selectedRef.current = n.id;
+								setSelected(n.id);
+								const picked = findMapIdea(mapRef.current, n.id) ?? null;
+								onIdeaPickRef.current?.(picked);
+								if (picked) {
+									const a = ideaAction(picked);
+									if (a.materialId) {
+										routerRef.current.push(`/subjects/${subjectId}/read/${a.materialId}?page=${a.firstPage ?? 1}`);
+									}
+								}
+							} else {
+								routerRef.current.push(n.href);
+							}
+							redraw();
+							return;
+						}
+						focusIdRef.current = n.id;
+						if (!focusCameraRef.current) focusCameraRef.current = { ...cameraRef.current };
+						focusEffectRef.current = mapFocusEffect(
+							(graphData?.nodes ?? []).map((x) => ({ id: x.id, kind: x.kind, ...(x.parentId ? { parentId: x.parentId } : {}) })),
+							(graphData?.links ?? []).map((x) => ({ id: x.id, from: endpointId(x.source), to: endpointId(x.target), kind: x.kind })),
+							n.id,
+						);
+						const target = focusCameraForNode(
+							cameraRef.current,
+							{ x: n.x ?? 0, y: n.y ?? 0 },
+							size.current,
+							floorRef.current,
+							n.kind,
+						);
+						fadeFocus(true);
+						glideCamera(target);
+						// The card is a selection, not a visibility change.
+						selectedRef.current = n.id;
+						setSelected(n.id);
+						if (n.kind === "idea") onIdeaPickRef.current?.(findMapIdea(mapRef.current, n.id) ?? null);
+						redraw();
+						return;
+					}
+					// Home/overview maps keep the original expansion/navigation path.
 					// Ideas select a card; subject hubs navigate. A topic keeps both
 					// lanes' intent: select main's topic card and arm lane X's delayed
 					// expand (a second click within 300 ms cancels it and navigates).
@@ -753,6 +918,9 @@ export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCar
 							}
 						}
 					}
+					// Empty-space click clears a subject-page click focus without fitting
+					// on the first click; the double-click → fit behaviour below stays.
+					if (subjectId && focusIdRef.current) clearFocus();
 					const now = Date.now();
 					const prev = lastBackgroundClick.current;
 					if (now - prev.t < 350 && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 24) {
@@ -769,12 +937,17 @@ export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCar
 		return () => {
 			cancelled = true;
 			clearTopicClicks();
+			cancelFocusAnimations();
+			focusIdRef.current = null;
+			focusCameraRef.current = null;
+			focusEffectRef.current = null;
+			focusAlphaRef.current = 0;
 			instance?._destructor();
 			graph.current = null;
 			fitted.current = false; // a remount (incl. React dev double-mount) must re-fit
 			setReady(false);
 		};
-	}, [redraw, clearTopicClicks]);
+	}, [redraw, clearTopicClicks, cancelFocusAnimations]);
 
 	// Data changes keep the learner's own pan/zoom; only the first settle after
 	// the initial load or a subject/compact switch (and genuine resizes) re-fit.
@@ -957,6 +1130,14 @@ export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCar
 			const t = e.target as HTMLElement | null;
 			if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
 			const key = e.key.toLowerCase();
+			if (key === "Escape") {
+				if (focusIdRef.current) {
+					e.preventDefault();
+					clearFocus();
+					redraw();
+				}
+				return;
+			}
 			if (key !== "+" && key !== "=" && key !== "-" && key !== "_" && key !== "0" && key !== "f") return;
 			e.preventDefault();
 			if (key === "0" || key === "f") fitRef.current();

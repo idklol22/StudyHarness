@@ -37,6 +37,12 @@ function validCamera(c: MapCamera): boolean {
 	return Number.isFinite(c.zoom) && c.zoom > 0 && Number.isFinite(c.centerX) && Number.isFinite(c.centerY);
 }
 
+/** Clamp `value` to the inclusive `[low, high]` range. Assumes finite inputs;
+ *  callers validate theirs first. Exposed for focus zoom composition. */
+export function clamp(value: number, low: number, high: number): number {
+	return Math.min(Math.max(value, low), high);
+}
+
 function validPoint(p: MapPoint): boolean {
 	return Number.isFinite(p.x) && Number.isFinite(p.y);
 }

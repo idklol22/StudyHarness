@@ -493,8 +493,11 @@ body {
    outranks the Tailwind utilities on the same element; Glass mode never sees it. */
 html[data-glass="off"] .settings-dialog-pop {
 	background: var(--color-card);
+	border: 1px solid var(--color-border);
+	border-radius: 12px;
 	-webkit-backdrop-filter: none;
 	backdrop-filter: none;
+	box-shadow: 0 1px 2px rgb(0 0 0 / .2);
 }
 
 /* T115 — Minimal look for the /subjects overview's real surface: the graph
@@ -504,13 +507,12 @@ html[data-glass="off"] .settings-dialog-pop {
    gets the floating hairline/corner/shadow treatment. Attribute hooks keep
    this global rule out of a CSS module: tsx tests cannot import those. */
 html[data-glass="off"] [data-testid="subjects-graph-panel"] {
-	margin: 0;
-	border: 0;
-	border-radius: 0;
-	background: transparent;
+	background: var(--color-card);
+	border: 1px solid var(--color-border);
+	border-radius: 12px;
 	-webkit-backdrop-filter: none;
 	backdrop-filter: none;
-	box-shadow: none;
+	box-shadow: 0 1px 2px rgb(0 0 0 / .2);
 }
 
 @media (prefers-reduced-motion: reduce) {

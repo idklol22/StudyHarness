@@ -185,6 +185,8 @@ export function Knowledge3D({ placement, embedded = false, focusRequest = null, 
 					// Topic/idea focus replaces a subject focus: the overview must forget its
 					// focused row so clicking it again frames it instead of opening it.
 					onSelect: (nodeId) => { setSelected(nodeId); applyGraphPick(nodeId); onFocusChange?.(null); },
+					// Hub clicks and hub-label hits are decided by the renderer's subjectActivation.
+					// Only a "focus" result reaches here; mirror it onto the overview's focused row.
 					onHub: (subjectId) => { setSelected(`subject:${subjectId}`); applyGraphPick("", subjectId); onFocusChange?.(subjectId); },
 					// Renderer-originated focus sync (e.g. a hub click from the renderer's own
 					// pointer path): keep the overview's focused row in lockstep.
@@ -192,7 +194,13 @@ export function Knowledge3D({ placement, embedded = false, focusRequest = null, 
 					onOpen: (nodeId, group) => {
 						const m = mapRef.current;
 						if (!m) return;
-						if (group) { routerRef.current.push(`/subjects/${group}`); return; }
+						if (group) {
+							// The renderer cleared its focusedId on "open"; clear the overview's
+							// focusedSubjectId too so the two stay in lockstep before navigating.
+							onFocusChange?.(null);
+							routerRef.current.push(`/subjects/${group}`);
+							return;
+						}
 						const topic = m.subjects.flatMap((s) => s.topics).find((t) => t.id === nodeId);
 						if (topic) routerRef.current.push(topic.href);
 					},

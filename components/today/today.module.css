@@ -145,57 +145,21 @@
 		0 18px 50px rgb(0 0 0 / .32);
 }
 
-/* ---- Minimal = LetCode's flat layout ----
-   No floating cards: the page is one tinted surface (no blur), split into
-   edge-to-edge regions by 1px hairlines - header / calendar | tasks | rail -
-   with no gaps and no rounding. The scene behind is darkened further. */
+/* Glass off ("Minimal"): flat, solid panels with a quiet hairline. The
+   search pill's Tailwind `!rounded-full` is important, so the 12px corner
+   has to be too — glass mode keeps its pill. The surface keeps main's light
+   tint so the live background still shows through behind the dim. */
 :global(html[data-glass="off"]) .dim {
 	background: color-mix(in srgb, var(--color-card) 34%, transparent);
 }
 
-:global(html[data-glass="off"]) .header {
-	height: 54px;
-	padding-top: 0;
-	border-bottom: 1px solid var(--color-border);
-}
-
-:global(html[data-glass="off"]) .grid {
-	gap: 0;
-	padding: 0;
-}
-
 :global(html[data-glass="off"]) .glass {
-	background: transparent;
+	background: var(--color-card);
 	-webkit-backdrop-filter: none;
 	backdrop-filter: none;
-	border-radius: 0;
-	box-shadow: none;
-}
-
-:global(html[data-glass="off"]) .calendar {
-	border-right: 1px solid var(--color-border);
-}
-
-:global(html[data-glass="off"]) .rail {
-	border-left: 1px solid var(--color-border);
-	padding: 12px 14px;
-}
-
-:global(html[data-glass="off"]) .railBelow {
-	border-left: 0;
-	border-top: 1px solid var(--color-border);
-}
-
-/* The search bar becomes a quiet field in the header, not a floating pill. */
-:global(html[data-glass="off"]) .search {
-	background: color-mix(in srgb, var(--color-foreground) 5%, transparent);
-	border-radius: 8px !important;
-	box-shadow: none;
-}
-
-:global(html[data-glass="off"]) .search:hover {
-	background: color-mix(in srgb, var(--color-foreground) 8%, transparent);
-	box-shadow: none;
+	border: 1px solid var(--color-border);
+	border-radius: 12px !important;
+	box-shadow: 0 1px 2px rgb(0 0 0 / .2);
 }
 
 /* The moving scene stays visible but dimmed behind the panels, so text never
@@ -215,6 +179,8 @@
 }
 
 :global(html[data-glass="off"]) .dim::before {
+	/* main lightened the dim so the live scene shows through; AT's solid
+	   panels keep their readability from their own opaque surface. */
 	background: rgb(3 4 10 / .42);
 }
 

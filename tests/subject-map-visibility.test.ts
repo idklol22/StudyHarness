@@ -192,6 +192,39 @@ describe("visibleGraph — links", () => {
 	});
 });
 
+describe("visibleGraph — focusReveals false (subject-page click cannot reveal)", () => {
+	it("focus/hover cannot reveal ideas, while expanded and expandedAll still can", () => {
+		const nodes = [
+			subject(), topic(),
+			...Array.from({ length: 9 }, (_, i) => idea(`t-i${i}`, "t")),
+			{ ...idea("loose", "unparented"), parentId: undefined },
+		];
+		const neighbours = new Set(["s", "t", "loose", ...nodes.filter((n) => n.id.startsWith("t-i")).map((n) => n.id)]);
+		const focusOpts = { focusIds: neighbours, focusIdeaId: "t-i8" };
+
+		// Default (true) reveals via focus, exactly as before.
+		const withFocus = visibleGraph(nodes, [], opts(focusOpts));
+		assert.ok(withFocus.nodeIds.has("loose"));
+		assert.ok(withFocus.nodeIds.has("t-i8"));
+
+		// With the flag false, focus is ignored: identical to empty focus options.
+		const suppressed = visibleGraph(nodes, [], opts({ ...focusOpts, focusReveals: false }));
+		const plain = visibleGraph(nodes, [], opts());
+		assert.deepEqual([...suppressed.nodeIds].sort(), [...plain.nodeIds].sort());
+		assert.deepEqual([...suppressed.linkIds].sort(), [...plain.linkIds].sort());
+		assert.deepEqual(suppressed.more, plain.more);
+		assert.equal(suppressed.nodeIds.has("loose"), false);
+		assert.equal(suppressed.nodeIds.has("t-i8"), false);
+
+		// Expansion still reveals (and the cap still applies) with the flag false.
+		const expanded = visibleGraph(nodes, [], opts({ expanded: new Set(["t"]), focusReveals: false }));
+		assert.equal([...expanded.nodeIds].filter((id) => id.startsWith("t-i")).length, IDEA_CAP_PER_TOPIC);
+		const lifted = visibleGraph(nodes, [], opts({ expandedAll: new Set(["t"]), focusReveals: false }));
+		assert.equal([...lifted.nodeIds].filter((id) => id.startsWith("t-i")).length, 9);
+		assert.deepEqual(lifted.more, []);
+	});
+});
+
 describe("visibleGraph — determinism", () => {
 	it("is a pure function of its inputs (repeated calls agree)", () => {
 		const nodes = [subject(), topic(), ...Array.from({ length: 8 }, (_, i) => idea(`t-i${i}`, "t"))];

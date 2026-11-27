@@ -126,33 +126,47 @@ describe("first view", () => {
 		assert.equal(isStaleCamera({ position: [0, 0, 0], target: [Infinity, 0, 0] }, b), true);
 	});
 
-	it("frames the whole visible graph on the first view, not the subject hubs alone", () => {
+	it("keeps the subject-centred target through the settle re-fit, then restores the whole-graph centre", () => {
 		const hubs = [{ x: 0, y: 0, z: 0 }, { x: 100, y: 0, z: 0 }];
-		const nodes = [...hubs, { x: 0, y: 0, z: -500 }]; // topics/ideas far from the hubs
-		const input = { study: true, nodes, subjects: subjectBounds(hubs), fovDegrees: 50, aspect: 1.6 };
+		const subjects = subjectBounds(hubs);
+		const nodes = [...hubs, { x: 0, y: 0, z: -500 }]; // centre/ideas far from the subject cluster
+		const input = { study: true, nodes, subjects, fovDegrees: 50, aspect: 1.6 };
+		// The first fit AND the post-settle re-fit are both "firstView"; they must agree.
 		const first = fitTargetFrame({ ...input, firstView: true });
+		const settle = fitTargetFrame({ ...input, firstView: true });
+		assert.deepEqual(settle.target, first.target);
+		assert.deepEqual(first.target, firstViewTarget(subjects));
+		assert.notDeepEqual(first.target, [0, 0, 0]);
+		close(settle.dist, first.dist);
+		// After an interaction the flag is cleared: later fits frame everything from the barycentre.
 		const later = fitTargetFrame({ ...input, firstView: false });
 		const bary = clusterBounds(nodes);
 		const wholeRadius = Math.max(FIT_RADIUS_FLOOR, ...nodes.map((n) => Math.hypot(n.x - bary.cx, n.y - bary.cy, n.z - bary.cz)));
-		assert.deepEqual(first.target, [bary.cx, bary.cy, bary.cz]);
-		close(first.dist, fitDistance(wholeRadius, 50, 1.6, STUDY_FIT_MARGIN));
-		assert.deepEqual(later.target, first.target);
-		close(later.dist, first.dist);
-		const home = fitTargetFrame({ study: false, firstView: true, nodes, subjects: input.subjects, fovDegrees: 50, aspect: 1.6 });
+		close(later.dist, fitDistance(wholeRadius, 50, 1.6, STUDY_FIT_MARGIN));
+		assert.notDeepEqual(later.target, first.target);
+		// Home never uses the first-view override and keeps its own margin.
+		const home = fitTargetFrame({ study: false, firstView: true, nodes, subjects, fovDegrees: 50, aspect: 1.6 });
 		close(home.dist, fitDistance(wholeRadius, 50, 1.6, DEFAULT_FIT_MARGIN));
 	});
 
-	it("keeps every visible node inside the first-view silhouette at the Study margin", () => {
-		const nodes = Array.from({ length: 40 }, (_, i) => {
-			const a = (i * 2 * Math.PI) / 40, r = i % 2 ? 300 : 420; // hubs on a ring, ideas further out
-			return { x: Math.cos(a) * r, y: Math.sin(a) * r * 0.4, z: Math.sin(a) * r * 0.9 };
+	it("frames every hub inside the silhouette using the actual fitTarget inputs at the Study margin", () => {
+		const count = 16, ringR = 300;
+		const hubs = Array.from({ length: count }, (_, i) => {
+			const a = (i * 2 * Math.PI) / count;
+			return { x: Math.cos(a) * ringR, y: Math.sin(a) * ringR * 0.4, z: Math.sin(a) * ringR * 0.9, radius: 8 };
 		});
-		const frame = fitTargetFrame({ study: true, firstView: true, nodes, subjects: subjectBounds(nodes.filter((_, i) => i % 2)), fovDegrees: 50, aspect: 1.6 });
-		assert.equal(STUDY_FIT_MARGIN, 1.08);
+		const subjects = subjectBounds(hubs);
+		// This is the same pure decision the renderer's fitTarget() uses on the first view.
+		const frame = fitTargetFrame({ study: true, firstView: true, nodes: hubs, subjects, fovDegrees: 50, aspect: 1.6 });
+		assert.equal(STUDY_FIT_MARGIN, 1.08); // reverting the margin to 1.3 fails here
+		assert.deepEqual(frame.target, firstViewTarget(subjects)); // removing the override fails here
+		close(frame.radius, Math.max(FIT_RADIUS_FLOOR, subjects.radius));
+		close(frame.dist, fitDistance(frame.radius, 50, 1.6, STUDY_FIT_MARGIN));
+		// At that distance the sphere of radius `frame.radius` fits the vertical FOV with 8% margin.
 		const silhouette = frame.dist * Math.tan((50 * Math.PI) / 360) / STUDY_FIT_MARGIN;
-		for (const n of nodes) {
-			const d = Math.hypot(n.x - frame.target[0], n.y - frame.target[1], n.z - frame.target[2]);
-			assert.ok(d <= silhouette + 1e-9, `${JSON.stringify(n)} falls outside the frame`);
+		for (const hub of hubs) {
+			const d = Math.hypot(hub.x - frame.target[0], hub.y - frame.target[1], hub.z - frame.target[2]);
+			assert.ok(d + Math.max(0, hub.radius ?? 0) <= silhouette + 1e-9, `${JSON.stringify(hub)} falls outside the frame`);
 		}
 	});
 });

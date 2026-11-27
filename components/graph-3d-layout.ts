@@ -763,6 +763,85 @@ export const DEFAULT_FIT_MARGIN = 0.92;
 /** Radius floor for a fit: an empty / tiny library must never put the camera at the origin with zero distance. */
 export const FIT_RADIUS_FLOOR = 40;
 
+/** Study's screen-space fit margin (T121): ~10% breathing room around the projected subject points. */
+export const STUDY_FIT_MARGIN_PROJECTED = 1.1;
+
+/**
+ * Frame points by what the camera actually sees, not by a 3D bounding sphere (T121). A ring spread
+ * through depth wastes most of the screen when fitted as a sphere; this fits the ring's projection
+ * on the camera's image plane instead. Pure: no three.js, no DOM.
+ *
+ * The basis is the camera's: `z = normalize(viewDir)` (target → camera), `x = normalize(cross(up, z))`
+ * (right), `y = cross(z, x)` (up). The orbit target is the projected midpoint in x/y and the mean
+ * depth in z; the distance is the farthest projected extent (with `margin`) in front of that target,
+ * never closer than the empty/tiny-library floor (`fitDistance(FIT_RADIUS_FLOOR, ...)`).
+ * Degenerate / parallel directions and non-finite input fall back to a finite target at the floor.
+ */
+export function projectedFit(
+	nodes: Iterable<{ x: number; y: number; z: number }>,
+	viewDir: readonly [number, number, number],
+	up: readonly [number, number, number],
+	fovDegrees: number,
+	aspect: number,
+	margin: number,
+): { target: [number, number, number]; dist: number } {
+	const fov = Number.isFinite(fovDegrees) && fovDegrees > 0 && fovDegrees < 179 ? fovDegrees : 50;
+	const ar = Number.isFinite(aspect) ? aspect : 1.6;
+	const m = Number.isFinite(margin) && margin > 0 && margin < 1e6 ? margin : STUDY_FIT_MARGIN_PROJECTED;
+	let minDistance = fitDistance(FIT_RADIUS_FLOOR, fov, ar, m);
+	if (!Number.isFinite(minDistance) || minDistance <= 0) minDistance = fitDistance(FIT_RADIUS_FLOOR, 50, 1.6, STUDY_FIT_MARGIN_PROJECTED);
+	const floor = (): { target: [number, number, number]; dist: number } => ({ target: [0, 0, 0], dist: minDistance });
+	const finiteVec = (v: readonly number[]): boolean => Array.isArray(v) && v.length === 3 && v.every((n) => Number.isFinite(n));
+	const list = [...nodes];
+	if (!list.length || !finiteVec(viewDir) || !finiteVec(up)) return floor();
+
+	let [zx, zy, zz] = viewDir;
+	const zl = Math.hypot(zx!, zy!, zz!);
+	if (zl < 1e-9) { zx = 0; zy = 0; zz = 1; }
+	else { zx /= zl; zy /= zl; zz /= zl; }
+	let xx = up[1]! * zz! - up[2]! * zy!, xy = up[2]! * zx! - up[0]! * zz!, xz = up[0]! * zy! - up[1]! * zx!;
+	let xl = Math.hypot(xx, xy, xz);
+	if (xl < 1e-9) {
+		// Degenerate / parallel viewDir or up: the documented fallback basis.
+		zx = 0; zy = 0; zz = 1; xx = 1; xy = 0; xz = 0; xl = 1;
+	}
+	xx /= xl; xy /= xl; xz /= xl;
+	let yx = zy! * xz - zz! * xy, yy = zz! * xx - zx! * xz, yz = zx! * xy - zy! * xx;
+	const yl = Math.hypot(yx, yy, yz);
+	if (yl < 1e-9) { yx = 0; yy = 1; yz = 0; }
+	else { yx /= yl; yy /= yl; yz /= yl; }
+
+	let minR = Infinity, maxR = -Infinity, minU = Infinity, maxU = -Infinity, sumW = 0;
+	for (const n of list) {
+		if (!Number.isFinite(n.x) || !Number.isFinite(n.y) || !Number.isFinite(n.z)) return floor();
+		const r = n.x * xx + n.y * xy + n.z * xz;
+		const u = n.x * yx + n.y * yy + n.z * yz;
+		const w = n.x * zx! + n.y * zy! + n.z * zz!;
+		minR = Math.min(minR, r); maxR = Math.max(maxR, r);
+		minU = Math.min(minU, u); maxU = Math.max(maxU, u);
+		sumW += w;
+	}
+	const rMid = (maxR + minR) / 2, uMid = (maxU + minU) / 2, meanW = sumW / list.length;
+	const target: [number, number, number] = [
+		rMid * xx + uMid * yx + meanW * zx!,
+		rMid * xy + uMid * yy + meanW * zy!,
+		rMid * xz + uMid * yz + meanW * zz!,
+	];
+	if (!Number.isFinite(target[0]) || !Number.isFinite(target[1]) || !Number.isFinite(target[2])) return floor();
+
+	const vHalf = (fov * Math.PI) / 360, hHalf = Math.atan(Math.tan(vHalf) * Math.max(ar, 0.3));
+	const tanV = Math.tan(vHalf), tanH = Math.tan(hHalf);
+	let dist = minDistance;
+	for (const n of list) {
+		const dx = n.x - target[0], dy = n.y - target[1], dz = n.z - target[2];
+		const r = dx * xx + dy * xy + dz * xz;
+		const u = dx * yx + dy * yy + dz * yz;
+		const w = dx * zx! + dy * zy! + dz * zz!;
+		dist = Math.max(dist, w + (Math.abs(u) * m) / tanV, w + (Math.abs(r) * m) / tanH);
+	}
+	return { target, dist: Number.isFinite(dist) ? dist : minDistance };
+}
+
 /** The part of a saved 3D camera the stale check needs (structurally satisfied by `Camera3DState`). */
 export interface FramingCamera { target: [number, number, number]; position?: [number, number, number] }
 
@@ -814,13 +893,15 @@ export function fitTargetFrame(o: {
 	fovDegrees: number;
 	aspect: number;
 }): { target: [number, number, number]; radius: number; dist: number } {
-	// Every fit, the Study first view included, frames everything visible around its barycentre.
-	// (Owner, 2026-11-27: framing the subject hubs alone cut their topics and ideas off-screen.)
-	// Study keeps its tighter margin; `firstView` and `subjects` stay in the signature for callers.
+	const useSubjects = o.study && o.firstView;
 	const list = [...o.nodes];
-	const b = clusterBounds(list);
-	const target: [number, number, number] = [b.cx, b.cy, b.cz];
-	const radius = Math.max(FIT_RADIUS_FLOOR, ...list.map((n) => Math.hypot(n.x - target[0], n.y - target[1], n.z - target[2])));
+	const b = useSubjects ? o.subjects : clusterBounds(list);
+	const target: [number, number, number] = useSubjects ? firstViewTarget(b) : [b.cx, b.cy, b.cz];
+	// Later fits measure the furthest node centre from the barycentre (node radii are drawn
+	// separately); the subject fit already includes hub radii in its bounding sphere.
+	const radius = useSubjects
+		? Math.max(FIT_RADIUS_FLOOR, b.radius)
+		: Math.max(FIT_RADIUS_FLOOR, ...list.map((n) => Math.hypot(n.x - target[0], n.y - target[1], n.z - target[2])));
 	const margin = o.study ? STUDY_FIT_MARGIN : DEFAULT_FIT_MARGIN;
 	return { target, radius, dist: fitDistance(radius, o.fovDegrees, o.aspect, margin) };
 }
