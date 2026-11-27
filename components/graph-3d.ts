@@ -27,10 +27,10 @@ import { effectiveGraphPixelRatio, type PowerState } from "@/src/core";
 import type { CanvasData, GraphRenderSettings, RendererCallbacks } from "./graph-canvas.ts";
 import { clusterHue } from "./cluster-geometry.ts";
 import { subscribePowerState } from "./power-mode.ts";
-import { DEFAULT_TUNING, FRAME_FILL, Layout3D, NODE_HUB, NODE_JUNCTION, NODE_ROOT, clusterBounds, fitDistance, focusGroup, focusSet, frameDistance, hash01, hubId, pickNearest3D, placeLabels, screenPixelsToWorld, type GraphTuning, type LabelCandidate } from "./graph-3d-layout.ts";
+import { DEFAULT_TUNING, FRAME_FILL, Layout3D, NODE_HUB, NODE_JUNCTION, NODE_ROOT, clusterBounds, fitDistance, focusDistance, focusGroup, focusSet, frameDistance, hash01, hubId, pickNearest3D, placeLabels, screenPixelsToWorld, type GraphTuning, type LabelCandidate } from "./graph-3d-layout.ts";
 import { clampPixelRatio } from "./graph-resolution.ts";
 
-export { FRAME_FILL, clusterBounds, frameDistance, screenPixelsToWorld } from "./graph-3d-layout.ts";
+export { FOCUS_MIN_FIT, FRAME_FILL, clusterBounds, focusDistance, frameDistance, screenPixelsToWorld, type FocusKind } from "./graph-3d-layout.ts";
 
 /** The centre node's name. */
 const ROOT_LABEL = "Knowledge";
@@ -735,9 +735,10 @@ export class Graph3DRenderer {
 	}
 	/**
 	 * Click-to-focus: frame the selected neighbourhood's bounding sphere at a fill fraction chosen
-	 * by kind — subject 70%, topic 60%, idea 50% of the viewport height. The old whole-graph floor
-	 * is gone, so a click actually moves in; a distance floor keeps the camera outside the spheres.
-	 * Only the dolly distance and the orbit target change, never the viewing direction.
+	 * by kind — subject 70%, topic 60%, idea 50% of the viewport height. On top of that, a
+	 * kind-specific fit-fraction floor keeps a tiny subject/topic from filling the screen:
+	 * subject/root 0.45, topic 0.30, idea 0.20 of the whole-graph fit distance. Only the dolly
+	 * distance and the orbit target change, never the viewing direction.
 	 */
 	private focusOnNode(i: number, card: boolean): void {
 		const L = this.layout;
@@ -747,13 +748,12 @@ export class Graph3DRenderer {
 		const b = clusterBounds(pts.map((k) => ({
 			x: L.pos[k * 3]!, y: L.pos[k * 3 + 1]!, z: L.pos[k * 3 + 2]!, radius: this.radiusOf(k),
 		})));
-		const kind = L.kind[i];
-		const fill = kind === NODE_HUB || kind === NODE_ROOT ? FRAME_FILL.subject
-			: this.topicIds.has(L.ids[i]!) ? FRAME_FILL.topic : FRAME_FILL.idea;
+		const kind = (L.kind[i] === NODE_HUB || L.kind[i] === NODE_ROOT) ? "subject" : this.topicIds.has(L.ids[i]!) ? "topic" : "idea";
+		const framed = focusDistance(kind, b.radius, this.fitDist);
 		const maxRadius = Math.max(0, ...pts.map((k) => this.radiusOf(k)));
 		// Stay outside the cluster (and its largest node) even for a tiny, isolated focus group.
 		const minDist = Math.max(this.controls.minDistance, b.radius + 2, maxRadius * 2 + 2);
-		const dist = Math.max(frameDistance(b.radius, FOV, fill), minDist);
+		const dist = Math.max(framed, minDist);
 		if (dist > this.controls.maxDistance) this.controls.maxDistance = dist * 1.1;
 		const target = new THREE.Vector3(b.cx, b.cy, b.cz);
 		const offset = this.camera.position.clone().sub(this.controls.target);

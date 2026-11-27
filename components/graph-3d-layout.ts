@@ -766,6 +766,42 @@ export function frameDistance(radius: number, fovY: number, fill: number): numbe
 	return radius * Math.hypot(1, 1 / k);
 }
 
+/** The node kinds used to pick a focus fill/floor. `"root"` shares the subject floor. */
+export type FocusKind = "subject" | "topic" | "idea" | "root";
+
+/**
+ * Per-kind floor for the focus dolly distance, as a fraction of the whole-graph fit distance.
+ * Keeps a tiny subject/topic from filling the screen; `"root"` uses the subject floor.
+ */
+export const FOCUS_MIN_FIT: Record<FocusKind, number> = {
+	subject: 0.45,
+	topic: 0.3,
+	idea: 0.2,
+	root: 0.45,
+};
+
+/** The renderer holds its vertical FOV constant at 50°, so the helper bakes it in. */
+const FOV_Y = 50;
+
+/**
+ * Camera distance that frames a focus group but never dollies closer than a kind-specific
+ * fraction of the whole-graph fit distance. Pure and independent of three.js / the DOM.
+ *
+ * `FOV_Y` is baked in (the renderer's vertical FOV is constant at 50°), keeping the required
+ * `(kind, clusterRadius, fitDist)` call shape. Degenerate input never throws or returns Infinity:
+ * a non-finite / non-positive `fitDist` gives 0; a non-finite / negative `clusterRadius` is treated
+ * as 0 (so the floor applies); an unknown `kind` falls back to `"idea"`. The result is always
+ * finite and non-negative. `controls.minDistance` is NOT applied here — the renderer clamps it.
+ */
+export function focusDistance(kind: FocusKind, clusterRadius: number, fitDist: number): number {
+	if (!Number.isFinite(fitDist) || fitDist <= 0) return 0;
+	const r = Number.isFinite(clusterRadius) && clusterRadius > 0 ? clusterRadius : 0;
+	const k: FocusKind = kind === "subject" || kind === "topic" || kind === "idea" || kind === "root" ? kind : "idea";
+	const fill = FRAME_FILL[k === "root" ? "subject" : k];
+	const floor = fitDist * FOCUS_MIN_FIT[k];
+	return Math.max(frameDistance(r, FOV_Y, fill), floor);
+}
+
 /** How many world units `pixels` span at `distance` under a vertical field of view of `fovY`. */
 export function screenPixelsToWorld(pixels: number, distance: number, fovY: number, viewportHeight: number): number {
 	if (!(viewportHeight > 0) || !(distance > 0) || !(fovY > 0)) return 0;
