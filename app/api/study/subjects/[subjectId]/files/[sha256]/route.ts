@@ -1,25 +1,25 @@
 /**
- * GET /api/study/subjects/<subjectId>/files/<sha256> — bytes of a phone
- * attachment filed into that subject. The sha is validated before any fs
+ * GET /api/study/subjects/<subjectId>/files/<sha256> — bytes of a filed media
+ * attachment (image/audio) in that subject. The sha is validated before any fs
  * access, and the material must carry `phone` *in the current subject*, so a
  * note moved to another subject cannot reach its old files. Range requests
  * (including suffix ranges) are answered with exact Content-Length so
  * Safari/Electron can seek in audio.
  */
 import { parseByteRange } from "@/src/core";
-import { findPhoneFile, type ServedPhoneFileDeps } from "@/src/server";
+import { findStudyMediaFile, type ServedStudyMediaFileDeps } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 /** The handler, exported so tests can inject a fake library and files dir. */
-export function servedPhoneFile(
+export function serveStudyMediaFile(
 	request: Request,
 	params: { subjectId: string; sha256: string },
-	deps: ServedPhoneFileDeps = {},
+	deps: ServedStudyMediaFileDeps = {},
 ): Response {
 	const { subjectId, sha256 } = params;
-	const found = findPhoneFile(subjectId, sha256, deps);
+	const found = findStudyMediaFile(subjectId, sha256, deps);
 	if (!found) return Response.json({ error: "File not found." }, { status: 404 });
 
 	const base: Record<string, string> = {
@@ -55,5 +55,5 @@ export function servedPhoneFile(
 }
 
 export async function GET(request: Request, { params }: { params: Promise<{ subjectId: string; sha256: string }> }) {
-	return servedPhoneFile(request, await params);
+	return serveStudyMediaFile(request, await params);
 }

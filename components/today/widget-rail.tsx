@@ -3,7 +3,7 @@
 /**
  * T74 — the right Today slot: two snap-scrolled pages of study widgets and
  * quieter "More" tiles. Every value comes from GET /api/today; a missing study
- * value renders `—` rather than an invented one. T75 adds phone-home-screen
+ * value renders `—` rather than an invented one. The Map tile points at /subjects.
  * Edit mode: badges, an inline picker, tile reorder/resize and per-page moves.
  * All pure layout decisions live in src/core/today/widget-layout.ts.
  */

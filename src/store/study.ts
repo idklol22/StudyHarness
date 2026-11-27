@@ -16,14 +16,14 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { PATHS } from "../../config.ts";
 import { emptyLibrary, SHA256, type Library } from "../core/study/model.ts";
-import { MEDIA_EXTENSIONS, type MediaExtension } from "../core/phone/filing.ts";
+import { MEDIA_EXTENSIONS, type MediaExtension } from "../core/study/media.ts";
 import { emptyMemory, type MaterialMemory } from "../core/study/material-memory.ts";
 import { removeLeftoverTemps, writeFileAtomicSync } from "./atomic-write.ts";
 import { emit } from "../core/events.ts";
 
 const KEY = /^[A-Za-z0-9_-]{1,80}$/;
 const MAX_PAGE_IMAGES_PER_FILE = 240;
-/** Extensions the study store manages: PDFs, text notes and phone media. */
+/** Extensions the study store manages: PDFs, text notes and filed media. */
 const MATERIAL_EXTENSIONS = ["pdf", "txt", ...MEDIA_EXTENSIONS] as const;
 
 /** Replace a binary file crash-safely (the shared text writer cannot carry bytes). */
@@ -89,7 +89,7 @@ export function createStudyStore(root: string, announce: () => void = () => {}) 
 			writeBytesAtomic(file, bytes);
 			return true;
 		},
-		/** Store a phone image/audio under its hash. Verify the bytes before writing; text/PDF names are untouched. */
+		/** Store a filed image/audio under its hash. Verify the bytes before writing; text/PDF names are untouched. */
 		saveMedia(hash: string, bytes: Uint8Array, ext: MediaExtension): boolean {
 			const file = dir("materials", `${sha(hash)}.${ext}`);
 			if (fs.existsSync(file)) return false;

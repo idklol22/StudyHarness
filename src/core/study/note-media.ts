@@ -1,14 +1,18 @@
 /**
- * T133 — pure rules for turning a filed phone note's Markdown into ordered
- * view segments. Only whole media-link tokens are split out; every other byte
+ * Pure rules for turning a filed study note's Markdown into ordered view
+ * segments. Only whole media-link tokens are split out; every other byte
  * of prose (headings, '#', fences, tables, task lists) is kept unchanged.
  *
  * Browser-safe: no IO, no React. The reader passes a `mediaOf` lookup backed
- * by the library so a `phone://<sha>` token is only treated as media when that
- * subject actually owns a phone material with that sha.
+ * by the library so a token is only treated as media when that subject
+ * actually owns the matching material with that sha.
+ *
+ * Legacy `phone://<sha>` and `/api/phone/file/<sha>` sources from notes filed
+ * before the Phone feature was removed are still recognised; new links use the
+ * subject-scoped `/api/study/subjects/<subjectId>/files/<sha>` route.
  */
-import { SHA256 } from "../study/model.ts";
-import { phoneMediaType, type PhoneMediaType } from "./filing.ts";
+import { SHA256 } from "./model.ts";
+import { mediaTypeOfName, type MediaType } from "./media.ts";
 
 export type NoteSegment =
 	| { kind: "markdown"; text: string }
@@ -19,7 +23,7 @@ export type NoteSegment =
 export interface NoteMediaInfo {
 	name: string;
 	mime: string;
-	type?: PhoneMediaType;
+	type?: MediaType;
 	durationSec?: number;
 	transcript?: string;
 }
@@ -35,9 +39,9 @@ export function noteMediaUrl(sha: string, subjectId: string): string {
 
 /**
  * Resolve a note's media source to the subject-scoped served URL. Accepts the
- * `phone://<sha>` token T132 writes, the older `/api/phone/file/<sha>` link,
- * and an already-served URL (re-checked). Anything with a path, a query, an
- * absolute URL or a non-hex sha is rejected — the returned string is always
+ * legacy `phone://<sha>` token and `/api/phone/file/<sha>` link, and an
+ * already-served URL (re-checked). Anything with a path, a query, an absolute
+ * URL or a non-hex sha is rejected — the returned string is always
  * `noteMediaUrl(sha, subjectId)`.
  */
 export function resolveNoteMediaUrl(src: string, subjectId: string): string | null {
@@ -84,22 +88,22 @@ const infoOf = (value: NoteMediaValue | undefined): NoteMediaInfo | undefined =>
 	};
 };
 
-const mediaTypeOf = (info: NoteMediaInfo): PhoneMediaType | null =>
-	info.type ?? phoneMediaType(info.name, info.mime)
+const typeOf = (info: NoteMediaInfo): MediaType | null =>
+	info.type ?? mediaTypeOfName(info.name, info.mime)
 	?? (/^image\//i.test(info.mime) ? "image" : /^audio\//i.test(info.mime) ? "audio" : null);
 
 /**
  * Split a note into Markdown prose and media segments, preserving the prose
- * byte-for-byte. A bare link whose sha has no matching phone material stays
- * plain Markdown. A `![]()` whose media is audio (or a `[]()` whose media is
- * an image) is still split according to the library's media type, so renamed
- * or hand-edited tokens keep working.
+ * byte-for-byte. A bare link whose sha has no matching material stays plain
+ * Markdown. A `![]()` whose media is audio (or a `[]()` whose media is an
+ * image) is still split according to the library's media type, so renamed or
+ * hand-edited tokens keep working.
  */
 export function splitNoteMedia(text: string, mediaOf: NoteMediaLookup): NoteSegment[] {
 	const source = String(text ?? "");
 	const segments: NoteSegment[] = [];
 	let prose = "";
-	// Whole-token pattern: optional `!`, label, and a phone source. Labels never
+	// Whole-token pattern: optional `!`, label, and a media source. Labels never
 	// contain ']' or newlines; sources never contain whitespace or ')'.
 	const token = /(!?)\[([^\]\n]*)\]\((phone:\/\/[a-fA-F0-9]{64}|\/api\/phone\/file\/[a-fA-F0-9]{64}|\/api\/study\/subjects\/[^)\s]+\/files\/[a-fA-F0-9]{64})\)/g;
 	const flush = () => { if (prose) { segments.push({ kind: "markdown", text: prose }); prose = ""; } };
@@ -109,7 +113,7 @@ export function splitNoteMedia(text: string, mediaOf: NoteMediaLookup): NoteSegm
 		const sha = shaOf(match[3] ?? "");
 		const info = sha ? infoOf(mediaOf(sha)) : undefined;
 		if (!sha || !info) continue; // unknown sha → leave the raw Markdown alone
-		const type = mediaTypeOf(info);
+		const type = typeOf(info);
 		if (!type) continue;
 		const label = match[2] || info.name;
 		prose += source.slice(last, at);

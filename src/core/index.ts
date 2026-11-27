@@ -172,10 +172,10 @@ export * from "./study/ideas.ts";
 export * from "./study/coverage.ts";
 export * from "./study/fields.ts";
 export * from "./study/knowledge-graph.ts";
-// T132: pure phone-media filing rules and the canonical media extension table.
-// Browser-safe (the module only imports pure core study rules).
-export { MEDIA_EXTENSIONS, fileDateLabel, filedMediaName, mediaExtension, phoneMediaType } from "./phone/filing.ts";
-export type { MediaExtension, PhoneMediaType } from "./phone/filing.ts";
+// Study media: pure helpers for rendering filed image/audio materials and notes.
+// Browser-safe (the modules only import pure core study rules).
+export { MEDIA_EXTENSIONS, fileDateLabel, filedMediaName, mediaExtension, mediaType } from "./study/media.ts";
+export type { MediaExtension, MediaType } from "./study/media.ts";
 export {
 	noteMediaUrl,
 	resolveNoteMediaUrl,
@@ -184,27 +184,9 @@ export {
 	type NoteMediaLookup,
 	type NoteMediaValue,
 	type NoteSegment,
-} from "./phone/note-markdown.ts";
-export { parseByteRange } from "./phone/file-range.ts";
-export type { ByteRange, ParsedByteRange } from "./phone/file-range.ts";
-// T98/T99: pure phone-message rules and browser-safe wire types (the shell
-// imports these from the core barrel; the node:crypto import in the module is
-// only used by messageFromUpload, which the browser never calls).
-export {
-	countUnread,
-	PHONE_MAX_ATTACHMENTS,
-	PHONE_MAX_FILE_BYTES,
-	PHONE_MAX_TEXT,
-} from "./phone/messages.ts";
-export type {
-	MessageAttachment,
-	MessageRow,
-	MessageSender,
-	MessageStatus,
-	MessageUploadInput,
-	MessageView,
-	PhoneState,
-} from "./phone/messages.ts";
+} from "./study/note-media.ts";
+export { parseByteRange } from "./study/byte-range.ts";
+export type { ByteRange, ParsedByteRange } from "./study/byte-range.ts";
 // T62/T63/T64 Today: local dates, wire shapes, the `/?view=map` escape hatch
 // and the pure calendar grid. All are pure and browser-safe.
 export * from "./today/date.ts";

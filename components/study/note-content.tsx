@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * T133 — the rendered phone note. Prose goes through the app's Markdown
+ * The rendered study note. Prose goes through the app's Markdown
  * pipeline (never a raw textarea or plain <pre>); whole `phone://` media tokens
  * become inline images or audio bars. Every prose byte around a token is kept
  * unchanged, so headings, '#', code fences and tables survive an edit.
@@ -37,7 +37,7 @@ function ImageToken({ sha, alt, subjectId }: { sha: string; alt: string; subject
 					src={src}
 					alt={alt}
 					loading="lazy"
-					data-testid="phone-note-image"
+					data-testid="note-image"
 					onError={() => setFailed(true)}
 					className="max-w-full rounded-md border border-border object-contain"
 				/>
@@ -69,13 +69,13 @@ export function NoteContent({ text, subjectId, mediaOf, fileName: _fileName = "n
 	text: string;
 	subjectId: string;
 	mediaOf: NoteMediaLookup;
-	/** Accepted for parity with the reader; phone notes are Markdown regardless of extension. */
+	/** Accepted for parity with the reader; filed notes are Markdown regardless of extension. */
 	fileName?: string;
 }) {
 	const segments = splitNoteMedia(text, mediaOf);
 	return (
 		<article
-			data-testid="phone-note"
+			data-testid="note"
 			className="mx-auto max-w-[760px] rounded-[10px] border border-border bg-card px-5 py-5 text-sm leading-[1.6]"
 		>
 			{segments.length === 0 && <span className="text-muted-foreground">No text or attachments.</span>}
@@ -86,7 +86,7 @@ export function NoteContent({ text, subjectId, mediaOf, fileName: _fileName = "n
 				if (segment.kind === "audio") {
 					return <AudioToken key={`audio-${index}`} sha={segment.sha} name={segment.name} subjectId={subjectId} lookup={mediaOf} />;
 				}
-				// Phone notes are Markdown even when a legacy `.txt` has no syntax;
+				// Filed notes are Markdown even when a legacy `.txt` has no syntax;
 				// shouldRenderMarkdown keeps its meaning for the ordinary PDF reader.
 				return <HostMarkdown key={`md-${index}`} text={segment.text} />;
 			})}

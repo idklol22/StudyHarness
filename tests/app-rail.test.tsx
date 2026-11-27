@@ -35,7 +35,7 @@ afterEach(async () => {
 
 function render(pathname: string, drawerOpen = false) {
 	const html = renderToStaticMarkup(
-		<AppRailView pathname={pathname} drawerOpen={drawerOpen} onToggleDrawer={() => {}} phoneUnread={0} />,
+		<AppRailView pathname={pathname} drawerOpen={drawerOpen} onToggleDrawer={() => {}} />,
 	);
 	const doc = parseHTML(`<html><body>${html}</body></html>`).document;
 	return { html, doc, nav: doc.querySelector("nav")! };
@@ -57,37 +57,37 @@ describe("T76 app rail markup", () => {
 		assert.doesNotMatch(nav.className, /backdrop-blur|bg-\[#/, "no glass, no hard-coded hex");
 	});
 
-	it("puts the logo first, then Today, Subjects, Workspace, Phone, Exams, the spacer, Chats and Settings", () => {
+	it("puts the logo first, then Today, Subjects, Workspace, Exams, the spacer, Chats and Settings", () => {
 		const { doc } = render("/chat/new");
 		const items = children("/chat/new");
-		assert.equal(items.length, 9, "logo + seven items + the flex-1 spacer");
+		assert.equal(items.length, 8, "logo + six items + the flex-1 spacer");
 		assert.deepEqual(items.map((el) => el.textContent?.trim()), [
-			"", "Today", "Subjects", "Workspace", "Phone", "Exams", "", "Chats", "Settings",
+			"", "Today", "Subjects", "Workspace", "Exams", "", "Chats", "Settings",
 		]);
 		assert.deepEqual(items.map((el) => el.tagName), [
-			"A", "A", "A", "A", "A", "SPAN", "DIV", "BUTTON", "BUTTON",
+			"A", "A", "A", "A", "SPAN", "DIV", "BUTTON", "BUTTON",
 		]);
-		assert.match(items[6]!.className, /flex-1/, "the spacer keeps Chats/Settings bottom-pinned");
+		assert.match(items[5]!.className, /flex-1/, "the spacer keeps Chats/Settings bottom-pinned");
 
 		const links = [...doc.querySelectorAll("a")];
-		assert.deepEqual(links.map((a) => a.getAttribute("href")), ["/", "/", "/subjects", "/workspace", "/phone"]);
-		assert.deepEqual(links.map((a) => a.getAttribute("aria-label")), ["Home", "Today", "Subjects", "Workspace", "Phone, 0 unread"]);
+		assert.deepEqual(links.map((a) => a.getAttribute("href")), ["/", "/", "/subjects", "/workspace"]);
+		assert.deepEqual(links.map((a) => a.getAttribute("aria-label")), ["Home", "Today", "Subjects", "Workspace"]);
 		assert.match(links[0]!.querySelector("svg")!.getAttribute("class") ?? "", /size-6/, "LhMark at 24px");
 
-		const settings = items[8]!;
+		const settings = items[7]!;
 		assert.equal(settings.tagName, "BUTTON", "Settings opens the dialog, it does not navigate");
 		assert.equal(settings.getAttribute("type"), "button");
 		assert.equal(settings.getAttribute("aria-label"), "Settings");
 		assert.equal(settings.hasAttribute("href"), false, "no /settings link from the rail");
 
 		const source = readFileSync(new URL("../components/app-rail.tsx", import.meta.url), "utf8");
-		for (const icon of ["CalendarIcon", "WaypointsIcon", "LayoutPanelLeftIcon", "SmartphoneIcon", "FileCheck2Icon", "MessageSquareIcon", "SettingsIcon"]) {
+		for (const icon of ["CalendarIcon", "WaypointsIcon", "LayoutPanelLeftIcon", "FileCheck2Icon", "MessageSquareIcon", "SettingsIcon"]) {
 			assert.match(source, new RegExp(icon), `${icon} is the item glyph`);
 		}
 	});
 
 	it("reserves Exams as a non-interactive door: title, no href, no focus, never active", () => {
-		const exams = children("/")[5]!;
+		const exams = children("/")[4]!;
 		assert.equal(exams.tagName, "SPAN");
 		assert.equal(exams.getAttribute("title"), "Exams come later");
 		assert.equal(exams.getAttribute("aria-disabled"), "true");
@@ -96,7 +96,7 @@ describe("T76 app rail markup", () => {
 		assert.equal(exams.hasAttribute("aria-current"), false);
 		assert.match(exams.className, /opacity-35 cursor-default/);
 		for (const pathname of ["/", "/subjects", "/workspace", "/subjects/x", "/chat/new"]) {
-			assert.equal(children(pathname)[5]!.hasAttribute("aria-current"), false);
+			assert.equal(children(pathname)[4]!.hasAttribute("aria-current"), false);
 		}
 	});
 
@@ -131,10 +131,10 @@ describe("T76 app rail markup", () => {
 	});
 
 	it("reports the drawer state on the Chats handle and highlights it while open", () => {
-		const closed = children("/chat/new")[7]!;
+		const closed = children("/chat/new")[6]!;
 		assert.equal(closed.getAttribute("aria-expanded"), "false");
 		assert.equal(closed.hasAttribute("aria-current"), false);
-		const open = children("/chat/new", true)[7]!;
+		const open = children("/chat/new", true)[6]!;
 		assert.equal(open.getAttribute("aria-expanded"), "true");
 		assert.equal(open.getAttribute("aria-current"), "page");
 		assert.match(open.className, /bg-accent text-foreground/);
@@ -205,7 +205,7 @@ it("the Settings rail button opens the dialog in place, without navigating to /s
 	root = createRoot(document.querySelector("#root")!);
 	await act(async () => root!.render(
 		<InteractionLayersProvider><SettingsDialogProvider>
-			<AppRailView pathname="/chat/new" drawerOpen={false} onToggleDrawer={() => {}} phoneUnread={0} />
+			<AppRailView pathname="/chat/new" drawerOpen={false} onToggleDrawer={() => {}} />
 		</SettingsDialogProvider></InteractionLayersProvider>,
 	));
 	const button = document.querySelector<HTMLElement>("nav [aria-label='Settings']")!;

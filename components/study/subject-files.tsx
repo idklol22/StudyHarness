@@ -36,7 +36,7 @@ function FileCard({ card, highlighted }: { card: ReturnType<typeof subjectFileCa
 	return (
 		<Link
 			href={card.href}
-			data-testid={card.mediaKind ? "phone-media-card" : "file-card"}
+			data-testid={card.mediaKind ? "media-card" : "file-card"}
 			data-material-id={card.id}
 			data-hl={highlighted}
 			data-media-kind={card.mediaKind ?? ""}

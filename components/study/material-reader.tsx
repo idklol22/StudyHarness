@@ -1,9 +1,9 @@
 "use client";
 
 /**
- * T133 — the phone-aware reader wrapper. Normal materials go straight to the
- * PDF reader; a filed phone note renders its Markdown + inline media, a phone
- * image opens the viewer, and a phone audio gets a centred player card.
+ * The subject material reader wrapper. Normal materials go straight to the
+ * PDF reader; a filed Markdown note renders its prose + inline media, a filed
+ * image opens the viewer, and filed audio gets a centred player card.
  */
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -13,7 +13,7 @@ import { PdfReader } from "./pdf-reader";
 import { NoteContent } from "./note-content";
 import { AudioPlayer } from "./audio-player";
 import { ImageViewer } from "./image-viewer";
-import { materialTitle, phoneMediaType, noteMediaUrl, type Library, type Material, type NoteMediaInfo, type NoteMediaLookup, type NoteMediaValue } from "@/src/core";
+import { materialTitle, mediaType, noteMediaUrl, type Library, type Material, type NoteMediaInfo, type NoteMediaLookup, type NoteMediaValue } from "@/src/core";
 
 const backHref = (subjectId: string) => `/subjects/${encodeURIComponent(subjectId)}#files`;
 
@@ -34,7 +34,7 @@ function mediaLookupFor(library: Library, subjectId: string): NoteMediaLookup {
 	const bySha = new Map<string, NoteMediaInfo>();
 	for (const m of library.materials) {
 		if (m.scope.subjectId !== subjectId || !m.phone) continue;
-		const type = phoneMediaType(m.fileName, m.phone.mime);
+		const type = mediaType(m.fileName, m.phone.mime);
 		if (!type) continue;
 		bySha.set(m.sha256, {
 			name: m.fileName,
@@ -54,7 +54,7 @@ export function noteMediaInfoOf(value: NoteMediaValue | undefined): NoteMediaInf
 	return value && typeof value.name === "string" ? value : undefined;
 }
 
-/** The Edit toggle, rendered view and autosaving editor for a phone note. */
+/** The Edit toggle, rendered view and autosaving editor for a filed note. */
 function NoteView({ subjectId, material, text, lookup, onText }: {
 	subjectId: string;
 	material: Material;
@@ -170,7 +170,7 @@ function NoteView({ subjectId, material, text, lookup, onText }: {
  * Loads the library, then picks the right view. Loading and error states are
  * deliberately muted; Retry re-fetches the library.
  */
-export function PhoneMaterialReader({ subjectId, materialId, startPage }: { subjectId: string; materialId: string; startPage?: number }) {
+export function MaterialReader({ subjectId, materialId, startPage }: { subjectId: string; materialId: string; startPage?: number }) {
 	const [library, setLibrary] = useState<Library | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [noteText, setNoteText] = useState<string | null>(null);
@@ -187,8 +187,8 @@ export function PhoneMaterialReader({ subjectId, materialId, startPage }: { subj
 
 	const material = library?.materials.find((m) => m.id === materialId);
 	const lookup = useMemo(() => library ? mediaLookupFor(library, subjectId) : () => undefined, [library, subjectId]);
-	const phoneImage = material?.phone && phoneMediaType(material.fileName, material.phone.mime) === "image" ? material : null;
-	const imageSrc = phoneImage ? noteMediaUrl(phoneImage.sha256, subjectId) : null;
+	const mediaImage = material?.phone && mediaType(material.fileName, material.phone.mime) === "image" ? material : null;
+	const imageSrc = mediaImage ? noteMediaUrl(mediaImage.sha256, subjectId) : null;
 
 	// An image attachment opens straight into the viewer; closing it falls back
 	// to the small preview card rather than reopening the viewer immediately.
@@ -209,13 +209,13 @@ export function PhoneMaterialReader({ subjectId, materialId, startPage }: { subj
 	if (error) return (
 		<div className="flex h-dvh flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
 			<span>{error}</span>
-			<button type="button" onClick={load} data-testid="phone-reader-retry" className="rounded-md border border-border px-3 py-1.5 hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">Retry</button>
+			<button type="button" onClick={load} data-testid="reader-retry" className="rounded-md border border-border px-3 py-1.5 hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">Retry</button>
 		</div>
 	);
 	if (!library || !material) return <div className="flex h-dvh items-center justify-center text-sm text-muted-foreground">Loading…</div>;
 
-	// Phone image: open the viewer directly (a reader page with a single image).
-	if (material.phone && phoneMediaType(material.fileName, material.phone.mime) === "image") {
+	// Filed image: open the viewer directly (a reader page with a single image).
+	if (material.phone && mediaType(material.fileName, material.phone.mime) === "image") {
 		const src = noteMediaUrl(material.sha256, subjectId);
 		return (
 			<div className="flex h-dvh flex-col bg-background text-foreground">
@@ -233,8 +233,8 @@ export function PhoneMaterialReader({ subjectId, materialId, startPage }: { subj
 		);
 	}
 
-	// Phone audio: a centred player card, title and date.
-	if (material.phone && phoneMediaType(material.fileName, material.phone.mime) === "audio") {
+	// Filed audio: a centred player card, title and date.
+	if (material.phone && mediaType(material.fileName, material.phone.mime) === "audio") {
 		return (
 			<div className="flex h-dvh flex-col bg-background text-foreground">
 				<TopBar>
@@ -242,7 +242,7 @@ export function PhoneMaterialReader({ subjectId, materialId, startPage }: { subj
 					<h1 className="min-w-0 flex-1 truncate font-title text-base">{materialTitle(material)}</h1>
 				</TopBar>
 				<div className="flex min-h-0 flex-1 items-start justify-center overflow-y-auto px-5 py-8">
-					<div className="w-full max-w-[640px] rounded-[10px] border border-border bg-card p-5" data-testid="phone-audio-card">
+					<div className="w-full max-w-[640px] rounded-[10px] border border-border bg-card p-5" data-testid="audio-card">
 						<h2 className="truncate text-[15px] font-semibold">{materialTitle(material)}</h2>
 						<p className="mb-4 text-xs text-muted-foreground">{new Date(material.phone.sentAt).toLocaleDateString()}</p>
 						<AudioPlayer

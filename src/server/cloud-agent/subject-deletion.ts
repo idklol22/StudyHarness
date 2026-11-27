@@ -1,6 +1,6 @@
 /**
  * Subject-delete → Planner task cleanup (T100). When a Study subject is
- * deleted, the linked phone category is unlinked and every task in it (plus
+ * deleted, the linked Planner category is unlinked and every task in it (plus
  * subtasks, including those whose category was cleared) is soft-deleted.
  *
  * The planner is reached only through the hub. The pure planner needs just
@@ -10,7 +10,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { PHONE_PENDING_DELETES_FILE } from "../../../config.ts";
+import { PLANNER_PENDING_DELETES_FILE } from "../../../config.ts";
 import { emptyTodayCache, mergeChange } from "../../core/today/cache.ts";
 import type { CategoryRow, HubPullChange, TaskRow } from "../../core/today/model.ts";
 import { writeFileAtomicSync } from "../../store/atomic-write.ts";
@@ -32,7 +32,7 @@ const objectOf = (value: unknown): Record<string, unknown> | null =>
 	value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 
 /** Tolerant read: a missing/corrupt record is simply an empty queue. */
-export function readPendingSubjectDeletes(file: string = PHONE_PENDING_DELETES_FILE): PendingSubjectDeletes {
+export function readPendingSubjectDeletes(file: string = PLANNER_PENDING_DELETES_FILE): PendingSubjectDeletes {
 	let raw: string;
 	try { raw = fs.readFileSync(file, "utf8"); }
 	catch (error) {
@@ -50,13 +50,13 @@ export function readPendingSubjectDeletes(file: string = PHONE_PENDING_DELETES_F
 }
 
 /** Atomic write of the whole queue; the caller owns any read-modify-write. */
-export function writePendingSubjectDeletes(state: PendingSubjectDeletes, file: string = PHONE_PENDING_DELETES_FILE): void {
+export function writePendingSubjectDeletes(state: PendingSubjectDeletes, file: string = PLANNER_PENDING_DELETES_FILE): void {
 	fs.mkdirSync(path.dirname(file), { recursive: true });
 	writeFileAtomicSync(file, `${JSON.stringify(state, null, "\t")}\n`);
 }
 
 /** Append one id, idempotently. A duplicate pending id never produces more work. */
-export function queueSubjectDelete(subjectId: string, file: string = PHONE_PENDING_DELETES_FILE): void {
+export function queueSubjectDelete(subjectId: string, file: string = PLANNER_PENDING_DELETES_FILE): void {
 	if (typeof subjectId !== "string" || !subjectId) return;
 	const state = readPendingSubjectDeletes(file);
 	if (state.ids.includes(subjectId)) return;
@@ -88,7 +88,7 @@ function resolve(deps: SubjectDeleteDeps): Resolved {
 		config: deps.config ?? (() => loadCloudAgentConfig()),
 		hub: deps.hub ?? ((config) => new HubClient(config)),
 		now: deps.now ?? (() => new Date()),
-		pendingFile: deps.pendingFile ?? PHONE_PENDING_DELETES_FILE,
+		pendingFile: deps.pendingFile ?? PLANNER_PENDING_DELETES_FILE,
 	};
 }
 

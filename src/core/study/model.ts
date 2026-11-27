@@ -86,8 +86,9 @@ export interface Material {
 	/** The part of the file this scope uses (a file shared by two topics covers different pages in each). */
 	pages?: { from: number; to: number };
 	/**
-	 * T132: this material was filed from a subject-tagged phone message. Images/audio are stored as
-	 * single-page materials; the message's own text becomes a separate `.md` note linking them by sha.
+	 * Legacy metadata of a filed image/audio material: stored on materials created
+	 * by the removed Phone feature so their subject-scoped media links keep working.
+	 * New materials no longer set it.
 	 */
 	phone?: { mime: string; durationSec?: number; messageId: string; sentAt: string; transcript?: string };
 }

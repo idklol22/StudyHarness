@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * T133 — a compact inline audio bar for filed phone voice notes. One shared
+ * T133 — a compact inline audio bar for filed voice notes. One shared
  * AudioContext decodes the served bytes into a waveform; a decode failure just
  * leaves a plain seek bar (never an error banner). Range support on the served
  * URL is what makes Safari/Electron seeking work.
