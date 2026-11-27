@@ -6,15 +6,30 @@
  * reserved Exams door, the active-state rules, and the drawer handle's
  * aria-expanded. The connected AppRail only supplies hooks.
  */
-import React from "react";
+import React, { act } from "react";
 (globalThis as Record<string, unknown>).React = React;
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { describe, it } from "node:test";
+import { describe, it, afterEach } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { createRoot, type Root } from "react-dom/client";
 import { parseHTML } from "linkedom";
 import { AppRailView } from "../components/app-rail.tsx";
+import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
+import { SettingsDialogProvider } from "../components/settings/settings-dialog.tsx";
+import { installModalDom } from "./modal-dom.ts";
+
+let root: Root | undefined;
+let restore: (() => void) | undefined;
+const originalFetch = globalThis.fetch;
+
+afterEach(async () => {
+	await act(async () => root?.unmount()); root = undefined;
+	await new Promise(resolve => setTimeout(resolve, 5));
+	restore?.(); restore = undefined;
+	globalThis.fetch = originalFetch;
+});
 
 function render(pathname: string, drawerOpen = false) {
 	const html = renderToStaticMarkup(
@@ -48,14 +63,20 @@ describe("T76 app rail markup", () => {
 			"", "Today", "Subjects", "Exams", "", "Chats", "Settings",
 		]);
 		assert.deepEqual(items.map((el) => el.tagName), [
-			"A", "A", "A", "SPAN", "DIV", "BUTTON", "A",
+			"A", "A", "A", "SPAN", "DIV", "BUTTON", "BUTTON",
 		]);
 		assert.match(items[4]!.className, /flex-1/, "the spacer keeps Chats/Settings bottom-pinned");
 
 		const links = [...doc.querySelectorAll("a")];
-		assert.deepEqual(links.map((a) => a.getAttribute("href")), ["/", "/", "/subjects", "/settings"]);
-		assert.deepEqual(links.map((a) => a.getAttribute("aria-label")), ["Home", "Today", "Subjects", "Settings"]);
+		assert.deepEqual(links.map((a) => a.getAttribute("href")), ["/", "/", "/subjects"]);
+		assert.deepEqual(links.map((a) => a.getAttribute("aria-label")), ["Home", "Today", "Subjects"]);
 		assert.match(links[0]!.querySelector("svg")!.getAttribute("class") ?? "", /size-6/, "LhMark at 24px");
+
+		const settings = items[6]!;
+		assert.equal(settings.tagName, "BUTTON", "Settings opens the dialog, it does not navigate");
+		assert.equal(settings.getAttribute("type"), "button");
+		assert.equal(settings.getAttribute("aria-label"), "Settings");
+		assert.equal(settings.hasAttribute("href"), false, "no /settings link from the rail");
 
 		const source = readFileSync(new URL("../components/app-rail.tsx", import.meta.url), "utf8");
 		for (const icon of ["CalendarIcon", "WaypointsIcon", "FileCheck2Icon", "MessageSquareIcon", "SettingsIcon"]) {
@@ -124,4 +145,35 @@ describe("T76 app rail markup", () => {
 		assert.equal(doc.querySelector(".lh-lights-gutter"), null, "the drawer keeps lh-drag but not the lights gutter");
 		assert.match(readFileSync(new URL("../components/sidebar.tsx", import.meta.url), "utf8"), /className="lh-drag flex items-center justify-between px-4 py-3"/);
 	});
+});
+
+it("the Settings rail button opens the dialog in place, without navigating to /settings", async () => {
+	const dom = parseHTML("<!doctype html><html><head></head><body><div id='root'></div></body></html>");
+	const globals = { React, self: dom.window, window: dom.window, document: dom.document, Element: dom.window.Element, HTMLElement: dom.window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true };
+	const saved = new Map(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+	Object.assign(globalThis, globals);
+	restore = installModalDom(dom);
+	globalThis.fetch = (async (input: unknown) => {
+		const path = String(input);
+		if (path === "/api/settings") return Response.json({ settings: { version: 1 } });
+		if (path === "/api/keys") return Response.json({ keys: [], providers: [] });
+		if (path === "/api/settings/prompts") return Response.json({ prober: [], teacher: [], practice: [] });
+		if (path === "/api/models") return Response.json({ models: [], slots: {}, providers: [] });
+		if (path === "/api/themes") return Response.json({ themes: [] });
+		return Response.json({});
+	}) as typeof fetch;
+	const { createRoot } = await import("react-dom/client");
+	root = createRoot(document.querySelector("#root")!);
+	await act(async () => root!.render(
+		<InteractionLayersProvider><SettingsDialogProvider>
+			<AppRailView pathname="/chat/new" drawerOpen={false} onToggleDrawer={() => {}} />
+		</SettingsDialogProvider></InteractionLayersProvider>,
+	));
+	const button = document.querySelector<HTMLElement>("nav [aria-label='Settings']")!;
+	assert.equal(button.tagName, "BUTTON", "the rail's Settings item is a button, not an anchor");
+	assert.equal(button.hasAttribute("href"), false);
+	const before = dom.window.location?.href;
+	await act(async () => button.click());
+	assert.ok(document.querySelector('[data-testid="settings-dialog"]'), "clicking it opened the settings dialog");
+	assert.equal(dom.window.location?.href, before, "no navigation happened");
 });
