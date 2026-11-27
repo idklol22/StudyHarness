@@ -136,7 +136,7 @@ export function TodayScreen({
 		<div className={`${styles.dim} flex h-dvh min-h-0 flex-col`}>
 			<header
 				data-testid="today-header"
-				className="flex h-[58px] shrink-0 items-center gap-2.5 px-3 pt-2"
+				className={`${styles.header} flex h-[58px] shrink-0 items-center gap-2.5 px-3 pt-2`}
 			>
 				<SidebarToggle />
 				<span className="shrink-0 px-2 text-[19px] font-semibold tracking-tight">Today</span>
@@ -145,7 +145,7 @@ export function TodayScreen({
 					data-testid="today-search"
 					aria-label="Search"
 					onClick={onSearch}
-					className={`${styles.glass} flex h-[40px] min-w-0 flex-1 items-center gap-2.5 !rounded-full px-5 text-left cursor-pointer transition-shadow hover:shadow-[inset_0_0_0_1px_var(--color-border-strong)]`}
+					className={`${styles.glass} ${styles.search} flex h-[40px] min-w-0 flex-1 items-center gap-2.5 !rounded-full px-5 text-left cursor-pointer transition-shadow hover:shadow-[inset_0_0_0_1px_var(--color-border-strong)]`}
 				>
 					<SearchIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
 					<span className="min-w-0 flex-1 truncate text-[14px] text-muted-foreground">

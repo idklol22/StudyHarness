@@ -814,15 +814,13 @@ export function fitTargetFrame(o: {
 	fovDegrees: number;
 	aspect: number;
 }): { target: [number, number, number]; radius: number; dist: number } {
-	const useSubjects = o.study && o.firstView;
+	// Every fit, the Study first view included, frames everything visible around its barycentre.
+	// (Owner, 2026-11-27: framing the subject hubs alone cut their topics and ideas off-screen.)
+	// Study keeps its tighter margin; `firstView` and `subjects` stay in the signature for callers.
 	const list = [...o.nodes];
-	const b = useSubjects ? o.subjects : clusterBounds(list);
-	const target: [number, number, number] = useSubjects ? firstViewTarget(b) : [b.cx, b.cy, b.cz];
-	// Later fits measure the furthest node centre from the barycentre (node radii are drawn
-	// separately); the subject fit already includes hub radii in its bounding sphere.
-	const radius = useSubjects
-		? Math.max(FIT_RADIUS_FLOOR, b.radius)
-		: Math.max(FIT_RADIUS_FLOOR, ...list.map((n) => Math.hypot(n.x - target[0], n.y - target[1], n.z - target[2])));
+	const b = clusterBounds(list);
+	const target: [number, number, number] = [b.cx, b.cy, b.cz];
+	const radius = Math.max(FIT_RADIUS_FLOOR, ...list.map((n) => Math.hypot(n.x - target[0], n.y - target[1], n.z - target[2])));
 	const margin = o.study ? STUDY_FIT_MARGIN : DEFAULT_FIT_MARGIN;
 	return { target, radius, dist: fitDistance(radius, o.fovDegrees, o.aspect, margin) };
 }

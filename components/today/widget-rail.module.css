@@ -321,20 +321,19 @@
 		inset 0 0 0 1px color-mix(in srgb, var(--color-foreground) 16%, transparent);
 }
 
-/* T115 Minimal style: a flat, solid tile with a hairline edge. Glass mode
-   keeps the frosted highlight and 18px corners above untouched. */
+/* Minimal (LetCode flat): tiles are faint tinted wells on the flat rail -
+   no blur, no border, no shadow, small corners. */
 :global(html[data-glass="off"]) .tile {
-	background:var(--color-card);
+	background:color-mix(in srgb, var(--color-foreground) 4%, transparent);
 	-webkit-backdrop-filter:none;
 	backdrop-filter:none;
-	border:1px solid var(--color-border);
-	border-radius:12px;
-	box-shadow:0 1px 2px rgb(0 0 0 / .2);
+	border-radius:10px;
+	box-shadow:none;
 }
 
-/* The glass hover highlight must not creep back into Minimal. */
 :global(html[data-glass="off"]) .tile:hover {
-	box-shadow:0 1px 2px rgb(0 0 0 / .2);
+	background:color-mix(in srgb, var(--color-foreground) 7%, transparent);
+	box-shadow:none;
 }
 
 @media (prefers-reduced-motion: reduce) {
