@@ -222,6 +222,68 @@ describe("phone filing service", () => {
 		assert.equal(study.library().materials.length, 1);
 	});
 
+	it("retries a note whose creation failed on an earlier pass", async () => {
+		const { study, subject } = newStudy("note-retry");
+		const bytes = Buffer.from("retry image bytes");
+		const sha = sha256Of(bytes);
+		writeAttachment(sha, bytes);
+		const row = message({
+			id: "msg_retry", subjectId: subject.id, text: "Caption",
+			attachments: [{ sha256: sha, name: "pic.png", mime: "image/png", bytes: bytes.length }],
+		});
+
+		// Fail only the note's addMaterial call once; media filing must still succeed.
+		let failNoteOnce = true;
+		const flakyStudy = {
+			library: () => study.library(),
+			addPhoneMedia: (input: import("../src/server/study.ts").PhoneMediaInput) => study.addPhoneMedia(input),
+			addMaterial: async (input: { bytes: Uint8Array; fileName: string; scope: import("../src/core/study/model.ts").StudyScope }) => {
+				if (input.fileName.endsWith("Phone note.md") && failNoteOnce) {
+					failNoteOnce = false;
+					throw new Error("note store unavailable");
+				}
+				return study.addMaterial(input);
+			},
+		};
+		const deps = { study: flakyStudy, filesDir, log: () => {} };
+		const first = await filePhoneMessages([row], deps);
+		assert.equal(first.filed, 1, "the media was still filed");
+		assert.equal(study.library().materials.filter((m) => m.kind === "text").length, 0, "no note yet");
+
+		const second = await filePhoneMessages([row], deps);
+		assert.equal(second.filed, 1, "the retry files the missing note");
+		const lib = study.library();
+		assert.equal(lib.materials.filter((m) => m.phone).length, 1, "media is not duplicated");
+		assert.equal(lib.materials.filter((m) => m.kind === "text").length, 1, "the note now exists");
+
+		// A third pass finds everything and creates nothing.
+		const third = await filePhoneMessages([row], deps);
+		assert.equal(third.filed, 0);
+		assert.equal(study.library().materials.length, 2);
+	});
+
+	it("refuses to edit phone media materials as text, protecting their stored bytes", async () => {
+		const { study, subject } = newStudy("edit-text");
+		const bytes = Buffer.from("fake audio bytes");
+		const sha = sha256Of(bytes);
+		const media = await study.addPhoneMedia({
+			bytes, fileName: "voice.m4a", scope: { subjectId: subject.id }, mime: "audio/mp4",
+			messageId: "m1", sentAt: SENT_AT,
+		});
+		const note = await study.addMaterial({ bytes: Buffer.from("Caption\n"), fileName: "note.md", scope: { subjectId: subject.id } });
+		assert.equal(note.material.kind, "text");
+
+		// A note can be edited: its text hash and page count change.
+		await study.editText(note.material.id, "Edited caption");
+		assert.equal(study.material(note.material.id).sha256, sha256Of(Buffer.from("Edited caption")));
+
+		// An image/audio material carries `phone` but no `kind: "text"`; editing must be refused.
+		await assert.rejects(() => study.editText(media.material.id, "not audio"), /Only notes can have their text edited/);
+		const unchanged = study.material(media.material.id);
+		assert.equal(unchanged.sha256, sha, "the media hash is untouched");
+		assert.equal(unchanged.phone?.mime, "audio/mp4", "phone metadata is untouched");
+	});
+
 	it("files during hub sync and creates nothing on the second sync", async () => {
 		const { study, subject } = newStudy("sync");
 		const bytes = Buffer.from("sync image bytes");

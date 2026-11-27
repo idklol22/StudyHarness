@@ -122,20 +122,33 @@ export function subjectFileCards(library: Library, files: readonly Material[], p
 		const pageCount = Math.max(1, p?.pageCount ?? m.pageCount ?? 1);
 		const readPages = clamp(p?.readPages ?? 0, 0, pageCount);
 		const isNote = m.kind === "text";
+		const mediaKind = m.phone ? phoneMediaType(m.fileName, m.phone.mime) : null;
+		const dateLabel = m.phone ? (cardDate(m.phone.sentAt) || cardDate(m.addedAt)) : undefined;
+		const mediaSrc = m.phone && mediaKind ? `/api/study/materials/${encodeURIComponent(m.id)}/file` : undefined;
+		const media = mediaKind && dateLabel
+			? { mediaKind, mediaSrc, durationSec: m.phone?.durationSec, dateLabel }
+			: undefined;
+		const state: FileCardState = media
+			? { label: media.mediaKind === "image" ? "Image" : media.durationSec !== undefined ? "Audio clip" : "Audio", tone: "muted" }
+			: fileCardState(m, p);
 		const topicName = materialTopicName(library, m);
-		const state = fileCardState(m, p);
 		return {
 			id: m.id,
 			name: materialTitle(m),
-			description: ideaSentence(ideasFor(m.scope.subjectId), m.id, topicName || undefined),
+			description: media
+				? `Phone · ${media.dateLabel}`
+				: ideaSentence(ideasFor(m.scope.subjectId), m.id, topicName || undefined),
 			state: state.label,
 			tone: state.tone,
-			ratio: isNote ? 1 : Math.min(1, readPages / Math.max(1, pageCount)),
-			pp: isNote ? `${pageCount} page${pageCount === 1 ? "" : "s"}` : `${readPages} / ${pageCount} pp`,
+			ratio: media || isNote ? 1 : Math.min(1, readPages / Math.max(1, pageCount)),
+			pp: media
+				? `${media.dateLabel}${media.durationSec !== undefined ? ` · ${Math.max(0, Math.round(media.durationSec))}s` : ""}`
+				: isNote ? `${pageCount} page${pageCount === 1 ? "" : "s"}` : `${readPages} / ${pageCount} pp`,
 			topicName,
 			addedAt: m.addedAt,
 			isNote,
 			href: `/subjects/${m.scope.subjectId}/read/${m.id}?page=${clamp(p?.lastReadPage ?? m.pages?.from ?? 1, 1, pageCount)}`,
+			...(media ? { mediaKind: media.mediaKind, mediaSrc: media.mediaSrc, durationSec: media.durationSec, dateLabel: media.dateLabel } : {}),
 		};
 	});
 }

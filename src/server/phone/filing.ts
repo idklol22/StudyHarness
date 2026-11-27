@@ -76,10 +76,9 @@ export async function filePhoneMessages(
 			.sort((a, b) => stampOf(a).localeCompare(stampOf(b)) || a.id.localeCompare(b.id));
 
 		for (const row of ordered) {
-			// A message already represented by a material is done (including a later retry
-			// after a restart): its media materials carry its id in `phone.messageId`.
-			if (lib.materials.some((m) => m.phone?.messageId === row.id)) { result.skipped++; continue; }
-
+			// Never skip a row just because one of its materials exists. If media filed but the note
+			// failed, the next pass must retry the note; the per-material upserts and the `noteFiled`
+			// check below already make a complete row a no-op.
 			const scope: StudyScope = { subjectId: row.subjectId! };
 			try { checkScope(lib, scope); }
 			catch (error) { log(`Skipping message ${row.id}: ${String(error)}`); result.skipped++; continue; }

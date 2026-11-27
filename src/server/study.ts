@@ -17,7 +17,7 @@ import {
 	renameTopic, setContext, setMaterialMeta, type Library, type Material, type StudyScope, type Removal,
 } from "../core/study/model.ts";
 import {
-	mediaExtension, phoneMediaType, upsertPhoneMediaMaterial,
+	mediaExtension, phoneMediaType, upsertPhoneMediaMaterial, type MediaExtension,
 } from "../core/phone/filing.ts";
 import { readMaterialMeta } from "../core/study/lecture-meta.ts";
 import { addDeadline, editDeadline, removeDeadline, toggleDeadline, type NewDeadline } from "../core/study/deadlines.ts";
@@ -143,7 +143,9 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf) {
 				change((lib) => {
 					const m = lib.materials.find((x) => x.id === id);
 					if (!m) throw new StudyInputError("That file no longer exists.");
-					if (m.kind !== "text" && !m.phone) throw new StudyInputError("Only notes can have their text edited.");
+					// Notes are the only editable text. Phone media carries `phone` but has no
+					// `kind: "text"` — editing one would replace its media hash with a text hash.
+					if (m.kind !== "text") throw new StudyInputError("Only notes can have their text edited.");
 					return { library: { ...lib, materials: lib.materials.map((x) => x.id === id ? { ...x, sha256: hash, bytes: bytes.length, pageCount: pages.length } : x) }, result: undefined };
 				});
 			} catch (error) {
@@ -294,6 +296,8 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf) {
 		},
 		prunePages: (hash: string, pinned: ReadonlySet<number>) => store.prunePages(hash, pinned),
 		materialPath: (hash: string) => store.materialPath(hash),
+		/** The managed copy of a phone image/audio, named `<sha>.<ext>` (PDFs/text stay untouched). */
+		mediaPath: (hash: string, ext: MediaExtension) => store.mediaPath(hash, ext),
 		/** Startup safety net: remove stored files no material references. */
 		sweep: () => store.sweepUnreferenced(store.readLibrary()),
 	};
