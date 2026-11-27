@@ -6,7 +6,7 @@
 import { contextScopes, materialsIn, materialsUnder, materialTopicName, relatedContexts, selectedTopicIds, subjectOf, topicOf, type ChatPlacement, type Library } from "./model.ts";
 
 /** Tool names this module adds (reserved so plugins cannot shadow them). */
-export const STUDY_TOOL_NAMES = ["study_context", "study_material", "show_figure", "study_cards", "study_notes", "study_practice_next", "study_practice_rate", "save_chat_notes"] as const;
+export const STUDY_TOOL_NAMES = ["study_context", "study_material", "show_figure", "study_cards", "study_notes", "study_practice_next", "study_practice_rate", "save_chat_notes", "open_file", "page_snapshot", "make_diagram", "make_flashcards", "make_questions"] as const;
 
 /** Caps of the variable study block (token diet, 2026-11-20). */
 export const STUDY_BLOCK_CHARS = 6000;

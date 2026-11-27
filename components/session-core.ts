@@ -256,6 +256,8 @@ export interface SessionModelOptions extends SessionModelDeps {
 	initialMessages: LhMessage[];
 	/** Retained, memory-only server failure when reopening a session. */
 	initialError?: string;
+	/** One-turn visible-study-space header; travels only in the POST body. */
+	viewContext?: string;
 	/** Fires on every state change (the hook re-renders). */
 	onChange?: () => void;
 	/** The reattach settled terminal (turn-settled): no turn running, the
@@ -265,6 +267,10 @@ export interface SessionModelOptions extends SessionModelDeps {
 
 export class SessionModel {
 	readonly chatId: string;
+	/** One-turn visible-study-space header. Set by the React adapter on every
+	 * render so a tile's latest context is what the next send carries. Never
+	 * part of ChatInput and never written to the record. */
+	viewContext?: string;
 	/** Injectable fetch (tests); defaults to the global. */
 	fetch: typeof globalThis.fetch;
 	/** Steers sent but not yet drained (the queued indicator's truth). */
@@ -333,6 +339,10 @@ export class SessionModel {
 
 	constructor(opts: SessionModelOptions) {
 		this.chatId = opts.chatId;
+		// Per-turn view context: the adapter refreshes this on every render, so
+		// the next send always carries the tile's current visible files. Never
+		// part of ChatInput and never written to the record.
+		this.viewContext = opts.viewContext;
 		this.base = copyImmutableData(opts.initialMessages);
 		this.tail = copyImmutableData(this.tail);
 		if (pluginQuestionCallsOf(this.base).some(call => call.status === "answerable" || call.status === "unreadable")) { this.reconciliationValue = "syncing"; this.readyRef = false; }
@@ -556,7 +566,10 @@ export class SessionModel {
 	 *  question answers are excluded: a busy refusal needs explicit retry,
 	 *  never an automatic second grading attempt. */
 	async postInputEvent(input: ChatInput, signal?: AbortSignal, onPostPending?: (pending: boolean) => void): Promise<Response> {
-		const body = JSON.stringify({ chatId: this.chatId, input });
+		// The context header rides the POST body's TOP LEVEL only. It is never
+		// part of `input`, never appended to the record, and may change between
+		// turns (two tiles can share one chat with different open files).
+		const body = JSON.stringify({ chatId: this.chatId, input, viewContext: this.viewContext });
 		const init: RequestInit = {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },

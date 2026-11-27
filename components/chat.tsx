@@ -98,6 +98,8 @@ import { CitationActionsContext, type CitationActions } from "@/components/citat
 import { CitationCommentPopover } from "@/components/citation-comment-popover";
 import { revealCitationSource } from "@/components/citation-source";
 import { createSideQuestionActions } from "@/components/side-thread";
+import { useStudySpace } from "@/components/study-space/tile-registry.tsx";
+import { generatedTileRef, makeTileId, type TileRef } from "@/src/core";
 import { FilesButton, SavedNoteLink, SidePanelProvider } from "@/components/panel/side-panel";
 import { Workspace, type TiledChatPayload, type WorkspaceFollowup } from "@/components/workspace";
 import { readerSnipDraft, type ReaderSnip } from "@/lib/reader-snip";
@@ -164,6 +166,38 @@ interface SavedChatNotesDetails {
 	topicId?: string;
 	subjectName: string;
 	topicName?: string;
+}
+
+/** Record-facing details from the five 02-T131 study tools (generated.ts). */
+interface StudyToolDetails {
+	tool: string;
+	saved: true;
+	id: string;
+	subjectId: string;
+	fileId?: string;
+	page?: number;
+	tile: { kind: "generated" | "pdf"; fileId: string; title: string };
+	title: string;
+}
+
+/** Muted "Open in Workspace" affordance: opens a tile ONLY on an explicit click. */
+function StudyToolOpenButton({ details }: { details: StudyToolDetails }) {
+	const space = useStudySpace();
+	const ref = generatedTileRef({ id: details.tile.fileId, subjectId: details.subjectId, fileName: details.title, kind: details.tile.kind });
+	const tile: TileRef = { ...ref, id: makeTileId(), ...(details.page ? { state: { page: details.page } } : {}) };
+	const label = details.tool === "open_file" && details.page
+		? `Open ${details.title} at p. ${details.page}`
+		: "Open in Workspace";
+	return (
+		<button
+			type="button"
+			data-testid="study-tool-open-tile"
+			className="mt-1 w-fit text-[12px] text-muted-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+			onClick={() => space.openTile(tile, { focus: true })}
+		>
+			{label}
+		</button>
+	);
 }
 // The DOCK container's fixed width (46rem) and the plan marginalia's
 // geometry (owner, plan-placement round): the bare diagram sits in the
@@ -324,6 +358,7 @@ export function Chat({
 	idPrefix,
 	topBarExtra,
 	workspaceChats,
+	viewContext,
 }: {
 	chatId: string;
 	title: string;
@@ -360,6 +395,10 @@ export function Chat({
 	idPrefix?: string;
 	/** Rendered last inside the TopBar (the close control in a tiled chat). */
 	topBarExtra?: ReactNode;
+	/** One-turn, non-persisted description of the learner's visible study-space
+	 *  tiles. Forwarded to the session model so every POST carries this tile's
+	 *  current view — never stored in the chat record. */
+	viewContext?: string;
 	/** T27: the /tiles payload map. The host is this transcript; the other
 	 *  entries become uniform windows in the workspace beside it. */
 	workspaceChats?: Record<string, TiledChatPayload>;
@@ -381,7 +420,7 @@ export function Chat({
 	// ({chatId, input} — the stash indirection died with the SDK), and the
 	// turn stream is the VERBATIM AgentEvent passthrough the server emits.
 	const { canonicalMessages, reconciliation, reconcile, pluginQuestionAvailability, pluginQuestionDraft, pluginProblemAvailability, pluginProblemDraft, dismissPluginQuestion, readRecord, messages, nativeMessages, hasConfirmedConversation, contextTokens, send, continueIfOwed, steer, steerQueue, submitAnswer, dismissQuestion, dismissProblem, questionDraft, saveQuestionDraft, status, evaluating, error, stop, clearError, resumeStream, setReattachSettled } =
-		useChatSession({ chatId, initialMessages, initialError, initiallyInFlight });
+		useChatSession({ chatId, initialMessages, initialError, initiallyInFlight, viewContext });
 
 	const controller = useOptionalInteractionLayers();
 	const sessionFindScopeRef = useRef<HTMLDivElement | null>(null);
@@ -2199,6 +2238,34 @@ export function Chat({
 														}
 														return null;
 													}
+											case "tool-open_file":
+											case "tool-make_diagram":
+											case "tool-make_flashcards":
+											case "tool-make_questions": {
+												const raw = part.output as StudyToolDetails | undefined;
+												if (part.state !== "output-available" || !raw?.saved || !raw.tile) return <ToolPartRenderer key={pi} part={part} />;
+												return (
+													<div key={pi}>
+														<ToolPartRenderer part={part} />
+														<StudyToolOpenButton details={raw} />
+													</div>
+												);
+											}
+											case "tool-page_snapshot": {
+												const raw = part.output as StudyToolDetails | undefined;
+												if (part.state !== "output-available" || !raw?.saved) return <ToolPartRenderer key={pi} part={part} />;
+												// The snapshot's bytes ride in the tool result's image content parts;
+												// show them inline with a one-line muted caption (no extra chrome).
+												const images = (part.result?.content ?? []).filter((c) => c.type === "image") as Array<{ type: "image"; data: string; mimeType: string }>;
+												if (!images.length) return <ToolPartRenderer key={pi} part={part} />;
+												return (
+													<figure key={pi} className="my-2">
+														{/* eslint-disable-next-line @next/next/no-img-element */}
+														<img src={`data:${images[0]!.mimeType};base64,${images[0]!.data}`} alt={`Page snapshot of ${raw.title}`} className="max-h-[420px] max-w-full rounded-md border object-contain" />
+														<figcaption className="mt-1 text-xs text-muted-foreground">{raw.title}, p. {raw.page}</figcaption>
+													</figure>
+												);
+											}
 											case "tool-save_chat_notes": {
 												const raw = part.output as { details?: SavedChatNotesDetails } | SavedChatNotesDetails | undefined;
 												const saved = (raw && "details" in raw ? raw.details : raw) as SavedChatNotesDetails | undefined;

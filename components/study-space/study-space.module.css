@@ -22,6 +22,26 @@
 	font-weight: inherit;
 }
 
+/* T130: the Workspace toolbar groups the chat + overview toggles at the right. */
+.toolbar {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	margin-left: auto;
+}
+
+/* A muted, non-blocking status for a failed chat creation. No red, no toast. */
+.chatError {
+	min-width: 0;
+	max-width: 40ch;
+	margin-left: 12px;
+	overflow: hidden;
+	font-size: 11px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--color-muted-foreground);
+}
+
 /* T126: 28px toolbar toggle for the Exposé overview. */
 .overviewButton {
 	display: flex;
@@ -30,13 +50,44 @@
 	flex: 0 0 28px;
 	align-items: center;
 	justify-content: center;
-	margin-left: auto;
+	margin-left: 0;
 	padding: 0;
 	border: 0;
 	border-radius: 5px;
 	background: transparent;
 	color: var(--color-muted-foreground);
 	cursor: pointer;
+}
+
+/* T130: the subject-scoped chat entry points (header + folder row). */
+.newChatButton {
+	display: flex;
+	width: 28px;
+	height: 28px;
+	flex: 0 0 28px;
+	align-items: center;
+	justify-content: center;
+	margin-left: 0;
+	padding: 0;
+	border: 0;
+	border-radius: 5px;
+	background: transparent;
+	color: var(--color-muted-foreground);
+	cursor: pointer;
+}
+
+.newChatButton:hover:not(:disabled) {
+	color: var(--color-accent);
+}
+
+.newChatButton:disabled {
+	cursor: not-allowed;
+	opacity: .5;
+}
+
+.newChatButton:focus-visible {
+	outline: 2px solid var(--color-ring);
+	outline-offset: -2px;
 }
 
 .overviewButton:hover {
@@ -668,6 +719,33 @@
 	font-size: 11px;
 	font-variant-numeric: tabular-nums;
 	color: var(--color-muted-foreground);
+}
+
+/* T130: small "New chat here" affordance in each subject folder header. */
+.folderChatButton {
+	display: flex;
+	width: 20px;
+	height: 20px;
+	flex: 0 0 20px;
+	align-items: center;
+	justify-content: center;
+	margin-left: 2px;
+	padding: 0;
+	border: 0;
+	border-radius: 4px;
+	background: transparent;
+	color: var(--color-muted-foreground);
+	cursor: pointer;
+}
+
+.folderChatButton:hover {
+	background: color-mix(in srgb, var(--color-foreground) 8%, transparent);
+	color: var(--color-accent);
+}
+
+.folderChatButton:focus-visible {
+	outline: 2px solid var(--color-ring);
+	outline-offset: -2px;
 }
 
 .file {

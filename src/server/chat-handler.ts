@@ -91,8 +91,18 @@ import {
 	retryDrops,
 	type TurnInput,
 } from "../core/input-events.ts";
+import { sanitizeViewContext } from "../core/study-space/context-header.ts";
 import { steerDelivered } from "../core/contracts.ts";
 import type {CallUsage} from "../core/contracts.ts";
+
+/** Per-turn, non-persistent instruction: what the learner has open in the
+ *  Workspace. Appended to the study agent's system context for this turn ONLY. */
+export const VIEW_CONTEXT_INSTRUCTION = "The learner is currently viewing (files open in their study space; not a limit on what you may use):";
+
+/** Compose the one-turn system instruction, or undefined when there is no context. */
+export function viewContextInstruction(header: string | undefined): string | undefined {
+	return header ? `${VIEW_CONTEXT_INSTRUCTION}\n${header}` : undefined;
+}
 
 /**
  * One chat turn over the server-owned native record. Framework-free (plain
@@ -213,7 +223,7 @@ export async function handleChatRequest(
 	buildAgent?: (opts: AgentBuildOptions & { teaching: boolean }) => TeachingAgent,
 	sideContext: Pick<SideChatService, "snapshot"> = sideChats,
 ): Promise<Response> {
-	let body: { chatId?: unknown; input?: unknown };
+	let body: { chatId?: unknown; input?: unknown; viewContext?: unknown };
 	try {
 		body = await req.json();
 	} catch {
@@ -230,7 +240,9 @@ export async function handleChatRequest(
 		}
 		throw err;
 	}
-	return handleChatInput(chatId, input, buildAgent, sideContext);
+	// Per-turn only: sanitized here, never attached to ChatInput or the record.
+	const viewContext = sanitizeViewContext(body.viewContext);
+	return handleChatInput(chatId, input, buildAgent, sideContext, viewContext);
 }
 
 /**
@@ -243,9 +255,10 @@ export function handleChatInput(
 	input: TurnInput,
 	buildAgent?: (opts: AgentBuildOptions & { teaching: boolean }) => TeachingAgent,
 	sideContext: Pick<SideChatService, "snapshot"> = sideChats,
+	viewContext?: string,
 ): Promise<Response> {
 	// Usage ledger: everything this turn spawns is attributed to the chat (specific helpers relabel themselves).
-	return withUsageTask("chat", () => handleChatInputInner(chatId, input, buildAgent, sideContext), { chatId, ambient: true });
+	return withUsageTask("chat", () => handleChatInputInner(chatId, input, buildAgent, sideContext, viewContext), { chatId, ambient: true });
 }
 
 async function handleChatInputInner(
@@ -253,6 +266,7 @@ async function handleChatInputInner(
 	input: TurnInput,
 	buildAgent?: (opts: AgentBuildOptions & { teaching: boolean }) => TeachingAgent,
 	sideContext: Pick<SideChatService, "snapshot"> = sideChats,
+	viewContext?: string,
 ): Promise<Response> {
 	await reconcilePluginQuestionCompatibility(stores.chatStore, chatId);
 	const initialRecord = stores.chatStore.getChat(chatId);
@@ -548,6 +562,16 @@ async function handleChatInputInner(
 				return { ...base, instructions: [...study.instructions, ...base.instructions], tools: [...base.tools, ...study.tools.filter((tool) => !taken.has(tool.name))] };
 			};
 		}
+	}
+	// T130: the learner's visible files are a per-turn instruction, never a
+	// persisted message. Appended to the study agent's system context only.
+	if (viewContext) {
+		const extra = viewContextInstruction(viewContext)!;
+		const prior = pluginContributions;
+		pluginContributions = (context, reserved) => {
+			const base = prior?.(context, reserved) ?? { instructions: [], tools: [] };
+			return { ...base, instructions: [extra, ...base.instructions] };
+		};
 	}
 	const compactedRecord = stores.chatStore.getChat(chatId);
 	if (!compactedRecord) return Response.json({ error: "Unknown chat" }, { status: 404 });

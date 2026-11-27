@@ -29,24 +29,24 @@ import {
 	type StudySpaceState,
 	type TileRef,
 } from "@/src/core";
-import { FilePlus2Icon, LayoutGridIcon } from "lucide-react";
+import { FilePlus2Icon, LayoutGridIcon, MessageSquarePlusIcon } from "lucide-react";
 import { useLibrary } from "@/components/study/subject-panel";
 import { useServerEvent } from "@/components/server-events";
+import { clearOpeningPrompt } from "@/components/opening-prompt";
+import { SessionStarter } from "@/components/start-session";
 import { FILES_DEFAULT_WIDTH, FilesPanel, type FilesPanelState } from "./files-panel";
 import { StudySpaceProvider } from "./tile-registry.tsx";
 import { TileStrip } from "./tile-strip.tsx";
 import type { DragDescriptor } from "./tile-strip.tsx";
 import { Overview } from "./overview.tsx";
 import "./tiles/placeholder-tile.tsx";
-// The real file tiles register at module load. Last registration wins, so
-// importing them here (after the placeholders) is what makes pdf/slides live
-// in every real bundle — not just in tests that import the tiles directly.
-import "./tiles/pdf-tile.tsx";
-import "./tiles/slides-tile.tsx";
 // T129 — the Markdown note tile replaces the "note" placeholder. Imported last
 // so last-registration-wins hands the kind to this renderer in every bundle.
 import "./tiles/note-tile.tsx";
 import noteStyles from "./tiles/note-tile.module.css";
+// T130: the real chat renderer registers at module load; placeholder first,
+// this import last, so last-registration-wins installs ChatTile for "chat".
+import "./tiles/chat-tile.tsx";
 import styles from "./study-space.module.css";
 
 export { STUDY_SPACE_STORAGE_KEY };
@@ -122,14 +122,25 @@ export function handleStudySpaceKeyDown(
 	}
 }
 
+/** Options for opening a subject-scoped chat tile. Mirrors file-open options. */
+export interface OpenChatOptions {
+	newColumn?: boolean;
+	focus?: boolean;
+}
+
 export interface StudySpaceViewProps {
 	library: Library;
 	state: StudySpaceState;
 	filesPanel: FilesPanelState;
 	dragging: DragDescriptor | null;
 	pendingColumnId: string | null;
+	/** Subject used by the header's "New chat" button (first library subject). */
+	defaultSubjectId?: string | null;
+	/** Muted, non-blocking status for a failed chat creation. */
+	chatError?: string | null;
 	onOpenFile: (entry: FileEntry, opts?: { newColumn?: boolean; focus?: boolean }) => void;
 	onNewNote: (subjectId: string) => void;
+	onOpenChat: (subjectId: string, opts?: OpenChatOptions) => void;
 	onFocusColumn: (id: string) => void;
 	onSetState: (id: string, partial: Record<string, unknown>) => void;
 	onOpenTile: (ref: TileRef, opts?: OpenTileOptions) => void;
@@ -144,8 +155,11 @@ export function StudySpaceView({
 	filesPanel,
 	dragging,
 	pendingColumnId,
+	defaultSubjectId,
+	chatError,
 	onOpenFile,
 	onNewNote,
+	onOpenChat,
 	onFocusColumn,
 	onSetState,
 	onOpenTile,
@@ -167,28 +181,45 @@ export function StudySpaceView({
 		<div className={`flex h-dvh min-w-0 flex-col overflow-x-hidden bg-background text-foreground ${styles.shell}`}>
 			<header className={`h-11 shrink-0 ${styles.header}`}>
 				<h1 className={styles.headerTitle}>Workspace</h1>
-				<button
-					type="button"
-					className={styles.overviewButton}
-					aria-label="Overview"
-					title="Overview (Ctrl/⌘+O)"
-					onClick={() => onDispatch({ type: "setOverview", open: !state.overviewOpen })}
-				>
-					<LayoutGridIcon size={15} aria-hidden="true" />
-				</button>
-				<button
-					type="button"
-					className={noteStyles.toolbarNoteButton}
-					aria-label="New note"
-					title="New note"
-					disabled={!noteSubjectId}
-					onClick={() => { if (noteSubjectId) onNewNote(noteSubjectId); }}
-				>
-					<FilePlus2Icon size={15} aria-hidden="true" />
-				</button>
+				{chatError && (
+					<span className={styles.chatError} role="status" aria-live="polite" title={chatError}>
+						{chatError}
+					</span>
+				)}
+				<div className={styles.toolbar}>
+					<button
+						type="button"
+						className={styles.newChatButton}
+						aria-label="New chat"
+						title={defaultSubjectId ? "New chat (this subject)" : "Add a subject first"}
+						disabled={!defaultSubjectId}
+						onClick={() => { if (defaultSubjectId) onOpenChat(defaultSubjectId); }}
+					>
+						<MessageSquarePlusIcon size={15} aria-hidden="true" />
+					</button>
+					<button
+						type="button"
+						className={noteStyles.toolbarNoteButton}
+						aria-label="New note"
+						title="New note"
+						disabled={!noteSubjectId}
+						onClick={() => { if (noteSubjectId) onNewNote(noteSubjectId); }}
+					>
+						<FilePlus2Icon size={15} aria-hidden="true" />
+					</button>
+					<button
+						type="button"
+						className={styles.overviewButton}
+						aria-label="Overview"
+						title="Overview (Ctrl/⌘+O)"
+						onClick={() => onDispatch({ type: "setOverview", open: !state.overviewOpen })}
+					>
+						<LayoutGridIcon size={15} aria-hidden="true" />
+					</button>
+				</div>
 			</header>
 			<div className={`flex min-h-0 flex-1 ${styles.body}`}>
-				<FilesPanel library={library} state={filesPanel} onOpenFile={onOpenFile} />
+				<FilesPanel library={library} state={filesPanel} onOpenFile={onOpenFile} onOpenChat={onOpenChat} />
 				<div ref={stripPaneRef} className={styles.stripPane}>
 					<StudySpaceProvider value={api}>
 						<TileStrip
@@ -333,6 +364,47 @@ export function StudySpace() {
 		if (narrow && !current.filesCollapsed) dispatch({ type: "toggleFilesCollapsed" });
 	}, [dispatch, narrow, pendingColumnId]);
 
+	// A chat-creation failure is a muted header status, never a crash or a red
+	// banner (the tile's own load failures use the same quiet register).
+	const [chatError, setChatError] = useState<string | null>(null);
+	const onOpenChat = useCallback<NonNullable<StudySpaceViewProps["onOpenChat"]>>(async (subjectId, opts) => {
+		const current = stateRef.current;
+		setChatError(null);
+		let chatId: string;
+		try {
+			// Fresh starter PER CLICK: SessionStarter.start caches by body+settings
+			// identity, so reusing one starter would hand every "New chat" in a
+			// subject the SAME chat id (and the reducer would just refocus it).
+			// The placeholder title is stashed as the opening prompt, so clear
+			// that stash before the tile mounts — otherwise every new tile would
+			// auto-send the literal text "New chat" as the learner's first turn.
+			const starter = new SessionStarter();
+			const path = await starter.start(
+				{ title: "New chat", placement: { subjectId, topicIds: [], startMode: "scratch" } },
+				(...args) => fetch(...args),
+			);
+			chatId = path.slice("/chat/".length);
+			clearOpeningPrompt(chatId);
+		} catch {
+			setChatError("Couldn’t open a chat here. Try again.");
+			return;
+		}
+		setChatError(null);
+		// A chat id is a stable tile id: opening the same chat twice focuses it.
+		const ref: TileRef = { kind: "chat", id: `chat_${chatId}`, subjectId, chatId, title: "New chat" };
+		dispatch({
+			type: "open",
+			tile: ref,
+			opts: {
+				columnId: pendingColumnId ?? undefined,
+				newColumn: !current.tiles[ref.id] && Boolean(opts?.newColumn),
+				focus: opts?.focus,
+			},
+		});
+		setPendingColumnId(null);
+		if (narrow && !current.filesCollapsed) dispatch({ type: "toggleFilesCollapsed" });
+	}, [dispatch, narrow, pendingColumnId]);
+
 	/** Renderers never mutate a tile: a patch produces a fresh tile object. */
 	const onSetState = useCallback((id: string, partial: Record<string, unknown>) => {
 		setState((current) => {
@@ -405,8 +477,11 @@ export function StudySpace() {
 			filesPanel={filesPanel}
 			dragging={dragging}
 			pendingColumnId={pendingColumnId}
+			defaultSubjectId={library.subjects[0]?.id ?? undefined}
+			chatError={chatError}
 			onOpenFile={onOpenFile}
 			onNewNote={onNewNote}
+			onOpenChat={onOpenChat}
 			onFocusColumn={onFocusColumn}
 			onSetState={onSetState}
 			onOpenTile={onOpenTile}

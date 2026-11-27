@@ -9,6 +9,7 @@ import { useMemo, useRef, type MouseEvent as ReactMouseEvent, type PointerEvent 
 import {
 	FileTextIcon,
 	LayersIcon,
+	MessageSquarePlusIcon,
 	PanelLeftCloseIcon,
 	PanelLeftOpenIcon,
 	PlusIcon,
@@ -59,9 +60,11 @@ export interface FilesPanelProps {
 	library: Library;
 	state: FilesPanelState;
 	onOpenFile: OnOpenFile;
+	/** Opens a subject-scoped chat tile (T130). */
+	onOpenChat?: (subjectId: string, opts?: { newColumn?: boolean; focus?: boolean }) => void;
 }
 
-export function FilesPanel({ library, state, onOpenFile }: FilesPanelProps) {
+export function FilesPanel({ library, state, onOpenFile, onOpenChat }: FilesPanelProps) {
 	const groups = useMemo(
 		() => filterFiles(groupFilesBySubject(library), state.query),
 		[library, state.query],
@@ -164,6 +167,17 @@ export function FilesPanel({ library, state, onOpenFile }: FilesPanelProps) {
 								>
 									<PlusIcon size={14} aria-hidden="true" />
 								</button>
+								{onOpenChat && (
+									<button
+										type="button"
+										className={styles.folderChatButton}
+										aria-label={`New chat in ${group.name}`}
+										title="New chat here"
+										onClick={(event) => { event.stopPropagation(); onOpenChat(group.subjectId, { focus: true }); if (state.narrow) state.onClose(); }}
+									>
+										<MessageSquarePlusIcon size={13} aria-hidden="true" />
+									</button>
+								)}
 							</div>
 							{group.files.map((entry) => (
 								<button
