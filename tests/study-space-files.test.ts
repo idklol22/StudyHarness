@@ -115,6 +115,7 @@ describe("fileKindOf / pageCountLabel", () => {
 		assert.equal(fileKindOf(material("n", "b", "notes.md", 2, { subjectId: "s1" }, { kind: "text" })), "note");
 		assert.equal(fileKindOf(material("s", "c", "Deck.pdf", 30, { subjectId: "s1" }, { meta: { kind: "slides" } })), "slides");
 		assert.equal(fileKindOf(material("g", "d", "Plan.pdf", 1, { subjectId: "s1" }, { meta: { source: "planner" } })), "generated");
+		assert.equal(fileKindOf(material("pg", "e", "Week 1 notes.md", 1, { subjectId: "s1" }, { kind: "text", meta: { source: "planner", finished: true } })), "generated", "Planner notes are generated even though kind is text");
 	});
 
 	it("labels real page counts and shows an em dash for zero", () => {

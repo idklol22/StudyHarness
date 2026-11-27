@@ -89,12 +89,22 @@ export function StudySpace() {
 	const { library, refresh } = useLibrary();
 	useServerEvent("sources-changed", refresh);
 
-	const [files, setFiles] = useState<StoredFiles>(readFiles);
+	const [files, setFiles] = useState<StoredFiles>(defaultFiles);
 	const [query, setQuery] = useState("");
 	const [loading, setLoading] = useState(true);
 	const [narrow, setNarrow] = useState(false);
 
-	useEffect(() => { writeFiles(files); }, [files]);
+	// SSR renders the defaults; read localStorage only after mount so the first
+	// client frame matches the server frame (no hydration warning / width flash).
+	const filesLoaded = useRef(false);
+	useEffect(() => {
+		setFiles(readFiles());
+		filesLoaded.current = true;
+	}, []);
+	useEffect(() => {
+		if (!filesLoaded.current) return;
+		writeFiles(files);
+	}, [files]);
 
 	// The library object changes once the first fetch lands (even for an empty
 	// library). A timeout covers the silent-failure path so the panel shows its

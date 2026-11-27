@@ -41,9 +41,11 @@ export type OnOpenFile = (entry: FileEntry, opts?: OpenFileOptions) => void;
 
 /** Text files are notes; Planner hand-offs are generated; lecture slides keep their own glyph. */
 export function fileKindOf(m: Material): FileKind {
-	if (m.kind === "text") return "note";
+	// Planner notes and slides carry `kind: "text"` too — check meta first so a
+	// generated hand-off keeps its LayersIcon rather than degrading to a plain note.
 	if (m.meta?.source === "planner") return "generated";
 	if (m.meta?.kind === "slides") return "slides";
+	if (m.kind === "text") return "note";
 	if (m.meta?.source === "notes") return "note";
 	return "pdf";
 }
