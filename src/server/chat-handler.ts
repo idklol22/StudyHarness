@@ -92,6 +92,12 @@ import {
 	type TurnInput,
 } from "../core/input-events.ts";
 import { sanitizeViewContext } from "../core/study-space/context-header.ts";
+import {
+	buildIndexHeader,
+	INDEX_HEADER_LABEL as INDEX_HEADER_INSTRUCTION,
+	parseViewContextEntries,
+} from "../core/library-index.ts";
+import { readLibraryIndex } from "./library-index.ts";
 import { steerDelivered } from "../core/contracts.ts";
 import type {CallUsage} from "../core/contracts.ts";
 
@@ -102,6 +108,14 @@ export const VIEW_CONTEXT_INSTRUCTION = "The learner is currently viewing (files
 /** Compose the one-turn system instruction, or undefined when there is no context. */
 export function viewContextInstruction(header: string | undefined): string | undefined {
 	return header ? `${VIEW_CONTEXT_INSTRUCTION}\n${header}` : undefined;
+}
+
+/** T136: the one-turn system block pair — the learner's open files, then the capped library index. */
+export function libraryIndexInstruction(indexHeader: string | undefined, viewContext: string | undefined): string | undefined {
+	const visible = viewContextInstruction(viewContext);
+	if (!indexHeader) return visible;
+	const index = `${INDEX_HEADER_INSTRUCTION}\n${indexHeader}`;
+	return visible ? `${visible}\n${index}` : index;
 }
 
 /**
@@ -563,10 +577,14 @@ async function handleChatInputInner(
 			};
 		}
 	}
-	// T130: the learner's visible files are a per-turn instruction, never a
-	// persisted message. Appended to the study agent's system context only.
+	// T130/T136: the learner's visible files and the compact library index are
+	// per-turn system instructions, never persisted messages. The index block
+	// is built from the sanitized viewContext + this turn's text, server-side.
 	if (viewContext) {
-		const extra = viewContextInstruction(viewContext)!;
+		const index = readLibraryIndex();
+		const text = "text" in input ? input.text : "";
+		const indexHeader = buildIndexHeader(index, parseViewContextEntries(viewContext), text);
+		const extra = libraryIndexInstruction(indexHeader, viewContext)!;
 		const prior = pluginContributions;
 		pluginContributions = (context, reserved) => {
 			const base = prior?.(context, reserved) ?? { instructions: [], tools: [] };

@@ -15,6 +15,7 @@ import {
 	type IndexCacheEntry, type IndexSection, type IndexSummarise, type IndexUpdateResult, type LibraryIndex,
 } from "../core/study/library-index.ts";
 import { studyStore, type StudyStore } from "../store/study.ts";
+import { viewFromT135Index, type LibraryIndexView } from "../core/library-index.ts";
 
 /** The store surface this adapter needs; injected so tests can use a temp store. */
 export interface IndexStore {
@@ -215,3 +216,36 @@ export function rebuildLibraryIndex(): void { refreshIndexFromLibrary(); }
 
 /** Test seam: await all queued refreshes so assertions observe the written index. */
 export function settledIndex(): Promise<void> { return queue; }
+
+// ── T136 token-lean retrieval seams ────────────────────────────────────────────────────────────────
+
+let cachedView: { raw: string; view: LibraryIndexView } | undefined;
+
+/**
+ * The one cached, synchronous library-index READER for retrieval (T136). T135 writes the file; this
+ * reads it defensively and converts it into the public view shape (`subjectId` on each file,
+ * `pages: {from,to}` on each section). The cache is keyed by the raw `index.json` bytes, so a rebuild
+ * is picked up on the next call without any clock or random timing — identical calls are identical.
+ */
+export function readLibraryIndex(store: StudyStore = studyStore): LibraryIndexView {
+	let raw = "";
+	try { raw = store.readIndex(); } catch { raw = ""; }
+	if (cachedView && cachedView.raw === raw) return cachedView.view;
+	const parsed = raw.trim() ? parseIndexJson(raw) : null;
+	const view = viewFromT135Index(parsed ?? emptyLibraryIndex(""));
+	cachedView = { raw, view };
+	return view;
+}
+
+/** Test seam: drop the memoised view (e.g. after swapping store contents inside one process). */
+export function clearLibraryIndexCache(): void { cachedView = undefined; }
+
+/**
+ * Stored text for one section's page range (T136's `sectionText` store seam). Never returns a whole
+ * file: at most SECTION_TEXT_CHARS from the memory's stored page text, pages in ascending order.
+ * "" means "no extracted text yet" — the tool turns that into the honest `(no extracted text yet)`
+ * line, never an error.
+ */
+export function readSectionText(fileId: string, sectionOrPages: string, store: StudyStore = studyStore): string {
+	return store.sectionText(fileId, sectionOrPages);
+}
