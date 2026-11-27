@@ -22,7 +22,6 @@ import {
 	type MessageRow,
 	type PhoneState,
 } from "../src/core/phone/messages.ts";
-import { sha256Of } from "../src/store/study.ts";
 import type { HubFile, HubOp, HubPullResult } from "../src/server/cloud-agent/types.ts";
 import type { CloudAgentConfig } from "../src/server/cloud-agent/config.ts";
 import type { PhoneDeps, PhoneHub } from "../src/server/phone/messages.ts";
@@ -35,6 +34,10 @@ process.env.LH_AUTH_FILE = path.join(ROOT, "auth.json");
 fs.writeFileSync(process.env.LH_AUTH_FILE, "{}");
 delete process.env.HUB_URL;
 delete process.env.HUB_TOKEN;
+
+// Imported only now: a static import would load config.ts before the overrides
+// above, pointing the routes at the real data dir and the real hub settings.
+const { sha256Of } = await import("../src/store/study.ts");
 
 const MESSAGES = path.join(DATA, "planner", "messages.json");
 const FILES = path.join(DATA, "planner", "message-files");
