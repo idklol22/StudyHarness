@@ -324,15 +324,33 @@ export function studyTools(ports: StudyToolPorts, mode: "teach" | "plain" = "tea
 				const section = selectSection(file, sectionOrPages);
 				if (!section) return invalidInputResult("read_section", [`No such section in ${file.title}: "${sectionOrPages}".`]);
 				const read = ports.readSection?.(fileId, `${section.pages.from}-${section.pages.to}`);
-				const where = `${read?.title ?? file.title} › ${read?.section ?? section.heading}, pp. ${read?.pages.from ?? section.pages.from}–${read?.pages.to ?? section.pages.to}`;
+				// The port resolved the section against the stored index; prefer
+				// its answer over the locally re-derived one so a case-insensitive
+				// heading or a "from-to" range yields the SAME stored heading and
+				// pages in the model text, the UI caption and the details.
+				const resolved = {
+					title: read?.title ?? file.title,
+					section: read?.section ?? section.heading,
+					pages: read?.pages ?? section.pages,
+				};
+				const where = `${resolved.title} › ${resolved.section}, pp. ${resolved.pages.from}–${resolved.pages.to}`;
 				// No extracted text yet is an honest line, never an error and never a whole file.
-				const text = read?.text || `${section.heading} (pp. ${section.pages.from}–${section.pages.to}): no extracted text yet`;
+				const body = read?.text || `${resolved.section} (pp. ${resolved.pages.from}–${resolved.pages.to}): no extracted text yet`;
 				const neighbours = [read?.before, read?.after].filter((n): n is { heading: string; summary: string } => !!n)
 					.map((n) => `${n.heading} (${n.summary})`);
 				const contextSuffix = neighbours.length ? `\n\nNeighbours: ${neighbours.join("; ")}` : "";
 				return {
-					text: `${where}\n${text}${contextSuffix}`,
-					details: { tool: "read_section", fileId, title: read?.title ?? file.title, section: read?.section ?? section.heading, pages: read?.pages ?? section.pages, subjectId: file.subjectId, subject: subjectNameOf(index, file.subjectId), before: read?.before, after: read?.after },
+					text: `${where}\n${body}${contextSuffix}`,
+					details: {
+						tool: "read_section", fileId,
+						...resolved,
+						subjectId: file.subjectId,
+						subject: subjectNameOf(index, file.subjectId),
+						before: read?.before, after: read?.after,
+						// Only the section text (never the caption or neighbour
+						// lines) — chat.tsx renders this verbatim with one caption.
+						sectionText: body,
+					},
 				};
 			}),
 		},

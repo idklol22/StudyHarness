@@ -258,36 +258,54 @@ export function buildIndexHeader(
 
 	// Overflow: keep open files and the highest-scoring (non-generated) files.
 	// Duplicate ids are dropped first-occurrence-wins in BOTH branches, so a
-	// file shared by two subjects is never printed twice here either.
+	// file shared by two subjects is never printed twice here either. The
+	// subject and count lines are PINNED to their library position: only file
+	// lines move (open first, then by rank) inside their own subject.
 	const keepTop = Math.floor(budget / 120);
-	const ranked = rankSections(index, query, Math.max(keepTop, 0)).map((r) => r.fileId);
-	const keep = new Set([...openIds, ...ranked]);
-	type Line = { text: string; open: boolean; order: number };
+	const ranked = rankSections(index, query, Math.max(keepTop, 0));
+	const rankOrder = new Map(ranked.map((r, i) => [r.fileId, i]));
+	const keep = new Set([...openIds, ...ranked.map((r) => r.fileId)]);
+	type Line = { text: string; tier: number; order: number };
 	const lines: Line[] = [];
 	const seenOverflow = new Set<string>();
 	let order = 0;
+	const rankOf = (file: IndexFile): number => rankOrder.get(file.id) ?? Number.MAX_SAFE_INTEGER;
 	for (const subject of index.subjects) {
 		const unique = subject.files.filter((file) => file && !seenOverflow.has(file.id) && !!seenOverflow.add(file.id));
 		const shown = unique.filter((file) => keep.has(file.id));
 		const omitted = unique.length - shown.length;
-		lines.push({ text: `S ${subject.name} (${unique.length} files)`, open: false, order: order++ });
-		for (const file of shown) lines.push({ text: fileLine(file), open: openIds.has(file.id), order: order++ });
-		if (omitted > 0) lines.push({ text: `  … ${omitted} more files`, open: false, order: order++ });
+		const hasOpen = shown.some((file) => openIds.has(file.id));
+		const orderedShown = [...shown].sort((a, b) =>
+			(Number(openIds.has(b.id)) - Number(openIds.has(a.id))) || (rankOf(a) - rankOf(b)) || (unique.indexOf(a) - unique.indexOf(b)));
+		// The subject that owns an open file belongs to its protected core, so
+		// neither a later subject header nor a ranked file can push it out.
+		const subjectTier = hasOpen ? 0 : 1;
+		lines.push({ text: `S ${subject.name} (${unique.length} files)`, tier: subjectTier, order: order++ });
+		for (const file of orderedShown) lines.push({ text: fileLine(file), tier: openIds.has(file.id) ? 0 : 2, order: order++ });
+		if (omitted > 0) lines.push({ text: `  … ${omitted} more files`, tier: hasOpen ? 0 : 3, order: order++ });
 	}
-	// Final guard: open files are emitted FIRST so neither subject headers nor
-	// higher-ranked files can consume the budget and drop a late zero-score
-	// open file. Stable sort keeps library order within each group.
-	const kept: string[] = [];
+	// Pick a subsequence by priority (an open file's own subject block first,
+	// then other subject/count lines, then ranked files) but EMIT it in library
+	// order — so `S …` and `… more files` stay where they belong and open files
+	// still survive a zero score or a late position. Fill the last of the
+	// budget with a word-safe truncation, never a mid-token cut.
+	const chosen: Line[] = [];
 	let used = 0;
-	const ordered = [...lines].sort((a, b) => (Number(b.open) - Number(a.open)) || (a.order - b.order));
-	for (const { text: line } of ordered) {
-		const room = budget - used - (kept.length ? 1 : 0);
+	for (const line of [...lines].sort((a, b) => a.tier - b.tier || a.order - b.order)) {
+		const sep = chosen.length ? 1 : 0;
+		const room = budget - used - sep;
 		if (room <= 0) break;
-		const piece = truncateLine(line, room);
-		kept.push(piece);
-		used += piece.length + (kept.length > 1 ? 1 : 0);
+		if (line.text.length <= room) {
+			chosen.push(line);
+			used += sep + line.text.length;
+		} else {
+			const piece = truncateLine(line.text, room);
+			if (piece) { chosen.push({ ...line, text: piece }); used += sep + piece.length; }
+			break;
+		}
 	}
-	return kept.join("\n").slice(0, budget);
+	chosen.sort((a, b) => a.order - b.order);
+	return chosen.map((line) => line.text).join("\n").slice(0, budget);
 }
 
 /** Resolve a section by exact (case-insensitive) heading or an "a-b" page range. */

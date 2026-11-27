@@ -222,6 +222,8 @@ interface ReadSectionDetails {
 	pages: { from: number; to: number };
 	subjectId: string;
 	subject?: string;
+	/** The resolved section text ONLY (no caption, no neighbour lines). */
+	sectionText?: string;
 }
 
 /** Muted "Open file" affordance for a library hit; opens a tile ONLY on click. */
@@ -248,7 +250,7 @@ function OpenLibraryFileButton({ fileId, subjectId, title, label = "Open file", 
 }
 
 /** find_in_library: up to five compact, muted, clickable section lines. */
-function FindInLibraryResult({ sections }: { sections: NonNullable<FindInLibraryDetails["sections"]> }) {
+export function FindInLibraryResult({ sections }: { sections: NonNullable<FindInLibraryDetails["sections"]> }) {
 	const shown = sections.slice(0, 5);
 	if (!shown.length) return (
 		<p className="my-2 text-xs text-muted-foreground" data-testid="find-in-library-empty">No matching sections.</p>
@@ -269,11 +271,13 @@ function FindInLibraryResult({ sections }: { sections: NonNullable<FindInLibrary
 	);
 }
 
-/** read_section: the section text as an ordinary result with a tiny caption. */
-function ReadSectionResult({ details, text }: { details: ReadSectionDetails; text: string }) {
+/** read_section: the section text as an ordinary result with a tiny caption.
+ *  The tool ships the text alone in `details.sectionText`, so the body is
+ *  verbatim and the caption is rendered exactly once, here. */
+export function ReadSectionResult({ details }: { details: ReadSectionDetails }) {
 	return (
 		<figure className="my-2 min-w-0" data-testid="read-section-result">
-			<div className="whitespace-pre-wrap break-words text-sm">{text}</div>
+			<div className="whitespace-pre-wrap break-words text-sm">{details.sectionText ?? ""}</div>
 			<figcaption className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
 				<span className="min-w-0 break-words">{details.title} › {details.section}, pp. {details.pages?.from ?? "?"}–{details.pages?.to ?? "?"}</span>
 				<OpenLibraryFileButton fileId={details.fileId} subjectId={details.subjectId} title={details.title} />
@@ -2340,12 +2344,12 @@ export function Chat({
 											}
 											case "tool-read_section": {
 												const raw = part.output as ReadSectionDetails | undefined;
-												const resultText = (part.result?.content ?? []).map((c) => c.type === "text" ? c.text ?? "" : "").join("\n");
-												if (part.state !== "output-available" || !raw?.fileId || !raw.pages || !resultText) return <ToolPartRenderer key={pi} part={part} />;
-												// The tool authors a first "file › section, pp." line; the renderer
-												// shows that as a muted caption instead of duplicating it.
-												const body = resultText.includes("\n") ? resultText.slice(resultText.indexOf("\n") + 1) : resultText;
-												return <ReadSectionResult key={pi} details={raw} text={body} />;
+												// The tool ships the section text alone on `details`; never
+												// strip a caption out of the model-visible result string.
+												// Every successful result (including "no extracted text
+												// yet") gets the custom UI, not the generic fallback.
+												if (part.state !== "output-available" || !raw?.fileId || !raw.pages || typeof raw.sectionText !== "string") return <ToolPartRenderer key={pi} part={part} />;
+												return <ReadSectionResult key={pi} details={raw} />;
 											}
 											case "tool-page_snapshot": {
 												const raw = part.output as StudyToolDetails | undefined;

@@ -88,6 +88,25 @@ describe("buildIndexHeader", () => {
 		assert.match(header, /cold Unrelated species/, "an open zero-score file survives truncation");
 	});
 
+	it("keeps subject headers and per-subject count lines pinned when open files force truncation", () => {
+		const index = view([
+			{
+				id: "s1", name: "Alpha", files: [
+					file("keep-me", "Notes", "Semaphores.", [{ heading: "Semaphores", pages: { from: 1, to: 2 } }]),
+					file("omit1", "Other notes A", ""), file("omit2", "Other notes B", ""),
+				],
+			},
+			{ id: "s2", name: "Beta", files: [file("b1", "Lecture", "")] },
+		]);
+		for (const maxChars of [80, 100]) {
+			const header = buildIndexHeader(index, [], "zzzz", { maxChars, openFileIds: ["keep-me"] });
+			assert.ok(header.length <= maxChars);
+			assert.match(header, /^S Alpha \(3 files\)/m, "the subject header is not pushed to the tail");
+			assert.match(header, /  keep-me Notes/, "the zero-score open file still survives");
+			assert.match(header, /… 2 more files/, "the per-subject count line survives too");
+		}
+	});
+
 	it("uses the visible-context titles to keep open files", () => {
 		const index = view([{
 			id: "s1", name: "Library", files: [
@@ -282,6 +301,22 @@ describe("tool argument validation", () => {
 		assert.match(textOf(read), /A semaphore is a synchronisation primitive\./);
 		assert.match(textOf(read), /Operating Systems Notes › Semaphores and mutexes, pp\. 5–11/);
 		assert.equal((read.details as { fileId?: string }).fileId, "os1");
+	});
+
+	it("uses the port's resolved heading/pages/title for both the model text and the UI details", async () => {
+		const tools = studyTools({ ...ports, readSection: () => ({
+			fileId: "os1", title: "Stored OS Notes", section: "Semaphores and mutexes",
+			pages: { from: 6, to: 12 }, text: "Only this section's stored text.",
+		}) }, "plain");
+		// The model used a differently-cased heading; the port resolves it to the
+		// stored heading/pages, which must win over the locally re-derived ones.
+		const read = await tools.read_section!.execute("call-6", { fileId: "os1", section: "semaphores and MUTEXES" });
+		const d = read.details as { title?: string; section?: string; pages?: { from: number; to: number }; sectionText?: string };
+		assert.equal(d.title, "Stored OS Notes");
+		assert.equal(d.section, "Semaphores and mutexes");
+		assert.deepEqual(d.pages, { from: 6, to: 12 });
+		assert.equal(d.sectionText, "Only this section's stored text.");
+		assert.match(textOf(read), /Stored OS Notes › Semaphores and mutexes, pp\. 6–12/);
 	});
 
 	it("reports missing extracted text honestly, never as an error", async () => {
