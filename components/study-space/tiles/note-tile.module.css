@@ -1,6 +1,6 @@
-/* T129 — tile-local styles for the Markdown note editor. Tokens only: the
- * tile slot owns the surface (background, border, focus ring), so this module
- * adds no card of its own. */
+/* T145 — styles for the shared live-preview Markdown editor. Tokens only:
+ * the tile slot (or the reader surface) owns the background, border and focus
+ * ring, so this module paints no card of its own. */
 .editor {
 	container-type: inline-size;
 	display: flex;
@@ -8,22 +8,46 @@
 	min-height: 0;
 	flex-direction: column;
 	overflow: hidden;
-	font-size: 13px;
-	line-height: 1.5;
+	font-size: 15px;
+	line-height: 1.65;
+	color: var(--color-foreground);
 }
 
-.blocks {
+.surface {
 	display: flex;
 	min-height: 0;
 	flex: 1;
 	flex-direction: column;
-	gap: 6px;
 	overflow-x: hidden;
 	overflow-y: auto;
-	/* The ⋮ handle lives in a 18px gutter to the left of the text; keep a
-	 * matching right pad so the text column stays centred in the tile. */
-	padding: 10px 20px 4px;
 	scrollbar-width: thin;
+}
+
+.column {
+	width: 100%;
+	max-width: 68ch;
+	margin: 0 auto;
+	padding: 16px 20px;
+}
+
+.blocks {
+	display: flex;
+	width: 100%;
+	max-width: 68ch;
+	min-height: 0;
+	flex: 1;
+	flex-direction: column;
+	gap: 2px;
+	margin: 0 auto;
+	padding: 16px 20px;
+	overflow-x: hidden;
+	overflow-y: auto;
+	scrollbar-width: thin;
+}
+
+.compact {
+	padding-right: 12px;
+	padding-left: 12px;
 }
 
 .block {
@@ -31,6 +55,149 @@
 	display: flex;
 	min-width: 0;
 	align-items: flex-start;
+}
+
+.block:focus-within {
+	outline: none;
+}
+
+/* Rendered Markdown is the default view; only the focused block shows raw
+ * Markdown. A block is clickable so it can enter focus mode. */
+.rendered {
+	width: 100%;
+	min-width: 0;
+	cursor: text;
+}
+
+.rendered :is(h1, h2) {
+	scroll-margin-top: 8px;
+}
+
+.rendered h1 {
+	margin: 12px 0 4px;
+	font-size: 24px;
+	font-weight: 600;
+	line-height: 1.3;
+}
+
+.rendered h2 {
+	margin: 10px 0 4px;
+	font-size: 19px;
+	font-weight: 600;
+	line-height: 1.35;
+}
+
+.rendered blockquote {
+	margin: 6px 0;
+	padding-left: 12px;
+	border-left: 2px solid var(--color-border);
+	color: var(--color-muted-foreground);
+}
+
+.rendered :not(pre) > code {
+	padding: 1px 4px;
+	border-radius: 4px;
+	background: color-mix(in srgb, var(--color-muted) 18%, transparent);
+	font-size: 0.9em;
+}
+
+.rendered pre {
+	overflow-x: auto;
+	padding: 10px 12px;
+	border-radius: 6px;
+	background: color-mix(in srgb, var(--color-muted) 14%, transparent);
+}
+
+.rendered table {
+	width: 100%;
+	border-collapse: collapse;
+	margin: 8px 0;
+}
+
+.rendered :is(th, td) {
+	padding: 4px 8px;
+	border: 1px solid var(--color-border);
+	text-align: left;
+}
+
+.rendered img {
+	max-width: 100%;
+	border-radius: 6px;
+}
+
+/* GFM callouts: an 8px accent strip plus the alert icon already rendered by
+ * the host Markdown pipeline. */
+.rendered [data-testid="md-callout"] {
+	margin: 8px 0;
+	padding-left: 8px;
+	border-left: 8px solid var(--color-accent);
+}
+
+.rendered [data-alert-kind="warning"] {
+	border-left-color: var(--color-accent);
+}
+
+.wikiChip {
+	display: inline;
+	padding: 0 3px;
+	border: 1px solid color-mix(in srgb, var(--color-accent) 40%, transparent);
+	border-radius: 4px;
+	background: transparent;
+	font: inherit;
+	line-height: inherit;
+	color: var(--color-accent);
+	cursor: pointer;
+}
+
+.wikiChip:focus-visible {
+	outline: 2px solid var(--color-ring);
+	outline-offset: 1px;
+}
+
+/* The single auto-height textarea shown for the focused block. */
+.textarea {
+	display: block;
+	width: 100%;
+	min-width: 0;
+	min-height: 20px;
+	padding: 0;
+	overflow: hidden;
+	overflow-wrap: anywhere;
+	border: 0;
+	outline: 0;
+	background: transparent;
+	font: inherit;
+	color: var(--color-foreground);
+	resize: none;
+	white-space: pre-wrap;
+}
+
+.textarea:focus-visible {
+	outline: 2px solid var(--color-ring);
+	outline-offset: 1px;
+}
+
+.textarea::placeholder {
+	color: var(--color-muted-foreground);
+}
+
+.h1 {
+	font-size: 24px;
+	font-weight: 600;
+	line-height: 1.3;
+}
+
+.h2 {
+	font-size: 19px;
+	font-weight: 600;
+	line-height: 1.35;
+}
+
+.code {
+	padding: 8px 10px;
+	border-radius: 6px;
+	background: color-mix(in srgb, var(--color-muted) 14%, transparent);
+	font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 .listBlock {
@@ -44,11 +211,63 @@
 	align-items: flex-start;
 }
 
-/* The small ⋮ block handle, revealed on hover. */
+.itemText {
+	flex: 1;
+	min-width: 0;
+}
+
+/* Notion-style quote/callout blocks: the accent strip is the tone indicator. */
+.quote {
+	padding-left: 12px;
+	border-left: 2px solid var(--color-border);
+	color: var(--color-muted-foreground);
+}
+
+.callout {
+	padding-left: 8px;
+	border-left: 8px solid var(--color-accent);
+}
+
+.tableBlock,
+.imageBlock {
+	width: 100%;
+}
+
+.turnMenu {
+	display: flex;
+	flex-direction: column;
+	max-height: 220px;
+	overflow-y: auto;
+	padding-left: 12px;
+	border-left: 1px solid var(--color-border);
+}
+
+.checkbox {
+	width: 16px;
+	height: 16px;
+	flex: 0 0 16px;
+	margin: 4px 8px 0 0;
+	accent-color: var(--color-accent);
+	cursor: pointer;
+}
+
+.done {
+	text-decoration: line-through;
+	color: var(--color-muted-foreground);
+}
+
+.divider {
+	width: 100%;
+	height: 1px;
+	margin: 8px 0;
+	background: var(--color-border);
+}
+
+/* The hover handle and its block menu. */
 .handleWrap {
 	position: absolute;
-	top: 1px;
-	left: -18px;
+	top: 2px;
+	left: -20px;
 	opacity: 0;
 	transition: opacity 120ms ease;
 }
@@ -71,7 +290,8 @@
 	font-size: 11px;
 	line-height: 1;
 	color: var(--color-muted-foreground);
-	cursor: pointer;
+	cursor: grab;
+	touch-action: none;
 }
 
 .handle:hover {
@@ -100,6 +320,7 @@
 
 .handleMenu button {
 	display: flex;
+	width: 100%;
 	min-height: 24px;
 	align-items: center;
 	padding: 0 6px;
@@ -116,103 +337,101 @@
 	background: color-mix(in srgb, var(--color-foreground) 8%, transparent);
 }
 
-/* Every block is a plain, auto-height textarea — no card of its own. */
-.textarea {
-	display: block;
-	width: 100%;
-	min-width: 0;
-	min-height: 20px;
+.submenu {
+	padding-left: 12px;
+	border-left: 1px solid var(--color-border);
+}
+
+.insertionLine {
+	position: absolute;
+	top: -1px;
+	right: 0;
+	left: 0;
+	z-index: 20;
+	height: 2px;
+	background: var(--color-accent);
+	transition: top 120ms ease;
+}
+
+/* Sticky formatting toolbar: right-aligned, 28px tall, revealed on focus. */
+.toolbar {
+	position: sticky;
+	top: 0;
+	z-index: 5;
+	display: flex;
+	height: 28px;
+	min-height: 28px;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 2px;
+	padding: 0 12px;
+	border-bottom: 1px solid var(--color-border);
+	background: var(--color-card);
+}
+
+.toolbarClosed {
+	visibility: hidden;
+}
+
+.toolButton {
+	display: flex;
+	width: 24px;
+	height: 24px;
+	flex: 0 0 24px;
+	align-items: center;
+	justify-content: center;
 	padding: 0;
-	overflow: hidden;
-	overflow-wrap: anywhere;
 	border: 0;
-	border-radius: 3px;
-	outline: 0;
+	border-radius: 4px;
 	background: transparent;
-	font: inherit;
-	font-size: 13px;
-	line-height: 1.5;
-	color: var(--color-foreground);
-	resize: none;
-	white-space: pre-wrap;
-}
-
-.textarea::placeholder {
 	color: var(--color-muted-foreground);
+	cursor: pointer;
 }
 
-.textarea:focus-visible {
+.toolButton:hover,
+.toolActive {
+	background: color-mix(in srgb, var(--color-accent) 14%, transparent);
+	color: var(--color-accent);
+}
+
+.toolButton:focus-visible {
 	outline: 2px solid var(--color-ring);
 	outline-offset: 1px;
 }
 
-.itemText {
-	flex: 1;
-	min-width: 0;
-}
-
-.done {
-	text-decoration: line-through;
-	color: var(--color-muted-foreground);
-}
-
-.h1 {
-	font-size: 18px;
-	font-weight: 600;
-}
-
-.h2 {
-	font-size: 15px;
-	font-weight: 600;
-}
-
-.code {
-	padding: 6px 8px;
-	border-radius: 4px;
-	background: color-mix(in srgb, var(--color-foreground) 6%, transparent);
-	font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-}
-
-.checkbox {
-	width: 16px;
-	height: 16px;
-	flex: 0 0 16px;
-	margin: 2px 8px 0 0;
-	accent-color: var(--color-accent);
-	cursor: pointer;
-}
-
-.divider {
-	width: 100%;
-	height: 1px;
-	margin: 5px 0;
-	background: var(--color-border);
-}
-
-/* Slash menu is portaled to the body and fixed-anchored to the block, so its
- * own scroll container can never clip it. Width/top come from the component. */
-.slashMenu {
+/* Portaled menus: fixed to the viewport so a scrolling ancestor can't clip
+ * them. JS supplies left/top (or bottom) and clamps to the window. */
+.slashMenu,
+.wikiMenu {
 	position: fixed;
 	z-index: 30;
-	width: 180px;
-	max-height: 220px;
 	overflow-y: auto;
 	padding: 4px;
 	border: 1px solid var(--color-border);
-	border-radius: 4px;
+	border-radius: 6px;
 	background: var(--color-popover);
 	box-shadow: 0 8px 24px color-mix(in srgb, var(--color-foreground) 18%, transparent);
+}
+
+.slashMenu {
+	width: 260px;
+	max-height: 260px;
+}
+
+.wikiMenu {
+	width: 220px;
+	max-height: 220px;
 }
 
 .slashRow {
 	display: flex;
 	width: 100%;
-	min-height: 32px;
+	min-height: 36px;
 	align-items: center;
 	gap: 8px;
 	padding: 3px 6px;
 	border: 0;
-	border-radius: 3px;
+	border-radius: 4px;
 	background: transparent;
 	text-align: left;
 	cursor: pointer;
@@ -223,37 +442,134 @@
 	background: color-mix(in srgb, var(--color-foreground) 8%, transparent);
 }
 
+.slashIcon {
+	display: flex;
+	width: 16px;
+	height: 16px;
+	flex: 0 0 16px;
+	align-items: center;
+	justify-content: center;
+	color: var(--color-muted-foreground);
+}
+
 .slashCommand {
-	min-width: 42px;
 	font-size: 11px;
 	color: var(--color-muted-foreground);
 }
 
 .slashLabel {
-	font-size: 12px;
+	font-size: 13px;
 	color: var(--color-foreground);
 }
 
-.slashEmpty {
-	padding: 6px;
-	font-size: 12px;
-	color: var(--color-muted-foreground);
-}
-
-.status {
-	display: flex;
-	height: 24px;
-	flex: 0 0 24px;
-	align-items: center;
-	justify-content: flex-end;
-	gap: 6px;
-	padding: 0 12px;
+.slashDescription {
 	font-size: 11px;
 	color: var(--color-muted-foreground);
 }
 
+.slashEmpty {
+	padding: 8px;
+	font-size: 12px;
+	color: var(--color-muted-foreground);
+}
+
+.wikiRow {
+	display: flex;
+	width: 100%;
+	min-height: 28px;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 3px 6px;
+	border: 0;
+	border-radius: 4px;
+	background: transparent;
+	text-align: left;
+	font-size: 12px;
+	color: var(--color-foreground);
+	cursor: pointer;
+}
+
+.wikiRow:hover,
+.wikiActive {
+	background: color-mix(in srgb, var(--color-foreground) 8%, transparent);
+}
+
+.wikiName {
+	overflow: hidden;
+	font-size: 12px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--color-foreground);
+}
+
+.wikiName {
+	font-size: 12px;
+	color: var(--color-foreground);
+}
+
+.wikiSubject {
+	font-size: 11px;
+	color: var(--color-muted-foreground);
+}
+
+/* Quiet footer: word count + heading outline, 24px tall. */
+.footer {
+	display: flex;
+	height: 24px;
+	min-height: 24px;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 10px;
+	padding: 0 12px;
+	border-top: 1px solid var(--color-border);
+	font-size: 11px;
+	color: var(--color-muted-foreground);
+}
+
+.outline {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+}
+
+.outlineItem,
+.outlineItem:hover,
+.outlineItem:focus-visible {
+	max-width: 90px;
+	overflow: hidden;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	font-size: 11px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--color-muted-foreground);
+	cursor: pointer;
+}
+
+.outlineItem:hover {
+	color: var(--color-foreground);
+}
+
+.outlineItem:focus-visible {
+	outline: 2px solid var(--color-ring);
+	outline-offset: 1px;
+}
+
+.outlineSub {
+	font-style: italic;
+}
+
+.status {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+
 .notice {
 	margin-right: auto;
+	color: var(--color-muted-foreground);
 }
 
 .retry {
@@ -271,8 +587,46 @@
 	outline-offset: 1px;
 }
 
-/* Compact icon buttons that live outside the note tile body but share this
- * module's token-only styling (T129 review). */
+.placeholder {
+	padding: 2px 0;
+	font-size: 15px;
+	color: var(--color-muted-foreground);
+	pointer-events: none;
+}
+
+.placeholderHidden {
+	display: none;
+}
+
+.stopPointer {
+	/* Event handlers call stopPropagation; this class is only a marker. */
+}
+
+/* Narrow surfaces: no gutter handle, no outline (word count stays). */
+@container (max-width: 279px) {
+	.handleWrap {
+		display: none;
+	}
+
+	.outline {
+		display: none;
+	}
+
+	.column {
+		padding-right: 10px;
+		padding-left: 10px;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.handleWrap,
+	.insertionLine {
+		transition: none;
+	}
+}
+
+/* Compact icon buttons used by the workspace shell and the Files panel;
+ * they live in this module so all note affordances share one token palette. */
 .newNoteButton,
 .toolbarNoteButton {
 	display: flex;
@@ -309,7 +663,7 @@
 	width: 28px;
 	height: 28px;
 	flex: 0 0 28px;
-	margin-left: 4px; /* sits beside the Overview button, not across the header */
+	margin-left: 4px;
 }
 
 .toolbarNoteButton:focus-visible {
@@ -319,17 +673,4 @@
 .toolbarNoteButton:disabled {
 	opacity: 0.4;
 	cursor: default;
-}
-
-/* Narrow tiles: the gutter handle has no room; the portaled menu width is
- * already clamped to the block's width in JS. */
-@container (max-width: 279px) {
-	.handleWrap {
-		display: none;
-	}
-
-	.blocks {
-		padding-right: 10px;
-		padding-left: 10px;
-	}
 }

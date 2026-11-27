@@ -13,7 +13,8 @@ import { PdfReader } from "./pdf-reader";
 import { NoteContent } from "./note-content";
 import { AudioPlayer } from "./audio-player";
 import { ImageViewer } from "./image-viewer";
-import { materialTitle, mediaType, noteMediaUrl, type Library, type Material, type NoteMediaInfo, type NoteMediaLookup, type NoteMediaValue } from "@/src/core";
+import { materialTitle, mediaType, noteMediaUrl, resolveWikiLink, type Library, type Material, type NoteMediaInfo, type NoteMediaLookup, type NoteMediaValue, type WikiCandidate } from "@/src/core";
+import { MarkdownEditor, type SaveStatus } from "@/components/study-space/tiles/note-editor";
 
 const backHref = (subjectId: string) => `/subjects/${encodeURIComponent(subjectId)}#files`;
 
@@ -55,10 +56,11 @@ export function noteMediaInfoOf(value: NoteMediaValue | undefined): NoteMediaInf
 }
 
 /** The Edit toggle, rendered view and autosaving editor for a filed note. */
-function NoteView({ subjectId, material, text, lookup, onText }: {
+function NoteView({ subjectId, material, text, library, lookup, onText }: {
 	subjectId: string;
 	material: Material;
 	text: string;
+	library: Library;
 	lookup: NoteMediaLookup;
 	onText: (text: string) => void;
 }) {
@@ -66,6 +68,19 @@ function NoteView({ subjectId, material, text, lookup, onText }: {
 	const [draft, setDraft] = useState(text);
 	const [status, setStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
 	const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const saveRef = useRef<() => void>(() => {});
+	const candidates = useMemo<WikiCandidate[]>(
+		() => library.materials
+			.filter((item) => item.scope.subjectId === subjectId)
+			.map((item) => ({ id: item.id, fileName: item.fileName, title: item.meta?.title, subjectId: item.scope.subjectId })),
+		[library, subjectId],
+	);
+	const onNavigate = useCallback((name: string, heading?: string) => {
+		const target = resolveWikiLink(name, candidates);
+		if (!target || typeof window === "undefined") return;
+		const suffix = heading ? `#${encodeURIComponent(heading)}` : "";
+		window.location.assign(`/subjects/${encodeURIComponent(target.subjectId)}/read/${encodeURIComponent(target.materialId)}${suffix}`);
+	}, [candidates]);
 
 	useEffect(() => { if (!editing) setDraft(text); }, [editing, text]);
 	useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
@@ -112,6 +127,24 @@ function NoteView({ subjectId, material, text, lookup, onText }: {
 		else setEditing(false);
 	}, [draft, text, save]);
 
+	saveRef.current = () => { void save(draft, true); };
+
+	/** Reader image paste: upload into the subject's library storage. */
+	const onImagePaste = useCallback(async (file: File): Promise<string | null> => {
+		try {
+			const form = new FormData();
+			form.set("subjectId", subjectId);
+			form.append("files", file, file.name || "pasted-image");
+			const response = await fetch("/api/study/materials", { method: "POST", body: form });
+			if (!response.ok) return null;
+			const data = await response.json() as { materials?: Array<{ material?: { sha256?: string } }> };
+			const sha = data.materials?.[0]?.material?.sha256;
+			return sha ? noteMediaUrl(sha, subjectId) : null;
+		} catch {
+			return null;
+		}
+	}, [subjectId]);
+
 	// Escape leaves edit mode even when a toolbar control has focus; typing in
 	// the editor is exempt from the player's shortcuts (see AudioPlayer).
 	useEffect(() => {
@@ -146,17 +179,17 @@ function NoteView({ subjectId, material, text, lookup, onText }: {
 			<TopBar>{toolbar}</TopBar>
 			<div className="min-h-0 flex-1 overflow-y-auto">
 				{editing ? (
-					<div className="mx-auto max-w-[760px] px-5 py-5" onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); cancel(); } }}>
-						<textarea
-							data-testid="note-editor"
+					<div className="h-full" onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); cancel(); } }}>
+						<MarkdownEditor
 							value={draft}
-							onChange={(event) => setDraft(event.target.value)}
-							aria-label="Note text"
-							className="min-h-[320px] w-full resize-y rounded-[10px] border border-border bg-card p-4 font-mono text-[13px] leading-[1.6] outline-none focus-visible:ring-1 focus-visible:ring-ring"
+							onChange={setDraft}
+							subjectId={subjectId}
+							onWikiLink={onNavigate}
+							onImagePaste={onImagePaste}
+							library={candidates}
+							status={status}
+							onSave={() => { void save(draft, true); }}
 						/>
-						<div className="h-5 pt-1 text-[11px] text-muted-foreground" aria-live="polite" data-testid="note-save-status">
-							{status === "saving" ? "Saving…" : status === "saved" ? "Saved" : status === "error" ? "Could not save." : ""}
-						</div>
 					</div>
 				) : (
 					<NoteContent text={text} subjectId={subjectId} fileName={material.fileName} mediaOf={lookup} />
@@ -262,7 +295,7 @@ export function MaterialReader({ subjectId, materialId, startPage }: { subjectId
 	// its pages arrive. Media with no text still renders (as an empty note body).
 	if (material.kind === "text" && material.fileName.toLowerCase().endsWith(".md")) {
 		if (noteText === null) return <div className="flex h-dvh items-center justify-center text-sm text-muted-foreground">Loading…</div>;
-		return <NoteView subjectId={subjectId} material={material} text={noteText} lookup={lookup} onText={setNoteText} />;
+		return <NoteView subjectId={subjectId} material={material} text={noteText} library={library} lookup={lookup} onText={setNoteText} />;
 	}
 
 	return <PdfReader subjectId={subjectId} materialId={materialId} startPage={startPage} />;

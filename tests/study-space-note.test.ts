@@ -93,8 +93,13 @@ describe("slash commands", () => {
 			"/quote": { type: "quote", text: "" },
 			"/code": { type: "code", text: "" },
 			"/divider": { type: "divider" },
+			"/toggle": { type: "toggle", text: "" },
+			"/callout": { type: "callout", text: "", tone: "note" },
+			"/table": { type: "table", rows: [["", ""], ["", ""]] },
+			"/image": { type: "image", src: "", alt: "" },
+			"/math": { type: "math", text: "" },
 		};
-		assert.equal(SLASH_COMMANDS.length, 7);
+		assert.equal(SLASH_COMMANDS.length, 12);
 		for (const [command, block] of Object.entries(expected)) {
 			assert.deepEqual(applySlashCommand([{ type: "paragraph", text: "" }], 0, command)[0], block, command);
 		}
