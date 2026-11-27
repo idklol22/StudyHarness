@@ -70,7 +70,8 @@ describe("presets", () => {
 		}
 		assert.deepEqual([...ids], [
 			"default", "midnight", "smoke", "graphite", "contrast", "red", "orange", "ember", "emerald", "ocean", "sapphire", "citrus",
-			"blue", "nimbus", "uzumaki", "default-light", "catppuccin-latte", "catppuccin-frappe", "catppuccin-macchiato", "catppuccin-mocha",
+			"blue", "nimbus", "uzumaki", "grove", "cyberpunk", "neon-drive", "game-of-life", "cozy-room",
+			"default-light", "catppuccin-latte", "catppuccin-frappe", "catppuccin-macchiato", "catppuccin-mocha",
 			"rose-pine", "rose-pine-dawn", "gruvbox-dark", "ivory", "pastel", "nvchad-onedark",
 		]);
 	});

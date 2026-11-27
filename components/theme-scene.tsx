@@ -14,13 +14,20 @@
  */
 import { useEffect, useRef } from "react";
 import { useAppearance } from "@/components/settings/appearance";
-import { effectiveTune, hexToRgb, type ThemeScene } from "@/src/core";
+import { effectiveTune, hexToRgb, isExtraScene, SCENE_CONFIG, type ExtraScene, type ThemeScene } from "@/src/core";
+import { makeCyberPainter } from "./theme-scenes/cyber.ts";
+import { makeDrivePainter } from "./theme-scenes/drive.ts";
+import { makeGrovePainter } from "./theme-scenes/grove.ts";
+import { makeLifePainter } from "./theme-scenes/life.ts";
+import { makeRoomPainter } from "./theme-scenes/room.ts";
 
 type Rgb = readonly [number, number, number];
 type Painter = { frame: (t: number) => void; resize: (w: number, h: number) => void };
 
 /** Pixel-art scenes render at 1/SCALE of the window. */
-const SCALE: Record<ThemeScene, number> = { none: 1, dust: 1, smoke: 4, clouds: 6, swirl: 5 };
+const SCALE: Record<Exclude<ThemeScene, ExtraScene>, number> = {
+	none: 1, dust: 1, smoke: 4, clouds: 6, swirl: 5,
+};
 
 function rng(seed: number) {
 	let s = seed >>> 0;
@@ -155,6 +162,7 @@ export function ThemeScene() {
 	const { activeTheme, colors, appearance } = useAppearance();
 	const tune = effectiveTune(activeTheme, appearance.glassEffects);
 	const scene = tune.scene;
+	const cfg = isExtraScene(scene) ? SCENE_CONFIG[scene] : undefined;
 	const peak = tune.scenePeak;
 	const animate = appearance.backgroundAnimation;
 	const bgHex = colors.background;
@@ -166,16 +174,22 @@ export function ThemeScene() {
 		const g = cv.getContext("2d", { alpha: scene === "dust" || scene === "smoke" });
 		if (!g) return;
 		const ink = hexToRgb(peak) as Rgb, bg = hexToRgb(bgHex) as Rgb;
-		const painter = scene === "dust" ? dustPainter(g, ink)
+		const accent = hexToRgb(colors.accent) as Rgb;
+		const painterFor: Record<ExtraScene, (g: CanvasRenderingContext2D, ink: Rgb, bg: Rgb, accent: Rgb) => Painter> = {
+			grove: makeGrovePainter, cyber: makeCyberPainter, drive: makeDrivePainter,
+			life: makeLifePainter, room: makeRoomPainter,
+		};
+		const painter = cfg ? painterFor[scene as ExtraScene](g, ink, bg, accent)
+			: scene === "dust" ? dustPainter(g, ink)
 			: scene === "smoke" ? smokePainter(g, ink)
 			: scene === "clouds" ? cloudPainter(g, ink, bg)
 			: swirlPainter(g, ink, bg);
 		const reduced = matchMedia("(prefers-reduced-motion: reduce)");
 		let raf = 0, last = 0, lowBattery = false, disposed = false;
-		const fpsGap = scene === "dust" || scene === "smoke" ? 33 : 80;
+		const fpsGap = cfg?.frameGapMs ?? (scene === "dust" || scene === "smoke" ? 33 : 80);
 		const still = () => !animate || reduced.matches || lowBattery || lowPowerNow();
 		const size = () => {
-			const k = SCALE[scene];
+			const k = cfg?.scale ?? SCALE[scene as Exclude<ThemeScene, ExtraScene>];
 			const w = Math.max(1, Math.ceil(window.innerWidth / k)), h = Math.max(1, Math.ceil(window.innerHeight / k));
 			cv.width = w; cv.height = h; painter.resize(w, h);
 			painter.frame(performance.now());
@@ -206,12 +220,12 @@ export function ThemeScene() {
 			document.removeEventListener("visibilitychange", onVisible);
 			reduced.removeEventListener("change", onMotion);
 		};
-	}, [scene, peak, bgHex, animate]);
+	}, [scene, peak, bgHex, colors.accent, animate]);
 
 	if (scene === "none") return null;
 	return (
 		<div id="lh-scene" data-scene={scene} aria-hidden="true">
-			<canvas ref={canvasRef} className={scene === "clouds" || scene === "swirl" ? "lh-scene-pixel" : undefined} />
+			<canvas ref={canvasRef} className={scene === "clouds" || scene === "swirl" || Boolean(cfg?.pixel) ? "lh-scene-pixel" : undefined} />
 			<div className="lh-scene-veil" />
 		</div>
 	);
