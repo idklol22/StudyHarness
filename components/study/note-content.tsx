@@ -3,8 +3,8 @@
 /**
  * The rendered study note. Prose goes through the app's Markdown
  * pipeline (never a raw textarea or plain <pre>); whole `phone://` media tokens
- * become inline images or audio bars. Every prose byte around a token is kept
- * unchanged, so headings, '#', code fences and tables survive an edit.
+ * and Planner photo links become inline images or audio bars. Every prose byte
+ * around a token is kept unchanged, so headings, '#', fences and tables survive.
  */
 import { useState } from "react";
 import { HostMarkdown } from "@/components/host-markdown";
@@ -19,11 +19,12 @@ function infoOf(value: NoteMediaValue | undefined) {
 	return value && typeof value.mime === "string" ? value : undefined;
 }
 
-function ImageToken({ sha, alt, subjectId }: { sha: string; alt: string; subjectId: string }) {
+function ImageToken({ sha, alt, subjectId, url }: { sha: string; alt: string; subjectId: string; url?: string }) {
 	const [failed, setFailed] = useState(false);
 	const [open, setOpen] = useState(false);
 	if (failed) return <span className="text-muted-foreground">File not available.</span>;
-	const src = noteMediaUrl(sha, subjectId);
+	// Planner photos carry their own subject-scoped URL; filed media uses the library route.
+	const src = url ?? noteMediaUrl(sha, subjectId);
 	return (
 		<>
 			<button
@@ -81,7 +82,7 @@ export function NoteContent({ text, subjectId, mediaOf, fileName: _fileName = "n
 			{segments.length === 0 && <span className="text-muted-foreground">No text or attachments.</span>}
 			{segments.map((segment, index) => {
 				if (segment.kind === "image") {
-					return <ImageToken key={`image-${index}`} sha={segment.sha} alt={segment.alt} subjectId={subjectId} />;
+					return <ImageToken key={`image-${index}`} sha={segment.sha} alt={segment.alt} subjectId={subjectId} url={segment.url} />;
 				}
 				if (segment.kind === "audio") {
 					return <AudioToken key={`audio-${index}`} sha={segment.sha} name={segment.name} subjectId={subjectId} lookup={mediaOf} />;

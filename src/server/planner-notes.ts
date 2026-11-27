@@ -12,6 +12,7 @@ import { PATHS } from "../../config.ts";
 import { NAME_MAX } from "../core/study/model.ts";
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
 import { sha256Of } from "../store/study.ts";
+import { savePlannerNotePhotos, type PlannerPhotoDeps } from "./planner-photos.ts";
 import type { StudyService } from "./study.ts";
 
 /** Bad input (including a stale subject/topic id): the route maps this to HTTP 400. */
@@ -84,7 +85,7 @@ export interface PlannerNoteMap {
 	write(map: Record<string, string>): void;
 }
 
-export interface PlannerNoteDeps {
+export interface PlannerNoteDeps extends PlannerPhotoDeps {
 	study: StudyService;
 	map: PlannerNoteMap;
 }
@@ -105,8 +106,18 @@ export async function upsertPlannerNote(note: PlannerNote, deps: PlannerNoteDeps
 	if (!lib.subjects.some((s) => s.id === note.subjectId)) throw new PlannerNoteInputError(`Unknown subject: ${note.subjectId}.`);
 	if (note.topicId && !lib.topics.some((t) => t.id === note.topicId && t.subjectId === note.subjectId)) throw new PlannerNoteInputError(`Unknown topic: ${note.topicId}.`);
 	const scope = { subjectId: note.subjectId, ...(note.topicId ? { topicId: note.topicId } : {}) };
+	// Store photos before hashing: the note bytes (and so the material id) carry the
+	// stable API links, not the base64 blobs. `note` itself stays unchanged for absorption.
+	const subjectName = lib.subjects.find((s) => s.id === note.subjectId)?.name ?? note.subjectId;
+	const stored = savePlannerNotePhotos({
+		markdown: note.markdown,
+		subjectId: note.subjectId,
+		subjectName,
+		title: note.title,
+		subjects: lib.subjects,
+	}, deps);
 	const fileName = plannerNoteFileName(note);
-	const bytes = Buffer.from(plannerNoteMarkdown(note), "utf8");
+	const bytes = Buffer.from(plannerNoteMarkdown({ ...note, markdown: stored.markdown }), "utf8");
 	const hash = sha256Of(bytes);
 	const map = deps.map.read();
 	const oldId = Object.hasOwn(map, note.externalId) ? map[note.externalId] : undefined;

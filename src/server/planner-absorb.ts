@@ -40,9 +40,10 @@ export interface AbsorbDeps {
 
 const MODEL_TEXT_MAX = 30_000;
 
-/** What the model reads: the note without inline images (they are base64 blobs) or the unfinished marker. */
+/** What the model reads: no inline image links (base64 blobs or filed photo URLs) and no unfinished marker. */
+const ABSORB_IMAGE_LINK = /!\[[^\]]*\]\((?:data:[^)]*|\/api\/study\/subjects\/[^)]*\/photos\/[a-fA-F0-9]{64})\)/g;
 export const absorbText = (markdown: string): string =>
-	markdown.replace(/!\[[^\]]*\]\(data:[^)]*\)/g, "").replace(/^> Unfinished notes \(task not completed\)\s*/i, "").trim().slice(0, MODEL_TEXT_MAX);
+	markdown.replace(ABSORB_IMAGE_LINK, "").replace(/^> Unfinished notes \(task not completed\)\s*/i, "").trim().slice(0, MODEL_TEXT_MAX);
 
 export const absorbHash = (note: Pick<PlannerNote, "title" | "date" | "markdown" | "subjectId" | "topicId">): string =>
 	sha256Of(Buffer.from(JSON.stringify([note.subjectId, note.topicId ?? "", note.title, note.date, absorbText(note.markdown)]), "utf8"));

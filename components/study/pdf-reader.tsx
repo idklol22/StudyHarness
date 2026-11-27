@@ -30,6 +30,7 @@ import {
 } from "@/lib/reader-zoom";
 import type { Library } from "@/src/core";
 import type { PDFDocumentProxy, PDFPageProxy, RenderTask, TextLayer } from "pdfjs-dist";
+import { NoteContent } from "./note-content";
 
 type PdfLib = typeof import("pdfjs-dist");
 type Size = { width: number; height: number };
@@ -192,9 +193,11 @@ function PdfPage({ lib, doc, page, size, scale, active, dpr }: { lib: PdfLib; do
 	);
 }
 
+const PLANNER_PHOTO_LINK = /\]\(\/api\/study\/subjects\/[^)\s]+\/photos\/[a-fA-F0-9]{64}\)/;
+
 /** A virtual page of a text material: Markdown through the app's renderer,
  *  with a plain <pre> only for a .txt file that contains no Markdown syntax. */
-function TextPage({ materialId, fileName, page, cache, onText }: { materialId: string; fileName: string; page: number; cache: Map<number, string>; onText: (page: number, text: string) => void }) {
+function TextPage({ materialId, subjectId, fileName, page, cache, onText }: { materialId: string; subjectId: string; fileName: string; page: number; cache: Map<number, string>; onText: (page: number, text: string) => void }) {
 	const [text, setText] = useState<string | null>(() => cache.get(page) ?? null);
 	useEffect(() => {
 		let cancelled = false;
@@ -215,7 +218,10 @@ function TextPage({ materialId, fileName, page, cache, onText }: { materialId: s
 	}, [cache, materialId, onText, page]);
 	return (
 		<div className="font-sans text-sm leading-relaxed" data-testid="reader-text-page">
-			{text === null ? "Loading…" : shouldRenderMarkdown(fileName, text)
+			{text === null ? "Loading…" : PLANNER_PHOTO_LINK.test(text)
+				// The Markdown pipeline blocks images; Planner note photos need the note renderer.
+				? <NoteContent text={text} subjectId={subjectId} mediaOf={() => undefined} />
+				: shouldRenderMarkdown(fileName, text)
 				? <HostMarkdown text={text} />
 				: <pre className="whitespace-pre-wrap break-words">{text}</pre>}
 		</div>
@@ -896,7 +902,7 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 									<div key={n} data-page={n} className="relative flex w-full justify-center" aria-label={`Page ${n}`}>
 										{isText ? (
 											<div className="w-full max-w-[760px] border border-border bg-card px-5 py-5 shadow-sm">
-												{shown ? <TextPage materialId={materialId} fileName={material?.fileName ?? ""} page={n} cache={textCache.current} onText={rememberText} /> : <div className="h-24" />}
+												{shown ? <TextPage materialId={materialId} subjectId={material?.scope.subjectId ?? ""} fileName={material?.fileName ?? ""} page={n} cache={textCache.current} onText={rememberText} /> : <div className="h-24" />}
 											</div>
 										) : (
 											<div className="w-fit max-w-none overflow-hidden rounded-sm border border-border bg-card shadow-sm">
