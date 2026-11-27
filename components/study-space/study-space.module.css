@@ -1012,3 +1012,88 @@
 	flex: 1;
 	overflow: auto;
 }
+
+/* ---- T139: floating tile shell (fixed above the strip, below dialogs) ---- */
+.floatingShell {
+	position: fixed;
+	display: flex;
+	min-width: 200px;
+	min-height: 120px;
+	max-width: none;
+	max-height: none;
+	flex-direction: column;
+	overflow: hidden;
+	border: 1px solid var(--color-border);
+	border-radius: 12px;
+	background: var(--color-card);
+	box-shadow: 0 12px 32px color-mix(in srgb, var(--color-foreground) 18%, transparent);
+	cursor: default;
+}
+
+.floatingTitleBar {
+	height: 28px;
+	flex: 0 0 28px;
+	cursor: grab;
+}
+
+.floatingResizeGrip {
+	position: absolute;
+	right: 0;
+	bottom: 0;
+	z-index: 2;
+	width: 12px;
+	height: 12px;
+	cursor: nwse-resize;
+	touch-action: none;
+	background: linear-gradient(135deg, transparent 50%, var(--color-border-strong) 50%);
+}
+
+.floatSnapPreview {
+	position: fixed;
+	z-index: 55;
+	background: var(--color-accent);
+	pointer-events: none;
+}
+
+/* ---- T139: chat follow-up header actions and the follow-up chip ---- */
+.chatHeaderActions {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+}
+
+.followUpButton {
+	display: inline-flex;
+	height: 20px;
+	align-items: center;
+	gap: 3px;
+	padding: 0 6px;
+	border: 1px solid var(--color-border);
+	border-radius: var(--radius);
+	background: transparent;
+	font-size: 10px;
+	color: var(--color-muted-foreground);
+	cursor: pointer;
+}
+
+.followUpButton:hover {
+	color: var(--color-accent);
+}
+
+.followUpButton:focus-visible {
+	outline: 2px solid var(--color-ring);
+	outline-offset: 1px;
+}
+
+.followUpChip {
+	display: inline-flex;
+	max-width: 220px;
+	overflow: hidden;
+	padding: 1px 6px;
+	border: 1px solid var(--color-border);
+	border-radius: var(--radius);
+	font-size: 10px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--color-muted-foreground);
+}

@@ -18,7 +18,7 @@ import { FilesIcon } from "lucide-react";
 import { createPortal } from "react-dom";
 import { Chat as ChatEngine } from "@/components/chat";
 import { useLibrary } from "@/components/study/subject-panel";
-import { buildContextHeader, contextListOf, contextSetOf, type ChatPlacement, type TileComponentProps } from "@/src/core";
+import { buildContextHeader, contextListOf, contextSetOf, type ChatPlacement, type TileComponentProps, type TileRef } from "@/src/core";
 import { useStudySpace } from "../tile-registry.tsx";
 import { registerTileKind } from "../tile-registry.tsx";
 import styles from "../study-space.module.css";
@@ -238,12 +238,32 @@ export function ChatTile({ tile, focused, subject }: TileComponentProps) {
 	const retry = useCallback(() => setAttempt((n) => n + 1), []);
 	const Engine = ChatView;
 	const chip = <ContextChip api={studySpace} subjectNames={subjectNames} />;
+	const parentTitle = typeof tile.state?.parentTitle === "string" ? tile.state.parentTitle : null;
+	const header = (
+		<>
+			{parentTitle && <span className={styles.followUpChip} title={`Follow-up of ${parentTitle}`}>of {parentTitle}</span>}
+			<button
+				type="button"
+				className={styles.followUpButton}
+				data-testid="chat-tile-follow-up"
+				aria-label="Follow up"
+				title="Follow up"
+				onClick={() => {
+					const selected = typeof window === "undefined" ? "" : (window.getSelection?.()?.toString() ?? "").trim();
+					studySpace.followUp?.(tile.id, selected);
+				}}
+			>
+				Follow up
+			</button>
+			{chip}
+		</>
+	);
 
 	return (
 		<div data-testid="tile-chat" className="relative flex h-full min-h-0 flex-col">
 			{!loaded && (
 				<>
-					<div className={styles.contextChipBar}>{chip}</div>
+					<div className={styles.contextChipBar}>{header}</div>
 					<div className="flex h-full flex-col items-center justify-center gap-2 p-4 text-center">
 						{failed ? (
 							<>
@@ -273,7 +293,7 @@ export function ChatTile({ tile, focused, subject }: TileComponentProps) {
 					tiled={{ index: 0, focused }}
 					idPrefix={`tile-${tile.id}-`}
 					viewContext={viewContext}
-					topBarExtra={chip}
+					topBarExtra={header}
 				/>
 			)}
 		</div>

@@ -41,10 +41,30 @@ export interface Column {
 	split: number;
 }
 
+/** Viewport-space rect of a floating tile, persisted with the layout. */
+export interface FloatRect {
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+}
+
+/** One floating tile: its exact screen frame plus the slot it came from. */
+export interface FloatingTile extends FloatRect {
+	/** Stacking order; a new float uses `1 + max(existing z)`. */
+	z: number;
+	/** Column it was docked in, so `dockTile` can restore it. */
+	originColumnId?: string;
+	/** Index inside that column, so `dockTile` restores the exact position. */
+	index?: number;
+}
+
 export interface StudySpaceState {
 	columns: Column[];
 	tiles: Record<string, TileRef>;
 	focusedTileId: string | null;
+	/** Floating tiles are excluded from `columns` but stay in `tiles`. */
+	floating: Record<string, FloatingTile>;
 	filesWidth: number;
 	filesCollapsed: boolean;
 	overviewOpen: boolean;
@@ -60,9 +80,14 @@ export type StudySpaceAction =
 	| { type: "open"; tile: TileRef; opts?: OpenOpts }
 	| { type: "close"; id: string }
 	| { type: "focus"; id: string }
-	| { type: "moveTile"; id: string; toColumnId: string; index?: number; newColumn?: boolean }
+	| { type: "moveTile"; id: string; toColumnId: string; index?: number; newColumn?: boolean; width?: ColumnWidth }
 	| { type: "stackTile"; id: string; ontoId: string }
 	| { type: "splitTile"; id: string; newColumn?: boolean }
+	| { type: "floatTile"; id: string; rect?: FloatRect }
+	| { type: "dockTile"; id: string; columnId: string; index?: number }
+	| { type: "setFloatFrame"; id: string; x: number; y: number; width?: number; height?: number }
+	| { type: "raiseFloat"; id: string }
+	| { type: "resetSizes" }
 	| { type: "resizeColumn"; columnId: string; width: ColumnWidth }
 	| { type: "cycleWidth"; columnId: string }
 	| { type: "setSplit"; columnId: string; split: number }
@@ -97,6 +122,20 @@ function makeColumn(id: string, tileIds: string[] = []): Column {
 	return { id, width: "full", tileIds, split: 0.5 };
 }
 
+/** Copy of `floating` without one id; no-op when the id is absent. */
+function omitFloating(floating: StudySpaceState["floating"], id: string): StudySpaceState["floating"] {
+	if (!(id in floating)) return floating;
+	const next = { ...floating };
+	delete next[id];
+	return next;
+}
+
+/** Off-viewport-free fallback frame, used when no DOM rect was supplied. */
+function defaultFloatRect(columnIndex: number): FloatRect {
+	const slot = Math.max(0, columnIndex);
+	return { x: 80 + slot * 24, y: 80 + slot * 16, width: 480, height: 320 };
+}
+
 export function emptyStudySpace(): StudySpaceState {
 	return {
 		columns: [makeColumn("col-1")],
@@ -105,6 +144,7 @@ export function emptyStudySpace(): StudySpaceState {
 		filesWidth: FILES_DEFAULT_WIDTH,
 		filesCollapsed: false,
 		overviewOpen: false,
+		floating: {},
 	};
 }
 
@@ -129,10 +169,12 @@ function nextColumnId(columns: readonly Column[]): string {
 	return candidate;
 }
 
-/** Columns left to right, tiles top to bottom. */
+/** Columns left to right, tiles top to bottom, then floating tiles in z order. */
 export function readingOrder(state: StudySpaceState): string[] {
 	const out: string[] = [];
 	for (const column of state.columns) for (const id of column.tileIds) if (!out.includes(id)) out.push(id);
+	const floating = Object.entries(state.floating).sort((a, b) => a[1].z - b[1].z);
+	for (const [id] of floating) if (state.tiles[id] && !out.includes(id)) out.push(id);
 	return out;
 }
 
@@ -224,17 +266,84 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 				.map((column) => ({ ...column, tileIds: column.tileIds.filter((id) => id !== action.id) }))
 				.filter((column) => column.tileIds.length > 0 || state.columns.length === 1);
 			if (columns.length === 0) columns = [makeColumn("col-1")];
-			return { ...state, columns, tiles, focusedTileId: nextFocus };
+			return { ...state, columns, tiles, focusedTileId: nextFocus, floating: omitFloating(state.floating, action.id) };
+		}
+		case "floatTile": {
+			const { id, rect } = action;
+			if (!id || !state.tiles[id] || state.floating[id]) return state;
+			const from = state.columns.find((column) => column.tileIds.includes(id));
+			if (!from) return state;
+			const z = 1 + Object.values(state.floating).reduce((max, entry) => Math.max(max, entry.z), 0);
+			const entry: FloatingTile = {
+				...(rect ?? defaultFloatRect(state.columns.indexOf(from))),
+				z,
+				originColumnId: from.id,
+				index: from.tileIds.indexOf(id),
+			};
+			const columns = state.columns
+				.map((column) => ({ ...column, tileIds: column.tileIds.filter((candidate) => candidate !== id) }))
+				.filter((column) => column.tileIds.length > 0 || state.columns.length === 1);
+			return {
+				...state,
+				columns: columns.length ? columns : [makeColumn("col-1")],
+				floating: { ...state.floating, [id]: entry },
+			};
+		}
+		case "setFloatFrame": {
+			const entry = state.floating[action.id];
+			if (!entry) return state;
+			const patch: Partial<FloatingTile> = {};
+			for (const key of ["x", "y", "width", "height"] as const) {
+				const value = action[key];
+				if (isFiniteNumber(value)) patch[key] = key === "width" || key === "height"
+					? Math.max(key === "width" ? 200 : 120, value)
+					: value;
+			}
+			if (!Object.keys(patch).length) return state;
+			return { ...state, floating: { ...state.floating, [action.id]: { ...entry, ...patch } } };
+		}
+		case "dockTile": {
+			const { id, columnId, index } = action;
+			const entry = state.floating[id];
+			if (!entry || !state.tiles[id]) return state;
+			const columns = state.columns.map((column) => ({
+				...column,
+				tileIds: column.tileIds.filter((candidate) => candidate !== id),
+			}));
+			let target = columns.findIndex((column) => column.id === columnId);
+			if (target < 0) target = columns.length - 1;
+			if (target < 0) return state;
+			const bucket = columns[target]!;
+			const at = isFiniteNumber(index) ? clamp(Math.trunc(index), 0, bucket.tileIds.length) : bucket.tileIds.length;
+			columns[target] = { ...bucket, tileIds: [...bucket.tileIds.slice(0, at), id, ...bucket.tileIds.slice(at)] };
+			const floating = { ...state.floating };
+			delete floating[id];
+			return { ...state, columns, floating };
+		}
+		case "raiseFloat": {
+			const entry = state.floating[action.id];
+			if (!entry) return state;
+			const z = 1 + Object.values(state.floating).reduce((max, other) => Math.max(max, other.z), 0);
+			if (entry.z === z) return state;
+			return { ...state, floating: { ...state.floating, [action.id]: { ...entry, z } } };
+		}
+		case "resetSizes": {
+			if (state.columns.every((column) => column.width === "full" && column.split === 0.5)) return state;
+			return {
+				...state,
+				columns: state.columns.map((column) => ({ ...column, width: "full" as const, split: 0.5 })),
+			};
 		}
 		case "focus": {
 			if (!action.id || !state.tiles[action.id] || state.focusedTileId === action.id) return state;
 			return { ...state, focusedTileId: action.id };
 		}
 		case "moveTile": {
-			const { id, toColumnId, index, newColumn } = action;
+			const { id, toColumnId, index, newColumn, width } = action;
 			if (!id || !state.tiles[id]) return state;
 			const originalTarget = state.columns.findIndex((column) => column.id === toColumnId);
 			if (originalTarget < 0) return state;
+			const sourceWidthId = state.columns.find((column) => column.tileIds.includes(id))?.id;
 			// T38: remove from EVERY column first, then insert — never two copies.
 			const columns = state.columns.map((column) => ({
 				...column,
@@ -260,6 +369,13 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 				...bucket,
 				tileIds: [...bucket.tileIds.slice(0, at), id, ...bucket.tileIds.slice(at)],
 			};
+			if (isColumnWidth(width)) {
+				for (let i = 0; i < columns.length; i++) {
+					if (columns[i]!.id === sourceWidthId || columns[i]!.id === columns[target]!.id) {
+						columns[i] = { ...columns[i]!, width };
+					}
+				}
+			}
 			return { ...state, columns };
 		}
 		case "stackTile": {
@@ -374,6 +490,18 @@ export function serializeStudySpace(state: StudySpaceState): string {
 		filesWidth: state.filesWidth,
 		filesCollapsed: state.filesCollapsed,
 		overviewOpen: state.overviewOpen,
+		floating: Object.fromEntries(Object.keys(state.floating).sort().map((id) => {
+			const entry = state.floating[id]!;
+			return [id, {
+				x: entry.x,
+				y: entry.y,
+				width: entry.width,
+				height: entry.height,
+				z: entry.z,
+				...(entry.originColumnId ? { originColumnId: entry.originColumnId } : {}),
+				...(isFiniteNumber(entry.index) ? { index: entry.index } : {}),
+			}];
+		})),
 	});
 }
 
@@ -444,6 +572,32 @@ export function parseStudySpace(raw: string | null | undefined): StudySpaceState
 	}
 	if (columns.length === 0) columns.push(makeColumn("col-1"));
 
+	// --- floating: valid frames only, and only for tiles that exist. An id
+	// cannot be both floating and docked: floating wins, so it is removed from
+	// every column before the orphan pass below.
+	const floating: Record<string, FloatingTile> = {};
+	const rawFloating = asRecord(root.floating);
+	if (rawFloating) {
+		for (const [id, value] of Object.entries(rawFloating)) {
+			const record = asRecord(value);
+			if (!record || !tiles[id]) continue;
+			if (!isFiniteNumber(record.x) || !isFiniteNumber(record.y)
+				|| !isFiniteNumber(record.width) || !isFiniteNumber(record.height)
+				|| !isFiniteNumber(record.z)) continue;
+			floating[id] = {
+				x: record.x,
+				y: record.y,
+				width: Math.max(200, record.width),
+				height: Math.max(120, record.height),
+				z: Math.max(1, Math.trunc(record.z)),
+				...(typeof record.originColumnId === "string" && record.originColumnId
+					? { originColumnId: record.originColumnId } : {}),
+				...(isFiniteNumber(record.index) ? { index: Math.max(0, Math.trunc(record.index)) } : {}),
+			};
+		}
+	}
+	for (const column of columns) column.tileIds = column.tileIds.filter((id) => !floating[id]);
+
 	// One tile may appear in only one column: keep the first occurrence.
 	const placed = new Set<string>();
 	for (const column of columns) {
@@ -455,7 +609,7 @@ export function parseStudySpace(raw: string | null | undefined): StudySpaceState
 	}
 	// Orphans move into the last column (a third tile starts a new column).
 	for (const id of Object.keys(tiles)) {
-		if (placed.has(id)) continue;
+		if (placed.has(id) || floating[id]) continue;
 		let last = columns[columns.length - 1]!;
 		if (last.tileIds.length >= 2) {
 			last = makeColumn(nextColumnId(columns));
@@ -478,6 +632,7 @@ export function parseStudySpace(raw: string | null | undefined): StudySpaceState
 		filesWidth: width,
 		filesCollapsed: typeof root.filesCollapsed === "boolean" ? root.filesCollapsed : false,
 		overviewOpen: typeof root.overviewOpen === "boolean" ? root.overviewOpen : false,
+		floating,
 	};
 }
 

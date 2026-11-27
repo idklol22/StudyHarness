@@ -85,7 +85,11 @@ export type KeyAction =
 	// focus order, and split the active tab back out into its own tile. Both
 	// ride mod+alt so they stay safe while a field owns the keypress.
 	| "ws-stack"
-	| "ws-split-tab";
+	| "ws-split-tab"
+	// T139 — the Workspace study space mirrors the subject-chat workspace
+	// shortcuts: create a chat/note tile from anywhere on the page.
+	| "ws-new-chat"
+	| "ws-new-note";
 
 /** Where the cheat sheet groups an action (display only — dispatch is
  *  global; a seam that isn't mounted simply no-ops). */
@@ -180,6 +184,10 @@ export const KEYBOARD_ACTIONS: readonly KeyActionDef[] = [
 	// mod+alt+ prefix keeps both chords typing-safe (isTypingSafeWorkspaceBinding).
 	{ id: "ws-stack", label: "Stack window onto previous window (tab)", scope: "workspace", binding: "mod+alt+s" },
 	{ id: "ws-split-tab", label: "Split active tab into its own tile", scope: "workspace", binding: "mod+alt+shift+s" },
+	// T139 — the study space's tile-creation chords. mod+alt keeps both
+	// typing-safe, and the labels are the cheat-sheet names (registry-driven).
+	{ id: "ws-new-chat", label: "New chat tile", scope: "workspace", binding: "mod+alt+n" },
+	{ id: "ws-new-note", label: "New note tile", scope: "workspace", binding: "mod+shift+n" },
 ];
 
 export type KeymapAction = KeyAction | `plugin:${string}:${string}`;

@@ -64,6 +64,8 @@ export interface StudySpaceApi {
 	focusTile(id: string): void;
 	/** Ordered snapshot of the open tiles, built from `visibleContextOf`. */
 	visibleContext(): VisibleContextEntry[];
+	/** Open a chat follow-up tile beside `parentId`, carrying the selection. */
+	followUp?(parentId: string, selection: string): void;
 }
 
 /** The closed set, in a stable order (used to register placeholders). */

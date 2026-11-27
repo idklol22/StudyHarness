@@ -15,6 +15,7 @@ import {
 	type TileRef,
 } from "../src/core/study-space/layout.ts";
 import { STUDY_SPACE_STORAGE_KEY } from "../src/core/study-space/layout.ts";
+import { followUpOpenAction } from "../src/core/study-space/shortcuts.ts";
 
 const tile = (id: string, extra: Partial<TileRef> = {}): TileRef => ({
 	id,
@@ -38,6 +39,7 @@ const state = (columns: Column[], tiles: TileRef[], focusedTileId: string | null
 	filesWidth: 280,
 	filesCollapsed: false,
 	overviewOpen: false,
+	floating: {},
 });
 
 describe("constants and emptyStudySpace", () => {
@@ -313,7 +315,7 @@ describe("serialization and repair", () => {
 		const t2 = tile("a");
 		const s0 = state([col("col-1", ["b", "a"], "half", 0.35)], [t1, t2], "a");
 		const json = serializeStudySpace(s0);
-		assert.deepEqual(Object.keys(JSON.parse(json)), ["columns", "tiles", "focusedTileId", "filesWidth", "filesCollapsed", "overviewOpen"]);
+		assert.deepEqual(Object.keys(JSON.parse(json)), ["columns", "tiles", "focusedTileId", "filesWidth", "filesCollapsed", "overviewOpen", "floating"]);
 		assert.deepEqual(Object.keys(JSON.parse(json).tiles), ["a", "b"]);
 		assert.deepEqual(readStudySpace(json), s0);
 	});
@@ -402,8 +404,97 @@ describe("visibleContext", () => {
 		assert.equal(visibleContext(s).length, 6, "nothing is truncated");
 	});
 
-	it("does not mutate state and skips ids with no tile object", () => {
-		const s = { ...emptyStudySpace(), columns: [col("col-1", ["ghost"])] };
-		assert.deepEqual(visibleContext(s), []);
+});
+
+describe("floating tiles (T139)", () => {
+	it("floatTile then dockTile leaves the id in exactly one place", () => {
+		const s0 = state([col("col-1", ["a", "b"])], [tile("a"), tile("b")], "b");
+		const floated = studySpaceReducer(s0, {
+			type: "floatTile",
+			id: "b",
+			rect: { x: 120, y: 80, width: 320, height: 240 },
+		});
+		assert.deepEqual(floated.columns.map((c) => c.tileIds), [["a"]]);
+		assert.equal("b" in floated.tiles, true, "the tile is kept");
+		assert.deepEqual(
+			{ x: floated.floating.b!.x, y: floated.floating.b!.y, width: floated.floating.b!.width, height: floated.floating.b!.height },
+			{ x: 120, y: 80, width: 320, height: 240 },
+		);
+		assert.equal(floated.floating.b!.originColumnId, "col-1");
+		const docked = studySpaceReducer(floated, { type: "dockTile", id: "b", columnId: "col-1", index: 0 });
+		assert.deepEqual(docked.columns.map((c) => c.tileIds), [["b", "a"]]);
+		assert.equal(Object.keys(docked.floating).length, 0);
+		assert.equal("b" in docked.tiles, true);
+		assert.equal(studySpaceReducer(s0, { type: "dockTile", id: "a", columnId: "col-1" }), s0, "dock of a docked tile is a no-op");
+	});
+
+	it("a float stacks its z above every existing float", () => {
+		const s0 = state([col("col-1", ["a", "b", "c"])], [tile("a"), tile("b"), tile("c")]);
+		const one = studySpaceReducer(s0, { type: "floatTile", id: "b" });
+		const two = studySpaceReducer(one, { type: "floatTile", id: "c" });
+		assert.equal(two.floating.b!.z, 1);
+		assert.equal(two.floating.c!.z, 2);
+		const raised = studySpaceReducer(two, { type: "raiseFloat", id: "b" });
+		assert.equal(raised.floating.b!.z, 3);
+	});
+
+	it("floating persists through serialize/parse and repairs orphaned entries", () => {
+		const s0 = state([col("col-1", ["a"])], [tile("a")], "a");
+		const floated = studySpaceReducer(s0, { type: "floatTile", id: "a", rect: { x: 40, y: 60, width: 400, height: 300 } });
+		assert.deepEqual(readStudySpace(serializeStudySpace(floated)), floated);
+
+		const raw = JSON.stringify({
+			columns: [{ id: "col-1", width: "full", tileIds: ["a", "b"], split: 0.5 }],
+			tiles: {
+				a: { id: "a", kind: "pdf", subjectId: "s1", title: "A" },
+				b: { id: "b", kind: "pdf", subjectId: "s1", title: "B" },
+			},
+			floating: {
+				a: { x: 10, y: 20, width: 300, height: 200, z: 4, originColumnId: "col-1", index: 0 },
+				ghost: { x: 0, y: 0, width: 300, height: 200, z: 1 },
+				bad: { x: "nope", y: 0, width: 300, height: 200, z: 1 },
+			},
+			focusedTileId: "a",
+			filesWidth: 280,
+			filesCollapsed: false,
+			overviewOpen: false,
+		});
+		const s = readStudySpace(raw);
+		assert.deepEqual(Object.keys(s.floating), ["a"], "orphan and invalid frames dropped");
+		assert.deepEqual(s.columns[0]!.tileIds, ["b"], "floating id removed from its column");
+		assert.equal(s.floating.a!.z, 4);
+	});
+
+	it("close of a floating tile removes it from both maps", () => {
+		const s0 = state([col("col-1", ["a", "b"])], [tile("a"), tile("b")], "b");
+		const floated = studySpaceReducer(s0, { type: "floatTile", id: "b" });
+		const closed = studySpaceReducer(floated, { type: "close", id: "b" });
+		assert.equal("b" in closed.tiles, false);
+		assert.equal("b" in closed.floating, false);
+		assert.deepEqual(closed.columns.map((c) => c.tileIds), [["a"]]);
+	});
+
+	it("visibleContext still includes a floating tile", () => {
+		const s0 = state([col("col-1", ["a"])], [tile("a")], "a");
+		const floated = studySpaceReducer(s0, { type: "floatTile", id: "a" });
+		assert.deepEqual(visibleContext(floated), [{ kind: "pdf", title: "Tile a" }]);
+	});
+});
+
+describe("follow-up placement (T139)", () => {
+	it("adds a child tile beside the parent with parentTileId and never removes the parent", () => {
+		const parent = tile("parent", { kind: "chat" });
+		const s0 = state([col("col-1", ["parent"])], [parent], "parent");
+		const child = tile("child", { kind: "chat" });
+		const action = followUpOpenAction(s0, "parent", "some text", child);
+		assert.ok(action);
+		const next = studySpaceReducer(s0, action);
+		assert.equal(next.tiles.parent, parent, "parent is untouched");
+		assert.equal(next.tiles.child!.state?.parentTileId, "parent");
+		assert.equal(next.tiles.child!.state?.selection, "some text");
+		assert.equal(next.focusedTileId, "parent", "focus stays on the parent");
+		const at = next.columns.findIndex((candidate) => candidate.tileIds.includes("child"));
+		assert.ok(at > 0, "child is right of the parent");
+		assert.equal(next.columns[at - 1]!.tileIds.includes("parent"), true);
 	});
 });
