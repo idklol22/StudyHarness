@@ -1,7 +1,7 @@
 /**
- * T133 — pure HTTP `Range: bytes=…` parsing for the subject-scoped served-file
- * route. No IO: the caller does the filesystem read, this only decides which
- * byte window to hand back.
+ * Pure HTTP `Range: bytes=…` parsing for the subject-scoped served-file route.
+ * No IO: the caller does the filesystem read, this only decides which byte
+ * window to hand back.
  *
  *   null      → no Range header, serve the whole file (200)
  *   {s,e}     → an inclusive, in-bounds window (206, Content-Range bytes s-e/size)

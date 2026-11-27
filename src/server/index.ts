@@ -10,17 +10,13 @@ export * from "./chats.ts";
 export * from "./graph.ts";
 export * from "./source-organization.ts";
 import { study } from "./study-runtime.ts";
-import type { PhoneMediaInput, PhoneMediaResult } from "./study.ts";
 
 /** Bound convenience wrappers for routes/tests; the service methods remain the source of truth. */
-export const addPhoneMedia = (input: PhoneMediaInput): Promise<PhoneMediaResult> => study.addPhoneMedia(input);
 export const editText = (id: string, text: string): Promise<void> => study.editText(id, text);
-export { filePhoneMessages } from "./phone/filing.ts";
-export { findPhoneFile, PHONE_SERVED_HEADERS } from "./phone/served-file.ts";
-export type { ServedPhoneFile, ServedPhoneFileDeps } from "./phone/served-file.ts";
-export type { PhoneFilingDeps, PhoneFilingResult, FilingStudy } from "./phone/filing.ts";
+export { findStudyMediaFile, SERVED_MEDIA_HEADERS } from "./study-served-file.ts";
+export type { ServedStudyMediaFileDeps } from "./study-served-file.ts";
 export { study } from "./study-runtime.ts";
-export { StudyInputError, MAX_MATERIAL_BYTES, MAX_PHONE_MEDIA_BYTES, MAX_TEXT_BYTES } from "./study.ts";
+export { StudyInputError, MAX_MATERIAL_BYTES, MAX_TEXT_BYTES } from "./study.ts";
 export { changeCards, readCards } from "./study-cards.ts";
 export { addBlocks, createNotebook, editNote, generateNotes, learnerInk, notebooksOf, readNotebook, subjectNotebooks, checkedScope as checkedNotesScope, type NotebookEntry } from "./study-notes.ts";
 export * from "./source-deletion.ts";
@@ -115,28 +111,5 @@ export {
 	type SubjectDeleteResult,
 	type SubjectDeleteRows,
 } from "./cloud-agent/subject-deletion.ts";
-// T98: the Planner↔Harness phone conversation (hub sync + /api/phone routes).
+// Planner hub config, shared by Today's task sync and the background runner.
 export { loadCloudAgentConfig, type CloudAgentConfig } from "./cloud-agent/config.ts";
-export {
-	PhoneInputError,
-	createPhoneMessage,
-	getPhoneFile,
-	getPhoneMessages,
-	resetPhonePullGate,
-	syncPhoneMessages,
-	type PhoneDeps,
-	type PhoneFileResponse,
-	type PhoneHub,
-	type PhoneMessageResponse,
-	type PhoneMessagesResponse,
-	type PhoneMessageUpload,
-	type PhoneSyncResult,
-	type PhoneUploadFile,
-} from "./phone/messages.ts";
-export type {
-	MessageAttachment,
-	MessageRow,
-	MessageStatus,
-	MessageView,
-	PhoneState,
-} from "../core/phone/messages.ts";

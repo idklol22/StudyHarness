@@ -6,8 +6,8 @@
 import { materialTopicName, subjectOf, topicsOf, type Idea, type Library, type Material } from "./model.ts";
 import { materialTitle, type MaterialProgress } from "./overview.ts";
 import { uniqueMaterialsByHash } from "./reading-totals.ts";
-import { phoneMediaType } from "../phone/filing.ts";
-import { noteMediaUrl } from "../phone/note-markdown.ts";
+import { mediaType } from "./media.ts";
+import { noteMediaUrl } from "./note-media.ts";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
 
@@ -37,13 +37,13 @@ export interface SubjectFileCard {
 	addedAt: string;
 	isNote: boolean;
 	href: string;
-	/** Phone media only: "image" or "audio" (T132; UI drawn in T133). */
+	/** Filed media only: "image" or "audio". */
 	mediaKind?: "image" | "audio";
-	/** Phone media only: the subject-scoped served URL (T133). */
+	/** Filed media only: the subject-scoped served URL. */
 	mediaSrc?: string;
-	/** Phone audio only: clip length in seconds. */
+	/** Filed audio only: clip length in seconds. */
 	durationSec?: number;
-	/** "DD Mon" local-device date of the phone message (or the file's addedAt). */
+	/** "DD Mon" local-device date of the filed message (or the file's addedAt). */
 	dateLabel?: string;
 }
 
@@ -123,7 +123,7 @@ export function subjectFileCards(library: Library, files: readonly Material[], p
 		const pageCount = Math.max(1, p?.pageCount ?? m.pageCount ?? 1);
 		const readPages = clamp(p?.readPages ?? 0, 0, pageCount);
 		const isNote = m.kind === "text";
-		const mediaKind = m.phone ? phoneMediaType(m.fileName, m.phone.mime) : null;
+		const mediaKind = m.phone ? mediaType(m.fileName, m.phone.mime) : null;
 		const dateLabel = m.phone ? (cardDate(m.phone.sentAt) || cardDate(m.addedAt)) : undefined;
 		// T133: no path input — the served URL is keyed by the subject and the
 		// validated media sha, so a moved note cannot reach its old subject's files.
@@ -144,7 +144,7 @@ export function subjectFileCards(library: Library, files: readonly Material[], p
 			id: m.id,
 			name: materialTitle(m),
 			description: media
-				? `Phone · ${media.dateLabel}`
+				? `Filed · ${media.dateLabel}`
 				: ideaSentence(ideasFor(m.scope.subjectId), m.id, topicName || undefined),
 			state: state.label,
 			tone: state.tone,

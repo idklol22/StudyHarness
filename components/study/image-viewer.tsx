@@ -2,7 +2,7 @@
 
 /**
  * T133 — the subject-file image viewer. Same full-screen layer, scrim and
- * Escape/backdrop close as the Phone lightbox and the figure card, with wheel
+ * Escape/backdrop close as the image lightbox and the figure card, with wheel
  * zoom about the pointer and drag-to-pan added on top.
  */
 import { useCallback, useEffect, useRef, useState } from "react";

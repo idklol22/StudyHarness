@@ -1,4 +1,4 @@
-/** GET /api/study/materials/<materialId>/file — the managed copy (PDF, text or phone media), streamed. */
+/** GET /api/study/materials/<materialId>/file — the managed copy (PDF, text or filed media), streamed. */
 import fs from "node:fs";
 import { Readable } from "node:stream";
 import { StudyInputError, study } from "@/src/server";

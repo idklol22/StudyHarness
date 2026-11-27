@@ -64,7 +64,7 @@ export async function POST(request: Request) {
 			case "delete-subject": {
 				const id = text(raw.id, "id");
 				study.deleteSubject(id);
-				// The phone tasks live in the hub, not here: queue the cleanup so
+				// The linked Planner tasks live in the hub, not here: queue the cleanup so
 				// an offline hub retries on the next cloud-agent pass. The local
 				// subject delete has already succeeded at this point.
 				queueSubjectDelete(id);

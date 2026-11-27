@@ -3,7 +3,9 @@
  * sends them: camelCase, local `YYYY-MM-DD` dates, ISO timestamps. Nothing here
  * touches IO; every reader/writer is in src/server/today.ts.
  */
-import type { MessageRow } from "../phone/messages.ts";
+/** One change from GET /sync. Only Today's Planner task/category rows ride this feed. */
+export type HubPullChange =
+	| { table: "task" | "category"; row: TaskRow | CategoryRow };
 
 export type CategoryRow = {
 	id: string;
@@ -40,11 +42,6 @@ export type TaskRow = {
 	updatedAt: string;
 	deletedAt: string | null;
 };
-
-/** One change from GET /sync. Phone messages ride the same feed (T98). */
-export type HubPullChange =
-	| { table: "task" | "category"; row: TaskRow | CategoryRow }
-	| { table: "message"; row: MessageRow };
 
 /** One page (or the whole aggregated run) of GET /sync. */
 export type HubPullResult = { changes: HubPullChange[]; cursor: number; more: boolean };
