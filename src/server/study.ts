@@ -70,11 +70,15 @@ export interface StudyPdf {
 
 export class StudyInputError extends Error {}
 
-export function createStudyService(store: StudyStore, pdf: StudyPdf) {
+export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { onMaterialsChanged?: () => void } = {}) {
 	function change<T>(fn: (lib: Library) => { library: Library; result: T; orphaned?: string[] }): T {
-		const { library, result, orphaned } = fn(store.readLibrary());
+		const before = store.readLibrary();
+		const { library, result, orphaned } = fn(before);
 		store.writeLibrary(tidyLibrary(library));
 		for (const hash of orphaned ?? []) store.deleteFile(hash);
+		// T135: the global catalogue follows material changes only (added, hash-changed,
+		// deleted). Subject/topic/deadline edits leave the cached summaries untouched.
+		if (before.materials !== library.materials) hooks.onMaterialsChanged?.();
 		return result;
 	}
 	const guard = <T>(fn: () => T): T => {

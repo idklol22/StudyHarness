@@ -172,6 +172,8 @@ export * from "./study/ideas.ts";
 export * from "./study/coverage.ts";
 export * from "./study/fields.ts";
 export * from "./study/knowledge-graph.ts";
+// 02-T135: the pure global library index (hash-cached summaries + outlines).
+export * from "./study/library-index.ts";
 // T132: pure phone-media filing rules and the canonical media extension table.
 // Browser-safe (the module only imports pure core study rules).
 export { MEDIA_EXTENSIONS, fileDateLabel, filedMediaName, mediaExtension, phoneMediaType } from "./phone/filing.ts";
