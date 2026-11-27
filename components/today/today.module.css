@@ -150,7 +150,7 @@
    edge-to-edge regions by 1px hairlines - header / calendar | tasks | rail -
    with no gaps and no rounding. The scene behind is darkened further. */
 :global(html[data-glass="off"]) .dim {
-	background: color-mix(in srgb, var(--color-card) 82%, transparent);
+	background: color-mix(in srgb, var(--color-card) 34%, transparent);
 }
 
 :global(html[data-glass="off"]) .header {
@@ -215,7 +215,7 @@
 }
 
 :global(html[data-glass="off"]) .dim::before {
-	background: rgb(3 4 10 / .72);
+	background: rgb(3 4 10 / .42);
 }
 
 /* Heatmap calendar: a day's shade follows how much is planned on it. */
