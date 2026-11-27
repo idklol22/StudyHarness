@@ -14,6 +14,7 @@ import { useServerEvent } from "@/components/server-events";
 import { cn } from "@/lib/utils";
 import { subjectColor, type Library, type MaterialProgress } from "@/src/core";
 import { formatSubjectFileMeta, subjectFileTotals } from "@/src/core";
+import { subjectActivation } from "@/src/core/graph-3d-focus.ts";
 import { Knowledge3D } from "./knowledge-3d";
 import { InlineAdd, useLibrary } from "./subject-panel";
 import { subjectColorCss } from "./subject-color";
@@ -160,7 +161,10 @@ export function SubjectsOverviewView({
 										style={{ background: subjectColorCss(subjectColor(library.subjects, s.id)) }}
 									/>
 									<span className="min-w-0 flex-1">
-										<span className="block truncate text-sm font-semibold leading-5">{s.name}</span>
+										<span className="flex min-w-0 items-center gap-1.5">
+											<span className="min-w-0 truncate text-sm font-semibold leading-5">{s.name}</span>
+											{focused && <span className="shrink-0 text-[11px] text-muted-foreground">Click again to open</span>}
+										</span>
 										<span className="block truncate text-xs text-muted-foreground">
 											{formatSubjectFileMeta(totals)}
 										</span>
@@ -251,11 +255,15 @@ export function SubjectsOverview() {
 	}, [router]);
 
 	const onSubjectActivate = useCallback((id: string) => {
-		if (focusedSubjectId === id) { openSubject(id); return; }
+		// One decision for rows, hubs and hub labels: frame a different/first subject,
+		// open this one only when it is still the focused subject.
+		if (subjectActivation(focusedSubjectId, id, false) === "open") { openSubject(id); return; }
 		setFocusedSubjectId(id);
 		setFocusToken((n) => n + 1);
 	}, [focusedSubjectId, openSubject]);
-	const onSubjectOpen = useCallback((id: string) => { openSubject(id); }, [openSubject]);
+	const onSubjectOpen = useCallback((id: string) => {
+		if (subjectActivation(focusedSubjectId, id, true) === "open") openSubject(id);
+	}, [focusedSubjectId, openSubject]);
 	/** The renderer syncs focus back: a hub click sets the subject, stage click/Escape clears it. */
 	const onFocusChange = useCallback((id: string | null) => { setFocusedSubjectId(id); }, []);
 

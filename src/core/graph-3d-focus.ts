@@ -25,3 +25,14 @@ export const FOCUS_MIN_RATIO: Record<FocusKind, number> = {
 export function focusAction(previous: string | null, clicked: string, doubleClick: boolean): "focus" | "open" {
 	return doubleClick || previous === clicked ? "open" : "focus";
 }
+
+/**
+ * T122 — the subject-facing entry to the same decision, shared by the list rows,
+ * the 3D hubs and their label hit areas: a first click frames the whole cluster,
+ * a second click of the SAME, still-focused subject opens it, and a double-click
+ * opens straight away. Any other subject is framed instead. Pure: the caller owns
+ * the focused id and the navigation.
+ */
+export function subjectActivation(previousFocused: string | null, clicked: string, doubleClick: boolean): "focus" | "open" {
+	return focusAction(previousFocused, clicked, doubleClick);
+}

@@ -25,7 +25,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { MOTION_MS, glideDone, glideProgress, startGlide, type GlideState, type Vec3 } from "@/src/core/graph-3d-motion.ts";
 import { effectiveGraphPixelRatio, type PowerState } from "@/src/core";
-import { focusAction } from "../src/core/graph-3d-focus.ts";
+import { subjectActivation } from "../src/core/graph-3d-focus.ts";
 import type { CanvasData, GraphRenderSettings, RendererCallbacks } from "./graph-canvas.ts";
 import { clusterHue } from "./cluster-geometry.ts";
 import { subscribePowerState } from "./power-mode.ts";
@@ -82,6 +82,8 @@ export class Graph3DRenderer {
 	private layout = new Layout3D();
 	private overlay: HTMLDivElement;
 	private labelPool: HTMLDivElement[] = [];
+	/** Transparent hit areas over subject hub labels: the text overlay itself never takes the pointer. */
+	private labelHits: HTMLButtonElement[] = [];
 	private resizeObserver: ResizeObserver;
 
 	private data: CanvasData | null = null;
@@ -226,13 +228,8 @@ export class Graph3DRenderer {
 		on(canvas, "contextmenu", (e) => this.onContextMenu(e));
 		on(canvas, "keydown", (e) => this.onKey(e));
 		on(canvas, "dblclick" as keyof HTMLElementEventMap, ((e: MouseEvent) => {
-			if (!this.callbacks.onOpen) return;
-			// A second pointerup already opened this node; don't open it twice.
-			if (performance.now() - this.lastOpenAt < 350) return;
-			const { x, y } = this.local(e), i = this.pick(x, y);
-			if (i < 0 || this.layout.kind[i] === NODE_ROOT) return;
-			this.lastOpenAt = performance.now();
-			this.callbacks.onOpen(this.layout.ids[i]!, this.layout.kind[i] === NODE_HUB ? this.layout.group[i]! : null);
+			const { x, y } = this.local(e);
+			this.openNode(this.pick(x, y));
 		}) as never);
 		on(canvas, "webglcontextlost" as keyof HTMLElementEventMap, ((e: Event) => { e.preventDefault(); this.callbacks.onUnavailable?.("The graphics context was lost."); }) as never);
 		const controlsStart = () => { this.userInteracting = true; this.interacted = true; this.tween = null; this.callbacks.onCameraMove({ k: 1, x: 0, y: 0 }); this.kick(); };
@@ -722,6 +719,7 @@ export class Graph3DRenderer {
 		}
 		const placed = placeLabels(cands, MAX_NODE_LABELS + must.size);
 		this.fillPool(this.labelPool, placed.length);
+		const hubLabels: Array<{ p: LabelCandidate; li: number }> = [];
 		placed.forEach((p, i) => {
 			const el = this.labelPool[i]!, li = Number(p.id), forced = must.has(li), hub = structural.has(li);
 			const g = this.clusterOf[li];
@@ -729,6 +727,17 @@ export class Graph3DRenderer {
 			Object.assign(el.style, { display: "block", left: `${p.x}px`, top: `${p.y - (labelPx + 3) / 2}px`, maxWidth: hub ? "220px" : "180px", fontFamily: font, fontSize: `${this.study ? (hub ? labelPx : labelPx - 1) : hub ? labelPx + 2 : labelPx}px`, fontWeight: forced && !this.study ? "600" : "500",
 				color: hub && g && this.data ? `hsl(${this.hueOf(g)} ${this.study ? 18 : 62}% ${this.data.colors.clusterLightness.label}%)` : forced ? strong : color,
 				opacity: forced ? "1" : String(Math.min(0.92, 0.5 + 0.5 * Math.min(1, 1.4 / Math.max(this.screen[this.instanceOf[li]!]?.depth ?? 1, 1) * this.fitDist * 0.5))) });
+			// Study hubs are subjects: give their labels the same click path as the node.
+			if (this.study && this.layout.kind[li] === NODE_HUB) hubLabels.push({ p, li });
+		});
+		this.fillLabelHits(hubLabels.length);
+		hubLabels.forEach(({ p, li }, k) => {
+			const el = this.labelHits[k]!;
+			el.dataset.hub = String(li);
+			Object.assign(el.style, {
+				display: "block", left: `${p.x - p.w / 2}px`, top: `${p.y - p.h / 2}px`,
+				width: `${p.w}px`, height: `${p.h}px`,
+			});
 		});
 		void rect;
 	}
@@ -740,6 +749,46 @@ export class Graph3DRenderer {
 			this.overlay.appendChild(el); pool.push(el);
 		}
 		pool.forEach((el, i) => { if (i >= used) el.style.display = "none"; });
+	}
+
+	/**
+	 * Transparent buttons over subject hub label rects. The label overlay itself is
+	 * pointer-events:none, so without these a label click lands on empty canvas and clears
+	 * the focus. Each button carries its hub index and runs the SAME activateNode/openNode
+	 * path as a hub click: it can never clear focus or select an idea.
+	 */
+	private fillLabelHits(used: number): void {
+		while (this.labelHits.length < used) {
+			const el = document.createElement("button");
+			el.type = "button";
+			el.tabIndex = -1;
+			el.setAttribute("data-testid", "graph-label-hit");
+			Object.assign(el.style, {
+				position: "absolute", transform: "translateX(-50%)", pointerEvents: "auto",
+				background: "transparent", border: "none", padding: "0", margin: "0",
+				cursor: "pointer", userSelect: "none", whiteSpace: "nowrap", overflow: "hidden",
+			});
+			el.addEventListener("pointerenter", () => {
+				const hub = el.dataset.hub;
+				if (hub !== undefined) this.setHover(Number(hub));
+			});
+			el.addEventListener("pointerleave", () => this.setHover(-1));
+			el.addEventListener("pointerup", (e) => {
+				if (e.button !== 0) return;
+				const hub = el.dataset.hub;
+				if (hub === undefined) return;
+				this.down = null; // a label click is not a canvas drag
+				this.activateNode(Number(hub));
+			});
+			el.addEventListener("dblclick", (e) => {
+				const hub = el.dataset.hub;
+				if (hub === undefined) return;
+				e.preventDefault();
+				this.openNode(Number(hub));
+			});
+			this.overlay.appendChild(el); this.labelHits.push(el);
+		}
+		this.labelHits.forEach((el, i) => { if (i >= used) el.style.display = "none"; });
 	}
 
 	// ── Camera ───────────────────────────────────────────────────────────────────
@@ -929,16 +978,32 @@ export class Graph3DRenderer {
 			this.focusedId = null;
 			return;
 		}
+		this.activateNode(i);
+	}
+
+	/** Double-click on a node or a subject label opens straight away. The 350ms guard stops a
+	 *  second pointerup (or the canvas dblclick after it) from opening the same node twice. */
+	private openNode(i: number): void {
+		if (!this.callbacks.onOpen) return;
+		if (performance.now() - this.lastOpenAt < 350) return;
+		if (i < 0 || this.layout.kind[i] === NODE_ROOT) return;
+		this.lastOpenAt = performance.now();
+		this.callbacks.onOpen?.(this.layout.ids[i]!, this.layout.kind[i] === NODE_HUB ? this.layout.group[i]! : null);
+	}
+
+	/** The ONE activation path for a resolved node index: canvas clicks and subject hub-label
+	 *  hits both come here, so a label click frames/opens its hub exactly like a node click and
+	 *  can never fall through to empty space (which would clear focus) or select an idea. */
+	private activateNode(i: number): void {
 		const kind = this.layout.kind[i];
 		const isHub = kind === NODE_HUB;
 		const isTopic = this.topicIds.has(this.layout.ids[i]!);
 		// Subjects and topics: the first click frames the cluster, a second click of the same,
-		// still-focused node opens it (double-click always opens, handled below). Ideas keep the
+		// still-focused node opens it (double-click always opens, via openNode). Ideas keep the
 		// ordinary select/focus behaviour; the centre never opens.
 		if (kind !== NODE_ROOT && (isHub || isTopic)) {
 			const canonicalId = isHub ? this.layout.group[i]! : this.layout.ids[i]!;
-			const action = focusAction(this.focusedId, canonicalId, false);
-			if (action === "open") {
+			if (subjectActivation(this.focusedId, canonicalId, false) === "open") {
 				this.focusedId = null;
 				this.lastOpenAt = performance.now();
 				this.callbacks.onOpen?.(this.layout.ids[i]!, isHub ? this.layout.group[i]! : null);
