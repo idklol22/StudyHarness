@@ -34,6 +34,7 @@ function Dot({ color, edge }: { color: string; edge?: string }) {
 
 /** The scene thumbnail: a literal-color CSS stand-in for the live scene. */
 function sceneThumb(theme: Theme): string | undefined {
+	const c = theme.colors;
 	const t = tuneOf(theme);
 	const ink = t.scenePeak;
 	switch (t.scene) {
@@ -41,6 +42,11 @@ function sceneThumb(theme: Theme): string | undefined {
 		case "smoke": return `radial-gradient(60% 80% at 30% 30%, ${ink}55, transparent 70%), radial-gradient(50% 70% at 80% 70%, ${ink}3a, transparent 70%)`;
 		case "clouds": return `radial-gradient(circle at 70% 70%, ${ink}cc 0 3px, transparent 3.5px), radial-gradient(circle at 30% 35%, ${ink}99 0 4px, transparent 4.5px)`;
 		case "swirl": return `repeating-radial-gradient(circle at 30% 45%, ${ink}cc 0 1px, transparent 1px 3px)`;
+		case "grove": return `radial-gradient(circle at 64% 22%, ${ink}dd 0 3px, transparent 4px), linear-gradient(180deg, ${c.background}, ${t.surface2})`;
+		case "cyber": return `repeating-linear-gradient(90deg, ${c.accent}55 0 1px, transparent 1px 6px), linear-gradient(180deg, ${c.background}, ${t.raised})`;
+		case "drive": return `linear-gradient(180deg, ${ink}88 0 20%, ${c.accent}88 48%, ${c.background} 72%)`;
+		case "life": return `radial-gradient(circle at 30% 60%, ${c.accent}aa 0 2px, transparent 3px), radial-gradient(circle at 70% 40%, ${c.accent}88 0 2px, transparent 3px), ${c.background}`;
+		case "room": return `radial-gradient(60% 80% at 80% 30%, ${ink}55, transparent 70%), linear-gradient(180deg, ${c.background}, ${t.surface2})`;
 		default: return undefined;
 	}
 }

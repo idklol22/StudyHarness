@@ -1,6 +1,6 @@
 /**
  * The all-themes wave's readability gate: for every tuned theme (Mono + the
- * 14 LetCode themes) the WCAG thresholds of the theme brief, the scene veil,
+ * 19 LetCode themes) the WCAG thresholds of the theme brief, the scene veil,
  * the status inks and the per-theme subject swatches. Thresholds are the
  * brief's; fix the tokens, never lower them.
  */
@@ -25,12 +25,12 @@ import {
 
 const LETCODE_IDS = [
 	"midnight", "smoke", "graphite", "contrast", "red", "orange", "ember", "emerald", "ocean", "sapphire", "citrus", "blue",
-	"nimbus", "uzumaki",
+	"nimbus", "uzumaki", "grove", "cyberpunk", "neon-drive", "game-of-life", "cozy-room",
 ];
 const TUNED: Theme[] = [DEFAULT_THEME, ...LETCODE_IDS.map((id) => BUILTIN_THEMES.find((t) => t.id === id)!)];
 
 describe("the LetCode theme set", () => {
-	it("ships Mono (default) and all 14 LetCode ids, tuned", () => {
+	it("ships Mono (default) and all 19 LetCode ids, tuned", () => {
 		assert.equal(DEFAULT_THEME.name, "Mono");
 		for (const id of LETCODE_IDS) {
 			const t = BUILTIN_THEMES.find((x) => x.id === id);
@@ -40,8 +40,14 @@ describe("the LetCode theme set", () => {
 		assert.equal(BUILTIN_THEMES.find((t) => t.id === "contrast")!.tune!.scene, "none");
 		assert.equal(BUILTIN_THEMES.find((t) => t.id === "contrast")!.tune!.glass, false);
 		assert.equal(BUILTIN_THEMES.find((t) => t.id === "contrast")!.tune!.focusWidth, 2);
-		for (const [id, scene] of [["midnight", "dust"], ["smoke", "smoke"], ["nimbus", "clouds"], ["uzumaki", "swirl"]] as const) {
+		for (const [id, scene] of [
+			["midnight", "dust"], ["smoke", "smoke"], ["nimbus", "clouds"], ["uzumaki", "swirl"],
+			["grove", "grove"], ["cyberpunk", "cyber"], ["neon-drive", "drive"], ["game-of-life", "life"], ["cozy-room", "room"],
+		] as const) {
 			assert.equal(BUILTIN_THEMES.find((t) => t.id === id)!.tune!.scene, scene);
+		}
+		for (const id of ["grove", "cyberpunk", "neon-drive", "game-of-life", "cozy-room"]) {
+			assert.equal(BUILTIN_THEMES.find((t) => t.id === id)!.tune!.glass, true, `${id}: glass`);
 		}
 	});
 

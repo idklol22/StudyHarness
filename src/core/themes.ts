@@ -80,7 +80,7 @@ export interface Theme extends ThemeFile {
 }
 
 /** The background scene a theme draws on the fixed canvas behind the app. */
-export type ThemeScene = "none" | "dust" | "smoke" | "clouds" | "swirl";
+export type ThemeScene = "none" | "dust" | "smoke" | "clouds" | "swirl" | "grove" | "cyber" | "drive" | "life" | "room";
 
 /** The semantic role tokens that are not one of the 12 colors (brief:
  *  --surface-2, --surface-raised, --border-strong, --text-faint,

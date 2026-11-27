@@ -1,15 +1,17 @@
 /**
  * The LetCode themes (all-themes wave): midnight, smoke, graphite, contrast,
- * red, orange, ember, emerald, ocean, sapphire, citrus, blue, nimbus and
- * uzumaki, with the same names as LetCode's web/theme.js so a later setting
- * can sync between the apps. Each is hand-tuned, not a hue swap:
+ * red, orange, ember, emerald, ocean, sapphire, citrus, blue, nimbus, uzumaki,
+ * grove, cyberpunk, neon drive, game of life and cozy room, with the same
+ * names as LetCode's web/theme.js so a later setting can sync between the
+ * apps. Each is hand-tuned, not a hue swap:
  *
  *  - light (blue): darker borders, a real shadow, a deeper accent;
  *  - saturated (red, orange, ember, citrus): a NEUTRAL muted text (not tinted
  *    mush) and an error color that is not the accent's hue (red's error is
  *    magenta-pink);
  *  - contrast: pure black/white, 2px focus, no glass, no scene;
- *  - scene themes (midnight, smoke, nimbus, uzumaki): glass tiles + a veil.
+ *  - scene themes (midnight, smoke, nimbus, uzumaki, grove, cyberpunk,
+ *    neon drive, game of life, cozy room): glass tiles + a veil.
  *
  * tests/theme-contrast.test.ts enforces the thresholds on every one.
  */
@@ -24,6 +26,7 @@ export interface ThemeSpec {
 
 const DARK_SHADOW = "0 18px 50px rgba(0, 0, 0, 0.55)";
 const SCENE_SHADOW = "0 20px 60px rgba(0, 0, 0, 0.65)";
+const DEEP_SHADOW = "0 20px 60px rgba(0, 0, 0, 0.7)";
 
 export const LETCODE_THEMES: readonly ThemeSpec[] = [
 	{
@@ -193,6 +196,66 @@ export const LETCODE_THEMES: readonly ThemeSpec[] = [
 			surface2: "#191916", raised: "#23221e", borderStrong: "#72705f", textFaint: "#857f72", accentContrast: "#11100d",
 			focus: "#c9a66b", focusWidth: 1.5, selection: "rgba(201, 166, 107, 0.30)", scrimAlpha: 0.8, shadow: SCENE_SHADOW,
 			scene: "swirl", glass: true, scenePeak: "#ebe4d4",
+		},
+	},
+	{
+		name: "Grove", mode: "dark",
+		colors: {
+			background: "#030814", accent: "#8fd8ea", surface: "#07101f", bold: "#8fd8ea", border: "#262f3e", italic: "#f1d0e8",
+			text: "#eaf3ff", code: "#efdaef", textMuted: "#9db2cc", error: "#f0969c", success: "#93d9a8", warning: "#e0cf92",
+		},
+		tune: {
+			surface2: "#0b172a", raised: "#13233c", borderStrong: "#6d7684", textFaint: "#708198", accentContrast: "#04101c",
+			focus: "#8fd8ea", focusWidth: 1.5, selection: "rgba(143, 216, 234, 0.30)", scrimAlpha: 0.8, shadow: DEEP_SHADOW,
+			scene: "grove", glass: true, scenePeak: "#d6e8ff",
+		},
+	},
+	{
+		name: "Cyberpunk", mode: "dark",
+		colors: {
+			background: "#070414", accent: "#4ff0ff", surface: "#0d0820", bold: "#4ff0ff", border: "#29243e", italic: "#f5b5ef",
+			text: "#f0ecff", code: "#f4c5f3", textMuted: "#aaa0cc", error: "#f0959a", success: "#93d9a8", warning: "#e6cd8c",
+		},
+		tune: {
+			surface2: "#140d2e", raised: "#1f1544", borderStrong: "#736f84", textFaint: "#7b7298", accentContrast: "#04101a",
+			focus: "#4ff0ff", focusWidth: 1.5, selection: "rgba(79, 240, 255, 0.30)", scrimAlpha: 0.82, shadow: DEEP_SHADOW,
+			scene: "cyber", glass: true, scenePeak: "#96f0ff",
+		},
+	},
+	{
+		name: "Neon Drive", mode: "dark",
+		colors: {
+			background: "#0b0420", accent: "#ff6fb4", surface: "#120830", bold: "#ff6fb4", border: "#372744", italic: "#ffdbc0",
+			text: "#fff0fa", code: "#ffe1d1", textMuted: "#c4a0c4", error: "#f0959a", success: "#93d9a8", warning: "#e6cd8c",
+		},
+		tune: {
+			surface2: "#1a0d40", raised: "#28165a", borderStrong: "#7d708b", textFaint: "#8f7298", accentContrast: "#1a0414",
+			focus: "#ff6fb4", focusWidth: 1.5, selection: "rgba(255, 111, 180, 0.30)", scrimAlpha: 0.8, shadow: DEEP_SHADOW,
+			scene: "drive", glass: true, scenePeak: "#ffbede",
+		},
+	},
+	{
+		name: "Game of Life", mode: "dark",
+		colors: {
+			background: "#04070e", accent: "#7ff0c4", surface: "#080e1a", bold: "#7ff0c4", border: "#243133", italic: "#d2d4f8",
+			text: "#e8fbf4", code: "#d8dff7", textMuted: "#97b4ae", error: "#f0959a", success: "#93d9a8", warning: "#e6cd8c",
+		},
+		tune: {
+			surface2: "#0c1526", raised: "#142238", borderStrong: "#6d797c", textFaint: "#6c8282", accentContrast: "#03140d",
+			focus: "#7ff0c4", focusWidth: 1.5, selection: "rgba(127, 240, 196, 0.30)", scrimAlpha: 0.8, shadow: DEEP_SHADOW,
+			scene: "life", glass: true, scenePeak: "#aafada",
+		},
+	},
+	{
+		name: "Cozy Room", mode: "dark",
+		colors: {
+			background: "#110b13", accent: "#f2b46c", surface: "#191019", bold: "#f2b46c", border: "#3a3031", italic: "#d3dbe2",
+			text: "#f8ecdc", code: "#dee0e0", textMuted: "#bfa896", error: "#f0959a", success: "#93d9a8", warning: "#e6cd8c",
+		},
+		tune: {
+			surface2: "#231724", raised: "#33222f", borderStrong: "#7d7371", textFaint: "#8d7a71", accentContrast: "#201004",
+			focus: "#f2b46c", focusWidth: 1.5, selection: "rgba(242, 180, 108, 0.30)", scrimAlpha: 0.81, shadow: DEEP_SHADOW,
+			scene: "room", glass: true, scenePeak: "#f4debe",
 		},
 	},
 ];

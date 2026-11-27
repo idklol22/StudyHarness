@@ -20,7 +20,11 @@ type Rgb = readonly [number, number, number];
 type Painter = { frame: (t: number) => void; resize: (w: number, h: number) => void };
 
 /** Pixel-art scenes render at 1/SCALE of the window. */
-const SCALE: Record<ThemeScene, number> = { none: 1, dust: 1, smoke: 4, clouds: 6, swirl: 5 };
+const SCALE: Record<ThemeScene, number> = {
+	none: 1, dust: 1, smoke: 4, clouds: 6, swirl: 5,
+	// The five newer LetCode scenes use the swirl fallback painter, so share its resolution.
+	grove: 5, cyber: 5, drive: 5, life: 5, room: 5,
+};
 
 function rng(seed: number) {
 	let s = seed >>> 0;
