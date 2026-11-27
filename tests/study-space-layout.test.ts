@@ -216,17 +216,17 @@ describe("moveTile / stackTile / splitTile", () => {
 		assert.deepEqual(s2.columns.map((c) => c.tileIds), [["x", "a"], ["b"]]);
 	});
 
-	it("newColumn creates a column next to the target", () => {
+	it("newColumn creates a column next to the target and prunes the emptied source", () => {
 		const s0 = state([col("col-1", ["a"]), col("col-2", ["b"])], [tile("a"), tile("b")], "a");
 		const s1 = studySpaceReducer(s0, { type: "moveTile", id: "b", toColumnId: "col-1", newColumn: true });
-		assert.deepEqual(s1.columns.map((c) => c.id), ["col-1", "col-3", "col-2"]);
+		assert.deepEqual(s1.columns.map((c) => c.id), ["col-1", "col-3"]);
 		assert.deepEqual(s1.columns[1]!.tileIds, ["b"]);
 	});
 
-	it("a third tile moved into a full column opens a new column", () => {
+	it("a third tile moved into a full column opens a new column and prunes the source", () => {
 		const s0 = state([col("col-1", ["a", "b"]), col("col-2", ["x"])], [tile("a"), tile("b"), tile("x")], "x");
 		const s1 = studySpaceReducer(s0, { type: "moveTile", id: "x", toColumnId: "col-1" });
-		assert.deepEqual(s1.columns.map((c) => c.tileIds), [["a", "b"], ["x"], []]);
+		assert.deepEqual(s1.columns.map((c) => c.tileIds), [["a", "b"], ["x"]]);
 	});
 
 	it("invalid tiles and targets are no-ops", () => {

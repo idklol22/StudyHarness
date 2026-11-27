@@ -17,6 +17,7 @@ import {
 	kbdEventForAction,
 	KEYBOARD_ACTIONS,
 	makeTileId,
+	FALLBACK_STRIP_WIDTH,
 	nearestChatTile,
 	openFileOptions,
 	parseAskAboutDetail,
@@ -219,6 +220,25 @@ export function StudySpaceView({
 		followUp: onFollowUp,
 	};
 	const stripPaneRef = useRef<HTMLDivElement | null>(null);
+	// 02-T141 — one authoritative visible-strip width, shared by the strip and
+	// the overview so their column widths (fillStripWidths) always agree.
+	const [stripWidth, setStripWidth] = useState(FALLBACK_STRIP_WIDTH);
+	useEffect(() => {
+		const measure = () => {
+			const strip = stripPaneRef.current?.querySelector<HTMLElement>('[data-testid="study-strip"]');
+			if (!strip) return;
+			const cs = getComputedStyle(strip);
+			const pad = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+			setStripWidth(strip.clientWidth ? strip.clientWidth - pad : FALLBACK_STRIP_WIDTH);
+		};
+		measure();
+		if (typeof ResizeObserver === "undefined") return;
+		const pane = stripPaneRef.current;
+		if (!pane) return;
+		const observer = new ResizeObserver(measure);
+		observer.observe(pane);
+		return () => observer.disconnect();
+	}, []);
 	// T134 — keep the focused tile (notably a freshly opened chat column) in
 	// view. The strip is the horizontal scroller; scrollLeft is the only thing
 	// we touch, so vertical scrolling and the Files rail stay untouched.
@@ -293,6 +313,7 @@ export function StudySpaceView({
 							library={library}
 							pendingColumnId={pendingColumnId}
 							dragging={dragging}
+							stripWidth={stripWidth}
 							onDispatch={onDispatch}
 							onSetState={onSetState}
 							onFocusColumn={onFocusColumn}
@@ -300,7 +321,7 @@ export function StudySpaceView({
 						/>
 					</StudySpaceProvider>
 					{state.overviewOpen && (
-						<Overview state={state} onDispatch={onDispatch} stripPaneRef={stripPaneRef} />
+						<Overview state={state} onDispatch={onDispatch} stripPaneRef={stripPaneRef} stripWidth={stripWidth} />
 					)}
 				</div>
 			</div>

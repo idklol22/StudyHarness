@@ -162,8 +162,9 @@ describe("overviewDropAction and the reducer", () => {
 		const insert = overviewDropAction(s0, "a", { type: "column-edge", index: 1 });
 		assert.deepEqual(insert, { type: "moveTile", id: "a", toColumnId: "col-2", newColumn: true });
 		const s2 = studySpaceReducer(s0, insert);
-		assert.deepEqual(s2.columns.map((c) => c.id), ["col-1", "col-2", "col-3"]);
-		assert.deepEqual(s2.columns[2]!.tileIds, ["a"]);
+		// The emptied source column is pruned, so only the target and the new column remain.
+		assert.deepEqual(s2.columns.map((c) => c.id), ["col-2", "col-3"]);
+		assert.deepEqual(s2.columns[1]!.tileIds, ["a"]);
 		assert.equal(everyTileOnce(s2), true);
 	});
 
@@ -183,9 +184,9 @@ describe("overviewDropAction and the reducer", () => {
 		const viaAction = studySpaceReducer(s0, { type: "overviewDrop", id: "a", drop });
 		const viaHelper = studySpaceReducer(s0, overviewDropAction(s0, "a", drop));
 		assert.deepEqual(viaAction, viaHelper);
-		// moveTile leaves the emptied source column in place; close is the only
-		// action that prunes empty columns.
-		assert.deepEqual(viaAction.columns.map((c) => c.tileIds), [[], ["b", "a"]], "source column shrinks");
+		// moveTile prunes the emptied source column (02-T141), so only the
+		// destination survives with both tiles.
+		assert.deepEqual(viaAction.columns.map((c) => c.tileIds), [["b", "a"]], "empty source column is pruned");
 		assert.equal(everyTileOnce(viaAction), true);
 	});
 

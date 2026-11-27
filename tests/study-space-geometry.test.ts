@@ -14,8 +14,8 @@ const rect = (left: number, top: number, right: number, bottom: number): Rect =>
 });
 
 const columns: ColumnBox[] = [
-	{ id: "col-1", rect: rect(100, 50, 400, 450), tileIds: ["a", "b"] },
-	{ id: "col-2", rect: rect(460, 50, 760, 450), tileIds: ["c"] },
+	{ id: "col-1", rect: rect(100, 50, 400, 450) },
+	{ id: "col-2", rect: rect(460, 50, 760, 450) },
 ];
 const tiles: TileBox[] = [
 	{ id: "a", rect: rect(100, 50, 400, 248) },
@@ -57,11 +57,14 @@ describe("dropTargetFromPoint", () => {
 		assert.notEqual(dropTargetFromPoint({ x: 250, y: 240 }, columns, tiles)?.kind, "stack");
 	});
 
-	it("reports the column background between columns with a marker", () => {
+	it("reports the column background between columns with a thin insertion line", () => {
 		const target = dropTargetFromPoint({ x: 430, y: 400 }, columns, tiles);
 		assert.equal(target?.kind, "background");
 		assert.equal(target?.columnId, "col-1");
-		assert.ok(target && target.kind === "background" && target.marker.width > 0);
+		// A plain background drop is a thin insertion line at the nearest edge,
+		// never a translucent phantom column outline.
+		assert.ok(target && target.kind === "background" && target.marker.width === 0);
+		assert.ok(target && target.kind === "background" && target.marker.height > 0);
 	});
 
 	it("returns null when there are no columns", () => {

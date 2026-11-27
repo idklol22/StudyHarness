@@ -332,25 +332,6 @@
 	background: var(--color-accent);
 }
 
-.emptyColumn {
-	display: flex;
-	width: 190px;
-	min-height: 80px;
-	align-items: center;
-	justify-content: center;
-	border: 1px dashed var(--color-border);
-	border-radius: 10px;
-	background: transparent;
-	font-size: 13px;
-	text-align: center;
-	color: var(--color-muted-foreground);
-	cursor: pointer;
-}
-
-.emptyColumnActive {
-	border-color: var(--color-accent);
-}
-
 .splitDivider {
 	position: relative;
 	z-index: 2;
@@ -536,15 +517,6 @@
 	position: fixed;
 	z-index: 55;
 	background: var(--color-accent);
-	pointer-events: none;
-}
-
-.dropOutline {
-	position: fixed;
-	z-index: 55;
-	border: 1px solid var(--color-accent);
-	border-radius: 10px;
-	background: color-mix(in srgb, var(--color-accent) 12%, transparent);
 	pointer-events: none;
 }
 

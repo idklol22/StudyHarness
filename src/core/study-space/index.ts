@@ -4,6 +4,8 @@ export * from "./files.ts";
 export * from "./kinds.ts";
 /** T125 — layout reducer + persistence for the scrolling tile strip. */
 export * from "./layout.ts";
+/** 02-T141 — pure empty-column pruning + strip-fill maths (no DOM, no React). */
+export * from "./fill.ts";
 /** T139 — pure ws-* shortcut mapping + follow-up/float helpers. */
 export * from "./shortcuts.ts";
 /** T129 — pure block model, serializers, slash commands and typing shortcuts. */

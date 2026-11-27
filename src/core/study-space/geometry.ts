@@ -25,10 +25,10 @@ export interface Rect {
 	height: number;
 }
 
-/** Measured column: its store id, its tiles in reading order and its rect. */
+/** Measured column: its store id and rect. Tile geometry is measured separately;
+ *  edge/stack decisions only need the box outline. */
 export interface ColumnBox {
 	id: string;
-	tileIds: string[];
 	rect: Rect;
 }
 
@@ -42,6 +42,10 @@ export interface TileBox {
  * What a pointer currently hovers, plus the viewport rect the visual marker
  * should occupy. `marker` is computed here so the renderer never re-derives
  * geometry from the store state (which has no DOM measurements).
+ *
+ * `background` means a plain drop onto a column's spare room or the gap
+ * between columns: a NEW column is inserted next to that column. Its marker
+ * is a 2px line at the nearest column edge — never a phantom empty column.
  */
 export type DropTarget =
 	| { kind: "edge"; columnId: string; marker: Rect }
@@ -52,9 +56,6 @@ export type DropTarget =
 /** Distance from a column edge that claims a NEW column instead of a stack. */
 export const EDGE_ZONE = 24;
 
-const inside = (point: Point, rect: Rect): boolean =>
-	point.x >= rect.left && point.x <= rect.right && point.y >= rect.top && point.y <= rect.bottom;
-
 const lineAt = (rect: Rect, y: number): Rect => ({
 	left: rect.left,
 	top: y,
@@ -64,19 +65,18 @@ const lineAt = (rect: Rect, y: number): Rect => ({
 	height: 0,
 });
 
-const backgroundOutline = (columns: readonly ColumnBox[], index: number): Rect => {
+/**
+ * A plain background drop becomes a thin 2px insertion line at the nearest
+ * column edge — never a phantom empty column outline. The line belongs to the
+ * column whose visible edge is closest to the pointer, so the strip can keep
+ * treating the drop as "insert next to this column".
+ */
+function backgroundLine(columns: readonly ColumnBox[], index: number, side: "left" | "right"): Rect {
 	const anchor = columns[Math.max(0, Math.min(columns.length - 1, index))];
 	if (!anchor) return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
-	const gap = 12;
-	return {
-		left: anchor.rect.right + gap / 2,
-		top: anchor.rect.top,
-		right: anchor.rect.right + gap / 2 + 180,
-		bottom: anchor.rect.bottom,
-		width: 180,
-		height: anchor.rect.height,
-	};
-};
+	const x = side === "left" ? anchor.rect.left : anchor.rect.right;
+	return { left: x, top: anchor.rect.top, right: x, bottom: anchor.rect.bottom, width: 0, height: anchor.rect.height };
+}
 
 /**
  * Resolve a viewport point against the measured columns and tiles.
@@ -85,7 +85,7 @@ const backgroundOutline = (columns: readonly ColumnBox[], index: number): Rect =
  * - Over a tile's middle 60% (20%–80% of its height) → `stack`, with `before`
  *   telling the caller whether the marker sits above or below the tile.
  * - Anywhere else inside a column, or in the gap between columns →
- *   `background` (translucent column outline).
+ *   `background` (2px insertion line at the nearest column edge).
  *
  * Returns `null` only when there is nothing to drop onto (an empty strip).
  */
@@ -134,7 +134,7 @@ export function dropTargetFromPoint(
 			}
 			// Gaps above/below a tile, or a 0/1-tile column's spare room: a new
 			// column inserted immediately right of this one.
-			return { kind: "background", columnId: column.id, marker: backgroundOutline(columns, columns.indexOf(column)) };
+			return { kind: "background", columnId: column.id, marker: backgroundLine(columns, columns.indexOf(column), "right") };
 		}
 	}
 
@@ -148,7 +148,11 @@ export function dropTargetFromPoint(
 		}
 	}
 	const anchor = columns[Math.max(0, Math.min(columns.length - 1, index))]!;
-	return { kind: "background", columnId: anchor.id, marker: backgroundOutline(columns, index) };
+	return {
+		kind: "background",
+		columnId: anchor.id,
+		marker: backgroundLine(columns, index, index + 1 < columns.length ? "left" : "right"),
+	};
 }
 
 /**
@@ -169,5 +173,5 @@ export function scrollLeftForDrag(
 
 /** Convert a measured column to the box geometry expects. */
 export function columnBox(column: Column, rect: Rect): ColumnBox {
-	return { id: column.id, tileIds: column.tileIds, rect };
+	return { id: column.id, rect };
 }

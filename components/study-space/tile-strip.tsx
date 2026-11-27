@@ -15,8 +15,10 @@ import type { Library, Subject } from "@/src/core";
 import {
 	COLUMN_FRACTIONS,
 	COLUMN_MIN_WIDTH,
+	FALLBACK_STRIP_WIDTH,
 	STUDY_SPACE_FLOAT_KEY,
 	clampColumnWidth,
+	fillStripWidths,
 	resizeFloatFrame,
 	type Column,
 	type DropTarget,
@@ -53,6 +55,10 @@ export interface TileStripProps {
 	onDraggingChange: (value: DragDescriptor | null) => void;
 	onFocusColumn: (columnId: string) => void;
 	onSetState: (id: string, partial: Record<string, unknown>) => void;
+	/** Optional measured visible strip width. When omitted the strip measures
+	 *  itself from `clientWidth` (falling back to 1200). Tests inject this seam
+	 *  because linkedom reports `clientWidth === 0`. */
+	stripWidth?: number;
 }
 
 interface PanGesture { x: number; scrollLeft: number }
@@ -62,7 +68,6 @@ interface SplitGesture { columnId: string; pointerId: number; rect: Rect }
 interface ColumnResizeGesture { columnId: string; pointerId: number; startX: number; startPx: number }
 
 const DRAG_THRESHOLD = 5;
-const FALLBACK_STRIP_WIDTH = 1200;
 const FLOAT_SNAP_MARGIN = 24;
 
 export type FloatEdge = "left" | "right" | "top" | null;
@@ -310,15 +315,16 @@ function targetStyle(rect: Rect, kind: "edge" | "stack" | "background"): React.C
 			zIndex: 61,
 		};
 	}
+	// A plain background drop is a thin insertion line at the nearest column
+	// edge — never a phantom empty column. Reuse the same 2px accent line as an
+	// edge target (geometry.ts resolves the nearest edge into `marker`).
 	return {
 		position: "fixed",
 		left: rect.left,
 		top: rect.top,
-		width: Math.max(0, rect.width),
+		width: 2,
 		height: Math.max(0, rect.height),
-		border: "1px solid var(--color-accent)",
-		background: "color-mix(in srgb, var(--color-accent) 12%, transparent)",
-		borderRadius: 10,
+		background: "var(--color-accent)",
 		pointerEvents: "none",
 		zIndex: 61,
 	};
@@ -326,14 +332,19 @@ function targetStyle(rect: Rect, kind: "edge" | "stack" | "background"): React.C
 
 export function TileStrip({
 	state, onDispatch, library, pendingColumnId, dragging, onDraggingChange, onFocusColumn, onSetState,
+	stripWidth: measuredWidth,
 }: TileStripProps) {
-	const librarySubjects = library.subjects;
+	const [internalWidth, setInternalWidth] = useState(FALLBACK_STRIP_WIDTH);
+	// A supplied width is the test seam (and lets the shell share one measure);
+	// otherwise the strip measures its own visible client width below.
+	const stripWidth = typeof measuredWidth === "number" && Number.isFinite(measuredWidth)
+		? measuredWidth
+		: internalWidth;
 	const stripRef = useRef<HTMLElement | null>(null);
 	const pan = useRef<PanGesture | null>(null);
 	const tileGesture = useRef<TileGesture | null>(null);
 	const splitGesture = useRef<SplitGesture | null>(null);
 	const columnResize = useRef<ColumnResizeGesture | null>(null);
-	const [stripWidth, setStripWidth] = useState(FALLBACK_STRIP_WIDTH);
 	const [panning, setPanning] = useState(false);
 
 	// `--strip-width` is the visible width of the strip, not of its scroll content.
@@ -343,7 +354,7 @@ export function TileStrip({
 		const update = () => {
 			const cs = getComputedStyle(element);
 			const pad = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
-			setStripWidth(element.clientWidth ? element.clientWidth - pad : FALLBACK_STRIP_WIDTH);
+			setInternalWidth(element.clientWidth ? element.clientWidth - pad : FALLBACK_STRIP_WIDTH);
 		};
 		update();
 		if (typeof ResizeObserver === "undefined") return;
@@ -408,17 +419,13 @@ export function TileStrip({
 		for (const element of strip.querySelectorAll<HTMLElement>("[data-column-id]")) {
 			const id = element.dataset.columnId;
 			if (!id) continue;
-			columns.push({ id, tileIds: [], rect: rectOf(element) });
+			columns.push({ id, rect: rectOf(element) });
 		}
 		const tiles: TileBox[] = [];
 		for (const element of strip.querySelectorAll<HTMLElement>("[data-tile-id]")) {
 			const id = element.dataset.tileId;
 			if (!id) continue;
-			const rect = rectOf(element);
-			tiles.push({ id, rect });
-			const column = columns.find((candidate) =>
-				rect.left >= candidate.rect.left - 1 && rect.right <= candidate.rect.right + 1);
-			column?.tileIds.push(id);
+			tiles.push({ id, rect: rectOf(element) });
 		}
 		return { columns, tiles };
 	};
@@ -531,6 +538,9 @@ export function TileStrip({
 	};
 
 	const hasTiles = Object.keys(state.tiles).length > 0;
+	// 02-T141 — the resolved widths are the single source of truth for CSS:
+	// they fill the measured strip exactly (or scroll at the 240px floor).
+	const filledWidths = fillStripWidths(state.columns, stripWidth, 12);
 
 	return (
 		<main
@@ -547,35 +557,24 @@ export function TileStrip({
 			{!hasTiles ? (
 				<div className={styles.emptyStrip}>Open a file from the left to start your workspace.</div>
 			) : (
-				state.columns.map((column) => {
+				state.columns.map((column, index) => {
 					const tiles = column.tileIds.map((id) => state.tiles[id]).filter((tile): tile is TileRef => Boolean(tile));
-					const flex = column.pxWidth !== undefined
-						? `0 0 ${column.pxWidth}px`
-						: `0 0 calc((var(--strip-width) + 12px) * ${COLUMN_FRACTIONS[column.width]} - 12px)`;
+					const flex = `0 0 ${filledWidths[index] ?? COLUMN_MIN_WIDTH}px`;
 					return (
 						<section
 							key={column.id}
 							className={styles.column}
 							data-column-id={column.id}
-							// Fractions share the gaps: two 1/2 columns plus one 12px gap fill the strip exactly.
-							// An exact pxWidth wins; the preset only supplies the fallback fraction.
+							// fillStripWidths is authoritative: it reconciles the persisted
+							// pxWidth targets with "always fill the visible strip".
 							style={{ flex }}
 						>
-							{tiles.length === 0 ? (
-								<button
-									type="button"
-									className={`${styles.emptyColumn} ${pendingColumnId === column.id ? styles.emptyColumnActive : ""}`}
-									onClick={() => onFocusColumn(column.id)}
-								>
-									Drop a file here
-								</button>
-							) : (
-								tiles.map((tile, index) => (
+							{tiles.map((tile, tileIndex) => (
 									<div key={tile.id} className={styles.tileSlot}
-										style={index === 0 && tiles.length > 1
+										style={tileIndex === 0 && tiles.length > 1
 											? { flex: `0 0 calc((100% - 10px) * ${column.split})` }
 											: { flex: 1 }}>
-										{index > 0 && (
+										{tileIndex > 0 && (
 											<div className={styles.splitDivider} role="separator" aria-orientation="horizontal"
 												aria-label="Resize stacked tiles"
 												data-testid={`split-${column.id}`}
@@ -603,8 +602,7 @@ export function TileStrip({
 											onTitlePointerUp={onTitlePointerUp}
 										/>
 									</div>
-								))
-							)}
+								))}
 							<div
 								className={styles.columnResizeHandle}
 								data-testid={`column-resize-${column.id}`}

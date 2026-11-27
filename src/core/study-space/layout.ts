@@ -8,6 +8,7 @@
  * Every action is pure and returns the SAME object reference when irrelevant.
  */
 import { isTileKind, type TileKind, type TileRef, type VisibleContextEntry } from "./kinds.ts";
+import { absorbEmptyColumns } from "./fill.ts";
 import { overviewDropAction, type OverviewDrop } from "./overview.ts";
 
 export type { OpenTileOptions, StudySpaceApi, TileComponentProps, TileKind, TileRef, VisibleContextEntry } from "./kinds.ts";
@@ -326,10 +327,14 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 			}
 			const tiles = { ...state.tiles };
 			delete tiles[action.id];
-			let columns = state.columns
-				.map((column) => ({ ...column, tileIds: column.tileIds.filter((id) => id !== action.id) }))
-				.filter((column) => column.tileIds.length > 0 || state.columns.length === 1);
-			if (columns.length === 0) columns = [makeColumn("col-1")];
+			// Closing the last tile of a column prunes that column and hands its
+			// exact width to its nearest surviving neighbour (02-T141). With no
+			// tiles left, `absorbEmptyColumns` keeps one full-width root column.
+			const columns = absorbEmptyColumns(
+				state.columns
+					.map((column) => ({ ...column, tileIds: column.tileIds.filter((id) => id !== action.id) })),
+				[],
+			);
 			return { ...state, columns, tiles, focusedTileId: nextFocus, floating: omitFloating(state.floating, action.id) };
 		}
 		case "floatTile": {
@@ -344,12 +349,16 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 				originColumnId: from.id,
 				index: from.tileIds.indexOf(id),
 			};
-			const columns = state.columns
-				.map((column) => ({ ...column, tileIds: column.tileIds.filter((candidate) => candidate !== id) }))
-				.filter((column) => column.tileIds.length > 0 || state.columns.length === 1);
+			const columns = absorbEmptyColumns(
+				state.columns.map((column) => ({
+					...column,
+					tileIds: column.tileIds.filter((candidate) => candidate !== id),
+				})),
+				[],
+			);
 			return {
 				...state,
-				columns: columns.length ? columns : [makeColumn("col-1")],
+				columns,
 				floating: { ...state.floating, [id]: entry },
 			};
 		}
@@ -461,7 +470,9 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 					}
 				}
 			}
-			return { ...state, columns };
+			// The source may now be empty: prune it and hand its persisted
+			// width to the nearest survivor (never a phantom placeholder).
+			return { ...state, columns: absorbEmptyColumns(columns, []) };
 		}
 		case "stackTile": {
 			if (action.id === action.ontoId || !state.tiles[action.id] || !state.tiles[action.ontoId]) return state;
@@ -570,12 +581,13 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 	}
 }
 
-/** Fixed key order: columns first, tiles sorted by id. */
+/** Fixed key order: columns first, tiles sorted by id. Empty columns are
+ *  pruned here too, so a persisted layout never reintroduces a placeholder. */
 export function serializeStudySpace(state: StudySpaceState): string {
 	const tiles: Record<string, TileRef> = {};
 	for (const id of Object.keys(state.tiles).sort()) tiles[id] = state.tiles[id]!;
 	return JSON.stringify({
-		columns: state.columns.map((column) => ({
+		columns: absorbEmptyColumns(state.columns, []).map((column) => ({
 			id: column.id,
 			width: column.width,
 			tileIds: [...column.tileIds],
@@ -718,14 +730,19 @@ export function parseStudySpace(raw: string | null | undefined): StudySpaceState
 		placed.add(id);
 	}
 
+	// 02-T141: an imported layout must never resurrect an empty column. Prune
+	// them here (after orphan repair) and hand their pixel width to a neighbour.
 	const focused = typeof root.focusedTileId === "string" && tiles[root.focusedTileId]
 		? root.focusedTileId
 		: null;
 	const width = isFiniteNumber(root.filesWidth)
 		? clamp(Math.round(root.filesWidth), FILES_MIN_WIDTH, FILES_MAX_WIDTH)
 		: FILES_DEFAULT_WIDTH;
+	// 02-T141: persisted layouts may contain empty columns (older builds left
+	// "Drop a file here" placeholders). Prune them and hand their pxWidth to
+	// the nearest neighbour; a zero-tile layout keeps one full-width root.
 	return {
-		columns,
+		columns: absorbEmptyColumns(columns, []),
 		tiles,
 		focusedTileId: focused,
 		filesWidth: width,

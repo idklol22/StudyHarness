@@ -119,20 +119,26 @@ export function overviewTarget(
  * Deterministic, non-overlapping layout of columns and tiles. Column widths
  * come from COLUMN_FRACTIONS times a reference tile width (min 120), tiles
  * split a reference height evenly (at least ~90px each), and boxes start at
- * x/y = 0 with a `gap` between columns.
+ * x/y = 0 with a `gap` between columns. When `widths` is supplied (the strip's
+ * `fillStripWidths` output, one entry per column in order) those pixel widths
+ * win so the zoomed-out cards match the live strip exactly.
  */
 export function overviewBoxes(
 	state: StudySpaceState,
 	tileWidth: number,
 	tileHeight: number,
 	gap = 12,
+	widths?: readonly number[],
 ): OverviewColumnBox[] {
 	const width = FINITE(tileWidth) ? Math.max(120, tileWidth) : 120;
 	const height = FINITE(tileHeight) ? Math.max(0, tileHeight) : 0;
 	const spacing = FINITE(gap) ? gap : 12;
 	let x = 0;
-	return state.columns.map((column) => {
-		const w = Math.max(120, width * (COLUMN_FRACTIONS[column.width] ?? 1));
+	return state.columns.map((column, index) => {
+		const measured = widths?.[index];
+		const w = Math.max(120, FINITE(measured) && measured > 0
+			? measured
+			: width * (COLUMN_FRACTIONS[column.width] ?? 1));
 		const tileIds = column.tileIds.filter((id) => Boolean(state.tiles[id]));
 		const h = Math.round((height - spacing) / Math.max(1, tileIds.length));
 		let y = 0;

@@ -255,8 +255,9 @@ describe("serialize / parse round-trip", () => {
 
 	it("drops invalid pxWidth and keeps the preset", () => {
 		const raw = JSON.stringify({
-			columns: [{ id: "col-1", width: "half", tileIds: [], split: 0.5, pxWidth: 200 }],
-			tiles: {}, floating: {},
+			columns: [{ id: "col-1", width: "half", tileIds: ["a"], split: 0.5, pxWidth: 200 }],
+			tiles: { a: { id: "a", kind: "pdf", subjectId: "s1", title: "A" } },
+			floating: {},
 		});
 		const parsed = parseStudySpace(raw);
 		assert.equal(parsed.columns[0]!.pxWidth, undefined);
