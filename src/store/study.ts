@@ -141,6 +141,34 @@ export function createStudyStore(root: string, announce: () => void = () => {}) 
 		readMemory: (hash: string): MaterialMemory => ({ ...emptyMemory(), ...readJson<Partial<MaterialMemory>>(dir("memory", `${sha(hash)}.json`), {}) }),
 		writeMemory: (hash: string, memory: MaterialMemory): void => writeJson(dir("memory", `${sha(hash)}.json`), memory),
 
+		// ── Retrieval seam (T136) ──────────────────────────────────────────────
+		/**
+		 * Stored text for a section's page range, `"from-to"` (1-based, inclusive).
+		 * Resolves the file id through the library so no caller can reach a path:
+		 * the id → hash lookup is library-owned and the hash is validated by sha().
+		 * Only pages already in memory are concatenated; capped so a whole file
+		 * can never leak into the chat. "" means "no extracted text yet".
+		 */
+		sectionText: (fileId: string, sectionOrPages: string): string => {
+			const library = readJson<Library>(libraryFile, emptyLibrary());
+			const material = library.materials.find((m) => m.id === fileId);
+			if (!material) return "";
+			const match = String(sectionOrPages ?? "").match(/^(\d+)\s*(?:-|–)\s*(\d+)$/);
+			if (!match) return "";
+			const from = Math.max(1, Number(match[1])), to = Math.max(from, Number(match[2]));
+			const memory: MaterialMemory = { ...emptyMemory(), ...readJson<Partial<MaterialMemory>>(dir("memory", `${sha(material.sha256)}.json`), {}) };
+			const text: string[] = [];
+			let used = 0;
+			for (let n = from; n <= to && used < 12000; n++) {
+				const page = memory.pages[n];
+				if (typeof page !== "string" || !page) continue;
+				const piece = page.slice(0, 12000 - used);
+				text.push(piece);
+				used += piece.length;
+			}
+			return text.join("\n").slice(0, 12000);
+		},
+
 		// ── Page images (a cache) ──────────────────────────────────────────────
 		savePage(hash: string, n: number, image: PageImage): void {
 			if (!Number.isInteger(n) || n < 1) throw new Error("Bad page number.");

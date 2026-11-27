@@ -24,6 +24,8 @@ import { readMaterialPages } from "./study-reading.ts";
 import { refreshContext } from "./study-context.ts";
 import { addBlocks, editNote, readNotebook } from "./study-notes.ts";
 import { notebookOutline } from "../core/study/notes.ts";
+import { neighbourhood, rankSections, selectSection, type IndexFile, type LibraryIndexView, type SectionRead } from "../core/library-index.ts";
+import { readLibraryIndex, readSectionText } from "./library-index.ts";
 
 export interface StudyDeps {
 	engineFor: (role: ModelRole) => PiEngine | undefined;
@@ -32,6 +34,12 @@ export interface StudyDeps {
 }
 
 const cardsOf = (key: string): CardSet => studyStore.readDoc<CardSet>("cards", key, emptyCards());
+
+/** First match wins, including duplicate ids across subjects. */
+const findViewFile = (index: LibraryIndexView, fileId: string): { file: IndexFile; subject: LibraryIndexView["subjects"][number] } | undefined => {
+	for (const subject of index.subjects) for (const file of subject.files) if (file.id === fileId) return { file, subject };
+	return undefined;
+};
 
 const worker = (deps: StudyDeps, role: ModelRole, chatId: string): WorkerEnv => ({ engine: deps.engineFor(role), signal: deps.signal, chatId, onUsage: (usage) => deps.onUsage?.(usage) });
 
@@ -57,6 +65,38 @@ export function studyContributions(
 	const tools = studyTools({
 		library: () => study.library(),
 		placement: () => placement,
+		libraryIndex: () => readLibraryIndex(),
+		// T136: rank over the whole library index; read one section's stored text
+		// (never a whole file) with its outline neighbours.
+		findInLibrary: (query) => {
+			const index = readLibraryIndex();
+			return rankSections(index, query);
+		},
+		readSection: (fileId, sectionOrPages) => {
+			const index = readLibraryIndex();
+			const found = findViewFile(index, fileId);
+			if (!found) return undefined;
+			const { file, subject } = found;
+			const section = selectSection(file, sectionOrPages);
+			if (!section) return undefined;
+			const range = `${section.pages.from}-${section.pages.to}`;
+			const text = readSectionText(fileId, range);
+			return {
+				fileId: file.id,
+				title: file.title,
+				section: section.heading,
+				pages: { ...section.pages },
+				text,
+				// Neighbour summaries are derived from that neighbour's own stored
+				// page text when present (bounded), else the file summary, else an
+				// honest page range — never a whole file.
+				...neighbourhood(file, section, {
+					sectionText: (neighbour) => readSectionText(fileId, `${neighbour.pages.from}-${neighbour.pages.to}`),
+				}),
+				subjectId: subject.id,
+				subjectName: subject.name,
+			};
+		},
 		async lookup(materialId, input) {
 			const m = visibleMaterials(study.library(), placement).find((x) => x.id === materialId);
 			if (!m) throw new Error("That file is no longer in this subject.");

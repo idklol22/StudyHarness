@@ -24,6 +24,7 @@ import type { ShowFigureDetails } from "../../core/contracts.ts";
 import { placementWriteScope, subjectOf, topicOf, type ChatPlacement, type Library, type StudyScope } from "../../core/study/model.ts";
 import { parseRange } from "../../core/study/material-memory.ts";
 import type { TextRun } from "../../core/study/text-boxes.ts";
+import { rankSections, selectSection, type IndexFile, type LibraryIndexView, type RankedSection, type SectionRead } from "../../core/library-index.ts";
 
 export interface StudyToolPorts {
 	library(): Library;
@@ -47,6 +48,14 @@ export interface StudyToolPorts {
 	saveCards(key: string, set: CardSet): void;
 	/** Where agent-added cards go (topic if the chat has one, else the subject). */
 	ownCardKey(): { key: string; group: string };
+	// T136 token-lean retrieval. Optional so existing tool fixtures keep working;
+	// studyContributions supplies both. The tools degrade quietly when absent.
+	/** The cached global library index view (T136). Optional for existing fixtures. */
+	libraryIndex?(): LibraryIndexView;
+	/** Rank library sections for a query (find_in_library). */
+	findInLibrary?(query: string): RankedSection[];
+	/** One section's stored text plus its immediate outline neighbours (read_section). */
+	readSection?(fileId: string, sectionOrPages: string): SectionRead | undefined;
 	/** Notes (Phase E): place blocks, edit an element, or read the outline. */
 	notes: {
 		outline(): string;
@@ -66,6 +75,14 @@ export interface StudyToolPorts {
 }
 
 const MAX_PAGES_PER_CALL = 24;
+
+// ── T136 retrieval helpers (pure, used by find_in_library / read_section) ──
+const findIndexFile = (index: LibraryIndexView, fileId: string): IndexFile | undefined => {
+	for (const subject of index.subjects) for (const file of subject.files) if (file.id === fileId) return file;
+	return undefined;
+};
+const subjectNameOf = (index: LibraryIndexView | undefined, subjectId: string): string =>
+	index?.subjects.find((s) => s.id === subjectId)?.name ?? "Library";
 
 export function studyTools(ports: StudyToolPorts, mode: "teach" | "plain" = "teach"): Record<string, AgentTool<any>> {
 	const now = () => ports.now?.() ?? Date.now();
@@ -160,6 +177,18 @@ export function studyTools(ports: StudyToolPorts, mode: "teach" | "plain" = "tea
 	const OpenFileSchema = Type.Object({
 		fileId: Type.String({ minLength: 1, description: "A file id or exact file name from the Materials list." }),
 		page: Type.Optional(Type.Integer({ minimum: 1, description: "Focus this 1-based PDF page when the tile opens." })),
+	});
+	// T136: token-lean retrieval. `fileId` on find_in_library is an OPTIONAL scope
+	// (validated when present); read_section resolves a section by heading or by a
+	// "from-to" page string against the index outline.
+	const FindInLibrarySchema = Type.Object({
+		query: Type.String({ minLength: 1, description: "A few words describing the concept or heading to find across the whole library." }),
+		fileId: Type.Optional(Type.String({ minLength: 1, description: "Optional: limit the search to this one library file id." })),
+	});
+	const ReadSectionSchema = Type.Object({
+		fileId: Type.String({ minLength: 1, description: "The library file id from the index header or find_in_library." }),
+		section: Type.Optional(Type.String({ description: "Exact section heading (case-insensitive), or a page range 'a-b'." })),
+		pages: Type.Optional(Type.String({ description: "Page range 'a-b' (alternative to section)." })),
 	});
 	const PageSnapshotSchema = Type.Object({
 		fileId: Type.String({ minLength: 1, description: "A PDF file id or exact file name from the Materials list." }),
@@ -258,6 +287,71 @@ export function studyTools(ports: StudyToolPorts, mode: "teach" | "plain" = "tea
 				const subjectId = ports.placement().subjectId;
 				const details = savedDetails("open_file", { id: material.id, subjectId, fileName: material.fileName, kind: "pdf" }, { page });
 				return { text: `Found ${material.fileName}${page ? ` at p. ${page}` : ""}. Open it in the workspace from the link below.`, details };
+			}),
+		},
+		find_in_library: {
+			name: "find_in_library",
+			label: "find_in_library",
+			description: "Locate a detail anywhere in the library without listing every file. Returns up to five matching sections as 'subject › file, section, pp.'; then call read_section on a chosen file to read just that section. Use the library index header first when it already names the file.",
+			parameters: FindInLibrarySchema,
+			execute: serverExecute("find_in_library", FindInLibrarySchema, async (input) => {
+				const index = ports.libraryIndex?.();
+				const fileId = typeof input.fileId === "string" && input.fileId.trim() ? input.fileId.trim() : "";
+				if (fileId && index && !findIndexFile(index, fileId)) return invalidInputResult("find_in_library", [`Unknown file id "${fileId}".`]);
+				const query = input.query.trim();
+				if (!query) return invalidInputResult("find_in_library", ["Give a few words to look for."]);
+				const ranked = ports.findInLibrary?.(query) ?? (index ? rankSections(index, query) : []);
+				const top = ranked.filter((r) => !fileId || r.fileId === fileId).slice(0, 5);
+				const lines = top.map((r) => `${r.subject} › ${r.file}, ${r.section}, pp. ${r.pages.from}–${r.pages.to}`);
+				return {
+					text: lines.length ? `Matching sections:\n${lines.join("\n")}` : "No matching sections.",
+					details: { tool: "find_in_library", sections: top },
+				};
+			}),
+		},
+		read_section: {
+			name: "read_section",
+			label: "read_section",
+			description: "Read ONE section of a library file — its stored text (if extracted yet) plus one-line summaries of the sections immediately before and after it. Give a fileId and either the exact section heading or a page range like '5-11'. Never returns a whole file. Use find_in_library to locate the file and section first.",
+			parameters: ReadSectionSchema,
+			execute: serverExecute("read_section", ReadSectionSchema, async (input) => {
+				const fileId = input.fileId.trim();
+				const index = ports.libraryIndex?.();
+				const file = index ? findIndexFile(index, fileId) : undefined;
+				if (!file) return invalidInputResult("read_section", [`Unknown file id "${fileId}".`]);
+				const sectionOrPages = (input.section ?? input.pages ?? "").trim();
+				if (!sectionOrPages) return invalidInputResult("read_section", ["Give a section heading or a page range like '5-11'."]);
+				const section = selectSection(file, sectionOrPages);
+				if (!section) return invalidInputResult("read_section", [`No such section in ${file.title}: "${sectionOrPages}".`]);
+				const read = ports.readSection?.(fileId, `${section.pages.from}-${section.pages.to}`);
+				// The port resolved the section against the stored index; prefer
+				// its answer over the locally re-derived one so a case-insensitive
+				// heading or a "from-to" range yields the SAME stored heading and
+				// pages in the model text, the UI caption and the details.
+				const resolved = {
+					title: read?.title ?? file.title,
+					section: read?.section ?? section.heading,
+					pages: read?.pages ?? section.pages,
+				};
+				const where = `${resolved.title} › ${resolved.section}, pp. ${resolved.pages.from}–${resolved.pages.to}`;
+				// No extracted text yet is an honest line, never an error and never a whole file.
+				const body = read?.text || `${resolved.section} (pp. ${resolved.pages.from}–${resolved.pages.to}): no extracted text yet`;
+				const neighbours = [read?.before, read?.after].filter((n): n is { heading: string; summary: string } => !!n)
+					.map((n) => `${n.heading} (${n.summary})`);
+				const contextSuffix = neighbours.length ? `\n\nNeighbours: ${neighbours.join("; ")}` : "";
+				return {
+					text: `${where}\n${body}${contextSuffix}`,
+					details: {
+						tool: "read_section", fileId,
+						...resolved,
+						subjectId: file.subjectId,
+						subject: subjectNameOf(index, file.subjectId),
+						before: read?.before, after: read?.after,
+						// Only the section text (never the caption or neighbour
+						// lines) — chat.tsx renders this verbatim with one caption.
+						sectionText: body,
+					},
+				};
 			}),
 		},
 		page_snapshot: {
@@ -438,6 +532,7 @@ export function studyTools(ports: StudyToolPorts, mode: "teach" | "plain" = "tea
 		const plainNames = [
 			"study_context", "study_material", "show_figure", "study_notes", "save_chat_notes",
 			"open_file", "page_snapshot", "make_diagram", "make_flashcards", "make_questions",
+			"find_in_library", "read_section",
 		] as const;
 		return Object.fromEntries(plainNames.map(name => [name, tools[name]!])) as Record<string, AgentTool<any>>;
 	}

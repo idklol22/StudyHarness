@@ -151,7 +151,7 @@ describe("study tools", () => {
 	it("plain mode exposes only context/material/figures/notes/note-export and no cards or practice tools", () => {
 		const { ports } = setup();
 		const tools = studyTools(ports, "plain");
-		assert.deepEqual(Object.keys(tools).sort(), ["make_diagram", "make_flashcards", "make_questions", "open_file", "page_snapshot", "save_chat_notes", "show_figure", "study_context", "study_material", "study_notes"]);
+		assert.deepEqual(Object.keys(tools).sort(), ["find_in_library", "make_diagram", "make_flashcards", "make_questions", "open_file", "page_snapshot", "read_section", "save_chat_notes", "show_figure", "study_context", "study_material", "study_notes"]);
 		for (const excluded of ["study_cards", "study_practice_next", "study_practice_rate", "probe", "quiz", "explain", "recall", "ask_user_question"]) {
 			assert.equal(tools[excluded], undefined, `${excluded} must not be in a plain study chat`);
 		}

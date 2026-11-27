@@ -173,7 +173,20 @@ export * from "./study/coverage.ts";
 export * from "./study/fields.ts";
 export * from "./study/knowledge-graph.ts";
 // 02-T135: the pure global library index (hash-cached summaries + outlines).
-export * from "./study/library-index.ts";
+// The four index DATA types are intentionally NOT re-exported here: T136 owns
+// the public retrieval shapes of those names (see ./library-index.ts below).
+// Every T135 function remains available through this same barrel.
+export {
+	emptyLibraryIndex, materialHashesOf, pageChunkSections, updateLibraryIndex,
+	renderIndexMarkdown, parseIndexJson, parseIndexCache,
+} from "./study/library-index.ts";
+export type {
+	IndexSubject, LibraryIndex, IndexCacheEntry, IndexUpdateResult,
+	IndexSummariseInput, IndexSummariser, IndexSummarise,
+} from "./study/library-index.ts";
+// T136: token-lean retrieval — the capped index header, BM25 ranker, the
+// viewContext→fileId parser and the section-selection/neighbourhood rules.
+export * from "./library-index.ts";
 // Study media: pure helpers for rendering filed image/audio materials and notes.
 // Browser-safe (the modules only import pure core study rules).
 export { MEDIA_EXTENSIONS, fileDateLabel, filedMediaName, mediaExtension, mediaType } from "./study/media.ts";
