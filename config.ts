@@ -178,3 +178,5 @@ export const TODAY_TASKS_FILE = path.join(/* turbopackIgnore: true */ PATHS.toda
 export const PHONE_MESSAGES_FILE = path.join(/* turbopackIgnore: true */ PATHS.planner, "messages.json");
 /** Phone message attachment bytes, one file per sha256. */
 export const PHONE_FILES_DIR = path.join(/* turbopackIgnore: true */ PATHS.planner, "message-files");
+/** Subject ids whose linked phone tasks still need deleting when the hub is back: `{version:1, ids:[]}`. */
+export const PHONE_PENDING_DELETES_FILE = path.join(/* turbopackIgnore: true */ PATHS.planner, "pending-subject-deletes.json");

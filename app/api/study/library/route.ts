@@ -16,7 +16,7 @@
  *   {action:"remove-deadline", id} · {action:"toggle-deadline", id}   (Overview deadlines)
  *   {action:"understand-material", id}          (re-run the background understanding of a file: text, skim, topics/ideas)
  */
-import { StudyInputError, classifySubject, readOrganizationAction, resolveEngine, seedAcceptedTopics, digestMaterial, study } from "@/src/server";
+import { StudyInputError, classifySubject, flushPendingSubjectDeletes, queueSubjectDelete, readOrganizationAction, resolveEngine, seedAcceptedTopics, digestMaterial, study } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
@@ -61,7 +61,16 @@ export async function POST(request: Request) {
 			case "create-topic": return Response.json({ topic: study.createTopic(text(raw.subjectId, "subjectId"), raw.name), library: study.library() });
 			case "rename-subject": study.renameSubject(text(raw.id, "id"), raw.name); break;
 			case "rename-topic": study.renameTopic(text(raw.id, "id"), raw.name); break;
-			case "delete-subject": study.deleteSubject(text(raw.id, "id")); break;
+			case "delete-subject": {
+				const id = text(raw.id, "id");
+				study.deleteSubject(id);
+				// The phone tasks live in the hub, not here: queue the cleanup so
+				// an offline hub retries on the next cloud-agent pass. The local
+				// subject delete has already succeeded at this point.
+				queueSubjectDelete(id);
+				void flushPendingSubjectDeletes().catch((error) => console.error("[study] subject-delete flush failed:", error));
+				break;
+			}
 			case "delete-topic": study.deleteTopic(text(raw.id, "id")); break;
 			case "remove-material": study.removeMaterial(text(raw.id, "id")); break;
 			case "set-meta": study.setMaterialMeta(text(raw.id, "id"), raw.meta); break;

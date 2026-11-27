@@ -165,7 +165,7 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 	};
 	const deleteSubject = () => {
 		setMenuOpen(false);
-		if (!confirm(`Delete the subject “${subject.name}” with all its topics, its files and notes? Chats are kept but become unfiled. This cannot be undone.`)) return;
+		if (!confirm(`Delete the subject “${subject.name}” with all its topics, its files and notes? Linked phone tasks are deleted too. Chats are kept but become unfiled. This cannot be undone.`)) return;
 		void run({ action: "delete-subject", id: subject.id }, () => router.push("/"));
 	};
 

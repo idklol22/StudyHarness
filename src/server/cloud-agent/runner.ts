@@ -10,6 +10,7 @@ import { loadCloudAgentConfig, type CloudAgentConfig } from "./config.ts";
 import { HubClient } from "./client.ts";
 import { mirrorLibrary, type MirrorResult } from "./mirror.ts";
 import { syncPhoneMessages, type PhoneSyncResult } from "../phone/messages.ts";
+import { flushPendingSubjectDeletes } from "./subject-deletion.ts";
 
 const INTERVAL_MS = 60_000;
 const MAX_BACKOFF_MS = 15 * 60_000;
@@ -18,16 +19,21 @@ export interface PassResult {
 	mirror: MirrorResult;
 	commands: CommandSummary;
 	phone: PhoneSyncResult;
+	subjectDeletes: number;
 }
 
-/** A single mirror + commands + phone-messages pass (also what `--once` runs). */
+/** A single mirror + commands + phone-messages pass (also what `--once` runs).
+ *  A pending subject delete that cannot reach the hub stays queued and never
+ *  fails the rest of the pass. */
 export async function runCloudAgentPass(config: CloudAgentConfig | null = loadCloudAgentConfig()): Promise<PassResult> {
 	if (!config) throw new Error("Cloud agent is disabled: HUB_URL and HUB_TOKEN are required.");
 	const hub = new HubClient(config);
 	const mirror = await mirrorLibrary({ store: studyStore, hub });
 	const commands = await runCommands({ hub, device: config.device });
 	const phone = await syncPhoneMessages({ hub, config: () => config });
-	return { mirror, commands, phone };
+	const result = await flushPendingSubjectDeletes({ hub });
+	const subjectDeletes = result.flushed;
+	return { mirror, commands, phone, subjectDeletes };
 }
 
 interface ActiveRunner {

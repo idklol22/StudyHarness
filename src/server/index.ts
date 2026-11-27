@@ -78,7 +78,6 @@ export { customProviderGet, customProviderMutation } from "./custom-provider-htt
 export { studyMapView } from "./study-map.ts";
 export { createCapture, listCaptures, retryCapture, MAX_CAPTURE_FILE_BYTES, MAX_CAPTURE_FILES, MAX_CAPTURE_TEXT } from "./study-inbox.ts";
 export { classifySubject, digestMaterial, seedAcceptedTopics } from "./study-digest-job.ts";
-export { plannerCorsHeaders, plannerOrigins, plannerPreflight } from "./planner-cors.ts";
 export { absorbResult, absorbWithApp } from "./planner-absorb.ts";
 export {
 	PlannerNoteInputError,
@@ -92,6 +91,20 @@ export {
 	type PlannerNoteDeps,
 	type PlannerNoteMap,
 } from "./planner-notes.ts";
+// T100: subject delete also soft-deletes the linked Planner tasks through the hub.
+export {
+	emptyPendingSubjectDeletes,
+	flushPendingSubjectDeletes,
+	planSubjectDeleteOps,
+	queueSubjectDelete,
+	readPendingSubjectDeletes,
+	writePendingSubjectDeletes,
+	type PendingSubjectDeletes,
+	type SubjectDeleteDeps,
+	type SubjectDeleteHub,
+	type SubjectDeleteResult,
+	type SubjectDeleteRows,
+} from "./cloud-agent/subject-deletion.ts";
 // T98: the Planner↔Harness phone conversation (hub sync + /api/phone routes).
 export { loadCloudAgentConfig, type CloudAgentConfig } from "./cloud-agent/config.ts";
 export {

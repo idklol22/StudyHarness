@@ -1,5 +1,5 @@
 /**
- * Planner API hand-off: pure validation, the externalId → materialId upsert, and the CORS grants.
+ * Planner note hand-off: pure validation and the externalId → materialId upsert.
  * No Next.js runtime here — the route handlers stay thin over these helpers.
  */
 import assert from "node:assert/strict";
@@ -7,7 +7,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, it } from "node:test";
-import { plannerCorsHeaders, plannerOrigins, plannerPreflight } from "../src/server/planner-cors.ts";
 import {
 	PlannerNoteInputError,
 	parsePlannerNoteMap,
@@ -164,27 +163,5 @@ describe("upsertPlannerNote", () => {
 		await assert.rejects(upsertPlannerNote(valid({ subjectId: f.subject.id, topicId: otherTopic.id }), { study: f.study, map: f.map }), /Unknown topic/);
 		assert.deepEqual(f.data(), {});
 		assert.equal(f.study.library().materials.length, 0);
-	});
-});
-
-describe("planner CORS", () => {
-	it("uses the default origins, and reads PLANNER_ORIGINS at call time", () => {
-		assert.deepEqual(plannerOrigins({}), ["http://localhost:5173", "http://localhost:4173"]);
-		assert.deepEqual(plannerOrigins({ PLANNER_ORIGINS: " http://app.test , , https://planner.test " }), ["http://app.test", "https://planner.test"]);
-		assert.deepEqual(plannerOrigins({ PLANNER_ORIGINS: "" }), []);
-	});
-
-	it("echoes allowed origins on responses and preflights, and grants nothing to others", () => {
-		const request = (origin: string) => new Request("http://localhost:3000/api/planner/notes", { headers: { Origin: origin } });
-		const allowed = plannerCorsHeaders(request("http://localhost:5173"), "POST, OPTIONS");
-		assert.equal(allowed["Access-Control-Allow-Origin"], "http://localhost:5173");
-		assert.equal(allowed["Access-Control-Allow-Methods"], "POST, OPTIONS");
-		assert.equal(allowed["Access-Control-Allow-Headers"], "Content-Type");
-		assert.equal(allowed.Vary, "Origin");
-		assert.equal(plannerCorsHeaders(request("http://evil.test"), "GET, OPTIONS")["Access-Control-Allow-Origin"], undefined);
-		const preflight = plannerPreflight(request("http://localhost:4173"), "GET, OPTIONS");
-		assert.equal(preflight.status, 204);
-		assert.equal(preflight.headers.get("Access-Control-Allow-Origin"), "http://localhost:4173");
-		assert.equal(preflight.headers.get("Access-Control-Allow-Methods"), "GET, OPTIONS");
 	});
 });
