@@ -111,7 +111,12 @@ export function TileStrip({
 	useEffect(() => {
 		const element = stripRef.current;
 		if (!element) return;
-		const update = () => setStripWidth(element.clientWidth || FALLBACK_STRIP_WIDTH);
+		// Content width: clientWidth includes the strip's own horizontal padding.
+		const update = () => {
+			const cs = getComputedStyle(element);
+			const pad = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+			setStripWidth(element.clientWidth ? element.clientWidth - pad : FALLBACK_STRIP_WIDTH);
+		};
 		update();
 		if (typeof ResizeObserver === "undefined") return;
 		const observer = new ResizeObserver(update);
@@ -281,7 +286,8 @@ export function TileStrip({
 							key={column.id}
 							className={styles.column}
 							data-column-id={column.id}
-							style={{ flex: `0 0 calc(var(--strip-width) * ${COLUMN_FRACTIONS[column.width]})` }}
+							// Fractions share the gaps: two 1/2 columns plus one 12px gap fill the strip exactly.
+							style={{ flex: `0 0 calc((var(--strip-width) + 12px) * ${COLUMN_FRACTIONS[column.width]} - 12px)` }}
 						>
 							{tiles.length === 0 ? (
 								<button
