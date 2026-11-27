@@ -22,6 +22,32 @@
 	font-weight: inherit;
 }
 
+/* T126: 28px toolbar toggle for the Exposé overview. */
+.overviewButton {
+	display: flex;
+	width: 28px;
+	height: 28px;
+	flex: 0 0 28px;
+	align-items: center;
+	justify-content: center;
+	margin-left: auto;
+	padding: 0;
+	border: 0;
+	border-radius: 5px;
+	background: transparent;
+	color: var(--color-muted-foreground);
+	cursor: pointer;
+}
+
+.overviewButton:hover {
+	color: var(--color-accent);
+}
+
+.overviewButton:focus-visible {
+	outline: 2px solid var(--color-ring);
+	outline-offset: -2px;
+}
+
 .body {
 	position: relative;
 	min-height: 0;
@@ -99,8 +125,8 @@
 	cursor: pointer;
 }
 
-.emptyColumnTarget {
-	border-color: var(--color-ring);
+.emptyColumnActive {
+	border-color: var(--color-accent);
 }
 
 .splitDivider {
@@ -269,7 +295,7 @@
 	border: 1px solid var(--color-ring);
 	border-radius: 10px;
 	background: var(--color-card);
-	box-shadow: 0 12px 32px rgb(0 0 0 / .28);
+	box-shadow: 0 12px 32px color-mix(in srgb, var(--color-foreground) 18%, transparent);
 	opacity: .8;
 	pointer-events: none;
 	overflow: hidden;
@@ -299,18 +325,22 @@
 	pointer-events: none;
 }
 
-/* ---- Overview ---- */
+/* ---- T126: Exposé-style overview of the whole strip ---- */
+/*
+ * The overlay covers the strip area only (it is mounted inside the strip
+ * pane, never over the Files rail). Horizontal scrolling is allowed so the
+ * 0.25 scale floor keeps a very wide strip readable; vertical page scroll
+ * is not. Tokens only, except the sanctioned translucent scrim.
+ */
 .overview {
 	position: absolute;
 	inset: 0;
 	z-index: 50;
-	display: flex;
-	align-items: center;
-	justify-content: center;
+	overflow: hidden;
 	padding: 24px;
-	background: color-mix(in srgb, var(--color-background) 88%, transparent);
-	-webkit-backdrop-filter: blur(8px);
-	backdrop-filter: blur(8px);
+	background: color-mix(in srgb, var(--color-background) 92%, transparent);
+	-webkit-backdrop-filter: blur(4px);
+	backdrop-filter: blur(4px);
 }
 
 :global(html[data-glass="off"]) .overview {
@@ -319,55 +349,132 @@
 	backdrop-filter: none;
 }
 
-.overviewCard {
+.overviewSurface {
+	width: 100%;
+	height: 100%;
+	overflow-x: auto;
+	overflow-y: hidden;
+	overscroll-behavior-x: contain;
+}
+
+.overviewContent {
+	position: relative;
 	display: flex;
-	max-width: 720px;
-	max-height: 80%;
-	flex-direction: column;
+	align-items: flex-start;
 	gap: 12px;
-	overflow: auto;
-	padding: 20px;
+	transform: scale(var(--overview-scale, 1));
+	transform-origin: top left;
+	transition: transform 250ms cubic-bezier(.2,.7,.2,1);
+	width: max-content;
+	min-height: 100%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.overviewContent {
+		transition: none;
+	}
+}
+
+.overviewColumn {
+	position: relative;
+	flex: 0 0 auto;
 	border: 1px solid var(--color-border);
-	border-radius: 14px;
-	background: var(--color-card);
-	box-shadow: 0 8px 24px rgb(0 0 0 / .25);
+	border-radius: 10px;
+	background: color-mix(in srgb, var(--color-card) 55%, transparent);
 }
 
-.overviewTitle {
-	margin: 0;
-	font-size: 15px;
-	font-weight: 600;
+.overviewColumnLabel {
+	position: absolute;
+	top: 6px;
+	left: 8px;
+	font-size: 10px;
+	text-transform: uppercase;
+	letter-spacing: .08em;
+	color: var(--color-muted-foreground);
 }
 
-.overviewRow {
+.overviewTile {
+	position: absolute;
+	left: 0;
 	display: flex;
-	min-height: 32px;
 	align-items: center;
-	gap: 10px;
-	padding: 0 8px;
+	overflow: hidden;
+	padding: 0 10px;
+	border: 1px solid var(--color-border);
+	border-radius: 8px;
+	background: var(--color-card);
+	cursor: pointer;
+	touch-action: none;
+	user-select: none;
+}
+
+.overviewTileFocused {
+	box-shadow: 0 0 0 1.5px var(--color-ring);
+}
+
+.overviewTileTitle {
+	min-width: 0;
+	flex: 1;
+	overflow: hidden;
+	font-size: 12px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.overviewClose {
+	display: flex;
+	width: 20px;
+	height: 20px;
+	flex: 0 0 20px;
+	align-items: center;
+	justify-content: center;
+	margin-left: 6px;
+	padding: 0;
 	border: 0;
-	border-radius: 6px;
+	border-radius: 4px;
 	background: transparent;
-	font-size: 13px;
-	text-align: left;
-	color: var(--color-foreground);
+	font-size: 14px;
+	line-height: 1;
+	color: var(--color-muted-foreground);
 	cursor: pointer;
 }
 
-.overviewRow:hover {
-	background: color-mix(in srgb, var(--color-foreground) 8%, transparent);
+.overviewClose:hover {
+	color: var(--color-accent);
 }
 
-.overviewRow:focus-visible {
+.overviewClose:focus-visible {
 	outline: 2px solid var(--color-ring);
 	outline-offset: -2px;
 }
 
-.overviewColumn {
-	font-size: 11px;
-	text-transform: uppercase;
-	letter-spacing: .08em;
-	color: var(--color-muted-foreground);
+.overviewTile:focus-visible {
+	outline: 2px solid var(--color-ring);
+	outline-offset: -2px;
+}
+
+/* Drop preview: 2px ring line at a column edge, 1px ring line at a tile. */
+.overviewMarker {
+	position: absolute;
+	z-index: 60;
+	background: var(--color-ring);
+	pointer-events: none;
+}
+
+.overviewGhost {
+	position: fixed;
+	z-index: 60;
+	max-width: 180px;
+	overflow: hidden;
+	padding: 4px 8px;
+	border: 1px solid var(--color-ring);
+	border-radius: 6px;
+	background: var(--color-card);
+	font-size: 12px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	opacity: .9;
+	pointer-events: none;
 }
 
 .overviewEmpty {
@@ -391,13 +498,13 @@
 	box-shadow:
 		inset 0 1px 0 color-mix(in srgb, var(--color-foreground) 8%, transparent),
 		inset 0 0 0 1px color-mix(in srgb, var(--color-foreground) 6%, transparent),
-		0 18px 50px rgb(0 0 0 / .32);
+		0 18px 50px color-mix(in srgb, var(--color-foreground) 16%, transparent);
 }
 
 .expanded {
-	width: 280px;
-	min-width: 220px;
-	max-width: 360px;
+	width: var(--files-width, 280px);
+	min-width: var(--files-min-width, 220px);
+	max-width: var(--files-max-width, 360px);
 }
 
 /* Minimal = flat: solid card, one hairline, 12px corners, no blur or shadow. */
@@ -644,7 +751,7 @@
 		bottom: 0;
 		left: 0;
 		z-index: 20;
-		width: min(320px, 85vw);
+		width: min(var(--files-width, 280px), 85vw);
 		max-width: none;
 	}
 
@@ -668,10 +775,6 @@
 	flex-direction: column;
 }
 
-.emptyColumnActive {
-	border-color: var(--color-ring);
-}
-
 .titleSpacer {
 	flex: 1;
 }
@@ -689,20 +792,4 @@
 	min-height: 0;
 	flex: 1;
 	overflow: auto;
-}
-
-.overviewKind {
-	font-size: 11px;
-	text-transform: uppercase;
-	letter-spacing: .06em;
-	color: var(--color-muted-foreground);
-}
-
-.overviewName {
-	min-width: 0;
-	flex: 1;
-	overflow: hidden;
-	font-size: 13px;
-	text-overflow: ellipsis;
-	white-space: nowrap;
 }

@@ -6,3 +6,15 @@ export * from "./kinds.ts";
 export * from "./layout.ts";
 /** T125 — pure drop-target / drag-scroll geometry (no DOM). */
 export * from "./geometry.ts";
+/** 04-T126 — pure Exposé overview layout + drop rules. `overviewDropAction`
+ *  collides with the older T27 workspace helper of the same name, so the
+ *  study-space one is re-exported under a distinct barrel name. The exact
+ *  spec name remains exported by `overview.ts` itself (and its tests). */
+export {
+	overviewBoxes,
+	overviewScale,
+	overviewTarget,
+	overviewDropAction as studySpaceOverviewDropAction,
+	type OverviewColumnBox,
+	type OverviewDrop,
+} from "./overview.ts";

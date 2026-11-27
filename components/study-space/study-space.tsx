@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
 	makeTileId,
+	openFileOptions,
 	readStudySpace,
 	readingOrder,
 	STUDY_SPACE_STORAGE_KEY,
@@ -23,12 +24,14 @@ import {
 	type StudySpaceState,
 	type TileRef,
 } from "@/src/core";
+import { LayoutGridIcon } from "lucide-react";
 import { useLibrary } from "@/components/study/subject-panel";
 import { useServerEvent } from "@/components/server-events";
 import { FILES_DEFAULT_WIDTH, FilesPanel, type FilesPanelState } from "./files-panel";
 import { StudySpaceProvider } from "./tile-registry.tsx";
 import { TileStrip } from "./tile-strip.tsx";
 import type { DragDescriptor } from "./tile-strip.tsx";
+import { Overview } from "./overview.tsx";
 import "./tiles/placeholder-tile.tsx";
 import styles from "./study-space.module.css";
 
@@ -44,6 +47,66 @@ const isTypingTarget = (target: EventTarget | null): boolean => {
 	if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
 	return element.isContentEditable || element.getAttribute("contenteditable") === "true";
 };
+
+/** Pure key handling for the four owned chords (plus overview navigation). */
+export function handleStudySpaceKeyDown(
+	event: KeyboardEvent,
+	current: StudySpaceState,
+	dispatch: (action: StudySpaceAction) => void,
+): void {
+	if (isTypingTarget(event.target)) return;
+	const mod = event.ctrlKey || event.metaKey;
+	const key = event.key.toLowerCase();
+	// While the overview is open, plain arrows walk cards, Enter zooms in and
+	// Delete closes the focused tile. These stay in this ONE capture listener.
+	if (current.overviewOpen && !mod && !event.altKey) {
+		if (key === "arrowleft" || key === "arrowright") {
+			event.preventDefault();
+			event.stopPropagation();
+			dispatch({ type: "moveFocus", direction: key === "arrowleft" ? -1 : 1 });
+			return;
+		}
+		if (key === "enter" && current.focusedTileId) {
+			event.preventDefault();
+			event.stopPropagation();
+			dispatch({ type: "focus", id: current.focusedTileId });
+			dispatch({ type: "setOverview", open: false });
+			return;
+		}
+		if (key === "delete" && current.focusedTileId) {
+			event.preventDefault();
+			event.stopPropagation();
+			dispatch({ type: "close", id: current.focusedTileId });
+			return;
+		}
+	}
+	if (mod && !event.altKey && (key === "arrowleft" || key === "arrowright")) {
+		event.preventDefault();
+		event.stopPropagation();
+		const direction = key === "arrowleft" ? -1 : 1;
+		dispatch(event.shiftKey ? { type: "moveFocusedColumn", direction } : { type: "moveFocus", direction });
+		return;
+	}
+	if (mod && !event.shiftKey && !event.altKey && key === "r") {
+		event.preventDefault();
+		event.stopPropagation();
+		const focused = current.focusedTileId;
+		const column = focused ? current.columns.find((candidate) => candidate.tileIds.includes(focused)) : undefined;
+		if (column) dispatch({ type: "cycleWidth", columnId: column.id });
+		return;
+	}
+	if (mod && !event.shiftKey && !event.altKey && key === "o") {
+		event.preventDefault();
+		event.stopPropagation();
+		dispatch({ type: "setOverview", open: !current.overviewOpen });
+		return;
+	}
+	// Esc closes the overview but stays a bubble event: only the four chords
+	// above are consumed here, so other dialogs/menus can still see Escape.
+	if (event.key === "Escape" && current.overviewOpen) {
+		dispatch({ type: "setOverview", open: false });
+	}
+}
 
 export interface StudySpaceViewProps {
 	library: Library;
@@ -80,51 +143,41 @@ export function StudySpaceView({
 		focusTile: (id) => onDispatch({ type: "focus", id }),
 		visibleContext: () => visibleContext(state),
 	};
+	const stripPaneRef = useRef<HTMLDivElement | null>(null);
 	return (
 		<div className={`flex h-dvh min-w-0 flex-col overflow-x-hidden bg-background text-foreground ${styles.shell}`}>
 			<header className={`h-11 shrink-0 ${styles.header}`}>
 				<h1 className={styles.headerTitle}>Workspace</h1>
+				<button
+					type="button"
+					className={styles.overviewButton}
+					aria-label="Overview"
+					title="Overview (Ctrl/⌘+O)"
+					onClick={() => onDispatch({ type: "setOverview", open: !state.overviewOpen })}
+				>
+					<LayoutGridIcon size={15} aria-hidden="true" />
+				</button>
 			</header>
 			<div className={`flex min-h-0 flex-1 ${styles.body}`}>
 				<FilesPanel library={library} state={filesPanel} onOpenFile={onOpenFile} />
-				<StudySpaceProvider value={api}>
-					<TileStrip
-						state={state}
-						library={library}
-						pendingColumnId={pendingColumnId}
-						dragging={dragging}
-						onDispatch={onDispatch}
-						onSetState={onSetState}
-						onFocusColumn={onFocusColumn}
-						onDraggingChange={onDraggingChange}
-					/>
-				</StudySpaceProvider>
-			</div>
-			{state.overviewOpen && (
-				<div className={styles.overview} data-testid="study-overview">
-					<div className={styles.overviewCard} role="dialog" aria-label="Workspace overview">
-						<p className={styles.overviewTitle}>Overview</p>
-						{api.tiles.length === 0 ? (
-							<p className={styles.overviewEmpty}>No tiles open.</p>
-						) : (
-							api.tiles.map((tile) => (
-								<button
-									type="button"
-									key={tile.id}
-									className={styles.overviewRow}
-									onClick={() => {
-										onDispatch({ type: "focus", id: tile.id });
-										onDispatch({ type: "setOverview", open: false });
-									}}
-								>
-									<span className={styles.overviewKind}>{tile.kind}</span>
-									<span className={styles.overviewName}>{tile.title}</span>
-								</button>
-							))
-						)}
-					</div>
+				<div ref={stripPaneRef} className={styles.stripPane}>
+					<StudySpaceProvider value={api}>
+						<TileStrip
+							state={state}
+							library={library}
+							pendingColumnId={pendingColumnId}
+							dragging={dragging}
+							onDispatch={onDispatch}
+							onSetState={onSetState}
+							onFocusColumn={onFocusColumn}
+							onDraggingChange={onDraggingChange}
+						/>
+					</StudySpaceProvider>
+					{state.overviewOpen && (
+						<Overview state={state} onDispatch={onDispatch} stripPaneRef={stripPaneRef} />
+					)}
 				</div>
-			)}
+			</div>
 		</div>
 	);
 }
@@ -158,38 +211,7 @@ export function StudySpace() {
 	// bubble listener, so the chords below never reach it. The `?` cheat sheet
 	// and all `ws-*` mod+alt chords stay owned by that global registry.
 	useEffect(() => {
-		const onKeyDown = (event: KeyboardEvent) => {
-			if (isTypingTarget(event.target)) return;
-			const mod = event.ctrlKey || event.metaKey;
-			const key = event.key.toLowerCase();
-			const current = stateRef.current;
-			if (mod && !event.altKey && (key === "arrowleft" || key === "arrowright")) {
-				event.preventDefault();
-				event.stopPropagation();
-				const direction = key === "arrowleft" ? -1 : 1;
-				dispatch(event.shiftKey ? { type: "moveFocusedColumn", direction } : { type: "moveFocus", direction });
-				return;
-			}
-			if (mod && !event.shiftKey && !event.altKey && key === "r") {
-				event.preventDefault();
-				event.stopPropagation();
-				const focused = current.focusedTileId;
-				const column = focused ? current.columns.find((candidate) => candidate.tileIds.includes(focused)) : undefined;
-				if (column) dispatch({ type: "cycleWidth", columnId: column.id });
-				return;
-			}
-			if (mod && !event.shiftKey && !event.altKey && key === "o") {
-				event.preventDefault();
-				event.stopPropagation();
-				dispatch({ type: "setOverview", open: !current.overviewOpen });
-				return;
-			}
-			if (event.key === "Escape" && current.overviewOpen) {
-				event.preventDefault();
-				event.stopPropagation();
-				dispatch({ type: "setOverview", open: false });
-			}
-		};
+		const onKeyDown = (event: KeyboardEvent) => handleStudySpaceKeyDown(event, stateRef.current, dispatch);
 		window.addEventListener("keydown", onKeyDown, true);
 		return () => window.removeEventListener("keydown", onKeyDown, true);
 	}, [dispatch]);
@@ -230,8 +252,7 @@ export function StudySpace() {
 			tile: ref,
 			opts: {
 				columnId: pendingColumnId ?? undefined,
-				newColumn: opts?.newColumn,
-				focus: opts?.focus,
+				...openFileOptions(Boolean(existing), opts),
 			},
 		});
 		setPendingColumnId(null);

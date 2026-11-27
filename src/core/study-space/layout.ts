@@ -8,6 +8,7 @@
  * Every action is pure and returns the SAME object reference when irrelevant.
  */
 import { isTileKind, type TileKind, type TileRef, type VisibleContextEntry } from "./kinds.ts";
+import { overviewDropAction, type OverviewDrop } from "./overview.ts";
 
 export type { OpenTileOptions, StudySpaceApi, TileComponentProps, TileKind, TileRef, VisibleContextEntry } from "./kinds.ts";
 
@@ -70,7 +71,8 @@ export type StudySpaceAction =
 	| { type: "moveFocusedColumn"; direction: -1 | 1 }
 	| { type: "setFilesWidth"; width: number }
 	| { type: "toggleFilesCollapsed" }
-	| { type: "setOverview"; open: boolean };
+	| { type: "setOverview"; open: boolean }
+	| { type: "overviewDrop"; id: string; drop: OverviewDrop };
 
 /** Storage seam — localStorage by default, injectable in tests. */
 export type StudySpaceStorage = Pick<Storage, "getItem" | "setItem">;
@@ -106,6 +108,14 @@ export function emptyStudySpace(): StudySpaceState {
 	};
 }
 
+/**
+ * Ctrl/Cmd+click asks for a new column, but only when the file is NOT already
+ * open. A duplicate open must focus the existing tile and leave columns alone.
+ */
+export function openFileOptions(existing: boolean, opts?: { newColumn?: boolean; focus?: boolean }): OpenOpts {
+	return { newColumn: !existing && Boolean(opts?.newColumn), focus: opts?.focus };
+}
+
 /** Deterministic, collision-free column id derived from the existing `col-N` ids. */
 function nextColumnId(columns: readonly Column[]): string {
 	let max = 0;
@@ -128,6 +138,28 @@ export function readingOrder(state: StudySpaceState): string[] {
 
 function columnIndexOf(state: StudySpaceState, tileId: string): number {
 	return state.columns.findIndex((column) => column.tileIds.includes(tileId));
+}
+
+/**
+ * Where a dragged tile lands when it is stacked before/after `ontoId`.
+ * `moveTile` removes the id from every column first, so the hovered tile's
+ * index is shifted by one when the source sat above it in the same column.
+ * Returns -1 for an invalid drop (the caller then ignores the gesture).
+ * Exported so the strip and its tests share one before/after rule.
+ */
+export function stackInsertIndex(
+	state: StudySpaceState,
+	id: string,
+	ontoId: string,
+	before: boolean,
+): number {
+	if (!id || id === ontoId || !state.tiles[id] || !state.tiles[ontoId]) return -1;
+	const column = state.columns.find((candidate) => candidate.tileIds.includes(ontoId));
+	if (!column) return -1;
+	const ontoAt = column.tileIds.indexOf(ontoId);
+	const sourceAt = column.tileIds.indexOf(id);
+	const targetAt = sourceAt >= 0 && sourceAt < ontoAt ? ontoAt - 1 : ontoAt;
+	return before ? targetAt : targetAt + 1;
 }
 
 /**
@@ -319,6 +351,8 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 		case "setOverview":
 			if (state.overviewOpen === action.open) return state;
 			return { ...state, overviewOpen: action.open };
+		case "overviewDrop":
+			return studySpaceReducer(state, overviewDropAction(state, action.id, action.drop));
 		default:
 			return state;
 	}
