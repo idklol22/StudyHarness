@@ -12,6 +12,7 @@ import {
 	WIDGET_PAGE_GUTTER,
 	WIDGET_REGISTRY,
 	readWidgetLayout,
+	registerPictureWidgets,
 	widgetPageAfterDrag,
 	widgetPageFromOffset,
 	widgetScrollOffset,
@@ -66,18 +67,20 @@ describe("widget page geometry", () => {
 });
 
 describe("widget layout state", () => {
-	it("registers eight widgets and leaves the decorative tile out", () => {
+	it("registers the fourteen widgets and leaves the decorative tile out", () => {
 		assert.deepEqual(WIDGET_REGISTRY.map((meta) => meta.id), [
 			"readiness", "flashcards", "nextExam", "map", "continue", "leastRead", "date", "focus",
+			"pond", "swirl", "clouds", "dino", "notes", "rain",
 		]);
 		assert.equal(WIDGET_REGISTRY.some((meta) => (meta.id as string) === "decorative"), false);
 		assert.deepEqual(DEFAULT_WIDGET_LAYOUT.pages.study, ["readiness", "flashcards", "nextExam", "map", "continue"]);
 		assert.deepEqual(DEFAULT_WIDGET_LAYOUT.pages.more, ["leastRead", "date", "focus"]);
-		assert.deepEqual(DEFAULT_WIDGET_LAYOUT.hidden, []);
+		assert.deepEqual(DEFAULT_WIDGET_LAYOUT.hidden, ["pond", "swirl", "clouds", "dino", "notes", "rain"]);
 		assert.deepEqual(DEFAULT_WIDGET_LAYOUT.sizes, {});
 		assert.equal(DEFAULT_WIDGET_LAYOUT.page, 0);
 		assert.deepEqual(WIDGET_REGISTRY.map((meta) => meta.defaultPage), [
-			"study", "study", "study", "study", "study", "more", "more", "more",
+			"study", "study", "study", "study", "study", "more", "more", "more", "more", "more", "more",
+			"more", "more", "more",
 		]);
 	});
 
@@ -97,7 +100,7 @@ describe("widget layout state", () => {
 		assert.equal(state.page, 1);
 		assert.deepEqual(state.pages.study, ["readiness", "flashcards"]);
 		assert.deepEqual(state.pages.more, ["map"]);
-		assert.deepEqual(state.hidden, ["date", "nextExam", "continue", "leastRead", "focus"]);
+		assert.deepEqual(state.hidden, ["date", "nextExam", "continue", "leastRead", "focus", "pond", "swirl", "clouds", "dino", "notes", "rain"]);
 		const listed = [...state.pages.study, ...state.pages.more, ...state.hidden];
 		assert.equal(listed.length, WIDGET_REGISTRY.length);
 		assert.equal(new Set(listed).size, WIDGET_REGISTRY.length);
@@ -124,6 +127,26 @@ describe("widget layout state", () => {
 		const state = { ...DEFAULT_WIDGET_LAYOUT, page: 1 as const };
 		assert.equal(writeWidgetLayout(state), JSON.stringify(state));
 		assert.deepEqual(readWidgetLayout(writeWidgetLayout(state)), state);
+	});
+	it("keeps dynamic picture ids through a serialisation round-trip", () => {
+		registerPictureWidgets([{
+			id: "pic:my photo.png",
+			label: "my photo",
+			preview: "Picture: my photo.png",
+			allowedSizes: ["sq", "wide", "big"],
+			defaultSize: "sq",
+			defaultPage: "more",
+			testId: "widget-pic:my photo.png",
+		}]);
+		const withPic = readWidgetLayout(JSON.stringify({
+			...DEFAULT_WIDGET_LAYOUT,
+			pages: { study: [...DEFAULT_WIDGET_LAYOUT.pages.study], more: [...DEFAULT_WIDGET_LAYOUT.pages.more, "pic:my photo.png"] },
+			hidden: DEFAULT_WIDGET_LAYOUT.hidden.filter((id) => id !== "rain"),
+		}));
+		assert.ok(withPic.pages.more.includes("pic:my photo.png"));
+		const round = readWidgetLayout(writeWidgetLayout(withPic));
+		assert.ok(round.pages.more.includes("pic:my photo.png"));
+		assert.equal(new Set([...round.pages.study, ...round.pages.more, ...round.hidden]).size, WIDGET_REGISTRY.length + 1);
 	});
 });
 

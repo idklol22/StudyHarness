@@ -4,8 +4,15 @@
  * from localStorage, while T75 can grow the same state into an editor.
  */
 
+
+import { isSafePictureName, nameFromPictureWidgetId } from "./widget-pictures.ts";
+
 export type PageId = "study" | "more";
 export type WidgetSize = "sq" | "wide" | "big";
+/**
+ * T118 — dynamic picture ids are `pic:<file name>`. The bracket accepts every
+ * such id at the type level; the layout seam additionally validates the name.
+ */
 export type WidgetId =
 	| "readiness"
 	| "flashcards"
@@ -14,7 +21,14 @@ export type WidgetId =
 	| "continue"
 	| "leastRead"
 	| "date"
-	| "focus";
+	| "focus"
+	| "pond"
+	| "swirl"
+	| "clouds"
+	| "dino"
+	| "notes"
+	| "rain"
+	| `pic:${string}`;
 
 export type WidgetMeta = {
 	id: WidgetId;
@@ -36,6 +50,12 @@ export const WIDGET_REGISTRY: readonly WidgetMeta[] = [
 	{ id: "leastRead", label: "Least read", preview: "Least-read subject progress", allowedSizes: ["wide", "sq", "big"], defaultSize: "wide", defaultPage: "more", testId: "widget-least-read" },
 	{ id: "date", label: "Date", preview: "Today's date", allowedSizes: ["sq", "wide"], defaultSize: "sq", defaultPage: "more", testId: "widget-date" },
 	{ id: "focus", label: "Focus", preview: "Focus timer", allowedSizes: ["sq", "wide", "big"], defaultSize: "sq", defaultPage: "more", testId: "widget-focus" },
+	{ id: "pond", label: "Water clock", preview: "Live water with the time in glass", allowedSizes: ["wide", "big", "sq"], defaultSize: "wide", defaultPage: "more", testId: "widget-pond" },
+	{ id: "swirl", label: "Swirl", preview: "A slow spiral", allowedSizes: ["sq", "wide", "big"], defaultSize: "sq", defaultPage: "more", testId: "widget-swirl" },
+	{ id: "clouds", label: "Clouds", preview: "Halftone clouds drifting", allowedSizes: ["wide", "big", "sq"], defaultSize: "wide", defaultPage: "more", testId: "widget-clouds" },
+	{ id: "dino", label: "Dino game", preview: "Jump the cacti. Space or tap", allowedSizes: ["wide", "big"], defaultSize: "wide", defaultPage: "more", testId: "widget-dino" },
+	{ id: "notes", label: "Notes", preview: "A scratchpad saved on this device", allowedSizes: ["wide", "big", "sq"], defaultSize: "wide", defaultPage: "more", testId: "widget-notes" },
+	{ id: "rain", label: "Rain · this week", preview: "Rain intensity from this week's tasks", allowedSizes: ["sq", "wide", "big"], defaultSize: "sq", defaultPage: "more", testId: "widget-rain" },
 ];
 
 export type WidgetLayoutState = {
@@ -52,7 +72,7 @@ export const DEFAULT_WIDGET_LAYOUT: WidgetLayoutState = {
 		study: ["readiness", "flashcards", "nextExam", "map", "continue"],
 		more: ["leastRead", "date", "focus"],
 	},
-	hidden: [],
+	hidden: ["pond", "swirl", "clouds", "dino", "notes", "rain"],
 	sizes: {},
 };
 
@@ -111,9 +131,54 @@ function defaults(): WidgetLayoutState {
 const KNOWN_IDS = new Set<string>(WIDGET_REGISTRY.map((meta) => meta.id));
 const META_BY_ID = new Map<WidgetId, WidgetMeta>(WIDGET_REGISTRY.map((meta) => [meta.id, meta]));
 
+const PICTURE_SIZES: readonly WidgetSize[] = ["sq", "wide", "big"];
+
+/** True only for a syntactically safe `pic:<name>` id. */
+function isPictureWidgetId(id: string): boolean {
+	const name = nameFromPictureWidgetId(id);
+	return name !== null && isSafePictureName(name);
+}
+
+/** Client-only metas fetched from /api/today/widget-pictures. The static
+ *  registry is never touched: WIDGET_REGISTRY stays the fourteen built-ins. */
+const dynamicMetas = new Map<WidgetId, WidgetMeta>();
+
+/** Merge the pictures the browser found on disk. Re-registering replaces metas. */
+export function registerPictureWidgets(metas: readonly WidgetMeta[]): void {
+	for (const meta of metas) {
+		if (isPictureWidgetId(meta.id)) dynamicMetas.set(meta.id, meta);
+	}
+}
+
+/** Static metas first, then registered pictures (edit picker / badges / ghost). */
+export function widgetMetas(): readonly WidgetMeta[] {
+	return [...WIDGET_REGISTRY, ...dynamicMetas.values()];
+}
+
+function metaFor(id: WidgetId): WidgetMeta | undefined {
+	return META_BY_ID.get(id) ?? dynamicMetas.get(id);
+}
+
+function knownId(id: string): boolean {
+	return KNOWN_IDS.has(id) || isPictureWidgetId(id);
+}
+
+function allowedSizesFor(id: WidgetId): readonly WidgetSize[] {
+	return metaFor(id)?.allowedSizes ?? (isPictureWidgetId(id) ? PICTURE_SIZES : []);
+}
+
+function defaultSizeFor(id: WidgetId): WidgetSize {
+	return metaFor(id)?.defaultSize ?? "sq";
+}
+
+/** Sizes a tile may use, including pictures registered after mount. */
+export function widgetAllowedSizes(id: WidgetId): readonly WidgetSize[] {
+	return allowedSizesFor(id);
+}
+
 function readIds(value: unknown): WidgetId[] {
 	if (!Array.isArray(value)) return [];
-	return value.filter((entry): entry is WidgetId => typeof entry === "string" && KNOWN_IDS.has(entry));
+	return value.filter((entry): entry is WidgetId => typeof entry === "string" && knownId(entry));
 }
 
 function readPage(value: unknown): 0 | 1 {
@@ -144,7 +209,7 @@ export function readWidgetLayout(raw: string | null): WidgetLayoutState {
 		const more = firstOccurrences(readIds(pages.more));
 		const hidden = firstOccurrences(readIds(source.hidden));
 		// Every registered widget belongs somewhere; anything unlisted is hidden.
-		for (const meta of WIDGET_REGISTRY) {
+		for (const meta of widgetMetas()) {
 			if (seen.has(meta.id)) continue;
 			hidden.push(meta.id);
 			seen.add(meta.id);
@@ -154,10 +219,10 @@ export function readWidgetLayout(raw: string | null): WidgetLayoutState {
 		const rawSizes = source.sizes;
 		if (rawSizes && typeof rawSizes === "object" && !Array.isArray(rawSizes)) {
 			for (const [key, value] of Object.entries(rawSizes)) {
-				if (!KNOWN_IDS.has(key)) continue;
+				if (!knownId(key)) continue;
 				const id = key as WidgetId;
-				const meta = META_BY_ID.get(id)!;
-				sizes[id] = meta.allowedSizes.includes(value as WidgetSize) ? value as WidgetSize : meta.defaultSize;
+				const allowed = allowedSizesFor(id);
+				sizes[id] = allowed.includes(value as WidgetSize) ? value as WidgetSize : defaultSizeFor(id);
 			}
 		}
 
@@ -177,12 +242,17 @@ export function writeWidgetLayout(state: WidgetLayoutState): string {
 
 /* T75 — the editor's pure decisions. No DOM, no React, no persistence here. */
 
-/** Stored sizes are hints: an id may only ever use one of its registry sizes. */
+/**
+ * Stored sizes are hints: an id may only ever use one of its allowed sizes.
+ * An unregistered picture has no meta yet, but its three sizes are universal:
+ * a persisted wide/big picture keeps its size until the rail loads its aspect.
+ */
 export function widgetSize(id: WidgetId, sizes: WidgetLayoutState["sizes"]): WidgetSize {
-	const meta = META_BY_ID.get(id);
-	const fallback: WidgetSize = meta?.defaultSize ?? "sq";
+	const meta = metaFor(id);
+	const fallback = defaultSizeFor(id);
 	const stored = sizes?.[id];
-	return meta && stored && meta.allowedSizes.includes(stored) ? stored : fallback;
+	const allowed = meta ? meta.allowedSizes : (isPictureWidgetId(id) ? PICTURE_SIZES : []);
+	return stored && allowed.includes(stored) ? stored : fallback;
 }
 
 export type WidgetLayoutAction =
@@ -201,14 +271,14 @@ export type WidgetLayoutAction =
 function canonicalLayout(state: WidgetLayoutState): WidgetLayoutState {
 	const seen = new Set<WidgetId>();
 	const unique = (ids: readonly WidgetId[]): WidgetId[] => ids.filter((id) => {
-		if (!KNOWN_IDS.has(id) || seen.has(id)) return false;
+		if (!knownId(id) || seen.has(id)) return false;
 		seen.add(id);
 		return true;
 	});
 	const study = unique(state.pages?.study ?? []);
 	const more = unique(state.pages?.more ?? []);
 	const hidden = unique(state.hidden ?? []);
-	for (const meta of WIDGET_REGISTRY) {
+	for (const meta of widgetMetas()) {
 		if (seen.has(meta.id)) continue;
 		hidden.push(meta.id);
 		seen.add(meta.id);
@@ -216,7 +286,7 @@ function canonicalLayout(state: WidgetLayoutState): WidgetLayoutState {
 	const sizes: Partial<Record<WidgetId, WidgetSize>> = {};
 	if (state.sizes && typeof state.sizes === "object") {
 		for (const id of Object.keys(state.sizes) as WidgetId[]) {
-			if (KNOWN_IDS.has(id)) sizes[id] = widgetSize(id, state.sizes);
+			if (knownId(id)) sizes[id] = widgetSize(id, state.sizes);
 		}
 	}
 	return { page: readPage(state.page), pages: { study, more }, hidden, sizes };
@@ -251,22 +321,20 @@ export function widgetLayoutReducer(state: WidgetLayoutState, action: WidgetLayo
 			return { ...base, page: readPage(action.page) };
 		case "toggle": {
 			if (base.hidden.includes(action.id)) {
-				const meta = META_BY_ID.get(action.id);
-				return placeWidget(base, action.id, action.page ?? meta?.defaultPage ?? "study", null);
+				return placeWidget(base, action.id, action.page ?? metaFor(action.id)?.defaultPage ?? "study", null);
 			}
 			return placeWidget(base, action.id, null, null);
 		}
 		case "resize": {
-			const meta = META_BY_ID.get(action.id);
-			if (!meta || !meta.allowedSizes.includes(action.size)) return base;
+			if (!allowedSizesFor(action.id).includes(action.size)) return base;
 			return { ...base, sizes: { ...base.sizes, [action.id]: action.size } };
 		}
 		case "cycleSize": {
-			const meta = META_BY_ID.get(action.id);
-			if (!meta || meta.allowedSizes.length === 0) return base;
+			const allowed = allowedSizesFor(action.id);
+			if (allowed.length === 0) return base;
 			const current = widgetSize(action.id, base.sizes);
-			const index = meta.allowedSizes.indexOf(current);
-			const size = meta.allowedSizes[(index + 1) % meta.allowedSizes.length] ?? meta.defaultSize;
+			const index = allowed.indexOf(current);
+			const size = allowed[(index + 1) % allowed.length] ?? defaultSizeFor(action.id);
 			return { ...base, sizes: { ...base.sizes, [action.id]: size } };
 		}
 		case "reorder":

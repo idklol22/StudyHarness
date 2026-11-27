@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { KnowledgeGraphData } from "../src/core/study/knowledge-graph.ts";
+import { WIDGET_REGISTRY } from "../src/core/today/widget-layout.ts";
 import {
 	formatCountdown,
 	formatCount,
@@ -13,6 +14,7 @@ import {
 	formatPercent,
 	formatTimer,
 	layoutMiniMap,
+	parseCssColor,
 } from "../src/core/today/widgets.ts";
 
 describe("widget formatters", () => {
@@ -46,6 +48,16 @@ describe("widget formatters", () => {
 		assert.deepEqual(formatDateTile("2026-11-01"), { weekday: "SUN", day: "1", month: "November" });
 		assert.deepEqual(formatDateTile("2024-02-29"), { weekday: "THU", day: "29", month: "February" });
 		assert.deepEqual(formatDateTile("not a date"), { weekday: "", day: "—", month: "" });
+	});
+});
+
+describe("ambient widget seam", () => {
+	it("keeps the pure colour helper on the core barrel and the registry at fourteen ids", () => {
+		assert.deepEqual(parseCssColor("#abcdef", [0, 0, 0]), [171, 205, 239]);
+		assert.equal(WIDGET_REGISTRY.length, 14);
+		for (const id of ["pond", "swirl", "clouds", "dino", "notes", "rain"] as const) {
+			assert.ok(WIDGET_REGISTRY.some((meta) => meta.id === id));
+		}
 	});
 });
 

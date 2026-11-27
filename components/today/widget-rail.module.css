@@ -110,8 +110,126 @@
 	75% { transform:rotate(0.6deg); }
 }
 
-@media (prefers-reduced-motion:reduce) {
+@media (prefers-reduced-motion: reduce) {
 	.editingTile { animation:none; }
+	.tile { transition:none; }
+}
+
+/* T116 — ambient canvases. The tile stays a normal grid occupant; the canvas
+   only fills its own body. Pixelated upscaling is deliberate for clouds/pond. */
+.widgetCanvasFill {
+	position:absolute;
+	inset:0;
+	min-width:0;
+	min-height:0;
+}
+
+.widgetCanvas {
+	image-rendering:pixelated;
+}
+
+/* Pond glass: the time and date sit in the bottom-left, over the water. The
+   positioning comes from the tile's utility classes; CSS only adds the scrim
+   shadow so the glyphs stay legible on the brightest ripples. */
+.pondGlass {
+	pointer-events:none;
+	text-shadow:0 1px 2px var(--lh-scrim);
+}
+
+/* T117 — play & jot tiles. Canvas fills stay ordinary grid occupants; the
+   notes textarea keeps its own 12px inset so the tile itself has no padding. */
+.notesArea {
+	box-sizing:border-box;
+	display:block;
+	width:100%;
+	height:100%;
+	padding:12px;
+	border:0;
+	outline:none;
+	background:transparent;
+	color:var(--color-foreground);
+	font:var(--font-ui) 13px;
+	line-height:1.45;
+	resize:none;
+	overflow:auto;
+}
+
+.notesArea::placeholder {
+	color:var(--color-muted-foreground);
+}
+
+.notesArea:focus-visible {
+	outline:none;
+	box-shadow:inset 0 0 0 1px var(--color-ring);
+}
+
+.dinoCanvas,
+.rainCanvas {
+	position:absolute;
+	inset:0;
+	display:block;
+	min-width:0;
+	min-height:0;
+}
+
+.rainLabel {
+	display:flex;
+	flex-direction:column;
+	align-items:flex-start;
+	pointer-events:none;
+}
+
+/* T118 — picture tiles. The tile itself has no padding: the image fills it and
+   the caption/tint button float above. The caption sits on the app's scrim so it
+   stays readable over a bright photograph. */
+.picture {
+	position:absolute;
+	inset:0;
+	min-width:0;
+	min-height:0;
+	overflow:hidden;
+}
+
+.pictureImg {
+	display:block;
+	width:100%;
+	height:100%;
+	min-width:0;
+	min-height:0;
+	object-fit:cover;
+	image-rendering:auto;
+}
+
+.pictureLabel {
+	position:absolute;
+	bottom:8px;
+	left:8px;
+	max-width:calc(100% - 16px);
+	overflow:hidden;
+	text-overflow:ellipsis;
+	white-space:nowrap;
+	padding:1px 5px;
+	border-radius:4px;
+	background:var(--lh-scrim);
+	color:var(--color-foreground);
+	font-size:11px;
+	line-height:1.4;
+	pointer-events:none;
+}
+
+.pictureFallback {
+	position:absolute;
+	inset:0;
+	display:flex;
+	align-items:center;
+	justify-content:center;
+	color:var(--color-muted-foreground);
+	font-size:15px;
+	pointer-events:none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.notesArea { transition:none; }
 }
 
 .badge {
@@ -131,6 +249,27 @@
 	font-size:10px;
 	line-height:1;
 	cursor:pointer;
+	pointer-events:auto;
+}
+
+/* The tint toggle shares the badge look, but its real hit target is exactly
+   16x16 at a 2px inset. The doubled selector (declared after .badge) wins the
+   cascade over the badge's 18px height, padding and border. It is not rendered
+   in Edit mode, so it never covers the size/remove/resize badges there. */
+.badge.tintButton {
+	z-index:2;
+	top:2px;
+	right:2px;
+	box-sizing:border-box;
+	width:16px;
+	height:16px;
+	min-width:16px;
+	padding:0;
+	border:1px solid var(--color-border);
+	background:var(--color-card);
+	color:var(--color-card-foreground);
+	font-size:10px;
+	line-height:1;
 	pointer-events:auto;
 }
 

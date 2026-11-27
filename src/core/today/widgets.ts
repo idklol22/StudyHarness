@@ -5,7 +5,7 @@
  * data stays missing (`—`); a real zero always renders as a zero.
  */
 import type { KnowledgeGraphData } from "../study/knowledge-graph.ts";
-import { isValidDateISO, parseDateISO } from "./date.ts";
+import { isValidDateISO, localDateISO, parseDateISO } from "./date.ts";
 
 const MISSING = "—";
 
@@ -48,6 +48,75 @@ export function formatDateTile(date: string): { weekday: string; day: string; mo
 		day: String(parsed.getDate()),
 		month: MONTHS[parsed.getMonth()] ?? "",
 	};
+}
+
+/** An RGB triple, each channel 0–255. Used by the ambient canvas widgets. */
+export type Rgb = readonly [number, number, number];
+
+/**
+ * T116 — CSS colour → RGB triplet for canvas painting. Accepts `#rrggbb`
+ * (and `#rgb`) plus `rgb(r,g,b)`, ignores whitespace and falls back unchanged
+ * when the value is malformed. Pure: no DOM, no globals.
+ */
+export function parseCssColor(value: string, fallback: Rgb): Rgb {
+	const normalise = (input: string): Rgb | null => {
+		if (typeof input !== "string") return null;
+		const text = input.trim();
+		const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(text);
+		if (hex) {
+			const digits = hex[1]!;
+			const full = digits.length === 3 ? digits.split("").map((c) => c + c).join("") : digits;
+			return [
+				parseInt(full.slice(0, 2), 16),
+				parseInt(full.slice(2, 4), 16),
+				parseInt(full.slice(4, 6), 16),
+			];
+		}
+		const fn = /^rgb\(\s*([^)]*)\)$/i.exec(text);
+		if (fn) {
+			const parts = fn[1]!.split(/[\s,/]+/).filter(Boolean);
+			if (parts.length !== 3) return null;
+			const channels = parts.slice(0, 3).map((part) => Number(part));
+			if (channels.some((channel) => !Number.isFinite(channel))) return null;
+			return channels.map((channel) => Math.min(255, Math.max(0, Math.round(channel)))) as unknown as Rgb;
+		}
+		return null;
+	};
+	const parsed = normalise(value);
+	return parsed ?? fallback;
+}
+
+/** T117 — one day's rain density: 0 tasks → no rain, 5+ → a full storm. */
+export function rainIntensity(count: number): number {
+	if (!Number.isFinite(count) || count <= 0) return 0;
+	return Math.min(1, count / 5);
+}
+
+const RAIN_WEEKDAYS = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"] as const;
+
+/**
+ * T117 — Monday→Sunday counts for the ISO week containing `date`, read from
+ * local `YYYY-MM-DD` keys. Missing or malformed values stay 0; a bad date
+ * yields seven quiet days and never throws.
+ */
+export function weekdayRainCounts(
+	date: string,
+	counts: Record<string, number>,
+): { label: string; count: number; intensity: number }[] {
+	const quiet = (): { label: string; count: number; intensity: number }[] =>
+		RAIN_WEEKDAYS.map((label) => ({ label, count: 0, intensity: 0 }));
+	if (!isValidDateISO(date)) return quiet();
+	const day = parseDateISO(date);
+	const isoDay = day.getDay() === 0 ? 7 : day.getDay();
+	const monday = new Date(day);
+	monday.setDate(day.getDate() - (isoDay - 1));
+	return RAIN_WEEKDAYS.map((label, index) => {
+		const current = new Date(monday);
+		current.setDate(monday.getDate() + index);
+		const raw = counts?.[localDateISO(current)];
+		const count = Number.isFinite(raw) && raw !== undefined && raw > 0 ? Math.floor(raw) : 0;
+		return { label, count, intensity: rainIntensity(count) };
+	});
 }
 
 export type MiniMapNodeKind = "subject" | "topic" | "idea";
