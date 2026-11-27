@@ -23,14 +23,15 @@
  */
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { MOTION_MS, glideDone, glideProgress, startGlide, type GlideState, type Vec3 } from "@/src/core/graph-3d-motion.ts";
 import { effectiveGraphPixelRatio, type PowerState } from "@/src/core";
 import type { CanvasData, GraphRenderSettings, RendererCallbacks } from "./graph-canvas.ts";
 import { clusterHue } from "./cluster-geometry.ts";
 import { subscribePowerState } from "./power-mode.ts";
-import { DEFAULT_TUNING, FRAME_FILL, Layout3D, NODE_HUB, NODE_JUNCTION, NODE_ROOT, clusterBounds, fitDistance, focusGroup, focusSet, frameDistance, hash01, hubId, pickNearest3D, placeLabels, screenPixelsToWorld, type GraphTuning, type LabelCandidate } from "./graph-3d-layout.ts";
+import { DEFAULT_TUNING, FRAME_FILL, Layout3D, NODE_HUB, NODE_JUNCTION, NODE_ROOT, clusterBounds, fitTargetFrame, focusDistance, focusGroup, focusSet, hash01, hubId, isStaleCamera, pickNearest3D, placeLabels, screenPixelsToWorld, subjectBounds, type ClusterBounds, type GraphTuning, type LabelCandidate } from "./graph-3d-layout.ts";
 import { clampPixelRatio } from "./graph-resolution.ts";
 
-export { FRAME_FILL, clusterBounds, frameDistance, screenPixelsToWorld } from "./graph-3d-layout.ts";
+export { FOCUS_MIN_FIT, FRAME_FILL, clusterBounds, focusDistance, frameDistance, screenPixelsToWorld, type FocusKind } from "./graph-3d-layout.ts";
 
 /** The centre node's name. */
 const ROOT_LABEL = "Knowledge";
@@ -54,12 +55,19 @@ const MAX_NODE_LABELS = 70;
 const IDLE_RESUME_MS = 3_500;
 const RADIUS_PER_SIZE = 2.1; // world units of sphere radius per unit of the nodeSize setting
 const HOVER_FADE_MS = 160;
-/** Click-to-focus / Escape glides: quick enough to follow a click, slow enough to read. */
-const FOCUS_MS = 600;
 /** The left info card in the Study view (Tailwind `w-[380px]`). */
 const INFO_CARD_WIDTH_PX = 380;
 
 const finite3 = (v: unknown): v is [number, number, number] => Array.isArray(v) && v.length === 3 && v.every((n) => typeof n === "number" && Number.isFinite(n));
+
+/** Local, three.js-friendly glide shape; all timing/easing comes from the pure module. */
+type CameraGlide = { start: number; durationMs: number; fromPos: THREE.Vector3; toPos: THREE.Vector3; fromTarget: THREE.Vector3; toTarget: THREE.Vector3 };
+const vec3Tuple = (v: THREE.Vector3): Vec3 => [v.x, v.y, v.z];
+const glideTuples = (g: CameraGlide): GlideState => ({
+	start: g.start, durationMs: g.durationMs,
+	fromPos: vec3Tuple(g.fromPos), toPos: vec3Tuple(g.toPos),
+	fromTarget: vec3Tuple(g.fromTarget), toTarget: vec3Tuple(g.toTarget),
+});
 
 export class Graph3DRenderer {
 	private renderer: THREE.WebGLRenderer;
@@ -123,10 +131,14 @@ export class Graph3DRenderer {
 	/** A soft halo around the centre node. */
 	private halo: THREE.Mesh;
 	private idleSince = performance.now();
-	private tween: { start: number; dur: number; ease: "out" | "inOut"; fromPos: THREE.Vector3; toPos: THREE.Vector3; fromTarget: THREE.Vector3; toTarget: THREE.Vector3 } | null = null;
+	private tween: CameraGlide | null = null;
 	/** The camera at the start of the current selection, restored by Escape. */
 	private selectionCamera: { position: THREE.Vector3; target: THREE.Vector3 } | null = null;
 	private hasInitialCamera = false;
+	/** The saved camera as passed in, kept until the first setData decides whether it is still valid (T113). */
+	private savedCamera: Camera3DState | null = null;
+	/** The very first framing uses the subject hubs' centre as its orbit target; later fits frame everything. */
+	private firstView = true;
 	private refitOnSettle = false;
 	/** Re-frame once the layout settles even after the learner moved the camera (centre toggled). */
 	private refitForce = false;
@@ -180,6 +192,7 @@ export class Graph3DRenderer {
 
 		if (initialCamera && finite3(initialCamera.position) && finite3(initialCamera.target)) {
 			this.camera.position.set(...initialCamera.position); this.controls.target.set(...initialCamera.target); this.hasInitialCamera = true;
+			this.savedCamera = initialCamera; // held until setData checks it against the actual layout
 		} else this.camera.position.set(140, 90, 360);
 		this.controls.update();
 
@@ -280,7 +293,19 @@ export class Graph3DRenderer {
 		this.hoverIdx = -1; this.focusSet = null;
 		this.geometryDirty = this.screenDirty = this.colorsDirty = this.labelsDirty = true;
 		if (this.reducedMotion) this.layout.settle();
-		if (!this.hasInitialCamera && !this.interacted && this.layout.count) { this.fitNow(); this.hasInitialCamera = true; this.refitOnSettle = !this.reducedMotion; }
+		// Camera decision, once on the first data load: a saved camera is restored byte-for-byte unless its
+		// target is stale (the layout changed) — then fit now, and let the caller's debounced onCamera3D
+		// persist the fresh standpoint. Later data refreshes never re-frame a valid camera.
+		if (!this.interacted && this.layout.count) {
+			if (!this.hasInitialCamera) {
+				this.fitNow(); this.hasInitialCamera = true; this.refitOnSettle = !this.reducedMotion;
+			} else if (this.firstView && this.savedCamera) {
+				if (isStaleCamera(this.savedCamera, this.subjectViewBounds())) {
+					this.fitNow(); this.emitCamera(); // persist via the existing onCamera3D path
+					this.savedCamera = null; this.refitOnSettle = !this.reducedMotion;
+				} else this.firstView = false; // valid saved camera: restore byte-for-byte, no first-view override later
+			}
+		}
 		this.kick();
 	}
 
@@ -480,11 +505,13 @@ export class Graph3DRenderer {
 		const kind = this.layout.kind;
 		const isIdea = (i: number) => kind[i] !== NODE_JUNCTION && kind[i] !== NODE_HUB && kind[i] !== NODE_ROOT;
 		for (let i = 0; i < n; i++) if (isIdea(i)) this.nodeVisible[i] = this.visible.has(ids[i]!);
-		// A junction is visible when any idea it joins is; a hub when any idea of its topic is; the centre always.
+		// A junction is visible when any idea it joins is; a hub when any idea of its topic is.
+		// A subject with no topics/ideas at all still gets its hub (and its label) drawn: buildKnowledgeTree
+		// creates it via extraGroups, and T113 requires its label to stay on screen in the first view.
 		for (let i = 0; i < n; i++) if (kind[i] === NODE_JUNCTION) this.nodeVisible[i] = this.adjacency[i]!.some((j) => kind[j] !== NODE_JUNCTION && this.nodeVisible[j]);
 		const shownGroups = new Set<string>();
 		for (let i = 0; i < n; i++) if (isIdea(i) && this.nodeVisible[i] && this.clusterOf[i]) shownGroups.add(this.clusterOf[i]!);
-		for (let i = 0; i < n; i++) if (kind[i] === NODE_HUB) this.nodeVisible[i] = shownGroups.has(this.clusterOf[i]!);
+		for (let i = 0; i < n; i++) if (kind[i] === NODE_HUB) this.nodeVisible[i] = shownGroups.has(this.clusterOf[i]!) || !this.children[i]?.length;
 		if (this.hoverIdx >= 0 && !this.nodeVisible[this.hoverIdx]) this.setHover(-1);
 	}
 
@@ -687,16 +714,32 @@ export class Graph3DRenderer {
 
 	// ── Camera ───────────────────────────────────────────────────────────────────
 
+	/** Bounds of the currently visible subject hubs (never ideas/topics). A subject whose group has no
+	 *  topics/ideas yet still has a hub and a label, so it is included too. Empty → origin, radius 0. */
+	private subjectViewBounds(): ClusterBounds {
+		const hubs = this.real.filter((li) => this.layout.kind[li] === NODE_HUB && (this.nodeVisible[li] || !this.children[li]?.length));
+		return subjectBounds(hubs.map((li) => ({
+			x: this.layout.pos[li * 3]!, y: this.layout.pos[li * 3 + 1]!, z: this.layout.pos[li * 3 + 2]!, radius: this.radiusOf(li),
+		})));
+	}
+
 	private fitTarget(): { pos: THREE.Vector3; target: THREE.Vector3; dist: number } {
-		// Frame everything that is visible (the centre included when shown): its middle is the orbit centre.
+		// Frame everything that is visible (the centre included when shown). The pure helper owns the
+		// margins, the radius floor and the first-view target, so the frame tests exercise these inputs.
 		const shown = this.real.filter((li) => this.nodeVisible[li] && (this.showCentre || this.layout.kind[li] !== NODE_ROOT));
-		const b = this.layout.bounds(shown.length ? shown : undefined);
-		const target = new THREE.Vector3(b.cx, b.cy, b.cz);
-		let radius = 40;
-		for (const li of shown) radius = Math.max(radius, Math.hypot(this.layout.pos[li * 3]! - target.x, this.layout.pos[li * 3 + 1]! - target.y, this.layout.pos[li * 3 + 2]! - target.z));
-		this.fogRadius = radius;
 		const rect = this.canvas.getBoundingClientRect();
-		const dist = fitDistance(radius, FOV, rect.width / Math.max(rect.height, 1), this.study ? 1.3 : 0.92);
+		const f = fitTargetFrame({
+			study: this.study,
+			// A later fit (Fit button, focus, centre toggle) frames the whole graph again.
+			firstView: this.firstView && !this.interacted,
+			nodes: shown.map((li) => ({ x: this.layout.pos[li * 3]!, y: this.layout.pos[li * 3 + 1]!, z: this.layout.pos[li * 3 + 2]! })),
+			subjects: this.subjectViewBounds(),
+			fovDegrees: FOV,
+			aspect: rect.width / Math.max(rect.height, 1),
+		});
+		const target = new THREE.Vector3(...f.target);
+		this.fogRadius = f.radius;
+		const dist = f.dist;
 		const dir = this.camera.position.clone().sub(this.controls.target); if (dir.lengthSq() < 1e-6) dir.set(0.35, 0.25, 1);
 		// Study: the subjects ring the centre, so the first view looks down onto the ring (subjects all around, none hidden).
 		if (this.study && !this.hasInitialCamera) dir.set(0.22, 1, 0.42);
@@ -706,13 +749,23 @@ export class Graph3DRenderer {
 		const f = this.fitTarget(); this.fitDist = f.dist;
 		this.camera.position.copy(f.pos); this.controls.target.copy(f.target); this.controls.maxDistance = f.dist * 5; this.controls.update();
 	}
-	/** One tween builder for fit / focus / restore. The frame loop emits the camera when it ends. */
-	private startTween(pos: THREE.Vector3, target: THREE.Vector3, dur = 650, ease: "out" | "inOut" = "out"): void {
+	/** One glide builder for fit / focus / restore. Reads the LIVE camera at call time so an
+	 *  interruption starts from where the camera actually is; the frame loop emits the camera when it ends. */
+	private startTween(pos: THREE.Vector3, target: THREE.Vector3, dur = MOTION_MS): void {
 		if (this.reducedMotion) {
 			this.camera.position.copy(pos); this.controls.target.copy(target);
 			this.controls.update(); this.emitCamera(); return;
 		}
-		this.tween = { start: performance.now(), dur, ease, fromPos: this.camera.position.clone(), toPos: pos.clone(), fromTarget: this.controls.target.clone(), toTarget: target.clone() };
+		const g = startGlide(
+			vec3Tuple(this.camera.position), vec3Tuple(this.controls.target),
+			vec3Tuple(pos), vec3Tuple(target),
+			performance.now(), dur,
+		);
+		this.tween = {
+			start: g.start, durationMs: g.durationMs,
+			fromPos: new THREE.Vector3(...g.fromPos), toPos: new THREE.Vector3(...g.toPos),
+			fromTarget: new THREE.Vector3(...g.fromTarget), toTarget: new THREE.Vector3(...g.toTarget),
+		};
 		this.kick();
 	}
 	private tweenToFit(): void {
@@ -735,9 +788,10 @@ export class Graph3DRenderer {
 	}
 	/**
 	 * Click-to-focus: frame the selected neighbourhood's bounding sphere at a fill fraction chosen
-	 * by kind — subject 70%, topic 60%, idea 50% of the viewport height. The old whole-graph floor
-	 * is gone, so a click actually moves in; a distance floor keeps the camera outside the spheres.
-	 * Only the dolly distance and the orbit target change, never the viewing direction.
+	 * by kind — subject 70%, topic 60%, idea 50% of the viewport height. On top of that, a
+	 * kind-specific fit-fraction floor keeps a tiny subject/topic from filling the screen:
+	 * subject/root 0.45, topic 0.30, idea 0.20 of the whole-graph fit distance. Only the dolly
+	 * distance and the orbit target change, never the viewing direction.
 	 */
 	private focusOnNode(i: number, card: boolean): void {
 		const L = this.layout;
@@ -747,13 +801,12 @@ export class Graph3DRenderer {
 		const b = clusterBounds(pts.map((k) => ({
 			x: L.pos[k * 3]!, y: L.pos[k * 3 + 1]!, z: L.pos[k * 3 + 2]!, radius: this.radiusOf(k),
 		})));
-		const kind = L.kind[i];
-		const fill = kind === NODE_HUB || kind === NODE_ROOT ? FRAME_FILL.subject
-			: this.topicIds.has(L.ids[i]!) ? FRAME_FILL.topic : FRAME_FILL.idea;
+		const kind = (L.kind[i] === NODE_HUB || L.kind[i] === NODE_ROOT) ? "subject" : this.topicIds.has(L.ids[i]!) ? "topic" : "idea";
+		const framed = focusDistance(kind, b.radius, this.fitDist);
 		const maxRadius = Math.max(0, ...pts.map((k) => this.radiusOf(k)));
 		// Stay outside the cluster (and its largest node) even for a tiny, isolated focus group.
 		const minDist = Math.max(this.controls.minDistance, b.radius + 2, maxRadius * 2 + 2);
-		const dist = Math.max(frameDistance(b.radius, FOV, fill), minDist);
+		const dist = Math.max(framed, minDist);
 		if (dist > this.controls.maxDistance) this.controls.maxDistance = dist * 1.1;
 		const target = new THREE.Vector3(b.cx, b.cy, b.cz);
 		const offset = this.camera.position.clone().sub(this.controls.target);
@@ -769,7 +822,7 @@ export class Graph3DRenderer {
 		}
 		const pos = target.clone().addScaledVector(offset, dist);
 		this.interacted = true;
-		this.startTween(pos, target, FOCUS_MS, "inOut");
+		this.startTween(pos, target);
 	}
 	/** Escape: glide back to the camera captured when this selection began. */
 	private restoreSelectionCamera(): void {
@@ -777,7 +830,7 @@ export class Graph3DRenderer {
 		if (!prev) return;
 		this.selectionCamera = null;
 		this.interacted = true;
-		this.startTween(prev.position, prev.target, FOCUS_MS, "inOut");
+		this.startTween(prev.position, prev.target);
 	}
 	private emitCamera(): void {
 		const p = this.camera.position, t = this.controls.target;
@@ -877,18 +930,29 @@ export class Graph3DRenderer {
 		if (document.hidden) return; // resumes on visibilitychange
 		let again = false;
 
+		// Centre toggle (T112): re-place the layout and re-frame the camera in the SAME frame. Waiting for
+		// layout.settled made the camera jump after the nodes had already moved; now both glide together.
+		// Fit before tick() so the target uses the alpha ≥ 0.7 set by setCentred(), then tick the layout
+		// and evaluate this same glide below — node motion and camera motion render together.
+		if (this.refitForce && this.layout.count) { this.refitForce = false; this.tweenToFit(); again = true; }
 		const layoutMoving = this.layout.tick(this.layout.count > 400 ? 2 : 3);
 		if (layoutMoving) { this.geometryDirty = this.screenDirty = this.labelsDirty = true; again = true; }
-		// The first framing happened before the layout relaxed; frame the settled graph (unless the user has taken the camera).
-		if (!layoutMoving && this.refitForce && this.layout.count) { this.refitForce = false; this.tweenToFit(); again = true; }
-		if (!layoutMoving && this.refitOnSettle) { this.refitOnSettle = false; if (!this.interacted && this.layout.count) { this.tweenToFit(); again = true; } }
+		if (!layoutMoving && this.refitOnSettle) {
+			this.refitOnSettle = false;
+			if (!this.interacted && this.layout.count) {
+				this.tweenToFit(); // first-view flag is still set, so this keeps the subject-centred target
+				this.firstView = false; // the settle re-fit is the last first-view framing
+				again = true;
+			}
+		}
 
 		if (this.tween) {
-			const t = Math.min(1, (now - this.tween.start) / this.tween.dur);
-			const e = this.tween.ease === "inOut" ? t * t * (3 - 2 * t) : 1 - Math.pow(1 - t, 3);
-			this.camera.position.lerpVectors(this.tween.fromPos, this.tween.toPos, e); this.controls.target.lerpVectors(this.tween.fromTarget, this.tween.toTarget, e);
+			const glide = glideTuples(this.tween);
+			const p = glideProgress(glide, now);
+			this.camera.position.lerpVectors(this.tween.fromPos, this.tween.toPos, p);
+			this.controls.target.lerpVectors(this.tween.fromTarget, this.tween.toTarget, p);
 			this.controls.update(); this.screenDirty = this.labelsDirty = true; again = true;
-			if (t >= 1) { this.tween = null; this.emitCamera(); }
+			if (glideDone(glide, now)) { this.tween = null; this.emitCamera(); }
 		}
 
 		if (this.hoverT !== this.hoverTarget) {

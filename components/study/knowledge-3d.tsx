@@ -15,6 +15,7 @@ import { CLUSTER_LIGHTNESS } from "@/components/graph-canvas";
 import { Graph3DRenderer } from "@/components/graph-3d";
 import { tokenHex } from "@/components/graph-view";
 import { DEFAULT_RENDER_SETTINGS, findMapIdea, knowledgeGraph, subjectColor, type StudyMap } from "@/src/core";
+import { MOTION_MS } from "@/src/core/graph-3d-motion.ts";
 import { IdeaCard, TopicChats } from "./idea-card";
 import { knowledgeCardPlacement } from "./knowledge-card-placement";
 import { GraphTuningPanel, readTuning, saveTuning } from "./graph-tuning-panel";
@@ -42,7 +43,7 @@ export function Knowledge3D({ placement, embedded = false }: { placement?: Place
 	const [noGl, setNoGl] = useState("");
 	const [selected, setSelected] = useState<string | null>(null);
 	const [centre, setCentre] = useState(true);
-	/** Round 5: a short crossfade while the centre toggle re-places and re-fits the graph. */
+	/** A crossfade while the centre toggle re-places and re-fits the graph, matched to the camera glide. */
 	const [transitioning, setTransitioning] = useState(false);
 	/** The subject the graph is narrowed to ("" = all). */
 	const [only, setOnly] = useState("");
@@ -109,7 +110,7 @@ export function Knowledge3D({ placement, embedded = false }: { placement?: Place
 		const next = !centre;
 		setCentre(next);
 		setTransitioning(true);
-		window.setTimeout(() => setTransitioning(false), 480);
+		window.setTimeout(() => setTransitioning(false), MOTION_MS);
 		try { localStorage.setItem(CENTRE_KEY, next ? "on" : "off"); } catch { /* best-effort */ }
 	};
 	const { resolvedMode, colors } = useAppearance();
@@ -273,7 +274,7 @@ export function Knowledge3D({ placement, embedded = false }: { placement?: Place
 	const empty = map && !map.subjects.length;
 	return (
 		<div className={embedded ? "relative h-full w-full" : "absolute inset-0"} data-testid="knowledge-3d">
-			<div ref={hostRef} className={`absolute inset-0 transition-opacity duration-300 ${transitioning ? "opacity-60" : "opacity-100"}`} />
+			<div ref={hostRef} className={`absolute inset-0 transition-opacity duration-700 ${transitioning ? "opacity-60" : "opacity-100"}`} />
 			{empty && (
 				<div className="absolute inset-0 flex items-center justify-center px-6 text-center text-sm text-muted-foreground" data-testid="knowledge-empty">
 					<p className="max-w-lg rounded-lg px-4 py-3 [html:not([data-scene=none])_&]:border [html:not([data-scene=none])_&]:border-border [html:not([data-scene=none])_&]:bg-card/80 [html:not([data-scene=none])_&]:backdrop-blur">{embedded ? EMPTY_EMBEDDED_COPY : EMPTY_HOME_COPY}</p>

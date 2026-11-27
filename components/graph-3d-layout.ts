@@ -755,6 +755,78 @@ export function clusterBounds(nodes: Iterable<FramingNode>): ClusterBounds {
 	return { cx, cy, cz, radius };
 }
 
+/** The Study fit margin (T113): ~8% breathing room, tightly framing the visible subjects.
+ *  The non-Study margin lives here too; these numbers belong here only. */
+export const STUDY_FIT_MARGIN = 1.08;
+/** Home's graph keeps its existing margin (the renderer no longer holds a copy). */
+export const DEFAULT_FIT_MARGIN = 0.92;
+/** Radius floor for a fit: an empty / tiny library must never put the camera at the origin with zero distance. */
+export const FIT_RADIUS_FLOOR = 40;
+
+/** The part of a saved 3D camera the stale check needs (structurally satisfied by `Camera3DState`). */
+export interface FramingCamera { target: [number, number, number]; position?: [number, number, number] }
+
+/** Bounding sphere of the visible subject hubs only — never ideas/topics, so a subject label
+ *  can't fall off-screen. Empty input gives the origin with radius 0 (see `clusterBounds`). */
+export function subjectBounds(nodes: Iterable<FramingNode>): ClusterBounds {
+	return clusterBounds(nodes);
+}
+
+/** Orbit target for a fresh view: the centre of the visible subjects' bounding sphere
+ *  (not the origin), so an off-centre library is still framed. */
+export function firstViewTarget(b: ClusterBounds): [number, number, number] {
+	return [b.cx, b.cy, b.cz];
+}
+
+/**
+ * True when a saved camera must be discarded and the view re-fit: no camera (first visit),
+ * a non-finite target, or a target farther than `tolerance` (default `b.radius + 40`) from
+ * the current subject-cluster centre (the layout changed). A valid camera stays byte-for-byte.
+ */
+export function isStaleCamera(camera: FramingCamera | null | undefined, b: ClusterBounds, tolerance = b.radius + 40): boolean {
+	if (!camera || !finiteTarget(camera.target)) return true;
+	const [cx, cy, cz] = firstViewTarget(b);
+	const [tx, ty, tz] = camera.target;
+	return Math.hypot(tx - cx, ty - cy, tz - cz) > tolerance;
+}
+
+const finiteTarget = (v: unknown): v is [number, number, number] =>
+	Array.isArray(v) && v.length === 3 && v.every((n) => typeof n === "number" && Number.isFinite(n));
+
+/**
+ * Pure counterpart of the renderer's `fitTarget()` decision: the orbit target, enclosing radius
+ * and camera distance for one fit. The frame tests call this same helper the renderer uses, so
+ * they exercise the real margin, radius floor and first-view target rather than a copied formula.
+ *
+ *   - Study first view (including the refit when the layout settles): orbit the visible subject
+ *     hubs' centre and frame just those hubs, so a label drawn up to 220px wide stays on screen
+ *     with ~8% breathing room.
+ *   - Every other fit (Home, later Study fits, the Fit button): orbit the centre of everything on
+ *     screen and frame the whole graph, preserving the pre-T113 behaviour.
+ *   - An empty / tiny frame still gets the radius floor: the camera never sits at the origin with
+ *     zero distance.
+ */
+export function fitTargetFrame(o: {
+	study: boolean;
+	firstView: boolean;
+	nodes: Iterable<FramingNode>;
+	subjects: ClusterBounds;
+	fovDegrees: number;
+	aspect: number;
+}): { target: [number, number, number]; radius: number; dist: number } {
+	const useSubjects = o.study && o.firstView;
+	const list = [...o.nodes];
+	const b = useSubjects ? o.subjects : clusterBounds(list);
+	const target: [number, number, number] = useSubjects ? firstViewTarget(b) : [b.cx, b.cy, b.cz];
+	// Later fits measure the furthest node centre from the barycentre (node radii are drawn
+	// separately); the subject fit already includes hub radii in its bounding sphere.
+	const radius = useSubjects
+		? Math.max(FIT_RADIUS_FLOOR, b.radius)
+		: Math.max(FIT_RADIUS_FLOOR, ...list.map((n) => Math.hypot(n.x - target[0], n.y - target[1], n.z - target[2])));
+	const margin = o.study ? STUDY_FIT_MARGIN : DEFAULT_FIT_MARGIN;
+	return { target, radius, dist: fitDistance(radius, o.fovDegrees, o.aspect, margin) };
+}
+
 /**
  * Camera distance at which a sphere of `radius` fills `fill` of the viewport height (diameter /
  * height). Solved from the sphere's silhouette, not the small-angle approximation:
@@ -764,6 +836,42 @@ export function frameDistance(radius: number, fovY: number, fill: number): numbe
 	if (!(radius > 0) || !(fovY > 0) || !(fill > 0)) return 0;
 	const k = fill * Math.tan((fovY * Math.PI) / 360);
 	return radius * Math.hypot(1, 1 / k);
+}
+
+/** The node kinds used to pick a focus fill/floor. `"root"` shares the subject floor. */
+export type FocusKind = "subject" | "topic" | "idea" | "root";
+
+/**
+ * Per-kind floor for the focus dolly distance, as a fraction of the whole-graph fit distance.
+ * Keeps a tiny subject/topic from filling the screen; `"root"` uses the subject floor.
+ */
+export const FOCUS_MIN_FIT: Record<FocusKind, number> = {
+	subject: 0.45,
+	topic: 0.3,
+	idea: 0.2,
+	root: 0.45,
+};
+
+/** The renderer holds its vertical FOV constant at 50°, so the helper bakes it in. */
+const FOV_Y = 50;
+
+/**
+ * Camera distance that frames a focus group but never dollies closer than a kind-specific
+ * fraction of the whole-graph fit distance. Pure and independent of three.js / the DOM.
+ *
+ * `FOV_Y` is baked in (the renderer's vertical FOV is constant at 50°), keeping the required
+ * `(kind, clusterRadius, fitDist)` call shape. Degenerate input never throws or returns Infinity:
+ * a non-finite / non-positive `fitDist` gives 0; a non-finite / negative `clusterRadius` is treated
+ * as 0 (so the floor applies); an unknown `kind` falls back to `"idea"`. The result is always
+ * finite and non-negative. `controls.minDistance` is NOT applied here — the renderer clamps it.
+ */
+export function focusDistance(kind: FocusKind, clusterRadius: number, fitDist: number): number {
+	if (!Number.isFinite(fitDist) || fitDist <= 0) return 0;
+	const r = Number.isFinite(clusterRadius) && clusterRadius > 0 ? clusterRadius : 0;
+	const k: FocusKind = kind === "subject" || kind === "topic" || kind === "idea" || kind === "root" ? kind : "idea";
+	const fill = FRAME_FILL[k === "root" ? "subject" : k];
+	const floor = fitDist * FOCUS_MIN_FIT[k];
+	return Math.max(frameDistance(r, FOV_Y, fill), floor);
 }
 
 /** How many world units `pixels` span at `distance` under a vertical field of view of `fovY`. */
