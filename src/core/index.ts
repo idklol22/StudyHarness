@@ -169,6 +169,21 @@ export * from "./study/ideas.ts";
 export * from "./study/coverage.ts";
 export * from "./study/fields.ts";
 export * from "./study/knowledge-graph.ts";
+// T132: pure phone-media filing rules and the canonical media extension table.
+// Browser-safe (the module only imports pure core study rules).
+export { MEDIA_EXTENSIONS, fileDateLabel, filedMediaName, mediaExtension, phoneMediaType } from "./phone/filing.ts";
+export type { MediaExtension, PhoneMediaType } from "./phone/filing.ts";
+export {
+	noteMediaUrl,
+	resolveNoteMediaUrl,
+	splitNoteMedia,
+	type NoteMediaInfo,
+	type NoteMediaLookup,
+	type NoteMediaValue,
+	type NoteSegment,
+} from "./phone/note-markdown.ts";
+export { parseByteRange } from "./phone/file-range.ts";
+export type { ByteRange, ParsedByteRange } from "./phone/file-range.ts";
 // T98/T99: pure phone-message rules and browser-safe wire types (the shell
 // imports these from the core barrel; the node:crypto import in the module is
 // only used by messageFromUpload, which the browser never calls).

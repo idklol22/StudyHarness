@@ -85,6 +85,11 @@ export interface Material {
 	meta?: { lecture?: number; date?: string /* YYYY-MM-DD */; kind?: "slides" | "handwritten" | "assignment" | "other"; title?: string; /** Set on notes handed over by the Planner or migrated from a rich notebook (read-only here). */ source?: "planner" | "notes"; /** Planner notes: was the task finished when the note was sent? */ finished?: boolean; /** Rich notebook this note was migrated from (source: "notes"). */ notebookId?: string };
 	/** The part of the file this scope uses (a file shared by two topics covers different pages in each). */
 	pages?: { from: number; to: number };
+	/**
+	 * T132: this material was filed from a subject-tagged phone message. Images/audio are stored as
+	 * single-page materials; the message's own text becomes a separate `.md` note linking them by sha.
+	 */
+	phone?: { mime: string; durationSec?: number; messageId: string; sentAt: string; transcript?: string };
 }
 
 /** A dated to-do owned by the Harness for now (a Planner app will sync them later). */

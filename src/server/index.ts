@@ -9,8 +9,18 @@ export * from "./events-stream.ts";
 export * from "./chats.ts";
 export * from "./graph.ts";
 export * from "./source-organization.ts";
+import { study } from "./study-runtime.ts";
+import type { PhoneMediaInput, PhoneMediaResult } from "./study.ts";
+
+/** Bound convenience wrappers for routes/tests; the service methods remain the source of truth. */
+export const addPhoneMedia = (input: PhoneMediaInput): Promise<PhoneMediaResult> => study.addPhoneMedia(input);
+export const editText = (id: string, text: string): Promise<void> => study.editText(id, text);
+export { filePhoneMessages } from "./phone/filing.ts";
+export { findPhoneFile, PHONE_SERVED_HEADERS } from "./phone/served-file.ts";
+export type { ServedPhoneFile, ServedPhoneFileDeps } from "./phone/served-file.ts";
+export type { PhoneFilingDeps, PhoneFilingResult, FilingStudy } from "./phone/filing.ts";
 export { study } from "./study-runtime.ts";
-export { StudyInputError, MAX_MATERIAL_BYTES } from "./study.ts";
+export { StudyInputError, MAX_MATERIAL_BYTES, MAX_PHONE_MEDIA_BYTES, MAX_TEXT_BYTES } from "./study.ts";
 export { changeCards, readCards } from "./study-cards.ts";
 export { addBlocks, createNotebook, editNote, generateNotes, learnerInk, notebooksOf, readNotebook, subjectNotebooks, checkedScope as checkedNotesScope, type NotebookEntry } from "./study-notes.ts";
 export * from "./source-deletion.ts";

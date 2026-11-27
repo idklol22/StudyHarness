@@ -2,10 +2,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-	fileCardState, filterSubjectFiles, ideaSentence, subjectFileCards,
+	cardDate, fileCardState, filterSubjectFiles, ideaSentence, subjectFileCards,
 	type SubjectFileCard,
 } from "../src/core/study/subject-files.ts";
 import { topicsOf, type Idea, type Library, type Material, type Topic } from "../src/core/study/model.ts";
+import { noteMediaUrl } from "../src/core/phone/note-markdown.ts";
 import { materialTitle, type MaterialProgress } from "../src/core/study/overview.ts";
 
 const idea = (name: string, materialId: string): Idea => ({
@@ -146,6 +147,63 @@ describe("subjectFileCards", () => {
 		assert.equal(cards[0]?.href, "/subjects/s1/read/m5?page=3");
 		assert.equal(cards[0]?.description, "No summary yet.");
 		assert.equal(cards[0]?.state, "Not opened");
+	});
+
+	it("gives phone media a served URL, kind, date and media-shaped metadata", () => {
+		const image = material("img", {
+			fileName: "photo.png", pageCount: 1, addedAt: "2026-11-27T09:30:00Z",
+			phone: { mime: "image/png", messageId: "m1", sentAt: "2026-11-27T09:30:00Z" },
+		});
+		const audio = material("aud", {
+			fileName: "voice.m4a", pageCount: 1, addedAt: "2026-11-26T18:45:00Z",
+			phone: { mime: "audio/mp4", messageId: "m2", sentAt: "2026-11-26T18:45:00Z", durationSec: 42 },
+		});
+		// Add a real stored copy of the image in the store so the URL resolves.
+		const lib = libraryOf([], [], [image, audio]);
+		const cards = subjectFileCards(lib, [image, audio], []);
+		const imageDate = cardDate("2026-11-27T09:30:00Z");
+		const audioDate = cardDate("2026-11-26T18:45:00Z");
+
+		const imageCard = cards.find((c) => c.id === "img")!;
+		assert.equal(imageCard.mediaKind, "image");
+		assert.equal(imageCard.mediaSrc, `/api/study/subjects/s1/files/${image.sha256}`);
+		assert.equal(imageCard.dateLabel, imageDate);
+		assert.equal(imageCard.durationSec, undefined);
+		assert.equal(imageCard.state, "Image");
+		assert.equal(imageCard.pp, imageDate);
+		assert.equal(imageCard.ratio, 1);
+
+		const audioCard = cards.find((c) => c.id === "aud")!;
+		assert.equal(audioCard.mediaKind, "audio");
+		assert.equal(audioCard.mediaSrc, noteMediaUrl(audio.sha256, "s1"));
+		assert.equal(audioCard.dateLabel, audioDate);
+		assert.equal(audioCard.durationSec, 42);
+		assert.equal(audioCard.state, "42s");
+		assert.equal(audioCard.pp, audioDate);
+		assert.equal(audioCard.description, `Phone · ${audioDate}`);
+		assert.ok(audioCard.href.startsWith("/subjects/s1/read/"));
+	});
+
+	it("falls back to the added date when a phone message has no usable sentAt", () => {
+		const addedAt = "2026-01-01T12:00:00Z";
+		const audio = material("aud2", {
+			fileName: "clip.mp3", pageCount: 1, addedAt,
+			phone: { mime: "audio/mpeg", messageId: "m3", sentAt: "not-a-date" },
+		});
+		const label = cardDate(addedAt);
+		const cards = subjectFileCards(libraryOf([], [], [audio]), [audio], []);
+		assert.equal(cards[0]?.mediaKind, "audio");
+		assert.equal(cards[0]?.dateLabel, label);
+		assert.equal(cards[0]?.state, "Audio");
+		assert.equal(cards[0]?.pp, label);
+		assert.notEqual(cards[0]?.state, "Not opened");
+		assert.notEqual(cards[0]?.description, "No summary yet.");
+	});
+
+	it("uses cardDate for the local DD Mon date label", () => {
+		// No timezone suffix: parsed in local device time, so the expected day is stable.
+		assert.equal(cardDate("2026-11-27T12:00:00"), "27 Nov");
+		assert.equal(cardDate("bad"), "");
 	});
 });
 

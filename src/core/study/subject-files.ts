@@ -6,6 +6,18 @@
 import { materialTopicName, subjectOf, topicsOf, type Idea, type Library, type Material } from "./model.ts";
 import { materialTitle, type MaterialProgress } from "./overview.ts";
 import { uniqueMaterialsByHash } from "./reading-totals.ts";
+import { phoneMediaType } from "../phone/filing.ts";
+import { noteMediaUrl } from "../phone/note-markdown.ts";
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
+
+/** A short local device date (`27 Nov`), used by media cards where pages would be meaningless. */
+export function cardDate(iso: string): string {
+	const d = new Date(iso);
+	if (Number.isNaN(d.getTime())) return "";
+	const month = MONTHS[d.getMonth()];
+	return `${String(d.getDate()).padStart(2, "0")} ${month ?? ""}`.trim();
+}
 
 export interface FileCardState {
 	label: string;
@@ -25,6 +37,14 @@ export interface SubjectFileCard {
 	addedAt: string;
 	isNote: boolean;
 	href: string;
+	/** Phone media only: "image" or "audio" (T132; UI drawn in T133). */
+	mediaKind?: "image" | "audio";
+	/** Phone media only: the subject-scoped served URL (T133). */
+	mediaSrc?: string;
+	/** Phone audio only: clip length in seconds. */
+	durationSec?: number;
+	/** "DD Mon" local-device date of the phone message (or the file's addedAt). */
+	dateLabel?: string;
 }
 
 /** One section of the grouped grid. `name` is "" for the flat "All" view. */
@@ -103,20 +123,38 @@ export function subjectFileCards(library: Library, files: readonly Material[], p
 		const pageCount = Math.max(1, p?.pageCount ?? m.pageCount ?? 1);
 		const readPages = clamp(p?.readPages ?? 0, 0, pageCount);
 		const isNote = m.kind === "text";
+		const mediaKind = m.phone ? phoneMediaType(m.fileName, m.phone.mime) : null;
+		const dateLabel = m.phone ? (cardDate(m.phone.sentAt) || cardDate(m.addedAt)) : undefined;
+		// T133: no path input — the served URL is keyed by the subject and the
+		// validated media sha, so a moved note cannot reach its old subject's files.
+		const mediaSrc = m.phone && mediaKind ? noteMediaUrl(m.sha256, m.scope.subjectId) : undefined;
+		const media = mediaKind && dateLabel
+			? { mediaKind, mediaSrc, durationSec: m.phone?.durationSec, dateLabel }
+			: undefined;
+		const state: FileCardState = media
+			? {
+				label: media.mediaKind === "image"
+					? "Image"
+					: media.durationSec !== undefined ? `${Math.max(0, Math.round(media.durationSec))}s` : "Audio",
+				tone: "muted",
+			}
+			: fileCardState(m, p);
 		const topicName = materialTopicName(library, m);
-		const state = fileCardState(m, p);
 		return {
 			id: m.id,
 			name: materialTitle(m),
-			description: ideaSentence(ideasFor(m.scope.subjectId), m.id, topicName || undefined),
+			description: media
+				? `Phone · ${media.dateLabel}`
+				: ideaSentence(ideasFor(m.scope.subjectId), m.id, topicName || undefined),
 			state: state.label,
 			tone: state.tone,
-			ratio: isNote ? 1 : Math.min(1, readPages / Math.max(1, pageCount)),
-			pp: isNote ? `${pageCount} page${pageCount === 1 ? "" : "s"}` : `${readPages} / ${pageCount} pp`,
+			ratio: media || isNote ? 1 : Math.min(1, readPages / Math.max(1, pageCount)),
+			pp: media ? media.dateLabel : isNote ? `${pageCount} page${pageCount === 1 ? "" : "s"}` : `${readPages} / ${pageCount} pp`,
 			topicName,
 			addedAt: m.addedAt,
 			isNote,
 			href: `/subjects/${m.scope.subjectId}/read/${m.id}?page=${clamp(p?.lastReadPage ?? m.pages?.from ?? 1, 1, pageCount)}`,
+			...(media ? { mediaKind: media.mediaKind, mediaSrc: media.mediaSrc, durationSec: media.durationSec, dateLabel: media.dateLabel } : {}),
 		};
 	});
 }
