@@ -1,73 +1,85 @@
 "use client";
 
 /**
- * 01-T124 — the study-space shell. `StudySpaceView` is pure: it receives the
- * library, all Files-panel state and the open-file callback, so it can be
- * static-rendered without a router, a browser or a provider. `StudySpace` is
- * the connected container: it reads the library through the existing
- * `useLibrary()` hook (GET /api/study/library, refetched on `sources-changed`)
- * and persists the panel's width/collapsed under `lh.studyspace.v1`.
- *
- * T125 will extend the SAME stored record with columns/tiles and replace the
- * open-file stub with real tile insertion; this task only wires the seam.
+ * 03-T125 — the connected study-space shell. One persisted `StudySpaceState`
+ * (under the single `lh.studyspace.v1` key) drives the Files panel and the
+ * scrolling tile strip. All layout rules live in the pure core module; this
+ * file only wires library data, browser state, persistence and shortcuts.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { FolderOpenIcon } from "lucide-react";
+import {
+	makeTileId,
+	readStudySpace,
+	readingOrder,
+	STUDY_SPACE_STORAGE_KEY,
+	studySpaceReducer,
+	visibleContext,
+	writeStudySpace,
+	type FileEntry,
+	type Library,
+	type OpenTileOptions,
+	type StudySpaceAction,
+	type StudySpaceApi,
+	type StudySpaceState,
+	type TileRef,
+} from "@/src/core";
 import { useLibrary } from "@/components/study/subject-panel";
 import { useServerEvent } from "@/components/server-events";
-import type { Library, OnOpenFile } from "@/src/core";
 import { FILES_DEFAULT_WIDTH, FilesPanel, type FilesPanelState } from "./files-panel";
+import { StudySpaceProvider } from "./tile-registry.tsx";
+import { TileStrip } from "./tile-strip.tsx";
+import type { DragDescriptor } from "./tile-strip.tsx";
+import "./tiles/placeholder-tile.tsx";
 import styles from "./study-space.module.css";
 
-export const STUDY_SPACE_STORAGE_KEY = "lh.studyspace.v1";
+export { STUDY_SPACE_STORAGE_KEY };
 
 /** useLibrary swallows a failed fetch; settle to the empty state instead of spinning forever. */
 const LOADING_SETTLE_MS = 1200;
 
-interface StoredFiles {
-	width: number;
-	collapsed: boolean;
-}
-
-const defaultFiles = (): StoredFiles => ({ width: FILES_DEFAULT_WIDTH, collapsed: false });
-
-function readFiles(): StoredFiles {
-	const fallback = defaultFiles();
-	try {
-		const raw: unknown = JSON.parse(localStorage.getItem(STUDY_SPACE_STORAGE_KEY) ?? "{}");
-		const files = raw && typeof raw === "object" && !Array.isArray(raw)
-			? (raw as { files?: unknown }).files
-			: undefined;
-		if (!files || typeof files !== "object" || Array.isArray(files)) return fallback;
-		const width = (files as { width?: unknown }).width;
-		const collapsed = (files as { collapsed?: unknown }).collapsed;
-		return {
-			width: typeof width === "number" && Number.isFinite(width) && width >= 220 && width <= 360 ? width : fallback.width,
-			collapsed: typeof collapsed === "boolean" ? collapsed : fallback.collapsed,
-		};
-	} catch {
-		return fallback;
-	}
-}
-
-function writeFiles(files: StoredFiles): void {
-	try {
-		const raw: unknown = JSON.parse(localStorage.getItem(STUDY_SPACE_STORAGE_KEY) ?? "{}");
-		const record = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
-		localStorage.setItem(STUDY_SPACE_STORAGE_KEY, JSON.stringify({ ...record, files }));
-	} catch {
-		// Storage can be unavailable (private mode / SSR): never break the shell.
-	}
-}
+const isTypingTarget = (target: EventTarget | null): boolean => {
+	const element = target as HTMLElement | null;
+	if (!element || typeof element.tagName !== "string") return false;
+	const tag = element.tagName;
+	if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+	return element.isContentEditable || element.getAttribute("contenteditable") === "true";
+};
 
 export interface StudySpaceViewProps {
 	library: Library;
+	state: StudySpaceState;
 	filesPanel: FilesPanelState;
-	onOpenFile: OnOpenFile;
+	dragging: DragDescriptor | null;
+	pendingColumnId: string | null;
+	onOpenFile: (entry: FileEntry, opts?: { newColumn?: boolean; focus?: boolean }) => void;
+	onFocusColumn: (id: string) => void;
+	onSetState: (id: string, partial: Record<string, unknown>) => void;
+	onOpenTile: (ref: TileRef, opts?: OpenTileOptions) => void;
+	onDispatch: (action: StudySpaceAction) => void;
+	onDraggingChange: (next: DragDescriptor | null) => void;
 }
 
-/** Pure shell — no hooks, no router, no browser access. */
-export function StudySpaceView({ library, filesPanel, onOpenFile }: StudySpaceViewProps) {
+/** Pure shell: no hooks, no router, no browser access beyond the strip itself. */
+export function StudySpaceView({
+	library,
+	state,
+	filesPanel,
+	dragging,
+	pendingColumnId,
+	onOpenFile,
+	onFocusColumn,
+	onSetState,
+	onOpenTile,
+	onDispatch,
+	onDraggingChange,
+}: StudySpaceViewProps) {
+	const api: StudySpaceApi = {
+		tiles: readingOrder(state).map((id) => state.tiles[id]!).filter((tile): tile is TileRef => Boolean(tile)),
+		openTile: onOpenTile,
+		closeTile: (id) => onDispatch({ type: "close", id }),
+		focusTile: (id) => onDispatch({ type: "focus", id }),
+		visibleContext: () => visibleContext(state),
+	};
 	return (
 		<div className={`flex h-dvh min-w-0 flex-col overflow-x-hidden bg-background text-foreground ${styles.shell}`}>
 			<header className={`h-11 shrink-0 ${styles.header}`}>
@@ -75,11 +87,44 @@ export function StudySpaceView({ library, filesPanel, onOpenFile }: StudySpaceVi
 			</header>
 			<div className={`flex min-h-0 flex-1 ${styles.body}`}>
 				<FilesPanel library={library} state={filesPanel} onOpenFile={onOpenFile} />
-				<section className={`flex-1 min-w-0 ${styles.strip}`} aria-label="Workspace tiles">
-					<FolderOpenIcon className={styles.stripIcon} aria-hidden="true" />
-					<p className={styles.stripText}>No tiles open. Pick a file from Files.</p>
-				</section>
+				<StudySpaceProvider value={api}>
+					<TileStrip
+						state={state}
+						library={library}
+						pendingColumnId={pendingColumnId}
+						dragging={dragging}
+						onDispatch={onDispatch}
+						onSetState={onSetState}
+						onFocusColumn={onFocusColumn}
+						onDraggingChange={onDraggingChange}
+					/>
+				</StudySpaceProvider>
 			</div>
+			{state.overviewOpen && (
+				<div className={styles.overview} data-testid="study-overview">
+					<div className={styles.overviewCard} role="dialog" aria-label="Workspace overview">
+						<p className={styles.overviewTitle}>Overview</p>
+						{api.tiles.length === 0 ? (
+							<p className={styles.overviewEmpty}>No tiles open.</p>
+						) : (
+							api.tiles.map((tile) => (
+								<button
+									type="button"
+									key={tile.id}
+									className={styles.overviewRow}
+									onClick={() => {
+										onDispatch({ type: "focus", id: tile.id });
+										onDispatch({ type: "setOverview", open: false });
+									}}
+								>
+									<span className={styles.overviewKind}>{tile.kind}</span>
+									<span className={styles.overviewName}>{tile.title}</span>
+								</button>
+							))
+						)}
+					</div>
+				</div>
+			)}
 		</div>
 	);
 }
@@ -89,26 +134,66 @@ export function StudySpace() {
 	const { library, refresh } = useLibrary();
 	useServerEvent("sources-changed", refresh);
 
-	const [files, setFiles] = useState<StoredFiles>(defaultFiles);
-	const [query, setQuery] = useState("");
+	const [state, setState] = useState<StudySpaceState>(() => readStudySpace());
+	const [filter, setFilter] = useState("");
+	const [dragging, setDragging] = useState<DragDescriptor | null>(null);
+	const [pendingColumnId, setPendingColumnId] = useState<string | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [narrow, setNarrow] = useState(false);
+	const stateRef = useRef(state);
+	stateRef.current = state;
 
-	// SSR renders the defaults; read localStorage only after mount so the first
-	// client frame matches the server frame (no hydration warning / width flash).
-	const filesLoaded = useRef(false);
-	useEffect(() => {
-		setFiles(readFiles());
-		filesLoaded.current = true;
+	const dispatch = useCallback((action: StudySpaceAction) => {
+		setState((current) => studySpaceReducer(current, action));
 	}, []);
-	useEffect(() => {
-		if (!filesLoaded.current) return;
-		writeFiles(files);
-	}, [files]);
 
-	// The library object changes once the first fetch lands (even for an empty
-	// library). A timeout covers the silent-failure path so the panel shows its
-	// empty state rather than a permanent "Loading files…".
+	// Debounced persistence: a change cancels the previous pending write, and
+	// unmount clears the last one.
+	useEffect(() => {
+		const timer = window.setTimeout(() => writeStudySpace(state), 250);
+		return () => window.clearTimeout(timer);
+	}, [state]);
+
+	// One capture-phase listener: the global registry in KeyboardShortcuts is a
+	// bubble listener, so the chords below never reach it. The `?` cheat sheet
+	// and all `ws-*` mod+alt chords stay owned by that global registry.
+	useEffect(() => {
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (isTypingTarget(event.target)) return;
+			const mod = event.ctrlKey || event.metaKey;
+			const key = event.key.toLowerCase();
+			const current = stateRef.current;
+			if (mod && !event.altKey && (key === "arrowleft" || key === "arrowright")) {
+				event.preventDefault();
+				event.stopPropagation();
+				const direction = key === "arrowleft" ? -1 : 1;
+				dispatch(event.shiftKey ? { type: "moveFocusedColumn", direction } : { type: "moveFocus", direction });
+				return;
+			}
+			if (mod && !event.shiftKey && !event.altKey && key === "r") {
+				event.preventDefault();
+				event.stopPropagation();
+				const focused = current.focusedTileId;
+				const column = focused ? current.columns.find((candidate) => candidate.tileIds.includes(focused)) : undefined;
+				if (column) dispatch({ type: "cycleWidth", columnId: column.id });
+				return;
+			}
+			if (mod && !event.shiftKey && !event.altKey && key === "o") {
+				event.preventDefault();
+				event.stopPropagation();
+				dispatch({ type: "setOverview", open: !current.overviewOpen });
+				return;
+			}
+			if (event.key === "Escape" && current.overviewOpen) {
+				event.preventDefault();
+				event.stopPropagation();
+				dispatch({ type: "setOverview", open: false });
+			}
+		};
+		window.addEventListener("keydown", onKeyDown, true);
+		return () => window.removeEventListener("keydown", onKeyDown, true);
+	}, [dispatch]);
+
 	const firstLibrary = useRef(library);
 	useEffect(() => {
 		if (library !== firstLibrary.current) {
@@ -128,30 +213,84 @@ export function StudySpace() {
 		return () => media.removeEventListener("change", update);
 	}, []);
 
-	const onToggleCollapsed = useCallback(() => setFiles((f) => ({ ...f, collapsed: !f.collapsed })), []);
-	const onResize = useCallback((width: number) => setFiles((f) => ({ ...f, width })), []);
-	const onResetWidth = useCallback(() => setFiles((f) => ({ ...f, width: FILES_DEFAULT_WIDTH })), []);
-	const onClose = useCallback(() => setFiles((f) => ({ ...f, collapsed: true })), []);
+	const onFocusColumn = useCallback((id: string) => setPendingColumnId(id), []);
 
-	// T125 replaces this stub with tile insertion / focus handling.
-	const insertTile = useCallback<OnOpenFile>(() => {}, []);
-	const onOpenFile = useCallback<OnOpenFile>((entry, opts) => {
-		insertTile(entry, opts);
-		if (narrow) onClose();
-	}, [insertTile, narrow, onClose]);
+	const onOpenFile = useCallback<NonNullable<StudySpaceViewProps["onOpenFile"]>>((entry, opts) => {
+		const current = stateRef.current;
+		const existing = Object.values(current.tiles).find((tile) => tile.fileId === entry.id);
+		const ref: TileRef = {
+			id: existing?.id ?? makeTileId(),
+			kind: entry.kind,
+			subjectId: entry.subjectId,
+			fileId: entry.id,
+			title: entry.title,
+		};
+		dispatch({
+			type: "open",
+			tile: ref,
+			opts: {
+				columnId: pendingColumnId ?? undefined,
+				newColumn: opts?.newColumn,
+				focus: opts?.focus,
+			},
+		});
+		setPendingColumnId(null);
+		if (narrow && !current.filesCollapsed) dispatch({ type: "toggleFilesCollapsed" });
+	}, [dispatch, narrow, pendingColumnId]);
+
+	/** Renderers never mutate a tile: a patch produces a fresh tile object. */
+	const onSetState = useCallback((id: string, partial: Record<string, unknown>) => {
+		setState((current) => {
+			const tile = current.tiles[id];
+			if (!tile) return current;
+			return {
+				...current,
+				tiles: {
+					...current.tiles,
+					[id]: { ...tile, state: { ...(tile.state ?? {}), ...partial } },
+				},
+			};
+		});
+	}, []);
+
+	const onOpenTile = useCallback((ref: TileRef, opts?: OpenTileOptions) => {
+		const current = stateRef.current;
+		if (opts?.stackOn) {
+			dispatch({ type: "stackTile", id: ref.id, ontoId: opts.stackOn });
+			return;
+		}
+		const columnId = typeof opts?.column === "number" ? current.columns[opts.column]?.id : undefined;
+		dispatch({ type: "open", tile: ref, opts: { columnId, focus: opts?.focus } });
+	}, [dispatch]);
 
 	const filesPanel: FilesPanelState = {
-		width: files.width,
-		collapsed: files.collapsed,
-		query,
+		width: state.filesWidth,
+		collapsed: state.filesCollapsed,
+		query: filter,
 		loading,
 		narrow,
-		onQueryChange: setQuery,
-		onToggleCollapsed,
-		onResize,
-		onResetWidth,
-		onClose,
+		onQueryChange: setFilter,
+		onToggleCollapsed: () => dispatch({ type: "toggleFilesCollapsed" }),
+		onResize: (width) => dispatch({ type: "setFilesWidth", width }),
+		onResetWidth: () => dispatch({ type: "setFilesWidth", width: FILES_DEFAULT_WIDTH }),
+		onClose: () => {
+			if (!stateRef.current.filesCollapsed) dispatch({ type: "toggleFilesCollapsed" });
+		},
 	};
 
-	return <StudySpaceView library={library} filesPanel={filesPanel} onOpenFile={onOpenFile} />;
+	return (
+		<StudySpaceView
+			library={library}
+			state={state}
+			filesPanel={filesPanel}
+			dragging={dragging}
+			pendingColumnId={pendingColumnId}
+			onOpenFile={onOpenFile}
+			onFocusColumn={onFocusColumn}
+			onSetState={onSetState}
+			onOpenTile={onOpenTile}
+			onDispatch={dispatch}
+			onDraggingChange={setDragging}
+		/>
+	);
 }

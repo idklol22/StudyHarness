@@ -171,7 +171,7 @@ export function FilesPanel({ library, state, onOpenFile }: FilesPanelProps) {
 			</div>
 
 			<div
-				className={styles.divider}
+				className={styles.dividerPanel}
 				role="separator"
 				aria-orientation="vertical"
 				aria-label="Resize files panel"
