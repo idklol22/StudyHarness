@@ -23,6 +23,7 @@
  */
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { MOTION_MS, glideDone, glideProgress, startGlide, type GlideState, type Vec3 } from "@/src/core/graph-3d-motion.ts";
 import { effectiveGraphPixelRatio, type PowerState } from "@/src/core";
 import type { CanvasData, GraphRenderSettings, RendererCallbacks } from "./graph-canvas.ts";
 import { clusterHue } from "./cluster-geometry.ts";
@@ -54,12 +55,19 @@ const MAX_NODE_LABELS = 70;
 const IDLE_RESUME_MS = 3_500;
 const RADIUS_PER_SIZE = 2.1; // world units of sphere radius per unit of the nodeSize setting
 const HOVER_FADE_MS = 160;
-/** Click-to-focus / Escape glides: quick enough to follow a click, slow enough to read. */
-const FOCUS_MS = 600;
 /** The left info card in the Study view (Tailwind `w-[380px]`). */
 const INFO_CARD_WIDTH_PX = 380;
 
 const finite3 = (v: unknown): v is [number, number, number] => Array.isArray(v) && v.length === 3 && v.every((n) => typeof n === "number" && Number.isFinite(n));
+
+/** Local, three.js-friendly glide shape; all timing/easing comes from the pure module. */
+type CameraGlide = { start: number; durationMs: number; fromPos: THREE.Vector3; toPos: THREE.Vector3; fromTarget: THREE.Vector3; toTarget: THREE.Vector3 };
+const vec3Tuple = (v: THREE.Vector3): Vec3 => [v.x, v.y, v.z];
+const glideTuples = (g: CameraGlide): GlideState => ({
+	start: g.start, durationMs: g.durationMs,
+	fromPos: vec3Tuple(g.fromPos), toPos: vec3Tuple(g.toPos),
+	fromTarget: vec3Tuple(g.fromTarget), toTarget: vec3Tuple(g.toTarget),
+});
 
 export class Graph3DRenderer {
 	private renderer: THREE.WebGLRenderer;
@@ -123,7 +131,7 @@ export class Graph3DRenderer {
 	/** A soft halo around the centre node. */
 	private halo: THREE.Mesh;
 	private idleSince = performance.now();
-	private tween: { start: number; dur: number; ease: "out" | "inOut"; fromPos: THREE.Vector3; toPos: THREE.Vector3; fromTarget: THREE.Vector3; toTarget: THREE.Vector3 } | null = null;
+	private tween: CameraGlide | null = null;
 	/** The camera at the start of the current selection, restored by Escape. */
 	private selectionCamera: { position: THREE.Vector3; target: THREE.Vector3 } | null = null;
 	private hasInitialCamera = false;
@@ -706,13 +714,23 @@ export class Graph3DRenderer {
 		const f = this.fitTarget(); this.fitDist = f.dist;
 		this.camera.position.copy(f.pos); this.controls.target.copy(f.target); this.controls.maxDistance = f.dist * 5; this.controls.update();
 	}
-	/** One tween builder for fit / focus / restore. The frame loop emits the camera when it ends. */
-	private startTween(pos: THREE.Vector3, target: THREE.Vector3, dur = 650, ease: "out" | "inOut" = "out"): void {
+	/** One glide builder for fit / focus / restore. Reads the LIVE camera at call time so an
+	 *  interruption starts from where the camera actually is; the frame loop emits the camera when it ends. */
+	private startTween(pos: THREE.Vector3, target: THREE.Vector3, dur = MOTION_MS): void {
 		if (this.reducedMotion) {
 			this.camera.position.copy(pos); this.controls.target.copy(target);
 			this.controls.update(); this.emitCamera(); return;
 		}
-		this.tween = { start: performance.now(), dur, ease, fromPos: this.camera.position.clone(), toPos: pos.clone(), fromTarget: this.controls.target.clone(), toTarget: target.clone() };
+		const g = startGlide(
+			vec3Tuple(this.camera.position), vec3Tuple(this.controls.target),
+			vec3Tuple(pos), vec3Tuple(target),
+			performance.now(), dur,
+		);
+		this.tween = {
+			start: g.start, durationMs: g.durationMs,
+			fromPos: new THREE.Vector3(...g.fromPos), toPos: new THREE.Vector3(...g.toPos),
+			fromTarget: new THREE.Vector3(...g.fromTarget), toTarget: new THREE.Vector3(...g.toTarget),
+		};
 		this.kick();
 	}
 	private tweenToFit(): void {
@@ -769,7 +787,7 @@ export class Graph3DRenderer {
 		}
 		const pos = target.clone().addScaledVector(offset, dist);
 		this.interacted = true;
-		this.startTween(pos, target, FOCUS_MS, "inOut");
+		this.startTween(pos, target);
 	}
 	/** Escape: glide back to the camera captured when this selection began. */
 	private restoreSelectionCamera(): void {
@@ -777,7 +795,7 @@ export class Graph3DRenderer {
 		if (!prev) return;
 		this.selectionCamera = null;
 		this.interacted = true;
-		this.startTween(prev.position, prev.target, FOCUS_MS, "inOut");
+		this.startTween(prev.position, prev.target);
 	}
 	private emitCamera(): void {
 		const p = this.camera.position, t = this.controls.target;
@@ -877,18 +895,22 @@ export class Graph3DRenderer {
 		if (document.hidden) return; // resumes on visibilitychange
 		let again = false;
 
+		// Centre toggle (T112): re-place the layout and re-frame the camera in the SAME frame. Waiting for
+		// layout.settled made the camera jump after the nodes had already moved; now both glide together.
+		// Fit before tick() so the target uses the alpha ≥ 0.7 set by setCentred(), then tick the layout
+		// and evaluate this same glide below — node motion and camera motion render together.
+		if (this.refitForce && this.layout.count) { this.refitForce = false; this.tweenToFit(); again = true; }
 		const layoutMoving = this.layout.tick(this.layout.count > 400 ? 2 : 3);
 		if (layoutMoving) { this.geometryDirty = this.screenDirty = this.labelsDirty = true; again = true; }
-		// The first framing happened before the layout relaxed; frame the settled graph (unless the user has taken the camera).
-		if (!layoutMoving && this.refitForce && this.layout.count) { this.refitForce = false; this.tweenToFit(); again = true; }
 		if (!layoutMoving && this.refitOnSettle) { this.refitOnSettle = false; if (!this.interacted && this.layout.count) { this.tweenToFit(); again = true; } }
 
 		if (this.tween) {
-			const t = Math.min(1, (now - this.tween.start) / this.tween.dur);
-			const e = this.tween.ease === "inOut" ? t * t * (3 - 2 * t) : 1 - Math.pow(1 - t, 3);
-			this.camera.position.lerpVectors(this.tween.fromPos, this.tween.toPos, e); this.controls.target.lerpVectors(this.tween.fromTarget, this.tween.toTarget, e);
+			const glide = glideTuples(this.tween);
+			const p = glideProgress(glide, now);
+			this.camera.position.lerpVectors(this.tween.fromPos, this.tween.toPos, p);
+			this.controls.target.lerpVectors(this.tween.fromTarget, this.tween.toTarget, p);
 			this.controls.update(); this.screenDirty = this.labelsDirty = true; again = true;
-			if (t >= 1) { this.tween = null; this.emitCamera(); }
+			if (glideDone(glide, now)) { this.tween = null; this.emitCamera(); }
 		}
 
 		if (this.hoverT !== this.hoverTarget) {
