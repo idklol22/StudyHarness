@@ -24,6 +24,7 @@ import { usePathname } from "next/navigation";
 import {
 	CalendarIcon,
 	FileCheck2Icon,
+	LayoutPanelLeftIcon,
 	MessageSquareIcon,
 	SettingsIcon,
 	SmartphoneIcon,
@@ -59,6 +60,7 @@ export function AppRailView({ pathname, drawerOpen, onToggleDrawer, phoneUnread 
 	const { open: openSettings } = useSettingsDialog();
 	const onToday = pathname === "/";
 	const onSubjects = pathname === "/subjects" || pathname.startsWith("/subjects/");
+	const onWorkspace = pathname === "/workspace" || pathname.startsWith("/workspace/");
 	const onPhone = pathname === "/phone";
 	const item = (active: boolean) => cn(ITEM_CLASS, active && ACTIVE_CLASS);
 	const current = (active: boolean) => (active ? "page" : undefined);
@@ -96,6 +98,13 @@ export function AppRailView({ pathname, drawerOpen, onToggleDrawer, phoneUnread 
 				<Link href="/subjects" aria-label="Subjects" aria-current={current(onSubjects)} className={item(onSubjects)}>
 					<WaypointsIcon className={ICON_CLASS} aria-hidden="true" />
 					<span className={LABEL_CLASS}>Subjects</span>
+				</Link>
+
+				{/* 01-T124 — the Workspace door. Always mounted like every other
+				    rail item; Today/Subjects gain no new buttons of their own. */}
+				<Link href="/workspace" aria-label="Workspace" aria-current={current(onWorkspace)} className={item(onWorkspace)}>
+					<LayoutPanelLeftIcon className={ICON_CLASS} aria-hidden="true" />
+					<span className={LABEL_CLASS}>Workspace</span>
 				</Link>
 
 				{/* T99 — the phone lives between Subjects and the Exams door.

@@ -1,0 +1,337 @@
+/* 01-T124 — the Workspace shell and its Files panel. Layout structure lives in
+   Tailwind classes on the elements; this module owns the details (tokens only,
+   no hard-coded hex, no `main[x]` selectors). The glass/minimal pair mirrors
+   today.module.css .glass so the two surfaces read the same in every theme. */
+
+.shell {
+	min-width: 0;
+	overflow-x: hidden;
+}
+
+.header {
+	display: flex;
+	align-items: center;
+	padding: 0 12px; /* px-3 */
+	font-size: 17px;
+	font-weight: 600;
+}
+
+.headerTitle {
+	margin: 0;
+	font-size: inherit;
+	font-weight: inherit;
+}
+
+.body {
+	position: relative;
+	min-height: 0;
+	overflow-x: hidden;
+}
+
+.strip {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 12px;
+	min-width: 0;
+	padding: 24px;
+	text-align: center;
+	color: var(--color-muted-foreground);
+}
+
+.stripIcon {
+	width: 24px;
+	height: 24px;
+	flex: 0 0 24px;
+	color: var(--color-muted-foreground);
+}
+
+.stripText {
+	margin: 0;
+	font-size: 13px;
+}
+
+/* ---- Frosted panel: the same rule set as Today's glass ---- */
+.panel {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	flex: 0 0 auto;
+	min-width: 0;
+	overflow: hidden;
+	background: color-mix(in srgb, var(--color-card) 66%, transparent);
+	-webkit-backdrop-filter: blur(18px) saturate(1.15);
+	backdrop-filter: blur(18px) saturate(1.15);
+	border-radius: 18px;
+	box-shadow:
+		inset 0 1px 0 color-mix(in srgb, var(--color-foreground) 8%, transparent),
+		inset 0 0 0 1px color-mix(in srgb, var(--color-foreground) 6%, transparent),
+		0 18px 50px rgb(0 0 0 / .32);
+}
+
+.expanded {
+	width: 280px;
+	min-width: 220px;
+	max-width: 360px;
+}
+
+/* Minimal = flat: solid card, one hairline, 12px corners, no blur or shadow. */
+:global(html[data-glass="off"]) .panel {
+	background: var(--color-card);
+	-webkit-backdrop-filter: none;
+	backdrop-filter: none;
+	border: 1px solid var(--color-border);
+	border-radius: 12px;
+	box-shadow: none;
+}
+
+/* ---- Collapsed rail ---- */
+.collapsed {
+	width: 40px;
+	align-items: center;
+	padding-top: 8px;
+	gap: 12px;
+}
+
+.collapsedButton {
+	display: flex;
+	width: 20px;
+	height: 20px;
+	flex: 0 0 20px;
+	align-items: center;
+	justify-content: center;
+	padding: 0;
+	border: 0;
+	border-radius: 4px;
+	background: transparent;
+	color: var(--color-muted-foreground);
+	cursor: pointer;
+}
+
+.collapsedButton:hover {
+	background: var(--color-accent);
+	color: var(--color-foreground);
+}
+
+.collapsedButton:focus-visible {
+	outline: 1px solid var(--color-ring);
+	outline-offset: 1px;
+}
+
+.verticalLabel {
+	font-size: 11px;
+	letter-spacing: .08em;
+	color: var(--color-muted-foreground);
+	writing-mode: vertical-rl;
+}
+
+/* ---- Panel header and filter field ---- */
+.panelHeader {
+	display: flex;
+	height: 36px;
+	flex: 0 0 36px;
+	align-items: center;
+	justify-content: space-between;
+	padding: 0 10px;
+}
+
+.panelTitle {
+	font-size: 11px;
+	text-transform: uppercase;
+	letter-spacing: .08em;
+	color: var(--color-muted-foreground);
+}
+
+.collapseButton {
+	display: flex;
+	width: 20px;
+	height: 20px;
+	align-items: center;
+	justify-content: center;
+	padding: 0;
+	border: 0;
+	border-radius: 4px;
+	background: transparent;
+	color: var(--color-muted-foreground);
+	cursor: pointer;
+}
+
+.collapseButton:hover {
+	background: var(--color-accent);
+	color: var(--color-foreground);
+}
+
+.collapseButton:focus-visible {
+	outline: 1px solid var(--color-ring);
+	outline-offset: 1px;
+}
+
+.search {
+	display: flex;
+	height: 28px;
+	flex: 0 0 28px;
+	align-items: center;
+	gap: 6px;
+	margin: 0 10px;
+	border-bottom: 1px solid var(--color-border); /* hairline, no pill */
+	color: var(--color-muted-foreground);
+}
+
+.searchInput {
+	width: 100%;
+	min-width: 0;
+	height: 100%;
+	padding: 0;
+	border: 0;
+	outline: 0;
+	background: transparent;
+	color: var(--color-foreground);
+	font-size: 12px;
+}
+
+.searchInput::placeholder {
+	color: var(--color-muted-foreground);
+}
+
+/* ---- Subject folders and file rows ---- */
+.folders {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	padding: 6px 6px 10px;
+}
+
+.folder {
+	margin-bottom: 2px;
+}
+
+.subject {
+	display: flex;
+	height: 32px;
+	align-items: center;
+	gap: 8px;
+	padding: 0 6px;
+}
+
+.dot {
+	width: 6px;
+	height: 6px;
+	flex: 0 0 6px;
+	border-radius: 50%;
+}
+
+.subjectName {
+	min-width: 0;
+	overflow: hidden;
+	font-size: 12px;
+	font-weight: 600;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.count {
+	margin-left: auto;
+	font-size: 11px;
+	font-variant-numeric: tabular-nums;
+	color: var(--color-muted-foreground);
+}
+
+.file {
+	display: flex;
+	width: 100%;
+	height: 32px;
+	align-items: center;
+	gap: 8px;
+	padding: 0 6px 0 14px;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--color-foreground);
+	font-size: 12px;
+	text-align: left;
+	cursor: pointer;
+}
+
+.file:hover {
+	background: color-mix(in srgb, var(--color-accent) 55%, transparent);
+}
+
+.file:focus-visible {
+	outline: 1px solid var(--color-ring);
+	outline-offset: -1px;
+}
+
+.fileIcon {
+	width: 14px;
+	height: 14px;
+	flex: 0 0 14px;
+	color: var(--color-muted-foreground);
+}
+
+.fileName {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.pages {
+	font-size: 11px;
+	font-variant-numeric: tabular-nums;
+	color: var(--color-muted-foreground);
+}
+
+.empty,
+.loading {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 24px 12px;
+	font-size: 12px;
+	text-align: center;
+	color: var(--color-muted-foreground);
+}
+
+/* ---- 4px resize divider on the panel's right edge ---- */
+.divider {
+	position: absolute;
+	top: 0;
+	right: 0;
+	bottom: 0;
+	z-index: 1;
+	width: 4px;
+	cursor: col-resize;
+	touch-action: none;
+}
+
+.divider:hover,
+.divider:active {
+	background: var(--color-border-strong);
+}
+
+/* ---- Narrow: the panel floats over the tile strip instead of splitting it ---- */
+@media (max-width: 719px) {
+	.expanded {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		left: 0;
+		z-index: 20;
+		width: min(320px, 85vw);
+		max-width: none;
+	}
+
+	.collapsed {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		left: 0;
+		z-index: 20;
+	}
+
+	.divider {
+		display: none;
+	}
+}
