@@ -15,6 +15,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ComponentType } from "react";
 import { FilesIcon } from "lucide-react";
+import { createPortal } from "react-dom";
 import { Chat as ChatEngine } from "@/components/chat";
 import { useLibrary } from "@/components/study/subject-panel";
 import { buildContextHeader, contextListOf, contextSetOf, type ChatPlacement, type TileComponentProps } from "@/src/core";
@@ -45,42 +46,144 @@ function isLoadedChat(value: unknown): value is LoadedChat {
 	return typeof record.id === "string" && typeof record.title === "string" && Array.isArray(record.messages);
 }
 
+interface PopoverRect {
+	left: number;
+	top: number;
+	width: number;
+}
+
+const sameRect = (a: PopoverRect | null, b: PopoverRect | null): boolean => {
+	if (a === b) return true;
+	if (!a || !b) return false;
+	return a.left === b.left && a.top === b.top && a.width === b.width;
+};
+
+const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(value, max));
+
 /**
  * The live context chip. `api.tiles` is already in reading order (the shell
  * builds it with `readingOrder`), so the same ids feed `contextSetOf`. The
  * library supplies subject names for the popover rows; unknown ids fall back
  * to the id itself.
+ *
+ * The popover is portaled to `document.body` and fixed-positioned from the
+ * chip's viewport rect: the tile surface clips (`overflow: hidden`) and its
+ * `backdrop-filter` traps stacking contexts, so an in-flow child would lose
+ * rows that extend past the tile. Mirrors the note tile's slash-menu portal.
  */
 function ContextChip({ api, subjectNames }: {
 	api: ReturnType<typeof useStudySpace>;
 	subjectNames: Readonly<Record<string, string>>;
 }) {
 	const [open, setOpen] = useState(false);
+	const [rect, setRect] = useState<PopoverRect | null>(null);
 	const rootRef = useRef<HTMLSpanElement | null>(null);
+	const popoverRef = useRef<HTMLSpanElement | null>(null);
 	const set = useMemo(
 		() => contextSetOf(api.tiles, api.tiles.map((tile) => tile.id)),
 		[api.tiles],
 	);
 	const rows = useMemo(() => contextListOf(set, api.tiles, subjectNames), [set, api.tiles, subjectNames]);
 
+	/** Measure in viewport coordinates so no clipping ancestor can trap it. */
+	const measure = useCallback(() => {
+		const anchor = rootRef.current;
+		if (!anchor || typeof window === "undefined" || typeof anchor.getBoundingClientRect !== "function") {
+			setRect((old) => (old === null ? old : null));
+			return;
+		}
+		try {
+			const bounds = anchor.getBoundingClientRect();
+			if (!bounds || !Number.isFinite(bounds.left) || !Number.isFinite(bounds.right)
+				|| !Number.isFinite(bounds.top) || !Number.isFinite(bounds.bottom)) {
+				setRect((old) => (old === null ? old : null));
+				return;
+			}
+			const narrow = typeof window.matchMedia === "function"
+				? window.matchMedia("(max-width: 719px)").matches
+				: false;
+			// Spec: min(320px, viewport - 32px). Inline width lets the portal
+			// size itself without inheriting any tile-relative percentage.
+			const width = Math.min(320, Math.max(120, window.innerWidth - 32));
+			// Desktop: right-aligned to the chip. Narrow: open leftward from
+			// the tile's left edge (the chip itself sits at the far right).
+			const tile = anchor.closest?.("[data-tile-id]") as HTMLElement | null;
+			const tileLeft = typeof tile?.getBoundingClientRect === "function"
+				? tile.getBoundingClientRect().left
+				: bounds.left;
+			const rawLeft = narrow
+				? (Number.isFinite(tileLeft) ? tileLeft + 8 : bounds.left)
+				: bounds.right - 8 - width;
+			const left = clamp(rawLeft, 8, Math.max(8, window.innerWidth - width - 8));
+			// ~28px below the chip's top, flipping above when there is no room.
+			const height = 32 + rows.length * 18;
+			const below = bounds.top + 28;
+			const top = below + height > window.innerHeight - 8
+				? clamp(bounds.top - height - 4, 8, Math.max(8, window.innerHeight - height - 8))
+				: clamp(below, 8, Math.max(8, window.innerHeight - height - 8));
+			const next: PopoverRect = { left, top, width };
+			setRect((old) => (sameRect(old, next) ? old : next));
+		} catch {
+			// A hostile DOM shim must never break the chat tile.
+			setRect((old) => (old === null ? old : null));
+		}
+	}, [rows.length]);
+
 	// Esc closes the popover; the event stays a bubble so other dialogs still
-	// see it. Focus loss outside the chip also closes it.
+	// see it. Focus/pointer loss outside the chip AND its portal closes it.
 	useEffect(() => {
-		if (!open) return;
+		if (!open) {
+			setRect((old) => (old === null ? old : null));
+			return;
+		}
+		measure();
 		const onKeyDown = (event: KeyboardEvent) => {
 			if (event.key === "Escape") setOpen(false);
 		};
 		const onPointerDown = (event: PointerEvent) => {
 			const target = event.target as Node | null;
-			if (target && rootRef.current && !rootRef.current.contains(target)) setOpen(false);
+			if (!target) return;
+			if (rootRef.current?.contains(target) || popoverRef.current?.contains(target)) return;
+			setOpen(false);
 		};
 		window.addEventListener("keydown", onKeyDown);
 		window.addEventListener("pointerdown", onPointerDown);
+		window.addEventListener("resize", measure);
+		window.addEventListener("scroll", measure, true);
 		return () => {
 			window.removeEventListener("keydown", onKeyDown);
 			window.removeEventListener("pointerdown", onPointerDown);
+			window.removeEventListener("resize", measure);
+			window.removeEventListener("scroll", measure, true);
 		};
-	}, [open]);
+	}, [open, measure]);
+
+	const popover = open && rect && typeof document !== "undefined"
+		? createPortal(
+			<span
+				ref={popoverRef}
+				className={styles.contextPopover}
+				role="dialog"
+				aria-label="Context"
+				style={{ left: rect.left, top: rect.top, width: rect.width }}
+			>
+				<span className={styles.contextPopoverHeader}>Context</span>
+				{rows.length === 0 ? (
+					<span className={styles.contextEmpty}>No files open in the Workspace.</span>
+				) : (
+					rows.map((row, index) => (
+						<span key={`${row.subject}-${row.title}-${row.page ?? ""}-${index}`} className={styles.contextRow}>
+							<span className={styles.contextDot} aria-hidden="true" />
+							<span className={styles.contextRowText}>
+								{row.subject} — {row.title}{row.page !== undefined ? ` (p. ${row.page})` : ""}
+							</span>
+						</span>
+					))
+				)}
+			</span>,
+			document.body,
+		)
+		: null;
 
 	return (
 		<span ref={rootRef} className={styles.contextChipRoot}>
@@ -95,23 +198,7 @@ function ContextChip({ api, subjectNames }: {
 				<FilesIcon size={13} aria-hidden="true" className={styles.contextChipIcon} />
 				<span className={styles.contextChipLabel}>{set.summary}</span>
 			</button>
-			{open && (
-				<span className={styles.contextPopover} role="dialog" aria-label="Context">
-					<span className={styles.contextPopoverHeader}>Context</span>
-					{rows.length === 0 ? (
-						<span className={styles.contextEmpty}>No files open in the Workspace.</span>
-					) : (
-						rows.map((row, index) => (
-							<span key={`${row.subject}-${row.title}-${row.page ?? ""}-${index}`} className={styles.contextRow}>
-								<span className={styles.contextDot} aria-hidden="true" />
-								<span className={styles.contextRowText}>
-									{row.subject} — {row.title}{row.page !== undefined ? ` (p. ${row.page})` : ""}
-								</span>
-							</span>
-						))
-					)}
-				</span>
-			)}
+			{popover}
 		</span>
 	);
 }
@@ -153,7 +240,7 @@ export function ChatTile({ tile, focused, subject }: TileComponentProps) {
 	const chip = <ContextChip api={studySpace} subjectNames={subjectNames} />;
 
 	return (
-		<div data-testid="tile-chat" className="flex h-full min-h-0 flex-col">
+		<div data-testid="tile-chat" className="relative flex h-full min-h-0 flex-col">
 			{!loaded && (
 				<>
 					<div className={styles.contextChipBar}>{chip}</div>

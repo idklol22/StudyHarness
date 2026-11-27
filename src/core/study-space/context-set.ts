@@ -90,10 +90,33 @@ export function contextSetOf(tiles: readonly TileRef[], ids: readonly string[]):
 		}
 	}
 	const files = fileCount(entries);
-	const summary = files === 0
+	const subjectLabel = plural(subjectIds.length, "subject");
+	// Chat-only tiles have no files, but they still carry subjects: keep the
+	// subject count instead of collapsing to the empty-context label.
+	const summary = entries.length === 0
 		? "No open files"
-		: `${plural(files, "open file")} · ${plural(subjectIds.length, "subject")}`;
+		: files === 0
+			? `0 open files · ${subjectLabel}`
+			: `${plural(files, "open file")} · ${subjectLabel}`;
 	return { tiles: entries, subjectIds, fileIds, summary };
+}
+
+/**
+ * A stable key for the entries `visibleContextOf` emits, so a row can resolve
+ * its source tile with one map lookup instead of a linear `find` + a fresh
+ * `visibleContextOf([tile], [tile.id])` allocation per row.
+ */
+function entryKey(entry: Pick<VisibleContextEntry, "kind" | "fileId" | "title" | "page">): string {
+	return `${entry.kind}\u0000${entry.fileId ?? ""}\u0000${entry.title}\u0000${entry.page ?? ""}`;
+}
+
+/** The same page normalisation as `visibleContextOf`, read straight from a tile. */
+function tilePage(tile: TileRef): number | undefined {
+	const state: unknown = tile.state;
+	const page = state && typeof state === "object" && !Array.isArray(state)
+		? (state as Record<string, unknown>).page
+		: undefined;
+	return typeof page === "number" && Number.isFinite(page) ? Math.max(1, Math.floor(page)) : undefined;
 }
 
 /**
@@ -107,10 +130,17 @@ export function contextListOf(
 	tiles: readonly TileRef[],
 	names: Readonly<Record<string, string>> = {},
 ): ContextListRow[] {
-	const byId = new Map<string, TileRef>();
+	// One pass over the tiles builds the lookup; rows below never re-scan them.
+	const byEntry = new Map<string, TileRef>();
 	for (const tile of tiles) {
 		if (!tile || typeof tile !== "object" || typeof tile.id !== "string") continue;
-		if (!byId.has(tile.id)) byId.set(tile.id, tile);
+		const signature = entryKey({
+			kind: tile.kind,
+			fileId: tile.fileId,
+			title: tile.title,
+			page: tilePage(tile),
+		});
+		if (!byEntry.has(signature)) byEntry.set(signature, tile);
 	}
 	const rows: ContextListRow[] = [];
 	const seen = new Set<string>();
@@ -121,13 +151,7 @@ export function contextListOf(
 		const key = entry.fileId ? `file:${entry.fileId}:${entry.page ?? ""}` : `title:${title}:${entry.page ?? ""}`;
 		if (seen.has(key)) continue;
 		seen.add(key);
-		const source = tiles.find((tile) => {
-			if (!tile || typeof tile !== "object" || typeof tile.id !== "string") return false;
-			const candidate = visibleContextOf([tile], [tile.id])[0];
-			return candidate?.title === entry.title
-				&& candidate.fileId === entry.fileId
-				&& candidate.page === entry.page;
-		});
+		const source = byEntry.get(entryKey(entry));
 		const subjectId = source?.subjectId ?? "";
 		const subjectName = names[subjectId];
 		rows.push({

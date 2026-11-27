@@ -83,9 +83,17 @@ describe("contextSetOf", () => {
 			tile({ id: "chat2", kind: "chat", subjectId: "A", title: "Chat 2" }),
 		];
 		const out = contextSetOf(tiles, ["chat", "chat2"]);
-		assert.equal(out.summary, "No open files");
+		assert.equal(out.summary, "0 open files · 1 subject");
 		assert.deepEqual(out.subjectIds, ["A"]);
 		assert.deepEqual(out.tiles.map((entry) => entry.kind), ["chat", "chat"]);
+	});
+
+	it("keeps the subject count when only chats from different subjects are open", () => {
+		const tiles: TileRef[] = [
+			tile({ id: "chat-a", kind: "chat", subjectId: "A", title: "Chat A" }),
+			tile({ id: "chat-b", kind: "chat", subjectId: "B", title: "Chat B" }),
+		];
+		assert.equal(contextSetOf(tiles, ["chat-a", "chat-b"]).summary, "0 open files · 2 subjects");
 	});
 });
 

@@ -21,6 +21,7 @@ import {
 	visibleContext,
 	writeStudySpace,
 	type AskAboutDetail,
+	type Column,
 	type FileEntry,
 	type Library,
 	type OpenTileOptions,
@@ -61,6 +62,24 @@ const isTypingTarget = (target: EventTarget | null): boolean => {
 	if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
 	return element.isContentEditable || element.getAttribute("contenteditable") === "true";
 };
+
+/**
+ * The `open` reducer derives its new `col-N` id internally; mirror that rule so
+ * a follow-up `moveColumn` can target the column that was just created (the
+ * reducer itself stays untouched). Used only for the "nothing focused" case,
+ * where `newColumn` without a `columnId` lands at the strip end.
+ */
+function nextChatColumnId(columns: readonly Column[]): string {
+	let max = 0;
+	for (const column of columns) {
+		const match = /^col-(\d+)$/.exec(column.id);
+		if (match) max = Math.max(max, Number(match[1]));
+	}
+	let candidate = `col-${max + 1}`;
+	const used = new Set(columns.map((column) => column.id));
+	while (used.has(candidate)) candidate = `col-${max + 1}-${candidate.length}`;
+	return candidate;
+}
 
 /** Pure key handling for the four owned chords (plus overview navigation). */
 export function handleStudySpaceKeyDown(
@@ -128,6 +147,10 @@ export interface OpenChatOptions {
 	focus?: boolean;
 	/** Column to insert a new column to the right of (chat action). */
 	columnId?: string;
+	/** Ignore a pending Files-rail column so an explicit `columnId` always wins. */
+	ignorePendingColumn?: boolean;
+	/** Move a newly created column to the strip start (nothing focused). */
+	atStart?: boolean;
 }
 
 export interface StudySpaceViewProps {
@@ -197,6 +220,9 @@ export function StudySpaceView({
 	// The toolbar's New note needs a subject: the focused tile's, else the first.
 	const focused = state.focusedTileId ? state.tiles[state.focusedTileId] : undefined;
 	const noteSubjectId = focused?.subjectId ?? library.subjects[0]?.id;
+	// The exported view is also used by embedders that do not pass `onAddChat`;
+	// they still get a working button through the existing chat entry point.
+	const chatSubjectId = focused?.subjectId ?? defaultSubjectId ?? library.subjects[0]?.id;
 	return (
 		<div className={`flex h-dvh min-w-0 flex-col overflow-x-hidden bg-background text-foreground ${styles.shell}`}>
 			<header className={`h-11 shrink-0 ${styles.header}`}>
@@ -209,11 +235,14 @@ export function StudySpaceView({
 				<div className={styles.toolbar}>
 					<button
 						type="button"
-						className={styles.newChatButton}
+						className={`${styles.newChatButton} ${styles.addChatButton}`}
 						aria-label="Add chat"
 						title="Add chat"
 						disabled={library.subjects.length === 0}
-						onClick={() => { if (onAddChat) onAddChat(); }}
+						onClick={() => {
+							if (onAddChat) onAddChat();
+							else if (chatSubjectId) onOpenChat(chatSubjectId);
+						}}
 					>
 						<MessageSquarePlusIcon size={15} aria-hidden="true" />
 					</button>
@@ -412,15 +441,20 @@ export function StudySpace() {
 		setChatError(null);
 		// A chat id is a stable tile id: opening the same chat twice focuses it.
 		const ref: TileRef = { kind: "chat", id: `chat_${chatId}`, subjectId, chatId, title: "New chat" };
+		const isNew = !current.tiles[ref.id] && Boolean(opts?.newColumn);
+		// A pending Files-rail target must not steal the column an explicit
+		// "Add chat" action computed from the focused tile.
+		const columnId = opts?.ignorePendingColumn ? opts?.columnId : (pendingColumnId ?? opts?.columnId);
 		dispatch({
 			type: "open",
 			tile: ref,
-			opts: {
-				columnId: pendingColumnId ?? opts?.columnId,
-				newColumn: !current.tiles[ref.id] && Boolean(opts?.newColumn),
-				focus: opts?.focus,
-			},
+			opts: { columnId, newColumn: isNew, focus: opts?.focus },
 		});
+		// The protected `open` reducer appends a column when no `columnId` is
+		// given, so "nothing focused" needs a follow-up move to the strip start.
+		if (isNew && opts?.atStart && !columnId) {
+			dispatch({ type: "moveColumn", columnId: nextChatColumnId(stateRef.current.columns), toIndex: 0 });
+		}
 		setPendingColumnId(null);
 		if (narrow && !current.filesCollapsed) dispatch({ type: "toggleFilesCollapsed" });
 	}, [dispatch, narrow, pendingColumnId]);
@@ -442,6 +476,9 @@ export function StudySpace() {
 		void onOpenChat(subjectId, {
 			newColumn: true,
 			focus: true,
+			// A Files-rail target must never override the focused tile's column.
+			ignorePendingColumn: true,
+			atStart: !column,
 			...(column ? { columnId: column.id } : {}),
 		});
 	}, [library, onOpenChat]);
