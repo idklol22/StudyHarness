@@ -84,6 +84,8 @@ export * from "./file-access.ts";
 // the provider, Settings and the themes API.
 export * from "./themes.ts";
 export * from "./theme-contrast.ts";
+// T120: the five ported scene backdrops' pure config (scale/frame gap/pixel flags).
+export * from "./letcode-scenes.ts";
 export * from "./dictation.ts";
 // graph-deletion.ts (wave 6): the whole module is PURE but storage-port
 // driven — the deletion RUNS server-side only. The shell needs exactly one
