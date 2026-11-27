@@ -1,7 +1,7 @@
 /** Pure click-to-focus framing maths: bounding spheres, fill-based dolly distance, card offset. */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { FRAME_FILL, clusterBounds, frameDistance, screenPixelsToWorld } from "../components/graph-3d-layout.ts";
+import { FRAME_FILL, STUDY_FIT_MARGIN, clusterBounds, fitDistance, firstViewTarget, frameDistance, isStaleCamera, screenPixelsToWorld, subjectBounds } from "../components/graph-3d-layout.ts";
 
 const close = (a: number, b: number, eps = 1e-9): void => assert.ok(Math.abs(a - b) <= eps, `${a} ≠ ${b}`);
 
@@ -75,5 +75,52 @@ describe("screenPixelsToWorld", () => {
 
 	it("returns 0 for a viewport with no height", () => {
 		assert.equal(screenPixelsToWorld(190, 200, 50, 0), 0);
+	});
+});
+
+describe("first view", () => {
+	it("uses a tight Study margin that frames closer than the old 1.3", () => {
+		assert.equal(STUDY_FIT_MARGIN, 1.08);
+		const radius = 300;
+		assert.ok(fitDistance(radius, 50, 1.6, STUDY_FIT_MARGIN) < fitDistance(radius, 50, 1.6, 1.3));
+	});
+
+	it("targets the centre of the visible subject hubs, not the origin", () => {
+		const b = subjectBounds([{ x: 0, y: 0, z: 0 }, { x: 100, y: 0, z: 0 }]);
+		assert.deepEqual(b, { cx: 50, cy: 0, cz: 0, radius: 50 });
+		assert.deepEqual(firstViewTarget(b), [50, 0, 0]);
+		assert.notDeepEqual(firstViewTarget(b), [0, 0, 0]);
+	});
+
+	it("stays finite with no visible subjects", () => {
+		assert.deepEqual(subjectBounds([]), { cx: 0, cy: 0, cz: 0, radius: 0 });
+		const target = firstViewTarget(subjectBounds([]));
+		assert.ok(target.every((n) => Number.isFinite(n)));
+	});
+
+	it("rejects a stale saved camera but keeps a valid one", () => {
+		const b = subjectBounds([{ x: 0, y: 0, z: 0 }, { x: 100, y: 0, z: 0 }]);
+		assert.equal(isStaleCamera(null, b), true);
+		assert.equal(isStaleCamera(undefined, b), true);
+		assert.equal(isStaleCamera({ position: [0, 0, 0], target: [50, 0, 0] }, b), false);
+		assert.equal(isStaleCamera({ position: [0, 0, 0], target: [500, 0, 0] }, b), true);
+		assert.equal(isStaleCamera({ position: [0, 0, 0], target: [60, 0, 0] }, b), false); // within tolerance (radius + 40)
+		assert.equal(isStaleCamera({ position: [0, 0, 0], target: [Number.NaN, 0, 0] }, b), true);
+		assert.equal(isStaleCamera({ position: [0, 0, 0], target: [Infinity, 0, 0] }, b), true);
+	});
+
+	it("keeps every subject hub inside the silhouette at the Study margin", () => {
+		const count = 16, ringR = 300;
+		const hubs = Array.from({ length: count }, (_, i) => {
+			const a = (i * 2 * Math.PI) / count;
+			return { x: Math.cos(a) * ringR, y: Math.sin(a) * ringR * 0.4, z: Math.sin(a) * ringR * 0.9, radius: 8 };
+		});
+		const b = subjectBounds(hubs);
+		const [tx, ty, tz] = firstViewTarget(b);
+		const silhouette = frameDistance(b.radius, 50, FRAME_FILL.subject) * Math.tan((50 * Math.PI) / 360);
+		for (const hub of hubs) {
+			const d = Math.hypot(hub.x - tx, hub.y - ty, hub.z - tz);
+			assert.ok(d + Math.max(0, hub.radius ?? 0) <= silhouette, `${JSON.stringify(hub)} falls outside the frame`);
+		}
 	});
 });

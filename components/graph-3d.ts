@@ -28,7 +28,7 @@ import { effectiveGraphPixelRatio, type PowerState } from "@/src/core";
 import type { CanvasData, GraphRenderSettings, RendererCallbacks } from "./graph-canvas.ts";
 import { clusterHue } from "./cluster-geometry.ts";
 import { subscribePowerState } from "./power-mode.ts";
-import { DEFAULT_TUNING, FRAME_FILL, Layout3D, NODE_HUB, NODE_JUNCTION, NODE_ROOT, clusterBounds, fitDistance, focusDistance, focusGroup, focusSet, frameDistance, hash01, hubId, pickNearest3D, placeLabels, screenPixelsToWorld, type GraphTuning, type LabelCandidate } from "./graph-3d-layout.ts";
+import { DEFAULT_TUNING, FRAME_FILL, Layout3D, NODE_HUB, NODE_JUNCTION, NODE_ROOT, STUDY_FIT_MARGIN, clusterBounds, fitDistance, firstViewTarget, focusDistance, focusGroup, focusSet, frameDistance, hash01, hubId, isStaleCamera, pickNearest3D, placeLabels, screenPixelsToWorld, subjectBounds, type ClusterBounds, type GraphTuning, type LabelCandidate } from "./graph-3d-layout.ts";
 import { clampPixelRatio } from "./graph-resolution.ts";
 
 export { FOCUS_MIN_FIT, FRAME_FILL, clusterBounds, focusDistance, frameDistance, screenPixelsToWorld, type FocusKind } from "./graph-3d-layout.ts";
@@ -135,6 +135,10 @@ export class Graph3DRenderer {
 	/** The camera at the start of the current selection, restored by Escape. */
 	private selectionCamera: { position: THREE.Vector3; target: THREE.Vector3 } | null = null;
 	private hasInitialCamera = false;
+	/** The saved camera as passed in, kept until the first setData decides whether it is still valid (T113). */
+	private savedCamera: Camera3DState | null = null;
+	/** The very first framing uses the subject hubs' centre as its orbit target; later fits frame everything. */
+	private firstView = true;
 	private refitOnSettle = false;
 	/** Re-frame once the layout settles even after the learner moved the camera (centre toggled). */
 	private refitForce = false;
@@ -188,6 +192,7 @@ export class Graph3DRenderer {
 
 		if (initialCamera && finite3(initialCamera.position) && finite3(initialCamera.target)) {
 			this.camera.position.set(...initialCamera.position); this.controls.target.set(...initialCamera.target); this.hasInitialCamera = true;
+			this.savedCamera = initialCamera; // held until setData checks it against the actual layout
 		} else this.camera.position.set(140, 90, 360);
 		this.controls.update();
 
@@ -288,7 +293,20 @@ export class Graph3DRenderer {
 		this.hoverIdx = -1; this.focusSet = null;
 		this.geometryDirty = this.screenDirty = this.colorsDirty = this.labelsDirty = true;
 		if (this.reducedMotion) this.layout.settle();
-		if (!this.hasInitialCamera && !this.interacted && this.layout.count) { this.fitNow(); this.hasInitialCamera = true; this.refitOnSettle = !this.reducedMotion; }
+		// Camera decision, once on the first data load: a saved camera is restored byte-for-byte unless its
+		// target is stale (the layout changed) — then fit now, and let the caller's debounced onCamera3D
+		// persist the fresh standpoint. Later data refreshes never re-frame a valid camera.
+		if (!this.interacted && this.layout.count) {
+			if (!this.hasInitialCamera) {
+				this.fitNow(); this.hasInitialCamera = true; this.refitOnSettle = !this.reducedMotion;
+			} else if (this.firstView && this.savedCamera) {
+				if (isStaleCamera(this.savedCamera, this.subjectViewBounds())) {
+					this.fitNow(); this.emitCamera(); // persist via the existing onCamera3D path
+					this.savedCamera = null; this.refitOnSettle = !this.reducedMotion;
+				}
+			}
+			this.firstView = false;
+		}
 		this.kick();
 	}
 
@@ -695,16 +713,31 @@ export class Graph3DRenderer {
 
 	// ── Camera ───────────────────────────────────────────────────────────────────
 
+	/** Bounds of the currently visible subject hubs (never ideas/topics). Empty → origin, radius 0. */
+	private subjectViewBounds(): ClusterBounds {
+		const hubs = this.real.filter((li) => this.layout.kind[li] === NODE_HUB && this.nodeVisible[li]);
+		return subjectBounds(hubs.map((li) => ({
+			x: this.layout.pos[li * 3]!, y: this.layout.pos[li * 3 + 1]!, z: this.layout.pos[li * 3 + 2]!, radius: this.radiusOf(li),
+		})));
+	}
+
 	private fitTarget(): { pos: THREE.Vector3; target: THREE.Vector3; dist: number } {
 		// Frame everything that is visible (the centre included when shown): its middle is the orbit centre.
 		const shown = this.real.filter((li) => this.nodeVisible[li] && (this.showCentre || this.layout.kind[li] !== NODE_ROOT));
 		const b = this.layout.bounds(shown.length ? shown : undefined);
-		const target = new THREE.Vector3(b.cx, b.cy, b.cz);
+		let target = new THREE.Vector3(b.cx, b.cy, b.cz);
+		// First visit: aim at the centre of the visible SUBJECTS' bounding sphere, not the origin,
+		// so a label drawn at a hub (up to 220px wide) stays on screen. Later fits (the button,
+		// focus changes) keep the ordinary whole-graph centre.
+		if (this.study && this.firstView) {
+			const sb = this.subjectViewBounds();
+			if (sb) { const [tx, ty, tz] = firstViewTarget(sb); target = new THREE.Vector3(tx, ty, tz); }
+		}
 		let radius = 40;
 		for (const li of shown) radius = Math.max(radius, Math.hypot(this.layout.pos[li * 3]! - target.x, this.layout.pos[li * 3 + 1]! - target.y, this.layout.pos[li * 3 + 2]! - target.z));
 		this.fogRadius = radius;
 		const rect = this.canvas.getBoundingClientRect();
-		const dist = fitDistance(radius, FOV, rect.width / Math.max(rect.height, 1), this.study ? 1.3 : 0.92);
+		const dist = fitDistance(radius, FOV, rect.width / Math.max(rect.height, 1), this.study ? STUDY_FIT_MARGIN : 0.92);
 		const dir = this.camera.position.clone().sub(this.controls.target); if (dir.lengthSq() < 1e-6) dir.set(0.35, 0.25, 1);
 		// Study: the subjects ring the centre, so the first view looks down onto the ring (subjects all around, none hidden).
 		if (this.study && !this.hasInitialCamera) dir.set(0.22, 1, 0.42);

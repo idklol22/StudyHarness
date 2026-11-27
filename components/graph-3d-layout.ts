@@ -755,6 +755,40 @@ export function clusterBounds(nodes: Iterable<FramingNode>): ClusterBounds {
 	return { cx, cy, cz, radius };
 }
 
+/** The Study fit margin (T113): ~8% breathing room, tightly framing the visible subjects.
+ *  The non-Study margin (0.92) lives in the renderer; these numbers belong here only. */
+export const STUDY_FIT_MARGIN = 1.08;
+
+/** The part of a saved 3D camera the stale check needs (structurally satisfied by `Camera3DState`). */
+export interface FramingCamera { target: [number, number, number]; position?: [number, number, number] }
+
+/** Bounding sphere of the visible subject hubs only — never ideas/topics, so a subject label
+ *  can't fall off-screen. Empty input gives the origin with radius 0 (see `clusterBounds`). */
+export function subjectBounds(nodes: Iterable<FramingNode>): ClusterBounds {
+	return clusterBounds(nodes);
+}
+
+/** Orbit target for a fresh view: the centre of the visible subjects' bounding sphere
+ *  (not the origin), so an off-centre library is still framed. */
+export function firstViewTarget(b: ClusterBounds): [number, number, number] {
+	return [b.cx, b.cy, b.cz];
+}
+
+/**
+ * True when a saved camera must be discarded and the view re-fit: no camera (first visit),
+ * a non-finite target, or a target farther than `tolerance` (default `b.radius + 40`) from
+ * the current subject-cluster centre (the layout changed). A valid camera stays byte-for-byte.
+ */
+export function isStaleCamera(camera: FramingCamera | null | undefined, b: ClusterBounds, tolerance = b.radius + 40): boolean {
+	if (!camera || !finiteTarget(camera.target)) return true;
+	const [cx, cy, cz] = firstViewTarget(b);
+	const [tx, ty, tz] = camera.target;
+	return Math.hypot(tx - cx, ty - cy, tz - cz) > tolerance;
+}
+
+const finiteTarget = (v: unknown): v is [number, number, number] =>
+	Array.isArray(v) && v.length === 3 && v.every((n) => typeof n === "number" && Number.isFinite(n));
+
 /**
  * Camera distance at which a sphere of `radius` fills `fill` of the viewport height (diameter /
  * height). Solved from the sphere's silhouette, not the small-angle approximation:
