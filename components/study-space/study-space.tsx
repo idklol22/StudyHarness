@@ -126,6 +126,8 @@ export function handleStudySpaceKeyDown(
 export interface OpenChatOptions {
 	newColumn?: boolean;
 	focus?: boolean;
+	/** Column to insert a new column to the right of (chat action). */
+	columnId?: string;
 }
 
 export interface StudySpaceViewProps {
@@ -141,6 +143,8 @@ export interface StudySpaceViewProps {
 	onOpenFile: (entry: FileEntry, opts?: { newColumn?: boolean; focus?: boolean }) => void;
 	onNewNote: (subjectId: string) => void;
 	onOpenChat: (subjectId: string, opts?: OpenChatOptions) => void;
+	/** Toolbar "Add chat": a new chat column beside the focused tile. */
+	onAddChat?: () => void;
 	onFocusColumn: (id: string) => void;
 	onSetState: (id: string, partial: Record<string, unknown>) => void;
 	onOpenTile: (ref: TileRef, opts?: OpenTileOptions) => void;
@@ -160,6 +164,7 @@ export function StudySpaceView({
 	onOpenFile,
 	onNewNote,
 	onOpenChat,
+	onAddChat,
 	onFocusColumn,
 	onSetState,
 	onOpenTile,
@@ -174,6 +179,21 @@ export function StudySpaceView({
 		visibleContext: () => visibleContext(state),
 	};
 	const stripPaneRef = useRef<HTMLDivElement | null>(null);
+	// T134 — keep the focused tile (notably a freshly opened chat column) in
+	// view. The strip is the horizontal scroller; scrollLeft is the only thing
+	// we touch, so vertical scrolling and the Files rail stay untouched.
+	useEffect(() => {
+		if (!state.focusedTileId) return;
+		const strip = stripPaneRef.current?.querySelector<HTMLElement>('[data-testid="study-strip"]');
+		const tile = strip?.querySelector<HTMLElement>(`[data-tile-id="${state.focusedTileId}"]`);
+		if (!strip || !tile) return;
+		const left = tile.offsetLeft - strip.offsetLeft;
+		const right = left + tile.offsetWidth;
+		if (left < strip.scrollLeft) strip.scrollLeft = Math.max(0, left - 16);
+		else if (right > strip.scrollLeft + strip.clientWidth) {
+			strip.scrollLeft = right - strip.clientWidth + 16;
+		}
+	}, [state.focusedTileId, state.columns.length]);
 	// The toolbar's New note needs a subject: the focused tile's, else the first.
 	const focused = state.focusedTileId ? state.tiles[state.focusedTileId] : undefined;
 	const noteSubjectId = focused?.subjectId ?? library.subjects[0]?.id;
@@ -190,10 +210,10 @@ export function StudySpaceView({
 					<button
 						type="button"
 						className={styles.newChatButton}
-						aria-label="New chat"
-						title={defaultSubjectId ? "New chat (this subject)" : "Add a subject first"}
-						disabled={!defaultSubjectId}
-						onClick={() => { if (defaultSubjectId) onOpenChat(defaultSubjectId); }}
+						aria-label="Add chat"
+						title="Add chat"
+						disabled={library.subjects.length === 0}
+						onClick={() => { if (onAddChat) onAddChat(); }}
 					>
 						<MessageSquarePlusIcon size={15} aria-hidden="true" />
 					</button>
@@ -396,7 +416,7 @@ export function StudySpace() {
 			type: "open",
 			tile: ref,
 			opts: {
-				columnId: pendingColumnId ?? undefined,
+				columnId: pendingColumnId ?? opts?.columnId,
 				newColumn: !current.tiles[ref.id] && Boolean(opts?.newColumn),
 				focus: opts?.focus,
 			},
@@ -404,6 +424,27 @@ export function StudySpace() {
 		setPendingColumnId(null);
 		if (narrow && !current.filesCollapsed) dispatch({ type: "toggleFilesCollapsed" });
 	}, [dispatch, narrow, pendingColumnId]);
+
+	/**
+	 * T134 — the toolbar "Add chat" action. The focused tile supplies the
+	 * subject (or the first library subject when nothing is focused), and the
+	 * chat opens in a NEW column immediately to the RIGHT of that tile's
+	 * column. No router navigation; the reducer owns the column insertion.
+	 */
+	const onAddChat = useCallback(() => {
+		const current = stateRef.current;
+		const focused = current.focusedTileId ? current.tiles[current.focusedTileId] : undefined;
+		const subjectId = focused?.subjectId ?? library.subjects[0]?.id;
+		if (!subjectId) return; // the toolbar button is disabled when there are no subjects
+		const column = focused
+			? current.columns.find((candidate) => candidate.tileIds.includes(focused.id))
+			: undefined;
+		void onOpenChat(subjectId, {
+			newColumn: true,
+			focus: true,
+			...(column ? { columnId: column.id } : {}),
+		});
+	}, [library, onOpenChat]);
 
 	/** Renderers never mutate a tile: a patch produces a fresh tile object. */
 	const onSetState = useCallback((id: string, partial: Record<string, unknown>) => {
@@ -482,6 +523,7 @@ export function StudySpace() {
 			onOpenFile={onOpenFile}
 			onNewNote={onNewNote}
 			onOpenChat={onOpenChat}
+			onAddChat={onAddChat}
 			onFocusColumn={onFocusColumn}
 			onSetState={onSetState}
 			onOpenTile={onOpenTile}

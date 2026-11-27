@@ -2,9 +2,9 @@ import React, { act } from "react";
 (globalThis as Record<string, unknown>).React = React;
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
+import { registerHooks } from "node:module";
 import type { Root } from "react-dom/client";
 import { parseHTML } from "linkedom";
-import { ChatTile, setChatTileEngineForTests, type ChatEngineProps } from "../components/study-space/tiles/chat-tile.tsx";
 import { StudySpaceProvider } from "../components/study-space/tile-registry.tsx";
 import type { StudySpaceApi } from "../src/core";
 import { buildContextHeader } from "../src/core";
@@ -12,6 +12,25 @@ import { inputAppends } from "../src/core/input-events.ts";
 import { SessionModel } from "../components/session-core.ts";
 import { useChatSession } from "../components/session.ts";
 import type { LhMessage } from "../src/core";
+
+// CSS modules are a build-time concept; tsx needs a loader shim so the chat
+// tile (which imports study-space.module.css for the context chip) loads.
+registerHooks({
+	load(url, context, nextLoad) {
+		if (url.endsWith(".css")) {
+			return {
+				format: "module",
+				shortCircuit: true,
+				source: "export default new Proxy({}, { get: (_, key) => String(key) });",
+			};
+		}
+		return nextLoad(url, context);
+	},
+});
+
+const chatTile = await import("../components/study-space/tiles/chat-tile.tsx");
+const { ChatTile, setChatTileEngineForTests } = chatTile;
+type ChatEngineProps = import("../components/study-space/tiles/chat-tile.tsx").ChatEngineProps;
 
 const dom = parseHTML("<html><body></body></html>");
 Object.assign(globalThis, {

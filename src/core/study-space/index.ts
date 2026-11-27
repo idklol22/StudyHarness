@@ -14,6 +14,8 @@ export * from "./tile-content.ts";
 export * from "./geometry.ts";
 /** 01-T130 — the compact, bounded visible-context header sent per chat turn. */
 export * from "./context-header.ts";
+/** T134 — pure derivation of a chat's open-tiles context set and chip labels. */
+export * from "./context-set.ts";
 /** 04-T126 — pure Exposé overview layout + drop rules. `overviewDropAction`
  *  collides with the older T27 workspace helper of the same name, so the
  *  study-space one is re-exported under a distinct barrel name. The exact

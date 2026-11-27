@@ -42,6 +42,137 @@
 	color: var(--color-muted-foreground);
 }
 
+/* T134: the live context chip in a chat tile's header. Tokens only; the shadow
+   reuses the existing quiet card shadow vocabulary, no glass/blur. */
+.contextChipRoot {
+	position: relative;
+	display: inline-flex;
+	max-width: 220px;
+}
+
+.contextChip {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+	max-width: 220px;
+	padding: 1px 6px;
+	border: 1px solid var(--color-border);
+	border-radius: var(--radius);
+	font-size: 10px;
+	line-height: 1.5;
+	color: var(--color-muted-foreground);
+	cursor: help;
+}
+
+.contextChip:hover {
+	text-decoration: underline;
+}
+
+.contextChip:focus-visible {
+	outline: 2px solid var(--color-ring);
+	outline-offset: 1px;
+}
+
+.contextChipLabel {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.contextChipIcon {
+	display: none;
+	width: 13px;
+	height: 13px;
+	flex: 0 0 13px;
+}
+
+.contextPopover {
+	position: absolute;
+	top: 28px;
+	right: 8px;
+	z-index: 30;
+	display: flex;
+	min-width: 220px;
+	max-width: 320px;
+	flex-direction: column;
+	gap: 2px;
+	padding: 6px 8px;
+	border: 1px solid var(--color-border);
+	border-radius: var(--radius-md);
+	background: var(--color-card);
+	box-shadow: 0 8px 24px color-mix(in srgb, var(--color-foreground) 16%, transparent);
+}
+
+.contextPopoverHeader {
+	margin-bottom: 2px;
+	font-size: 10px;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: .08em;
+	color: var(--color-muted-foreground);
+}
+
+.contextEmpty {
+	font-size: 12px;
+	color: var(--color-muted-foreground);
+}
+
+.contextRow {
+	display: flex;
+	min-width: 0;
+	align-items: center;
+	gap: 6px;
+	font-size: 12px;
+	line-height: 1.5;
+}
+
+.contextDot {
+	width: 6px;
+	height: 6px;
+	flex: 0 0 6px;
+	border-radius: 50%;
+	background: var(--color-accent);
+}
+
+.contextRowText {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.contextChipBar {
+	display: flex;
+	height: 26px;
+	flex: 0 0 26px;
+	align-items: center;
+	justify-content: flex-end;
+	padding: 0 8px;
+}
+
+@media (max-width: 719px) {
+	.contextChip {
+		max-width: none;
+		padding: 2px;
+	}
+
+	.contextChipLabel {
+		display: none;
+	}
+
+	.contextChipIcon {
+		display: block;
+	}
+
+	.contextPopover {
+		right: auto;
+		left: 0;
+		width: min(320px, calc(100vw - 32px));
+		min-width: 0;
+		max-width: none;
+	}
+}
+
 /* T126: 28px toolbar toggle for the Exposé overview. */
 .overviewButton {
 	display: flex;
