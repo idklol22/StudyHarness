@@ -152,6 +152,8 @@ export * from "./study/reading-totals.ts";
 // 01-T124: the Workspace Files-panel rules. Nested barrel because components
 // may import ONLY from this one core barrel (import law in eslint.config.mjs).
 export * from "./study-space/index.ts";
+// 02-T129: pure note-file text replacement (the note tile's .md autosave seam).
+export * from "./study/note-file.ts";
 // T78: subject page's pure progress totals and pick-up suggestions.
 export * from "./study/subject-view.ts";
 // T79: subject Files tab's idea-aware cards and toolbar rules.

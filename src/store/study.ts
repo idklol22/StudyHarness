@@ -60,6 +60,8 @@ export function createStudyStore(root: string, announce: () => void = () => {}) 
 
 	return {
 		root,
+		/** Absolute path under the store root (note-image route needs it for streaming). */
+		path: (...parts: string[]) => dir(...parts),
 
 		// ── Library ────────────────────────────────────────────────────────────
 		readLibrary(): Library {
@@ -96,7 +98,28 @@ export function createStudyStore(root: string, announce: () => void = () => {}) 
 			return true;
 		},
 
-		// ── Page memory ────────────────────────────────────────────────────────
+		// ── Note images (binary blobs shared by Markdown notes) ──────────────────
+		/** Path of a note image by its content hash. No user input reaches a path: the caller validates the hash. */
+		noteImagePath: (hash: string, ext: string) => dir("note-images", `${sha(hash)}.${ext}`),
+		/** Store a pasted image crash-safely. Returns false when the identical copy already existed. */
+		saveNoteImage: (hash: string, ext: string, bytes: Uint8Array): boolean => {
+			const file = dir("note-images", `${sha(hash)}.${ext}`);
+			if (fs.existsSync(file)) return false;
+			if (sha256Of(bytes) !== hash) throw new Error("Image contents do not match their hash.");
+			writeBytesAtomic(file, bytes);
+			return true;
+		},
+		/** Read by hash alone: probe the supported extensions so the URL needs no extension. */
+		readNoteImage: (hash: string, exts: readonly string[]): { bytes: Buffer; ext: string } | null => {
+			for (const ext of exts) {
+				const file = dir("note-images", `${sha(hash)}.${ext}`);
+				try { return { bytes: fs.readFileSync(file), ext }; }
+				catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+			}
+			return null;
+		},
+
+	// ── Page memory ────────────────────────────────────────────────────────
 		readMemory: (hash: string): MaterialMemory => ({ ...emptyMemory(), ...readJson<Partial<MaterialMemory>>(dir("memory", `${sha(hash)}.json`), {}) }),
 		writeMemory: (hash: string, memory: MaterialMemory): void => writeJson(dir("memory", `${sha(hash)}.json`), memory),
 

@@ -11,6 +11,7 @@ import {
 	LayersIcon,
 	PanelLeftCloseIcon,
 	PanelLeftOpenIcon,
+	PlusIcon,
 	PresentationIcon,
 	SearchIcon,
 } from "lucide-react";
@@ -26,6 +27,7 @@ import {
 } from "@/src/core";
 import { subjectColorCss } from "@/components/study/subject-color";
 import styles from "./study-space.module.css";
+import noteStyles from "./tiles/note-tile.module.css";
 
 /** Width limits and the double-click reset, shared with the container's stored state. */
 export const FILES_MIN_WIDTH = 220;
@@ -44,6 +46,8 @@ export interface FilesPanelState {
 	onResize: (width: number) => void;
 	onResetWidth: () => void;
 	onClose: () => void;
+	/** T129 — create a new note in this subject folder (also used by the toolbar). */
+	onNewNote: (subjectId: string) => void;
 }
 
 function KindIcon({ kind }: { kind: FileKind }) {
@@ -151,6 +155,15 @@ export function FilesPanel({ library, state, onOpenFile }: FilesPanelProps) {
 								/>
 								<span className={styles.subjectName}>{group.name}</span>
 								<span className={styles.count}>{group.files.length}</span>
+								<button
+									type="button"
+									className={noteStyles.newNoteButton}
+									aria-label={`New note in ${group.name}`}
+									title="New note"
+									onClick={() => state.onNewNote(group.subjectId)}
+								>
+									<PlusIcon size={14} aria-hidden="true" />
+								</button>
 							</div>
 							{group.files.map((entry) => (
 								<button

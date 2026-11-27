@@ -8,14 +8,19 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+	ASK_ABOUT_EVENT,
+	blocksToMarkdown,
 	makeTileId,
+	nearestChatTile,
 	openFileOptions,
+	parseAskAboutDetail,
 	readStudySpace,
 	readingOrder,
 	STUDY_SPACE_STORAGE_KEY,
 	studySpaceReducer,
 	visibleContext,
 	writeStudySpace,
+	type AskAboutDetail,
 	type FileEntry,
 	type Library,
 	type OpenTileOptions,
@@ -24,7 +29,7 @@ import {
 	type StudySpaceState,
 	type TileRef,
 } from "@/src/core";
-import { LayoutGridIcon } from "lucide-react";
+import { FilePlus2Icon, LayoutGridIcon } from "lucide-react";
 import { useLibrary } from "@/components/study/subject-panel";
 import { useServerEvent } from "@/components/server-events";
 import { FILES_DEFAULT_WIDTH, FilesPanel, type FilesPanelState } from "./files-panel";
@@ -33,6 +38,15 @@ import { TileStrip } from "./tile-strip.tsx";
 import type { DragDescriptor } from "./tile-strip.tsx";
 import { Overview } from "./overview.tsx";
 import "./tiles/placeholder-tile.tsx";
+// The real file tiles register at module load. Last registration wins, so
+// importing them here (after the placeholders) is what makes pdf/slides live
+// in every real bundle — not just in tests that import the tiles directly.
+import "./tiles/pdf-tile.tsx";
+import "./tiles/slides-tile.tsx";
+// T129 — the Markdown note tile replaces the "note" placeholder. Imported last
+// so last-registration-wins hands the kind to this renderer in every bundle.
+import "./tiles/note-tile.tsx";
+import noteStyles from "./tiles/note-tile.module.css";
 import styles from "./study-space.module.css";
 
 export { STUDY_SPACE_STORAGE_KEY };
@@ -115,6 +129,7 @@ export interface StudySpaceViewProps {
 	dragging: DragDescriptor | null;
 	pendingColumnId: string | null;
 	onOpenFile: (entry: FileEntry, opts?: { newColumn?: boolean; focus?: boolean }) => void;
+	onNewNote: (subjectId: string) => void;
 	onFocusColumn: (id: string) => void;
 	onSetState: (id: string, partial: Record<string, unknown>) => void;
 	onOpenTile: (ref: TileRef, opts?: OpenTileOptions) => void;
@@ -130,6 +145,7 @@ export function StudySpaceView({
 	dragging,
 	pendingColumnId,
 	onOpenFile,
+	onNewNote,
 	onFocusColumn,
 	onSetState,
 	onOpenTile,
@@ -144,6 +160,9 @@ export function StudySpaceView({
 		visibleContext: () => visibleContext(state),
 	};
 	const stripPaneRef = useRef<HTMLDivElement | null>(null);
+	// The toolbar's New note needs a subject: the focused tile's, else the first.
+	const focused = state.focusedTileId ? state.tiles[state.focusedTileId] : undefined;
+	const noteSubjectId = focused?.subjectId ?? library.subjects[0]?.id;
 	return (
 		<div className={`flex h-dvh min-w-0 flex-col overflow-x-hidden bg-background text-foreground ${styles.shell}`}>
 			<header className={`h-11 shrink-0 ${styles.header}`}>
@@ -156,6 +175,16 @@ export function StudySpaceView({
 					onClick={() => onDispatch({ type: "setOverview", open: !state.overviewOpen })}
 				>
 					<LayoutGridIcon size={15} aria-hidden="true" />
+				</button>
+				<button
+					type="button"
+					className={noteStyles.toolbarNoteButton}
+					aria-label="New note"
+					title="New note"
+					disabled={!noteSubjectId}
+					onClick={() => { if (noteSubjectId) onNewNote(noteSubjectId); }}
+				>
+					<FilePlus2Icon size={15} aria-hidden="true" />
 				</button>
 			</header>
 			<div className={`flex min-h-0 flex-1 ${styles.body}`}>
@@ -180,6 +209,51 @@ export function StudySpaceView({
 			</div>
 		</div>
 	);
+}
+
+/**
+ * The connected shell's ask-about handler, kept as a function of its inputs so
+ * the event wiring can be pinned without mounting the whole workspace. It
+ * validates the event payload itself; the listener just passes it through.
+ */
+export function handleAskAboutEvent(
+	event: Event,
+	current: StudySpaceState,
+	dispatch: (action: StudySpaceAction) => void,
+	onSetState: (id: string, partial: Record<string, unknown>) => void,
+): void {
+	const detail = parseAskAboutDetail((event as CustomEvent<unknown>).detail);
+	if (!detail) return;
+	const candidates = Object.values(current.tiles).filter(
+		(tile): tile is TileRef => Boolean(tile)
+			&& (tile.kind === "pdf" || tile.kind === "slides")
+			&& tile.fileId === detail.fileId,
+	);
+	const source = candidates.find((tile) => tile.id === current.focusedTileId) ?? candidates[0];
+	const draftRef = {
+		...(detail.fileId ? { fileId: detail.fileId } : {}),
+		...(detail.page !== undefined ? { page: detail.page } : {}),
+	};
+	const target = nearestChatTile(
+		readingOrder(current).map((id) => current.tiles[id]).filter((tile): tile is TileRef => Boolean(tile)),
+		current.columns,
+		source?.id ?? "",
+	);
+	if (target) {
+		onSetState(target.id, { draft: detail.text, draftRef });
+		return;
+	}
+	dispatch({
+		type: "open",
+		tile: {
+			id: makeTileId(),
+			kind: "chat",
+			subjectId: detail.subjectId,
+			title: "New chat",
+			state: { draft: detail.text, draftRef },
+		},
+		opts: { focus: true },
+	});
 }
 
 /** The connected container — the only StudySpace code that reads hooks/browser state. */
@@ -284,6 +358,30 @@ export function StudySpace() {
 		dispatch({ type: "open", tile: ref, opts: { columnId, focus: opts?.focus } });
 	}, [dispatch]);
 
+	// One captured event, one source of truth: the pure handler below owns the
+	// draft/draftRef decision so it can be pinned without mounting the shell.
+	useEffect(() => {
+		const onAskAbout = (event: Event) => handleAskAboutEvent(event, stateRef.current, dispatch, onSetState);
+		window.addEventListener(ASK_ABOUT_EVENT, onAskAbout);
+		return () => window.removeEventListener(ASK_ABOUT_EVENT, onAskAbout);
+	}, [dispatch, onSetState]);
+
+	/** T129 — open a blank note tile; the renderer creates the .md material on first edit. */
+	const onNewNote = useCallback((subjectId: string) => {
+		dispatch({
+			type: "open",
+			tile: {
+				id: makeTileId(),
+				kind: "note",
+				subjectId,
+				title: "New note",
+				state: { markdown: blocksToMarkdown([{ type: "paragraph", text: "" }]) },
+			},
+			opts: { focus: true },
+		});
+		if (narrow && !stateRef.current.filesCollapsed) dispatch({ type: "toggleFilesCollapsed" });
+	}, [dispatch, narrow]);
+
 	const filesPanel: FilesPanelState = {
 		width: state.filesWidth,
 		collapsed: state.filesCollapsed,
@@ -297,6 +395,7 @@ export function StudySpace() {
 		onClose: () => {
 			if (!stateRef.current.filesCollapsed) dispatch({ type: "toggleFilesCollapsed" });
 		},
+		onNewNote,
 	};
 
 	return (
@@ -307,6 +406,7 @@ export function StudySpace() {
 			dragging={dragging}
 			pendingColumnId={pendingColumnId}
 			onOpenFile={onOpenFile}
+			onNewNote={onNewNote}
 			onFocusColumn={onFocusColumn}
 			onSetState={onSetState}
 			onOpenTile={onOpenTile}
