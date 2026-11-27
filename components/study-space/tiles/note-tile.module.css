@@ -20,7 +20,9 @@
 	gap: 6px;
 	overflow-x: hidden;
 	overflow-y: auto;
-	padding: 10px 12px 4px;
+	/* The ⋮ handle lives in a 18px gutter to the left of the text; keep a
+	 * matching right pad so the text column stays centred in the tile. */
+	padding: 10px 20px 4px;
 	scrollbar-width: thin;
 }
 
@@ -187,14 +189,12 @@
 	background: var(--color-border);
 }
 
-/* Slash command menu: below the current block, clamped to the tile width. */
+/* Slash menu is portaled to the body and fixed-anchored to the block, so its
+ * own scroll container can never clip it. Width/top come from the component. */
 .slashMenu {
-	position: absolute;
-	top: 100%;
-	left: 0;
+	position: fixed;
 	z-index: 30;
 	width: 180px;
-	max-width: 100%;
 	max-height: 220px;
 	overflow-y: auto;
 	padding: 4px;
@@ -271,7 +271,58 @@
 	outline-offset: 1px;
 }
 
-/* Narrow tiles: the gutter handle has no room and the menu clamps to 100%. */
+/* Compact icon buttons that live outside the note tile body but share this
+ * module's token-only styling (T129 review). */
+.newNoteButton,
+.toolbarNoteButton {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 0;
+	border: 0;
+	border-radius: 5px;
+	background: transparent;
+	color: var(--color-muted-foreground);
+	cursor: pointer;
+}
+
+.newNoteButton {
+	width: 16px;
+	height: 16px;
+	flex: 0 0 16px;
+	border-radius: 3px;
+}
+
+.newNoteButton:hover,
+.toolbarNoteButton:hover {
+	background: color-mix(in srgb, var(--color-foreground) 8%, transparent);
+	color: var(--color-accent);
+}
+
+.newNoteButton:focus-visible,
+.toolbarNoteButton:focus-visible {
+	outline: 2px solid var(--color-ring);
+	outline-offset: 1px;
+}
+
+.toolbarNoteButton {
+	width: 28px;
+	height: 28px;
+	flex: 0 0 28px;
+	margin-left: 4px; /* sits beside the Overview button, not across the header */
+}
+
+.toolbarNoteButton:focus-visible {
+	outline-offset: -2px;
+}
+
+.toolbarNoteButton:disabled {
+	opacity: 0.4;
+	cursor: default;
+}
+
+/* Narrow tiles: the gutter handle has no room; the portaled menu width is
+ * already clamped to the block's width in JS. */
 @container (max-width: 279px) {
 	.handleWrap {
 		display: none;
@@ -280,9 +331,5 @@
 	.blocks {
 		padding-right: 10px;
 		padding-left: 10px;
-	}
-
-	.slashMenu {
-		width: 100%;
 	}
 }

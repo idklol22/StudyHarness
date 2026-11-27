@@ -27,6 +27,7 @@ import {
 } from "@/src/core";
 import { subjectColorCss } from "@/components/study/subject-color";
 import styles from "./study-space.module.css";
+import noteStyles from "./tiles/note-tile.module.css";
 
 /** Width limits and the double-click reset, shared with the container's stored state. */
 export const FILES_MIN_WIDTH = 220;
@@ -156,7 +157,7 @@ export function FilesPanel({ library, state, onOpenFile }: FilesPanelProps) {
 								<span className={styles.count}>{group.files.length}</span>
 								<button
 									type="button"
-									className={styles.newNoteButton}
+									className={noteStyles.newNoteButton}
 									aria-label={`New note in ${group.name}`}
 									title="New note"
 									onClick={() => state.onNewNote(group.subjectId)}

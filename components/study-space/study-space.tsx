@@ -46,6 +46,7 @@ import "./tiles/slides-tile.tsx";
 // T129 — the Markdown note tile replaces the "note" placeholder. Imported last
 // so last-registration-wins hands the kind to this renderer in every bundle.
 import "./tiles/note-tile.tsx";
+import noteStyles from "./tiles/note-tile.module.css";
 import styles from "./study-space.module.css";
 
 export { STUDY_SPACE_STORAGE_KEY };
@@ -169,21 +170,21 @@ export function StudySpaceView({
 				<button
 					type="button"
 					className={styles.overviewButton}
+					aria-label="Overview"
+					title="Overview (Ctrl/⌘+O)"
+					onClick={() => onDispatch({ type: "setOverview", open: !state.overviewOpen })}
+				>
+					<LayoutGridIcon size={15} aria-hidden="true" />
+				</button>
+				<button
+					type="button"
+					className={noteStyles.toolbarNoteButton}
 					aria-label="New note"
 					title="New note"
 					disabled={!noteSubjectId}
 					onClick={() => { if (noteSubjectId) onNewNote(noteSubjectId); }}
 				>
 					<FilePlus2Icon size={15} aria-hidden="true" />
-				</button>
-				<button
-					type="button"
-					className={styles.overviewButton}
-					aria-label="Overview"
-					title="Overview (Ctrl/⌘+O)"
-					onClick={() => onDispatch({ type: "setOverview", open: !state.overviewOpen })}
-				>
-					<LayoutGridIcon size={15} aria-hidden="true" />
 				</button>
 			</header>
 			<div className={`flex min-h-0 flex-1 ${styles.body}`}>
