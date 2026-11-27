@@ -5,7 +5,7 @@
  * data stays missing (`—`); a real zero always renders as a zero.
  */
 import type { KnowledgeGraphData } from "../study/knowledge-graph.ts";
-import { isValidDateISO, parseDateISO } from "./date.ts";
+import { isValidDateISO, localDateISO, parseDateISO } from "./date.ts";
 
 const MISSING = "—";
 
@@ -84,6 +84,39 @@ export function parseCssColor(value: string, fallback: Rgb): Rgb {
 	};
 	const parsed = normalise(value);
 	return parsed ?? fallback;
+}
+
+/** T117 — one day's rain density: 0 tasks → no rain, 5+ → a full storm. */
+export function rainIntensity(count: number): number {
+	if (!Number.isFinite(count) || count <= 0) return 0;
+	return Math.min(1, count / 5);
+}
+
+const RAIN_WEEKDAYS = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"] as const;
+
+/**
+ * T117 — Monday→Sunday counts for the ISO week containing `date`, read from
+ * local `YYYY-MM-DD` keys. Missing or malformed values stay 0; a bad date
+ * yields seven quiet days and never throws.
+ */
+export function weekdayRainCounts(
+	date: string,
+	counts: Record<string, number>,
+): { label: string; count: number; intensity: number }[] {
+	const quiet = (): { label: string; count: number; intensity: number }[] =>
+		RAIN_WEEKDAYS.map((label) => ({ label, count: 0, intensity: 0 }));
+	if (!isValidDateISO(date)) return quiet();
+	const day = parseDateISO(date);
+	const isoDay = day.getDay() === 0 ? 7 : day.getDay();
+	const monday = new Date(day);
+	monday.setDate(day.getDate() - (isoDay - 1));
+	return RAIN_WEEKDAYS.map((label, index) => {
+		const current = new Date(monday);
+		current.setDate(monday.getDate() + index);
+		const raw = counts?.[localDateISO(current)];
+		const count = Number.isFinite(raw) && raw !== undefined && raw > 0 ? Math.floor(raw) : 0;
+		return { label, count, intensity: rainIntensity(count) };
+	});
 }
 
 export type MiniMapNodeKind = "subject" | "topic" | "idea";

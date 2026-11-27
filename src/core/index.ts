@@ -176,5 +176,8 @@ export * from "./today/tasks-view.ts";
 export { parseCssColor } from "./today/widgets.ts";
 export type { Rgb } from "./today/widgets.ts";
 
+// T117: weekly rain helpers (pure, browser-safe).
+export { rainIntensity, weekdayRainCounts } from "./today/widgets.ts";
+
 // T66: widget formatting and the deterministic mini-map layout. Pure/browser-safe.
 export * from "./today/widgets.ts";

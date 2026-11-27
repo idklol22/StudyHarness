@@ -17,7 +17,10 @@ export type WidgetId =
 	| "focus"
 	| "pond"
 	| "swirl"
-	| "clouds";
+	| "clouds"
+	| "dino"
+	| "notes"
+	| "rain";
 
 export type WidgetMeta = {
 	id: WidgetId;
@@ -42,6 +45,9 @@ export const WIDGET_REGISTRY: readonly WidgetMeta[] = [
 	{ id: "pond", label: "Water clock", preview: "Live water with the time in glass", allowedSizes: ["wide", "big", "sq"], defaultSize: "wide", defaultPage: "more", testId: "widget-pond" },
 	{ id: "swirl", label: "Swirl", preview: "A slow spiral", allowedSizes: ["sq", "wide", "big"], defaultSize: "sq", defaultPage: "more", testId: "widget-swirl" },
 	{ id: "clouds", label: "Clouds", preview: "Halftone clouds drifting", allowedSizes: ["wide", "big", "sq"], defaultSize: "wide", defaultPage: "more", testId: "widget-clouds" },
+	{ id: "dino", label: "Dino game", preview: "Jump the cacti. Space or tap", allowedSizes: ["wide", "big"], defaultSize: "wide", defaultPage: "more", testId: "widget-dino" },
+	{ id: "notes", label: "Notes", preview: "A scratchpad saved on this device", allowedSizes: ["wide", "big", "sq"], defaultSize: "wide", defaultPage: "more", testId: "widget-notes" },
+	{ id: "rain", label: "Rain · this week", preview: "Rain intensity from this week's tasks", allowedSizes: ["sq", "wide", "big"], defaultSize: "sq", defaultPage: "more", testId: "widget-rain" },
 ];
 
 export type WidgetLayoutState = {
@@ -58,7 +64,7 @@ export const DEFAULT_WIDGET_LAYOUT: WidgetLayoutState = {
 		study: ["readiness", "flashcards", "nextExam", "map", "continue"],
 		more: ["leastRead", "date", "focus"],
 	},
-	hidden: ["pond", "swirl", "clouds"],
+	hidden: ["pond", "swirl", "clouds", "dino", "notes", "rain"],
 	sizes: {},
 };
 

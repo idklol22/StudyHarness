@@ -142,6 +142,7 @@ describe("packWidgetLayout", () => {
 		assert.equal(placed.length, WIDGET_REGISTRY.length);
 		assert.deepEqual(placed.map((entry) => [entry.row, entry.col]), [
 			[0, 0], [1, 0], [1, 1], [2, 0], [4, 0], [5, 0], [6, 0], [6, 1], [7, 0], [8, 0], [9, 0],
+			[10, 0], [11, 0], [8, 1],
 		]);
 		const cells = new Set<string>();
 		for (const entry of placed) {

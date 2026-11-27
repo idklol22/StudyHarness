@@ -32,7 +32,10 @@ import {
 } from "@/src/core/today/widget-layout";
 import { MiniMap } from "./mini-map";
 import { CloudsWidget } from "./widgets/clouds-widget";
+import { DinoWidget } from "./widgets/dino-widget";
+import { NotesWidget } from "./widgets/notes-widget";
 import { PondWidget } from "./widgets/pond-widget";
+import { RainWidget } from "./widgets/rain-widget";
 import { SwirlWidget } from "./widgets/swirl-widget";
 import type { TodayWidgets } from "./types";
 import styles from "./widget-rail.module.css";
@@ -76,6 +79,9 @@ const TILE_CLASS: Partial<Record<WidgetId, string>> = {
 	pond: "p-0",
 	swirl: "p-0",
 	clouds: "p-0",
+	dino: "p-0",
+	notes: "p-0",
+	rain: "p-0",
 };
 
 type Drag = { x: number; y: number; left: number; page: 0 | 1; armed: boolean; pointerId: number };
@@ -902,6 +908,12 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 				return <SwirlWidget />;
 			case "clouds":
 				return <CloudsWidget />;
+			case "dino":
+				return <DinoWidget />;
+			case "notes":
+				return <NotesWidget />;
+			case "rain":
+				return <RainWidget date={date} />;
 			default:
 				return null;
 		}

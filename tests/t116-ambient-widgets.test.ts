@@ -87,10 +87,10 @@ describe("shouldAnimate", () => {
 
 describe("ambient registry", () => {
 	it("has the three new metas appended last to the existing registry", () => {
-		assert.equal(WIDGET_REGISTRY.length, 11);
+		assert.equal(WIDGET_REGISTRY.length, 14);
 		assert.deepEqual(ALL_IDS, [
 			"readiness", "flashcards", "nextExam", "map", "continue", "leastRead", "date", "focus",
-			"pond", "swirl", "clouds",
+			"pond", "swirl", "clouds", "dino", "notes", "rain",
 		]);
 		for (const expected of AMBIENT) {
 			const meta = WIDGET_REGISTRY.find((entry) => entry.id === expected.id);
@@ -100,7 +100,7 @@ describe("ambient registry", () => {
 	});
 
 	it("hides all three by default and keeps the invariant through duplicates", () => {
-		assert.deepEqual(DEFAULT_WIDGET_LAYOUT.hidden, ["pond", "swirl", "clouds"]);
+		assert.deepEqual(DEFAULT_WIDGET_LAYOUT.hidden, ["pond", "swirl", "clouds", "dino", "notes", "rain"]);
 		assertInvariant(DEFAULT_WIDGET_LAYOUT);
 		assertInvariant(readWidgetLayout(null));
 
@@ -129,7 +129,7 @@ describe("ambient registry", () => {
 		const all = packWidgetLayout(ALL_IDS, {});
 		assert.deepEqual(all.map((entry) => [entry.row, entry.col]), [
 			[0, 0], [1, 0], [1, 1], [2, 0], [4, 0], [5, 0], [6, 0], [6, 1],
-			[7, 0], [8, 0], [9, 0],
+			[7, 0], [8, 0], [9, 0], [10, 0], [11, 0], [8, 1],
 		]);
 		const visible = [...DEFAULT_WIDGET_LAYOUT.pages.study, ...DEFAULT_WIDGET_LAYOUT.pages.more];
 		assert.deepEqual(packWidgetLayout(visible, DEFAULT_WIDGET_LAYOUT.sizes).map((entry) => entry.id), visible);

@@ -52,10 +52,10 @@ describe("widget formatters", () => {
 });
 
 describe("ambient widget seam", () => {
-	it("keeps the pure colour helper on the core barrel and the registry at eleven ids", () => {
+	it("keeps the pure colour helper on the core barrel and the registry at fourteen ids", () => {
 		assert.deepEqual(parseCssColor("#abcdef", [0, 0, 0]), [171, 205, 239]);
-		assert.equal(WIDGET_REGISTRY.length, 11);
-		for (const id of ["pond", "swirl", "clouds"] as const) {
+		assert.equal(WIDGET_REGISTRY.length, 14);
+		for (const id of ["pond", "swirl", "clouds", "dino", "notes", "rain"] as const) {
 			assert.ok(WIDGET_REGISTRY.some((meta) => meta.id === id));
 		}
 	});
