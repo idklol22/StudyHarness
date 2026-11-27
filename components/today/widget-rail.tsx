@@ -189,9 +189,16 @@ const PICTURE_TINT_PREFIX = "lh.widget.picTint.";
 const PICTURE_BG_FALLBACK: Rgb = [5, 5, 5];
 const PICTURE_FG_FALLBACK: Rgb = [242, 242, 242];
 
-/** SVG ids cannot contain spaces, dots or path punctuation from file names. */
+/** SVG ids cannot contain spaces, dots or path punctuation from file names.
+ *  The FNV-1a suffix hashes the full name so `a b.png` and `a-b.png`, which
+ *  share the same sanitised stem, still get distinct filter ids. */
 function pictureFilterId(name: string): string {
-	return "lh-pic-" + name.replace(/[^a-zA-Z0-9_-]/g, "-");
+	let hash = 2166136261;
+	for (let i = 0; i < name.length; i += 1) {
+		hash = Math.imul(hash ^ name.charCodeAt(i), 16777619);
+	}
+	const suffix = (hash >>> 0).toString(36);
+	return `lh-pic-${name.replace(/[^a-zA-Z0-9_-]/g, "-")}-${suffix}`;
 }
 
 /** Read the two theme stops for the duotone filter, with numeric fallbacks. */
@@ -202,9 +209,10 @@ function pictureColors(): { bg: Rgb; fg: Rgb } {
 	};
 }
 
-function PictureTile({ name, label, onAspect }: {
+function PictureTile({ name, label, editing, onAspect }: {
 	name: string;
 	label: string;
+	editing: boolean;
 	onAspect: (name: string, w: number, h: number) => void;
 }) {
 	const host = useRef<HTMLDivElement>(null);
@@ -288,15 +296,17 @@ function PictureTile({ name, label, onAspect }: {
 				<span className={styles.pictureFallback ?? ""}>—</span>
 			)}
 			<span className={styles.pictureLabel ?? ""}>{label}</span>
-			<button
-				type="button"
-				className={`${styles.badge ?? ""} ${styles.tintButton ?? ""}`}
-				aria-label={`Tint ${name} to theme`}
-				aria-pressed={tint}
-				onClick={toggleTint}
-			>
-				{tint ? "◐" : "◑"}
-			</button>
+			{!editing && (
+				<button
+					type="button"
+					className={`${styles.badge ?? ""} ${styles.tintButton ?? ""}`}
+					aria-label={`Tint ${name} to theme`}
+					aria-pressed={tint}
+					onClick={toggleTint}
+				>
+					{tint ? "◐" : "◑"}
+				</button>
+			)}
 			{tint && (
 				<svg aria-hidden="true" width={0} height={0}>
 					<filter id={filterId}>
@@ -383,8 +393,6 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 	const [previewSizes, setPreviewSizes] = useState<Partial<Record<WidgetId, WidgetSize>>>({});
 	const [ghost, setGhost] = useState<{ id: WidgetId; x: number; y: number } | null>(null);
 	const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
-	/** Picture metas fetched from /api/today/widget-pictures (off by default). */
-	const [pictures, setPictures] = useState<{ name: string; label: string }[]>([]);
 	/** Non-null while a programmatic smooth scroll is in flight: the page it is heading to. */
 	const pendingRef = useRef<number | null>(null);
 	/** Timeout that finalises a pending scroll on browsers without `scrollend`. */
@@ -661,11 +669,6 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 					testId: "widget-pic:" + name,
 				}));
 				registerPictureWidgets(metas);
-				setPictures(metas.map((meta) => ({
-					id: meta.id,
-					name: nameFromPictureWidgetId(meta.id) ?? "",
-					label: meta.label,
-				})));
 				// Canonicalise through a no-op action so newly registered ids are
 				// added to hidden, while old stored layouts keep their pic choices.
 				setLayout((current) => widgetLayoutReducer(current, { type: "setPage", page: current.page }));
@@ -1120,7 +1123,7 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 				return <RainWidget date={date} />;
 			default: {
 				const name = nameFromPictureWidgetId(id);
-				return name === null ? null : <PictureTile name={name} label={pictureLabel(name)} onAspect={onPictureAspect} />;
+				return name === null ? null : <PictureTile name={name} label={pictureLabel(name)} editing={editing} onAspect={onPictureAspect} />;
 			}
 		}
 	};

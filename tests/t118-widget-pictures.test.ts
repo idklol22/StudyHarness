@@ -2,11 +2,18 @@
  * T118 — picture widgets: pure helpers, dynamic layout ids and the two API
  * routes. The routes run against a temporary LH_DATA_DIR (set before import so
  * config.ts resolves the widgets folder there).
+ *
+ * The edit-mode render assertion mounts the real WidgetRail: tsx uses the
+ * classic JSX transform (React must be a resolvable global) and cannot load
+ * CSS modules, so a node:module hook stubs them with a class-name proxy.
  */
+import React, { act } from "react";
+(globalThis as Record<string, unknown>).React = React;
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { registerHooks } from "node:module";
 import { describe, it } from "node:test";
 import { readFileSync } from "node:fs";
 import {
@@ -21,6 +28,7 @@ import {
 } from "../src/core/today/widget-pictures.ts";
 import {
 	DEFAULT_WIDGET_LAYOUT,
+	WIDGET_LAYOUT_STORAGE_KEY,
 	readWidgetLayout,
 	registerPictureWidgets,
 	widgetLayoutReducer,
@@ -221,7 +229,101 @@ describe("picture source wiring", () => {
 
 	it("defines the picture and tint classes in the local module only", () => {
 		assert.match(railCss, /\.pictureImg\s*\{/);
-		assert.match(railCss, /\.tintButton\s*\{/);
+		assert.match(railCss, /\.badge\.tintButton\s*\{/);
 		assert.match(railCss, /\.picture\s*\{/);
+	});
+});
+
+/* ── Render assertion: a picture tile in Edit mode ───────────────────────── */
+// CSS modules cannot be loaded by tsx; stub each class with its own key name.
+registerHooks({
+	load(url, context, nextLoad) {
+		if (url.endsWith(".css")) {
+			return {
+				format: "module",
+				shortCircuit: true,
+				source: "export default new Proxy({}, { get: (_, key) => String(key) });",
+			};
+		}
+		return nextLoad(url, context);
+	},
+});
+
+const { WidgetRail } = await import("../components/today/widget-rail.tsx");
+const { createRoot } = await import("react-dom/client");
+const { parseHTML } = await import("linkedom");
+
+/** Mount the real rail with one picture on More, then flip it into Edit mode. */
+describe("picture tile in Edit mode", () => {
+	it("hides the tint toggle but keeps the size/remove/resize badges reachable", async () => {
+		const dom = parseHTML("<!doctype html><html><body></body></html>");
+		const storage = new Map<string, string>([[WIDGET_LAYOUT_STORAGE_KEY, JSON.stringify({
+			page: 1,
+			pages: {
+				study: [...DEFAULT_WIDGET_LAYOUT.pages.study],
+				more: [...DEFAULT_WIDGET_LAYOUT.pages.more, "pic:photo.png"],
+			},
+			hidden: [...DEFAULT_WIDGET_LAYOUT.hidden],
+			sizes: {},
+		})]]);
+		const localStorage = {
+			getItem: (key: string) => storage.get(key) ?? null,
+			setItem: (key: string, value: string) => { storage.set(key, String(value)); },
+			removeItem: (key: string) => { storage.delete(key); },
+		};
+		Object.assign(dom.window, {
+			localStorage,
+			setTimeout: globalThis.setTimeout,
+			clearTimeout: globalThis.clearTimeout,
+			setInterval: globalThis.setInterval,
+			clearInterval: globalThis.clearInterval,
+		});
+		const originalFetch = globalThis.fetch;
+		Object.assign(globalThis, {
+			window: dom.window,
+			document: dom.document,
+			Element: dom.window.Element,
+			HTMLElement: dom.window.HTMLElement,
+			Node: dom.window.Node,
+			localStorage,
+			IS_REACT_ACT_ENVIRONMENT: true,
+			// The list fetch is irrelevant here; a silent failure is the safe path.
+			fetch: async () => { throw new Error("offline"); },
+		});
+
+		const host = dom.document.createElement("div");
+		dom.document.body.appendChild(host);
+		const root = createRoot(host);
+		const widgets = {
+			readiness: null, cardsDue: null, nextExam: null, continue: null, leastRead: null,
+		};
+		try {
+			await act(async () => {
+				root.render(React.createElement(WidgetRail, { date: "2026-11-27", widgets, width: 320 }));
+			});
+			await act(async () => { await new Promise<void>((resolve) => setImmediate(resolve)); });
+
+			const tile = () => dom.document.querySelector<HTMLElement>('[data-testid="widget-pic:photo.png"]');
+			const tint = () => tile()?.querySelector('[aria-label^="Tint "]');
+			assert.ok(tile(), "the persisted picture tile renders");
+			assert.ok(tint(), "outside Edit mode the tint toggle is present");
+
+			await act(async () => {
+				dom.document.querySelector('[data-testid="widget-edit"]')!
+					.dispatchEvent(new dom.window.Event("click", { bubbles: true }));
+			});
+			await act(async () => { await new Promise<void>((resolve) => setImmediate(resolve)); });
+
+			assert.equal(tint(), null, "Edit mode hides the tint toggle so it cannot cover the size badge");
+			for (const badge of ["remove", "size", "resize"]) {
+				const control = tile()?.querySelector(`[data-widget-badge="${badge}"]`);
+				assert.ok(control, `the ${badge} badge stays reachable in Edit mode`);
+				assert.equal(control!.getAttribute("data-widget-badge"), badge);
+			}
+		} finally {
+			await act(async () => { root.unmount(); });
+			host.remove();
+			globalThis.fetch = originalFetch;
+		}
 	});
 });

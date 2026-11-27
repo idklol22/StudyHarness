@@ -228,20 +228,6 @@
 	pointer-events:none;
 }
 
-/* The tint toggle reuses the badge look; it must stay clickable while editing. */
-.tintButton {
-	position:absolute;
-	z-index:3;
-	top:2px;
-	right:2px;
-	width:16px;
-	height:16px;
-	min-width:16px;
-	padding:0;
-	font-size:10px;
-	pointer-events:auto;
-}
-
 @media (prefers-reduced-motion: reduce) {
 	.notesArea { transition:none; }
 }
@@ -263,6 +249,27 @@
 	font-size:10px;
 	line-height:1;
 	cursor:pointer;
+	pointer-events:auto;
+}
+
+/* The tint toggle shares the badge look, but its real hit target is exactly
+   16x16 at a 2px inset. The doubled selector (declared after .badge) wins the
+   cascade over the badge's 18px height, padding and border. It is not rendered
+   in Edit mode, so it never covers the size/remove/resize badges there. */
+.badge.tintButton {
+	z-index:2;
+	top:2px;
+	right:2px;
+	box-sizing:border-box;
+	width:16px;
+	height:16px;
+	min-width:16px;
+	padding:0;
+	border:1px solid var(--color-border);
+	background:var(--color-card);
+	color:var(--color-card-foreground);
+	font-size:10px;
+	line-height:1;
 	pointer-events:auto;
 }
 
