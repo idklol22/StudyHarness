@@ -25,6 +25,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { MOTION_MS, glideDone, glideProgress, startGlide, type GlideState, type Vec3 } from "@/src/core/graph-3d-motion.ts";
 import { effectiveGraphPixelRatio, type PowerState } from "@/src/core";
+import { focusAction } from "../src/core/graph-3d-focus.ts";
 import type { CanvasData, GraphRenderSettings, RendererCallbacks } from "./graph-canvas.ts";
 import { clusterHue } from "./cluster-geometry.ts";
 import { subscribePowerState } from "./power-mode.ts";
@@ -84,6 +85,11 @@ export class Graph3DRenderer {
 	private visible: ReadonlySet<string> | null = null;
 	private clusterLabelOverride = new Map<string, string | null>();
 	private selectedId: string | null = null;
+	/** Click-to-focus: the canonical id (subject id or topic node id) currently framed by a
+	 *  first click. A second click of the same id opens; clearing it resets the sequence. */
+	private focusedId: string | null = null;
+	/** Timestamp of the last open, so the pointerup + dblclick pair cannot open twice. */
+	private lastOpenAt = 0;
 
 	// Per-data derived state (layout index space).
 	private labels: string[] = [];
@@ -217,8 +223,11 @@ export class Graph3DRenderer {
 		on(canvas, "keydown", (e) => this.onKey(e));
 		on(canvas, "dblclick" as keyof HTMLElementEventMap, ((e: MouseEvent) => {
 			if (!this.callbacks.onOpen) return;
+			// A second pointerup already opened this node; don't open it twice.
+			if (performance.now() - this.lastOpenAt < 350) return;
 			const { x, y } = this.local(e), i = this.pick(x, y);
 			if (i < 0 || this.layout.kind[i] === NODE_ROOT) return;
+			this.lastOpenAt = performance.now();
 			this.callbacks.onOpen(this.layout.ids[i]!, this.layout.kind[i] === NODE_HUB ? this.layout.group[i]! : null);
 		}) as never);
 		on(canvas, "webglcontextlost" as keyof HTMLElementEventMap, ((e: Event) => { e.preventDefault(); this.callbacks.onUnavailable?.("The graphics context was lost."); }) as never);
@@ -343,6 +352,22 @@ export class Graph3DRenderer {
 	}
 	private applySelected(id: string | null): void { this.selectedId = id; this.focusFor(); this.colorsDirty = this.geometryDirty = this.labelsDirty = true; this.kick(); }
 	private isStructural(i: number): boolean { return i >= 0 && (this.layout.kind[i] === NODE_HUB || this.layout.kind[i] === NODE_ROOT); }
+
+	/**
+	 * Focus a subject by id (the left panel's activate action). The canonical node is the subject's
+	 * hub; when the subject is absent from the current graph there is nothing to frame. Mirrors the
+	 * hub-click focus flow so the scope card and the composer pick appear, and marks the subject as
+	 * already focused so the next activation opens it.
+	 */
+	focusSubject(subjectId: string): void {
+		const hub = this.layout.indexOf(hubId(subjectId));
+		if (hub < 0) return;
+		if (!this.selectedId) this.selectionCamera = { position: this.camera.position.clone(), target: this.controls.target.clone() };
+		this.applySelected(this.layout.ids[hub]!);
+		this.focusOnNode(hub, true);
+		this.focusedId = subjectId;
+		this.callbacks.onHub?.(subjectId);
+	}
 
 	/** Recenter: glide back to Knowledge and frame the whole graph. */
 	fit(): void {
@@ -873,16 +898,41 @@ export class Graph3DRenderer {
 		const { x, y } = this.local(e);
 		if (Math.hypot(x - d.x, y - d.y) > 5 || performance.now() - d.t > 600) return; // a drag, not a click
 		const i = this.pick(x, y);
-		// Clicking empty space clears the selection but leaves the camera where it is (Escape restores it).
-		if (i < 0) { this.callbacks.onStageClick(); this.applySelected(null); return; }
+		// Clicking empty space clears the selection and focus; the camera glides back to where this
+		// episode began (Escape does the same). Resetting focusedId means the next click focuses again.
+		if (i < 0) {
+			this.callbacks.onStageClick();
+			this.applySelected(null);
+			this.restoreSelectionCamera();
+			this.focusedId = null;
+			return;
+		}
+		const kind = this.layout.kind[i];
+		const isHub = kind === NODE_HUB;
+		const isTopic = this.topicIds.has(this.layout.ids[i]!);
+		// Subjects and topics: the first click frames the cluster, a second click of the same,
+		// still-focused node opens it (double-click always opens, handled below). Ideas keep the
+		// ordinary select/focus behaviour; the centre never opens.
+		if (kind !== NODE_ROOT && (isHub || isTopic)) {
+			const canonicalId = isHub ? this.layout.group[i]! : this.layout.ids[i]!;
+			const action = focusAction(this.focusedId, canonicalId, false);
+			if (action === "open") {
+				this.focusedId = null;
+				this.lastOpenAt = performance.now();
+				this.callbacks.onOpen?.(this.layout.ids[i]!, isHub ? this.layout.group[i]! : null);
+				return;
+			}
+			// Still focused: the next click of this same node opens it. Escape / empty-space clears this.
+			this.focusedId = canonicalId;
+		}
 		// Remember where the camera was when this selection episode began (one step back for Escape).
 		if (!this.selectedId) this.selectionCamera = { position: this.camera.position.clone(), target: this.controls.target.clone() };
 		this.applySelected(this.layout.ids[i]!);
-		const card = this.layout.kind[i] !== NODE_ROOT; // subject/topic/idea always gets an info card
+		const card = kind !== NODE_ROOT; // subject/topic/idea always gets an info card
 		this.focusOnNode(i, card);
 		// The centre and topic hubs are structure, not ideas: they focus their branch but open no card.
-		if (this.layout.kind[i] === NODE_HUB && this.callbacks.onHub) { this.callbacks.onHub(this.layout.group[i]!); return; }
-		if (this.layout.kind[i] === NODE_HUB || this.layout.kind[i] === NODE_ROOT) { this.callbacks.onStageClick(); return; }
+		if (isHub && this.callbacks.onHub) { this.callbacks.onHub(this.layout.group[i]!); return; }
+		if (kind === NODE_HUB || kind === NODE_ROOT) { this.callbacks.onStageClick(); return; }
 		// The card anchors where the idea is gliding to: right of centre, clear of the card itself.
 		const k = this.instanceOf[i]!, s = this.screen[k], rect = this.canvas.getBoundingClientRect();
 		this.callbacks.onSelect(this.selectedId!, { x: rect.width / 2 + (card ? this.infoCardShiftPx(rect.width) : 0), y: rect.height / 2 + (s?.r ?? 8) });
@@ -911,6 +961,7 @@ export class Graph3DRenderer {
 				this.callbacks.onStageClick();
 				this.applySelected(null);
 				this.restoreSelectionCamera();
+				this.focusedId = null;
 				return;
 			}
 			default: handled = false;

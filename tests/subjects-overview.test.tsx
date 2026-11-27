@@ -137,7 +137,7 @@ describe("T77 subjects overview markup", () => {
 		const code = source("../components/study/subjects-overview.tsx");
 		assert.match(code, /lh:subjects\.panel-collapsed\.v1/);
 		assert.match(code, /lh\.subjects\.graph-view\.v1/);
-		assert.match(code, /<Knowledge3D embedded \/>/);
+		assert.match(code, /<Knowledge3D embedded[ />]/);
 		assert.match(code, /<SubjectMap \/>/);
 	});
 

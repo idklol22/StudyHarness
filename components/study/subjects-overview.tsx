@@ -7,7 +7,7 @@
  * static-rendered (no router, no WebGL, no browser) like the other UI views.
  */
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useServerEvent } from "@/components/server-events";
@@ -50,6 +50,12 @@ export interface SubjectsOverviewViewProps {
 	onAddSubject: () => void;
 	onCancelAdd: () => void;
 	onCreateSubject: (name: string) => void;
+	/** 3D view: the subject currently framed by a first click (null = none). */
+	focusedSubjectId?: string | null;
+	/** 3D view: a first click frames the subject; a second click of the same one opens it. */
+	onSubjectActivate?: (id: string) => void;
+	/** 3D view: double-click opens the subject page straight away. */
+	onSubjectOpen?: (id: string) => void;
 }
 
 /** The pure markup: one subject row per subject, no topics or chats nested here. */
@@ -69,6 +75,9 @@ export function SubjectsOverviewView({
 	onAddSubject,
 	onCancelAdd,
 	onCreateSubject,
+	focusedSubjectId,
+	onSubjectActivate,
+	onSubjectOpen,
 }: SubjectsOverviewViewProps) {
 	return (
 		<div
@@ -125,6 +134,7 @@ export function SubjectsOverviewView({
 						)}
 						{library.subjects.map((s) => {
 							const active = pathname === `/subjects/${s.id}`;
+							const focused = view === "3d" && focusedSubjectId === s.id;
 							const totals = subjectFileTotals(
 								library.materials.filter((m) => m.scope.subjectId === s.id),
 								progress[s.id] ?? [],
@@ -135,9 +145,13 @@ export function SubjectsOverviewView({
 									href={`/subjects/${s.id}`}
 									aria-current={active ? "page" : undefined}
 									data-testid={`subject-row-${s.id}`}
+									data-focused={focused ? "true" : undefined}
+									onClick={view === "3d" ? (e) => { e.preventDefault(); onSubjectActivate?.(s.id); } : undefined}
+									onKeyDown={view === "3d" ? (e) => { if (e.key === "Enter") { e.preventDefault(); onSubjectActivate?.(s.id); } } : undefined}
+									onDoubleClick={view === "3d" ? (e) => { e.preventDefault(); onSubjectOpen?.(s.id); } : undefined}
 									className={cn(
 										"flex min-h-11 items-center gap-2 rounded-lg px-2.5 py-2",
-										active ? "bg-accent text-foreground" : "hover:bg-accent/60",
+										focused ? "bg-accent text-foreground" : active ? "bg-accent text-foreground" : "hover:bg-accent/60",
 									)}
 								>
 									<span
@@ -208,6 +222,7 @@ export function SubjectsOverviewView({
 /** The connected page: library + per-subject progress, persisted panel/view preferences. */
 export function SubjectsOverview() {
 	const pathname = usePathname();
+	const router = useRouter();
 	const { library, refresh } = useLibrary();
 	// useLibrary swaps its initial emptyLibrary() object on the first payload; identity is
 	// the honest "loaded" signal (an empty library is a valid, loaded answer).
@@ -219,6 +234,21 @@ export function SubjectsOverview() {
 	const [mounted, setMounted] = useState(false);
 	const [narrow, setNarrow] = useState(false);
 	const [adding, setAdding] = useState(false);
+	/** T110: the subject focused by the first click (list row or 3D hub). A second
+	 *  click of the same subject, or double-click / Enter again, opens its page. */
+	const [focusedSubjectId, setFocusedSubjectId] = useState<string | null>(null);
+	/** Monotonic token: every new focus (including re-focusing the same id after a clear)
+	 *  gets a distinct value so the renderer's effect always runs. */
+	const [focusToken, setFocusToken] = useState(0);
+
+	const onSubjectActivate = useCallback((id: string) => {
+		if (focusedSubjectId === id) { router.push(`/subjects/${id}`); return; }
+		setFocusedSubjectId(id);
+		setFocusToken((n) => n + 1);
+	}, [focusedSubjectId, router]);
+	const onSubjectOpen = useCallback((id: string) => { router.push(`/subjects/${id}`); }, [router]);
+	/** The renderer syncs focus back: a hub click sets the subject, stage click/Escape clears it. */
+	const onFocusChange = useCallback((id: string | null) => { setFocusedSubjectId(id); }, []);
 
 	useEffect(() => {
 		setMounted(true);
@@ -279,14 +309,20 @@ export function SubjectsOverview() {
 		}).then(() => { setAdding(false); refresh(); }).catch(() => {});
 	}, [refresh]);
 
+	const focusRequest = useMemo(
+		() => focusedSubjectId ? { subjectId: focusedSubjectId, token: focusToken } : null,
+		[focusedSubjectId, focusToken],
+	);
 	// An empty library has no graph to draw: the view's overlay owns the copy.
 	// Not mounting SubjectMap here keeps its Home-only "Start a chat below"
 	// overlay off this page (SubjectMap itself stays unchanged).
 	const graph = useMemo(
 		() => libraryLoaded && library.subjects.length === 0
 			? null
-			: view === "3d" ? <Knowledge3D embedded /> : <SubjectMap />,
-		[libraryLoaded, library.subjects.length, view],
+			: view === "3d"
+				? <Knowledge3D embedded focusRequest={focusRequest} focusedSubjectId={focusedSubjectId} onFocusChange={onFocusChange} />
+				: <SubjectMap />,
+		[libraryLoaded, library.subjects.length, view, focusRequest, focusedSubjectId, onFocusChange],
 	);
 
 	return (
@@ -306,6 +342,9 @@ export function SubjectsOverview() {
 			onAddSubject={() => setAdding(true)}
 			onCancelAdd={() => setAdding(false)}
 			onCreateSubject={createSubject}
+			focusedSubjectId={focusedSubjectId}
+			onSubjectActivate={onSubjectActivate}
+			onSubjectOpen={onSubjectOpen}
 		/>
 	);
 }
