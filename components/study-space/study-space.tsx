@@ -47,6 +47,8 @@ import noteStyles from "./tiles/note-tile.module.css";
 // T130: the real chat renderer registers at module load; placeholder first,
 // this import last, so last-registration-wins installs ChatTile for "chat".
 import "./tiles/chat-tile.tsx";
+import "./tiles/pdf-tile.tsx";
+import "./tiles/slides-tile.tsx";
 import styles from "./study-space.module.css";
 
 export { STUDY_SPACE_STORAGE_KEY };
