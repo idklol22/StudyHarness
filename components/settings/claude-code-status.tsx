@@ -14,7 +14,14 @@ export function claudeCodeStatusLabel(status: ClaudeCodeStatus | null): string {
 	}
 }
 
-export function ClaudeCodeInstallationStatus() {
+export function ClaudeCodeInstallationStatus({
+	/** Supplied by the settings dialog: the record-backed toggle writes
+	 *  through its single `write()` seam instead of its own PUT. Absent in
+	 *  standalone renders (the version-probe surface owns its own route). */
+	onEnabledChange,
+}: {
+	onEnabledChange?: (next: boolean) => boolean | Promise<boolean>;
+}) {
 	const [enabled, setEnabled] = useState(false);
 	const [loaded, setLoaded] = useState(false);
 	const [saving, setSaving] = useState(false);
@@ -56,6 +63,14 @@ export function ClaudeCodeInstallationStatus() {
 		setSaving(true);
 		setError(null);
 		try {
+			if (onEnabledChange) {
+				const accepted = await onEnabledChange(next);
+				if (accepted === false) throw new Error("settings write failed");
+				// Only the acknowledged record is canonical: re-read it rather
+				// than painting the clicked value optimistically.
+				if (!controller.signal.aborted) await read();
+				return;
+			}
 			const response = await fetch("/api/settings/claudeCode", { method: "PUT", headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({ enabled: next }), signal: controller.signal });
 			if (!response.ok) throw new Error("settings write failed");

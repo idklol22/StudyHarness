@@ -22,12 +22,14 @@ import { installModalDom } from "./modal-dom.ts";
 
 let root: Root | undefined;
 let restore: (() => void) | undefined;
+let restoreGlobals: (() => void) | undefined;
 const originalFetch = globalThis.fetch;
 
 afterEach(async () => {
 	await act(async () => root?.unmount()); root = undefined;
 	await new Promise(resolve => setTimeout(resolve, 5));
 	restore?.(); restore = undefined;
+	restoreGlobals?.(); restoreGlobals = undefined;
 	globalThis.fetch = originalFetch;
 });
 
@@ -153,6 +155,34 @@ it("the Settings rail button opens the dialog in place, without navigating to /s
 	const saved = new Map(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
 	Object.assign(globalThis, globals);
 	restore = installModalDom(dom);
+	restoreGlobals = () => {
+		for (const [key, descriptor] of saved) {
+			if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+			else Reflect.deleteProperty(globalThis, key);
+		}
+	};
+	// linkedom has no location/href of its own, so an `undefined === undefined`
+	// check would be vacuous. Install browser-like navigation spies instead.
+	const navigations: string[] = [];
+	const locationDescriptor = Object.getOwnPropertyDescriptor(dom.window, "location");
+	const historyDescriptor = Object.getOwnPropertyDescriptor(dom.window, "history");
+	Object.defineProperty(dom.window, "location", {
+		configurable: true,
+		value: {
+			href: "https://app.test/chat/new",
+			assign: (url: string) => navigations.push(`assign:${url}`),
+			replace: (url: string) => navigations.push(`replace:${url}`),
+		},
+	});
+	Object.defineProperty(dom.window, "history", {
+		configurable: true,
+		value: {
+			state: null,
+			length: 1,
+			pushState: (...args: unknown[]) => navigations.push(`pushState:${String(args[2])}`),
+			replaceState: (...args: unknown[]) => navigations.push(`replaceState:${String(args[2])}`),
+		},
+	});
 	globalThis.fetch = (async (input: unknown) => {
 		const path = String(input);
 		if (path === "/api/settings") return Response.json({ settings: { version: 1 } });
@@ -172,8 +202,12 @@ it("the Settings rail button opens the dialog in place, without navigating to /s
 	const button = document.querySelector<HTMLElement>("nav [aria-label='Settings']")!;
 	assert.equal(button.tagName, "BUTTON", "the rail's Settings item is a button, not an anchor");
 	assert.equal(button.hasAttribute("href"), false);
-	const before = dom.window.location?.href;
 	await act(async () => button.click());
 	assert.ok(document.querySelector('[data-testid="settings-dialog"]'), "clicking it opened the settings dialog");
-	assert.equal(dom.window.location?.href, before, "no navigation happened");
+	assert.deepEqual(navigations, [], "no router, location or history navigation happened");
+	assert.equal(dom.window.location.href, "https://app.test/chat/new");
+	if (locationDescriptor) Object.defineProperty(dom.window, "location", locationDescriptor);
+	else Reflect.deleteProperty(dom.window, "location");
+	if (historyDescriptor) Object.defineProperty(dom.window, "history", historyDescriptor);
+	else Reflect.deleteProperty(dom.window, "history");
 });

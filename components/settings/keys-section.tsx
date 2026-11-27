@@ -373,8 +373,12 @@ export function KeysSection({
 	 *  while mounted too — the settings dialog's while-open retarget
 	 *  pattern. undefined = nothing seeded. */
 	initialRow,
+	/** The dialog's single writer for the record-backed Claude Code toggle.
+	 *  Standalone KeysSection renders (without a dialog) keep its own PUT. */
+	onClaudeCodeChange,
 }: {
 	initialRow?: string;
+	onClaudeCodeChange?: (next: { enabled?: boolean }) => boolean | Promise<boolean>;
 }) {
 	const [statuses, setStatuses] = useState<AuthKeyStatus[] | null>(null);
 	const [providers, setProviders] = useState<ProviderKeyInfo[] | undefined>(undefined);
@@ -604,7 +608,7 @@ export function KeysSection({
 			</SettingsGroup>
 
 			<SettingsGroup label="External CLI" testid="group-external-cli">
-				<ClaudeCodeInstallationStatus />
+				<ClaudeCodeInstallationStatus onEnabledChange={(on) => onClaudeCodeChange?.({ enabled: on }) ?? true} />
 			</SettingsGroup>
 
 			{(["Dictation", "Search"] as const).map((label) => <SettingsGroup key={label} label={label} testid={label === "Dictation" ? "group-dictation" : "group-search"}>
