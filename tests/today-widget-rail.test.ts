@@ -12,6 +12,7 @@ import {
 	WIDGET_PAGE_GUTTER,
 	WIDGET_REGISTRY,
 	readWidgetLayout,
+	registerPictureWidgets,
 	widgetPageAfterDrag,
 	widgetPageFromOffset,
 	widgetScrollOffset,
@@ -126,6 +127,26 @@ describe("widget layout state", () => {
 		const state = { ...DEFAULT_WIDGET_LAYOUT, page: 1 as const };
 		assert.equal(writeWidgetLayout(state), JSON.stringify(state));
 		assert.deepEqual(readWidgetLayout(writeWidgetLayout(state)), state);
+	});
+	it("keeps dynamic picture ids through a serialisation round-trip", () => {
+		registerPictureWidgets([{
+			id: "pic:my photo.png",
+			label: "my photo",
+			preview: "Picture: my photo.png",
+			allowedSizes: ["sq", "wide", "big"],
+			defaultSize: "sq",
+			defaultPage: "more",
+			testId: "widget-pic:my photo.png",
+		}]);
+		const withPic = readWidgetLayout(JSON.stringify({
+			...DEFAULT_WIDGET_LAYOUT,
+			pages: { study: [...DEFAULT_WIDGET_LAYOUT.pages.study], more: [...DEFAULT_WIDGET_LAYOUT.pages.more, "pic:my photo.png"] },
+			hidden: DEFAULT_WIDGET_LAYOUT.hidden.filter((id) => id !== "rain"),
+		}));
+		assert.ok(withPic.pages.more.includes("pic:my photo.png"));
+		const round = readWidgetLayout(writeWidgetLayout(withPic));
+		assert.ok(round.pages.more.includes("pic:my photo.png"));
+		assert.equal(new Set([...round.pages.study, ...round.pages.more, ...round.hidden]).size, WIDGET_REGISTRY.length + 1);
 	});
 });
 

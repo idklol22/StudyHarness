@@ -176,6 +176,18 @@ export * from "./today/tasks-view.ts";
 export { parseCssColor } from "./today/widgets.ts";
 export type { Rgb } from "./today/widgets.ts";
 
+// T118: picture widget names/ids/size/MIME helpers (pure, browser-safe).
+export {
+	IMAGE_EXTENSIONS,
+	isImageName,
+	isSafePictureName,
+	pictureWidgetId,
+	nameFromPictureWidgetId,
+	pictureSizeFromAspect,
+	pictureMime,
+	pictureLabel,
+} from "./today/widget-pictures.ts";
+
 // T117: weekly rain helpers (pure, browser-safe).
 export { rainIntensity, weekdayRainCounts } from "./today/widgets.ts";
 

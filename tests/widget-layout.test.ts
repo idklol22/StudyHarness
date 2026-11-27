@@ -12,7 +12,9 @@ import {
 	activeWidgetPages,
 	packWidgetLayout,
 	readWidgetLayout,
+	registerPictureWidgets,
 	widgetLayoutReducer,
+	widgetMetas,
 	widgetSize,
 	writeWidgetLayout,
 	type WidgetId,
@@ -198,6 +200,67 @@ describe("persistence", () => {
 		const raw = writeWidgetLayout(edited);
 		assert.deepEqual(readWidgetLayout(raw), edited);
 		assertInvariant(readWidgetLayout(raw));
+	});
+});
+
+describe("picture ids in the layout", () => {
+	const PIC = "pic:photo.png" as WidgetId;
+
+	it("accepts dynamic picture ids through toggle, reorder, resize and cycleSize", () => {
+		const PIC = "pic:photo.png" as WidgetId;
+		// The rail registers metas first; canonicalLayout then hides the new id,
+		// so a toggle shows it (matching the real mount flow).
+		registerPictureWidgets([{
+			id: PIC,
+			label: "Photo",
+			preview: "Picture: photo.png",
+			allowedSizes: ["sq", "wide", "big"],
+			defaultSize: "sq",
+			defaultPage: "more",
+			testId: "widget-pic:photo.png",
+		}]);
+		const seeded = widgetLayoutReducer(DEFAULT_WIDGET_LAYOUT, { type: "setPage", page: 0 });
+		assert.equal(seeded.hidden.includes(PIC), true);
+		const on = widgetLayoutReducer(seeded, { type: "toggle", id: PIC, page: "more" });
+		assert.equal(on.pages.more.includes(PIC), true);
+		assert.equal(widgetSize(PIC, {}), "sq", "unregistered picture falls back to square");
+
+		const resized = widgetLayoutReducer(on, { type: "resize", id: PIC, size: "wide" });
+		assert.equal(widgetSize(PIC, resized.sizes), "wide");
+		const reordered = widgetLayoutReducer(resized, { type: "reorder", id: PIC, page: "more", before: "date" });
+		assert.equal(reordered.pages.more[reordered.pages.more.indexOf("date") - 1], PIC, "inserted before date");
+		const cycled = widgetLayoutReducer(reordered, { type: "cycleSize", id: PIC });
+		assert.equal(widgetSize(PIC, cycled.sizes), "big");
+
+		for (const state of [on, resized, reordered, cycled]) {
+			const ids = idsOf(state);
+			assert.equal(ids.length, WIDGET_REGISTRY.length + 1);
+			assert.equal(new Set(ids).size, ids.length, "every id appears exactly once");
+		}
+	});
+
+	it("registered picture metas join the picker and keep the exactly-once invariant", () => {
+		registerPictureWidgets([{
+			id: PIC,
+			label: "Photo",
+			preview: "Picture: photo.png",
+			allowedSizes: ["sq", "wide", "big"],
+			defaultSize: "wide",
+			defaultPage: "more",
+			testId: "widget-pic:photo.png",
+		}]);
+		assert.equal(widgetMetas().some((meta) => meta.id === PIC), true);
+		assert.equal(widgetSize(PIC, {}), "wide", "registered default size wins");
+
+		const state = readWidgetLayout(JSON.stringify({
+			...DEFAULT_WIDGET_LAYOUT,
+			pages: { study: [...DEFAULT_WIDGET_LAYOUT.pages.study], more: [PIC, ...DEFAULT_WIDGET_LAYOUT.pages.more] },
+			hidden: [...DEFAULT_WIDGET_LAYOUT.hidden],
+		}));
+		const ids = idsOf(state);
+		assert.equal(new Set(ids).size, ids.length);
+		assert.equal(ids.filter((id) => id === PIC).length, 1);
+		assert.equal(state.pages.more.at(0), PIC);
 	});
 });
 

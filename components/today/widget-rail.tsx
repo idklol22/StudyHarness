@@ -10,15 +10,28 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
-import { formatCountdown, formatCount, formatDateTile, formatPercent, formatTimer } from "@/src/core";
+import {
+	formatCountdown,
+	formatCount,
+	formatDateTile,
+	formatPercent,
+	formatTimer,
+	isSafePictureName,
+	nameFromPictureWidgetId,
+	pictureLabel,
+	pictureSizeFromAspect,
+	pictureWidgetId,
+} from "@/src/core";
 import {
 	DEFAULT_WIDGET_LAYOUT,
 	WIDGET_LAYOUT_STORAGE_KEY,
 	WIDGET_PAGE_GUTTER,
-	WIDGET_REGISTRY,
 	activeWidgetPages,
 	readWidgetLayout,
+	registerPictureWidgets,
+	widgetAllowedSizes,
 	widgetLayoutReducer,
+	widgetMetas,
 	widgetPageAfterDrag,
 	widgetPageFromOffset,
 	widgetScrollOffset,
@@ -28,6 +41,7 @@ import {
 	type WidgetId,
 	type WidgetLayoutAction,
 	type WidgetLayoutState,
+	type WidgetMeta,
 	type WidgetSize,
 } from "@/src/core/today/widget-layout";
 import { MiniMap } from "./mini-map";
@@ -37,6 +51,7 @@ import { NotesWidget } from "./widgets/notes-widget";
 import { PondWidget } from "./widgets/pond-widget";
 import { RainWidget } from "./widgets/rain-widget";
 import { SwirlWidget } from "./widgets/swirl-widget";
+import { cssVar, parseCssColor, type Rgb } from "./widgets/shared";
 import type { TodayWidgets } from "./types";
 import styles from "./widget-rail.module.css";
 
@@ -169,6 +184,138 @@ function dropTargetFromPoint(x: number, y: number, target?: EventTarget | null):
 	return dropTargetFromElement(underneath) ?? dropTargetFromElement(target instanceof Element ? target : null);
 }
 
+/* T118 — picture tiles served from <data>/widgets. */
+const PICTURE_TINT_PREFIX = "lh.widget.picTint.";
+const PICTURE_BG_FALLBACK: Rgb = [5, 5, 5];
+const PICTURE_FG_FALLBACK: Rgb = [242, 242, 242];
+
+/** SVG ids cannot contain spaces, dots or path punctuation from file names. */
+function pictureFilterId(name: string): string {
+	return "lh-pic-" + name.replace(/[^a-zA-Z0-9_-]/g, "-");
+}
+
+/** Read the two theme stops for the duotone filter, with numeric fallbacks. */
+function pictureColors(): { bg: Rgb; fg: Rgb } {
+	return {
+		bg: parseCssColor(cssVar("--background", ""), PICTURE_BG_FALLBACK),
+		fg: parseCssColor(cssVar("--foreground", ""), PICTURE_FG_FALLBACK),
+	};
+}
+
+function PictureTile({ name, label, onAspect }: {
+	name: string;
+	label: string;
+	onAspect: (name: string, w: number, h: number) => void;
+}) {
+	const host = useRef<HTMLDivElement>(null);
+	const aspectRef = useRef(onAspect);
+	aspectRef.current = onAspect;
+	const [src, setSrc] = useState<string | null>(null);
+	const [broken, setBroken] = useState(false);
+	const [tint, setTint] = useState<boolean>(() => {
+		try {
+			return typeof window !== "undefined" && typeof window.localStorage !== "undefined"
+				&& window.localStorage.getItem(PICTURE_TINT_PREFIX + name) === "1";
+		} catch {
+			return false;
+		}
+	});
+	const [colors, setColors] = useState(pictureColors);
+
+	const url = `/api/today/widget-pictures/${encodeURIComponent(name)}`;
+	// The src is assigned only once the tile becomes visible: a GIF off-page is
+	// never fetched. Afterwards the observer stops watching this tile.
+	useEffect(() => {
+		setSrc(null);
+		setBroken(false);
+		const element = host.current;
+		if (!element) return;
+		if (typeof IntersectionObserver === "undefined") {
+			setSrc(url);
+			return;
+		}
+		const observer = new IntersectionObserver((entries) => {
+			if (entries.some((entry) => entry.isIntersecting)) {
+				setSrc(url);
+				observer.disconnect();
+			}
+		});
+		observer.observe(element);
+		return () => observer.disconnect();
+	}, [url]);
+
+	// Theme changes swap the token values on <html>; re-read both stops so the
+	// duotone follows the active theme without a page reload.
+	useEffect(() => {
+		if (typeof document === "undefined" || typeof MutationObserver === "undefined") return;
+		const observer = new MutationObserver(() => setColors(pictureColors()));
+		observer.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class", "data-theme"] });
+		return () => observer.disconnect();
+	}, []);
+
+	const toggleTint = (): void => {
+		setTint((current) => {
+			const next = !current;
+			try {
+				window.localStorage.setItem(PICTURE_TINT_PREFIX + name, next ? "1" : "0");
+			} catch {
+				// Private browsing / denied storage never blocks the toggle.
+			}
+			return next;
+		});
+	};
+
+	const filterId = pictureFilterId(name);
+	const tableValues = `${colors.bg[0] / 255} ${colors.fg[0] / 255}`;
+	return (
+		<div ref={host} className={styles.picture ?? ""}>
+			{src && !broken ? (
+				<img
+					src={src}
+					alt=""
+					loading="lazy"
+					className={styles.pictureImg ?? ""}
+					style={tint ? { filter: `url(#${filterId})` } : undefined}
+					onError={() => setBroken(true)}
+					onLoad={(event) => {
+						const img = event.currentTarget;
+						if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+							aspectRef.current(name, img.naturalWidth, img.naturalHeight);
+						}
+					}}
+				/>
+			) : (
+				<span className={styles.pictureFallback ?? ""}>—</span>
+			)}
+			<span className={styles.pictureLabel ?? ""}>{label}</span>
+			<button
+				type="button"
+				className={`${styles.badge ?? ""} ${styles.tintButton ?? ""}`}
+				aria-label={`Tint ${name} to theme`}
+				aria-pressed={tint}
+				onClick={toggleTint}
+			>
+				{tint ? "◐" : "◑"}
+			</button>
+			{tint && (
+				<svg aria-hidden="true" width={0} height={0}>
+					<filter id={filterId}>
+						<feColorMatrix
+							type="matrix"
+							values="0.3 0.59 0.11 0 0  0.3 0.59 0.11 0 0  0.3 0.59 0.11 0 0  0 0 0 1 0"
+						/>
+						<feComponentTransfer>
+							<feFuncR type="table" tableValues={tableValues} />
+							<feFuncG type="table" tableValues={tableValues} />
+							<feFuncB type="table" tableValues={tableValues} />
+						</feComponentTransfer>
+					</filter>
+				</svg>
+			)}
+		</div>
+	);
+}
+
 function FocusTile() {
 	const [seconds, setSeconds] = useState(FOCUS_START);
 	const [running, setRunning] = useState(false);
@@ -236,6 +383,8 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 	const [previewSizes, setPreviewSizes] = useState<Partial<Record<WidgetId, WidgetSize>>>({});
 	const [ghost, setGhost] = useState<{ id: WidgetId; x: number; y: number } | null>(null);
 	const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+	/** Picture metas fetched from /api/today/widget-pictures (off by default). */
+	const [pictures, setPictures] = useState<{ name: string; label: string }[]>([]);
 	/** Non-null while a programmatic smooth scroll is in flight: the page it is heading to. */
 	const pendingRef = useRef<number | null>(null);
 	/** Timeout that finalises a pending scroll on browsers without `scrollend`. */
@@ -487,6 +636,61 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 			// Corrupt or unavailable storage must never blank the rail.
 		}
 	}, [layout]);
+
+	// T118 — one list request on mount. Registering the metas makes pictures
+	// appear in Edit → Add on More; canonicalLayout then keeps each id exactly
+	// once, hiding the new ones without touching any persisted choice. A failed
+	// or empty fetch is indistinguishable: simply no picture tiles.
+	useEffect(() => {
+		let alive = true;
+		const load = async (): Promise<void> => {
+			try {
+				if (typeof fetch !== "function") return;
+				const response = await fetch("/api/today/widget-pictures", { cache: "no-store" });
+				if (!response.ok) return;
+				const body = await response.json() as { pictures?: unknown };
+				if (!alive || !Array.isArray(body.pictures)) return;
+				const names = body.pictures.filter((name): name is string => typeof name === "string" && isSafePictureName(name));
+				const metas: WidgetMeta[] = names.map((name) => ({
+					id: pictureWidgetId(name) as WidgetId,
+					label: pictureLabel(name),
+					preview: "Picture: " + name,
+					allowedSizes: ["sq", "wide", "big"],
+					defaultSize: "sq",
+					defaultPage: "more",
+					testId: "widget-pic:" + name,
+				}));
+				registerPictureWidgets(metas);
+				setPictures(metas.map((meta) => ({
+					id: meta.id,
+					name: nameFromPictureWidgetId(meta.id) ?? "",
+					label: meta.label,
+				})));
+				// Canonicalise through a no-op action so newly registered ids are
+				// added to hidden, while old stored layouts keep their pic choices.
+				setLayout((current) => widgetLayoutReducer(current, { type: "setPage", page: current.page }));
+			} catch {
+				// Never surface a fetch/parse failure as an error tile.
+			}
+		};
+		void load();
+		return () => { alive = false; };
+	}, []);
+
+	/**
+	 * The image's natural aspect is the first-load size hint. An explicit
+	 * stored size always wins; otherwise the aspect overrides the sq default.
+	 */
+	const onPictureAspect = useCallback((name: string, w: number, h: number): void => {
+		const id = pictureWidgetId(name) as WidgetId;
+		const size = pictureSizeFromAspect(w, h);
+		const meta = widgetMetas().find((entry) => entry.id === id);
+		if (meta && meta.defaultSize !== size) registerPictureWidgets([{ ...meta, defaultSize: size }]);
+		setLayout((current) => {
+			if (current.sizes[id] !== undefined || widgetSize(id, current.sizes) === size) return current;
+			return widgetLayoutReducer(current, { type: "resize", id, size });
+		});
+	}, []);
 
 	// A page emptied by the editor is hidden outside edit mode; clamp to the
 	// last visible page and persist that choice through the same reducer.
@@ -756,7 +960,7 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 		if (!tile || !grid || typeof grid.getBoundingClientRect !== "function" || typeof tile.getBoundingClientRect !== "function") return;
 		const gridRect = grid.getBoundingClientRect();
 		const tileRect = tile.getBoundingClientRect();
-		const meta = WIDGET_REGISTRY.find((entry) => entry.id === id);
+		const meta = widgetMetas().find((entry) => entry.id === id);
 		const resize: ResizeDrag = {
 			id,
 			pointerId: event.pointerId,
@@ -914,25 +1118,44 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 				return <NotesWidget />;
 			case "rain":
 				return <RainWidget date={date} />;
-			default:
-				return null;
+			default: {
+				const name = nameFromPictureWidgetId(id);
+				return name === null ? null : <PictureTile name={name} label={pictureLabel(name)} onAspect={onPictureAspect} />;
+			}
 		}
 	};
 
 	const renderTile = (id: WidgetId, tilePage: PageId): React.ReactNode => {
-		const meta = WIDGET_REGISTRY.find((entry) => entry.id === id);
+		// A persisted picture whose file was deleted keeps its id (readWidgetLayout
+		// validates pic ids, not disk state) but is never registered by the fetch.
+		// Synthesize a meta so the tile still renders its `—` fallback instead of
+		// vanishing. Its label comes from the file name, never stored in the layout.
+		const pictureName = nameFromPictureWidgetId(id);
+		const fallbackMeta: WidgetMeta | undefined = pictureName !== null && isSafePictureName(pictureName)
+			? {
+				id,
+				label: pictureLabel(pictureName),
+				preview: "Picture: " + pictureName,
+				allowedSizes: ["sq", "wide", "big"],
+				defaultSize: "sq",
+				defaultPage: "more",
+				testId: "widget-pic:" + pictureName,
+			}
+			: undefined;
+		const meta = widgetMetas().find((entry) => entry.id === id) ?? fallbackMeta;
 		if (!meta) return null;
 		const size = widgetSize(id, sizesForRender);
 		const sizeClass = size === "wide" ? styles.tileWide : size === "big" ? styles.tileBig : "";
 		const isDragging = ghost?.id === id;
 		const isTarget = dropTarget?.kind === "tile" && dropTarget.id === id;
+		const pictureClass = nameFromPictureWidgetId(id) === null ? "" : "p-0";
 		return (
 			<div
 				key={id}
 				data-widget-id={id}
 				data-widget-page={tilePage}
 				data-testid={meta.testId}
-				className={`${TILE} ${TILE_CLASS[id] ?? ""} ${id === "map" ? styles.mapTile : ""} ${sizeClass ?? ""} ${editing ? styles.editingTile ?? "" : ""} ${isDragging ? styles.draggingTile ?? "" : ""} ${isTarget ? styles.dropTarget ?? "" : ""}`}
+				className={`${TILE} ${pictureClass || (TILE_CLASS[id] ?? "")} ${id === "map" ? styles.mapTile : ""} ${sizeClass ?? ""} ${editing ? styles.editingTile ?? "" : ""} ${isDragging ? styles.draggingTile ?? "" : ""} ${isTarget ? styles.dropTarget ?? "" : ""}`}
 				onPointerDown={(event) => onTilePointerDown(event, id, tilePage)}
 				onPointerLeave={() => { if (!editingRef.current) cancelLongPress(false); }}
 				onContextMenu={onTileContextMenu}
@@ -975,7 +1198,7 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 		);
 	};
 
-	const hiddenWidgets = WIDGET_REGISTRY.filter((meta) => layout.hidden.includes(meta.id));
+	const hiddenWidgets = widgetMetas().filter((meta) => layout.hidden.includes(meta.id));
 
 	return (
 		<div
@@ -1111,7 +1334,7 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 					className={styles.ghost ?? ""}
 					style={{ left: `${ghost.x}px`, top: `${ghost.y}px` }}
 				>
-					{WIDGET_REGISTRY.find((meta) => meta.id === ghost.id)?.label ?? ""}
+					{widgetMetas().find((meta) => meta.id === ghost.id)?.label ?? ""}
 				</div>
 			)}
 		</div>
