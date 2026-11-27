@@ -31,7 +31,17 @@ const CAMERA_KEY = "lh.knowledge.camera3d.v4";
 const EMPTY_HOME_COPY = "Nothing here yet. Start a chat below and pick “New subject”, or add files to a subject: subjects, their topics and key ideas grow here.";
 const EMPTY_EMBEDDED_COPY = "Nothing here yet. Add a subject with the + button in the panel on the left: subjects, their topics and key ideas grow here.";
 
-export function Knowledge3D({ placement, embedded = false }: { placement?: PlacementState; embedded?: boolean }) {
+export interface Knowledge3DProps {
+	placement?: PlacementState;
+	embedded?: boolean;
+	/** A bumped token from the subjects overview asking the renderer to frame one subject. */
+	focusRequest?: { subjectId: string; token: number } | null;
+	/** The subject the overview currently has focused (mirrored back from hub/stage clicks). */
+	focusedSubjectId?: string | null;
+	onFocusChange?: (subjectId: string | null) => void;
+}
+
+export function Knowledge3D({ placement, embedded = false, focusRequest = null, focusedSubjectId = null, onFocusChange }: Knowledge3DProps) {
 	const router = useRouter();
 	const hostRef = useRef<HTMLDivElement>(null);
 	const routerRef = useRef(router);
@@ -39,6 +49,9 @@ export function Knowledge3D({ placement, embedded = false }: { placement?: Place
 	const placementRef = useRef(placement);
 	placementRef.current = placement;
 	const rendererRef = useRef<Graph3DRenderer | null>(null);
+	/** Only a NEW token from a list activation may re-frame via focusSubject. Renderer-originated
+	 *  onFocusChange emits a fresh focusRequest object with the same token; it must not re-glide. */
+	const lastAppliedFocusToken = useRef(0);
 	const [map, setMap] = useState<StudyMap | null>(null);
 	const [noGl, setNoGl] = useState("");
 	const [selected, setSelected] = useState<string | null>(null);
@@ -169,9 +182,13 @@ export function Knowledge3D({ placement, embedded = false }: { placement?: Place
 			try { const raw = localStorage.getItem(CAMERA_KEY); if (raw) camera = JSON.parse(raw); } catch { /* frame itself */ }
 			try {
 				renderer = new Graph3DRenderer(canvas, {
-					// One click selects (and shows a card) and steers the context picker; double click opens the page.
-					onSelect: (nodeId) => { setSelected(nodeId); applyGraphPick(nodeId); },
-					onHub: (subjectId) => { setSelected(`subject:${subjectId}`); applyGraphPick("", subjectId); },
+					// Topic/idea focus replaces a subject focus: the overview must forget its
+					// focused row so clicking it again frames it instead of opening it.
+					onSelect: (nodeId) => { setSelected(nodeId); applyGraphPick(nodeId); onFocusChange?.(null); },
+					onHub: (subjectId) => { setSelected(`subject:${subjectId}`); applyGraphPick("", subjectId); onFocusChange?.(subjectId); },
+					// Renderer-originated focus sync (e.g. a hub click from the renderer's own
+					// pointer path): keep the overview's focused row in lockstep.
+					onFocusChange: (id) => onFocusChange?.(id),
 					onOpen: (nodeId, group) => {
 						const m = mapRef.current;
 						if (!m) return;
@@ -180,7 +197,7 @@ export function Knowledge3D({ placement, embedded = false }: { placement?: Place
 						if (topic) routerRef.current.push(topic.href);
 					},
 					onContext: () => {},
-					onStageClick: () => setSelected(null),
+					onStageClick: () => { setSelected(null); onFocusChange?.(null); },
 					onCameraMove: () => {},
 					onCommit: () => {},
 					onCamera3D: (state) => { if (timer) clearTimeout(timer); timer = setTimeout(() => { try { localStorage.setItem(CAMERA_KEY, JSON.stringify(state)); } catch { /* best-effort */ } }, 250); },
@@ -205,6 +222,16 @@ export function Knowledge3D({ placement, embedded = false }: { placement?: Place
 			canvas?.remove();
 		};
 	}, [noGl]);
+
+	/** A subject picked in the /subjects list (or a focus request from elsewhere) glides its whole cluster into view.
+	 *  Only a NEW token may re-frame: renderer-originated onFocusChange emits a fresh object with
+	 *  the same token, and must not duplicate the glide already done by the pointer path. */
+	useEffect(() => {
+		const r = rendererRef.current;
+		if (!r || !focusRequest || focusRequest.token <= lastAppliedFocusToken.current) return;
+		lastAppliedFocusToken.current = focusRequest.token;
+		r.focusSubject(focusRequest.subjectId);
+	}, [focusRequest?.token, rendererReady]);
 
 	useEffect(() => {
 		const r = rendererRef.current;
@@ -337,8 +364,9 @@ export function Knowledge3D({ placement, embedded = false }: { placement?: Place
 					</div>
 					<p className="mb-3 leading-relaxed text-muted-foreground">{scopeCard.line}</p>
 					{pickedTopic && <TopicChats chats={pickedTopic.t.chats} />}
-					<div className="flex items-center gap-2">
+					<div className="flex flex-wrap items-center gap-2">
 						<button type="button" onClick={() => routerRef.current.push(scopeCard.href)} className="inline-flex h-8 items-center gap-1 rounded-md border px-3 hover:bg-accent">Open<ArrowUpRightIcon className="size-3.5" /></button>
+						{pickedSubject && focusedSubjectId === pickedSubject.id && <span className="text-[11px] text-muted-foreground">Click again to open</span>}
 						<span className="text-xs text-muted-foreground">or double-click the node</span>
 					</div>
 					<button type="button" onClick={() => void removeSelected()} data-testid="knowledge-remove" className="mt-2 flex items-center gap-1 text-muted-foreground hover:text-destructive"><Trash2Icon className="size-3.5" />Remove {pickedSubject ? "subject" : "topic"}</button>
