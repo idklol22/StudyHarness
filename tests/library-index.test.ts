@@ -17,6 +17,7 @@ import {
 	type IndexSection,
 	type IndexSummarise,
 	type IndexCacheEntry,
+	type IndexUpdateResult,
 } from "../src/core/study/library-index.ts";
 import { createStudyStore } from "../src/store/study.ts";
 import { loadIndex, refreshIndex, writeIndex } from "../src/server/library-index.ts";
@@ -95,6 +96,22 @@ describe("updateLibraryIndex", () => {
 		assert.equal(fourth.removed, 1);
 		assert.deepEqual(fourth.index.subjects[0]!.files, []);
 		assert.deepEqual(fourth.cache, {}, "the deleted hash is pruned");
+	});
+
+	it("counts a hash change as changed when compared with the previous library snapshot", async () => {
+		let lib = libraryWith([{ sha: HASH_A, name: "lecture.pdf", pages: 30, subject: "Algorithms" }]);
+		const { summarise } = spy();
+		const first = await updateLibraryIndex(lib, {}, noHeadings, summarise, NOW);
+		assert.deepEqual(first.materialHashes, { [lib.materials[0]!.id]: HASH_A });
+
+		const changed: Library = { ...lib, materials: lib.materials.map((m) => ({ ...m, sha256: HASH_B })) };
+		const second = await updateLibraryIndex(changed, first.cache, noHeadings, summarise, NOW, undefined, lib);
+		assert.equal(second.changed, 1, "the same material id now carries a different hash");
+		assert.equal(second.added, 1);
+		assert.equal(second.removed, 1);
+
+		const unchanged = await updateLibraryIndex(changed, second.cache, noHeadings, summarise, NOW, undefined, changed);
+		assert.equal(unchanged.changed, 0);
 	});
 
 	it("shares ONE cache entry for a hash used by two scopes, mirrored into both index entries", async () => {
@@ -213,7 +230,8 @@ describe("renderIndexMarkdown", () => {
 		assert.ok(md.startsWith("# Study library"));
 		assert.equal(md.match(/^## /gm)!.length, 2);
 		assert.equal(md.match(/^- mat_/gm)!.length, 2);
-		assert.ok(md.includes("  - Pages 1–10 — pages 1–10"));
+		assert.ok(md.includes("  - Pages 1–10"), "fallback heading prints the range once, without a duplicate suffix");
+		assert.ok(!md.includes("  - Pages 1–10 — pages 1–10"), "no duplicated range in fallback lines");
 		assert.ok(md.includes(`- ${lib.materials[0]!.id} — a.pdf — 12 pp — Summary of a.pdf`));
 	});
 
@@ -260,9 +278,9 @@ describe("server adapter (no model call)", () => {
 			assert.deepEqual(loaded.index, emptyLibraryIndex(""));
 			assert.deepEqual(loaded.cache, {});
 
-			const result = {
+			const result: IndexUpdateResult = {
 				index: { version: 1 as const, generatedAt: NOW(), subjects: [] },
-				cache: {}, added: 0, changed: 0, removed: 0, summarised: 0,
+				cache: {}, materialHashes: {}, added: 0, changed: 0, removed: 0, summarised: 0,
 			};
 			writeIndex(store, result);
 			assert.ok(fs.existsSync(store.indexFile()));
@@ -282,7 +300,7 @@ describe("server adapter (no model call)", () => {
 			const cache: Record<string, IndexCacheEntry> = { [HASH_A]: { summary: "Cached", outline: [], sha256: HASH_A } };
 			writeIndex(store, {
 				index: { ...emptyLibraryIndex(NOW()), subjects: [] },
-				cache, added: 0, changed: 0, removed: 0, summarised: 0,
+				cache, materialHashes: { [lib.materials[0]!.id]: HASH_A }, added: 0, changed: 0, removed: 0, summarised: 0,
 			});
 			let called = false;
 			const result = await refreshIndex(lib, {
@@ -291,6 +309,7 @@ describe("server adapter (no model call)", () => {
 			}, NOW);
 			assert.equal(called, false);
 			assert.equal(result.index.subjects[0]!.files[0]!.summary, "Cached");
+			assert.deepEqual(loadIndex(store).previous, { [lib.materials[0]!.id]: HASH_A }, "the material snapshot round-trips through index.json");
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
 		}

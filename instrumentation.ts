@@ -16,5 +16,12 @@ export async function register() {
 		const { startGraphUpdateScheduler } = await import("./src/server/graph-update-scheduler.ts");
 		try { startGraphUpdateScheduler(); }
 		catch (error) { console.error("[graph] Scheduler startup failed; Refresh graph still works:", error); }
+		// T135: build the library index on cold start so existing materials get a catalogue
+		// before the first add/delete. The refresh queue dedupes/staggered calls are harmless.
+		try {
+			const { rebuildLibraryIndex } = await import("./src/server/library-index.ts");
+			rebuildLibraryIndex();
+		}
+		catch (error) { console.error("[study] Library index rebuild failed on startup:", error); }
 	}
 }

@@ -35,24 +35,48 @@ export interface RefreshDeps {
 	headings?: (sha256: string) => IndexSection[];
 	/** Test seam: replace the bounded head-text read from stored content. */
 	readHeadText?: (sha256: string) => string;
+	/** Pre-loaded cache (used by the serialized queue so the cache is read at execution time). */
+	cache?: Record<string, IndexCacheEntry>;
+	/** Test seam: the pre-change material id→hash snapshot (defaults to the persisted one). */
+	previous?: Record<string, string>;
 }
 
-/** Load `index.json` defensively. Cache lives under `cache` in the same (machine-only) file. */
-export function loadIndex(store: IndexStore): { index: LibraryIndex; cache: Record<string, IndexCacheEntry> } {
+/** The machine-only parts of `index.json`: the hash cache and the last library snapshot (for `changed`). */
+export interface LoadedIndex {
+	index: LibraryIndex;
+	cache: Record<string, IndexCacheEntry>;
+	previous: Record<string, string>;
+}
+
+/** Load `index.json` defensively. Cache and previous snapshot live under `cache`/`materials` in the same (machine-only) file. */
+export function loadIndex(store: IndexStore): LoadedIndex {
+	const empty: LoadedIndex = { index: emptyLibraryIndex(""), cache: {}, previous: {} };
 	let raw = "";
 	try { raw = store.readIndex(); } catch (error) { console.warn("[study] could not read library index:", error); }
-	if (!raw.trim()) return { index: emptyLibraryIndex(""), cache: {} };
+	if (!raw.trim()) return empty;
 	const index = parseIndexJson(raw);
 	if (!index) {
 		console.warn("[study] index.json is corrupt or from a newer version; treating it as empty (rebuild on next refresh)");
-		return { index: emptyLibraryIndex(""), cache: {} };
+		return empty;
 	}
-	return { index, cache: parseIndexCache(raw) };
+	return { index, cache: parseIndexCache(raw), previous: parseMaterialHashes(raw) };
 }
 
-/** Persist both forms atomically: the machine file carries the cache, the markdown never does. */
+/** Persist both forms atomically: the machine file carries the cache + snapshot, the markdown never does. */
 export function writeIndex(store: IndexStore, result: IndexUpdateResult): void {
-	store.writeIndex(JSON.stringify({ ...result.index, cache: result.cache }, null, "\t") + "\n", renderIndexMarkdown(result.index));
+	store.writeIndex(JSON.stringify({ ...result.index, cache: result.cache, materials: result.materialHashes }, null, "\t") + "\n", renderIndexMarkdown(result.index));
+}
+
+/** Defensive read of the persisted id→hash snapshot (absent/corrupt → empty). */
+function parseMaterialHashes(raw: string): Record<string, string> {
+	const out: Record<string, string> = {};
+	let data: unknown;
+	try { data = JSON.parse(raw); } catch { return out; }
+	if (!data || typeof data !== "object") return out;
+	const value = (data as Record<string, unknown>).materials;
+	if (!value || typeof value !== "object" || Array.isArray(value)) return out;
+	for (const [id, hash] of Object.entries(value)) if (typeof hash === "string") out[id] = hash;
+	return out;
 }
 
 // ── heading / head-text extraction from stored content ─────────────────────────────────────────────────────────
@@ -143,12 +167,19 @@ function runIndexed(input: Parameters<IndexSummarise>[0], engine: PiEngine | und
 	}).then((out) => ({ summary: out.summary, outline: out.outline }));
 }
 
+/** Convert a persisted id→hash map into the shape `updateLibraryIndex` reads for `changed`. */
+const snapshotOf = (previous: Record<string, string>) => ({
+	materials: Object.entries(previous).map(([id, sha256]) => ({ id, sha256 })),
+});
+
 /**
  * Recompute the index from a library snapshot and the cached hashes. Never rejects: a failed
  * summariser leaves that file's summary empty and the other files intact.
  */
 export async function refreshIndex(library: Library, deps: RefreshDeps, now: () => string): Promise<IndexUpdateResult> {
-	const { cache } = loadIndex(deps.store);
+	const { cache: loadedCache, previous: loadedPrevious } = loadIndex(deps.store);
+	const cache = deps.cache ?? loadedCache;
+	const previous = deps.previous ?? loadedPrevious;
 	const materialOf = (sha256: string) => library.materials.find((m) => m.sha256 === sha256);
 	const headings = deps.headings ?? ((sha256: string) => extractHeadings(deps.store, materialOf(sha256), sha256));
 	const readHeadText = deps.readHeadText ?? ((sha256: string) => extractHeadText(deps.store, materialOf(sha256), sha256));
@@ -157,17 +188,30 @@ export async function refreshIndex(library: Library, deps: RefreshDeps, now: () 
 		const engine = deps.engineFor ? deps.engineFor("extractor") : await defaultEngine();
 		summarise = (input) => runIndexed(input, engine);
 	}
-	return updateLibraryIndex(library, cache, headings, summarise, now, readHeadText);
+	return updateLibraryIndex(library, cache, headings, summarise, now, readHeadText, snapshotOf(previous));
 }
 
-/** Fire-and-forget refresh after a library material change; the snapshot is read at call time. */
+/**
+ * Serialized, fire-and-forget refresh. Each mutation enqueues one pass; only the newest generation
+ * is allowed to write. Passes read the library and cache at execution time, so rapid add/delete
+ * bursts summarise each hash at most once and a stale pass can never overwrite a newer index.json.
+ */
+let queue: Promise<void> = Promise.resolve();
+let generation = 0;
+
 export function refreshIndexFromLibrary(): void {
-	void (async () => {
+	const mine = ++generation;
+	queue = queue.then(async () => {
+		if (mine !== generation) return; // superseded before we even started
 		const library = studyStore.readLibrary();
 		const result = await refreshIndex(library, { store: studyStore }, () => new Date().toISOString());
+		if (mine !== generation) return; // superseded while the summariser was running
 		writeIndex(studyStore, result);
-	})().catch((error) => console.error("[study] could not refresh the library index:", error));
+	}).catch((error) => console.error("[study] could not refresh the library index:", error));
 }
 
 /** Manual rebuild surface (server only — no settings row or UI in this task). */
 export function rebuildLibraryIndex(): void { refreshIndexFromLibrary(); }
+
+/** Test seam: await all queued refreshes so assertions observe the written index. */
+export function settledIndex(): Promise<void> { return queue; }

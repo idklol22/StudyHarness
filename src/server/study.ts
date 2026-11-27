@@ -71,14 +71,20 @@ export interface StudyPdf {
 export class StudyInputError extends Error {}
 
 export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { onMaterialsChanged?: () => void } = {}) {
+	/** Cheap identity of the subject/topic id→name map: changes only on create/rename/delete, not idea/deadline edits. */
+	const namesOf = (lib: Library) => [
+		...lib.subjects.map((s) => `${s.id}:${s.name}`),
+		...lib.topics.map((t) => `${t.id}:${t.name}`),
+	].join("|");
 	function change<T>(fn: (lib: Library) => { library: Library; result: T; orphaned?: string[] }): T {
 		const before = store.readLibrary();
 		const { library, result, orphaned } = fn(before);
 		store.writeLibrary(tidyLibrary(library));
 		for (const hash of orphaned ?? []) store.deleteFile(hash);
-		// T135: the global catalogue follows material changes only (added, hash-changed,
-		// deleted). Subject/topic/deadline edits leave the cached summaries untouched.
-		if (before.materials !== library.materials) hooks.onMaterialsChanged?.();
+		// T135: the global catalogue follows material changes and subject/topic rename/create/delete.
+		// A name change needs no new summary (the hash cache is untouched), only an index rewrite.
+		// Idea/deadline-only edits stay out of scope.
+		if (before.materials !== library.materials || namesOf(before) !== namesOf(library)) hooks.onMaterialsChanged?.();
 		return result;
 	}
 	const guard = <T>(fn: () => T): T => {

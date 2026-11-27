@@ -26,6 +26,8 @@ export interface IndexCacheEntry { summary: string; outline: IndexSection[]; sha
 export interface IndexUpdateResult {
 	index: LibraryIndex;
 	cache: Record<string, IndexCacheEntry>;
+	/** Material id → content hash of the indexed library; stored machine-only so the next refresh can count changes. */
+	materialHashes: Record<string, string>;
 	added: number;
 	changed: number;
 	removed: number;
@@ -51,6 +53,16 @@ const NAME_MAX_TITLE = 160;
 
 /** An empty v1 index. Exported so IO/tests can build the "corrupt file" fallback. */
 export const emptyLibraryIndex = (generatedAt: string): LibraryIndex => ({ version: 1, generatedAt, subjects: [] });
+
+/**
+ * The library's material id → content hash map, stored machine-only in `index.json` so the next
+ * refresh can tell a hash change (same id, new hash) from an add plus a removal.
+ */
+export function materialHashesOf(library: Readonly<Library>): Record<string, string> {
+	const out: Record<string, string> = {};
+	for (const material of library.materials ?? []) out[material.id] = material.sha256;
+	return out;
+}
 
 const bounded = (value: unknown, fallback: string, max: number): string => {
 	const text = typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
@@ -89,17 +101,19 @@ export function pageChunkSections(pages: number): IndexSection[] {
 const indexFileTitle = (material: { fileName: string; meta?: { title?: string } }): string => {
 	return bounded(material.meta?.title, "", NAME_MAX_TITLE) || bounded(material.fileName, "Untitled file", NAME_MAX_TITLE);
 }
-
 /**
  * Incremental refresh. Re-summarises a hash ONLY when it is absent from `cache` (or the cached entry's
  * own hash disagrees with its key). Existing entries are copied, never shared by reference; dead hashes
  * are pruned. A summariser failure is isolated: the old cache entry survives (if any) and the file gets
  * an empty `summary` with a heading/page-chunk outline instead of taking down the whole refresh.
  *
- * `added`/`removed` count hashes entering/leaving the cache; `changed` counts stale cache entries that
- * had to be discarded; `summarised` counts summariser calls (including ones that failed).
+ * `added`/`removed` count hashes entering/leaving the cache; `changed` counts material ids whose content
+ * hash changed against the previous library snapshot (the cache has no old-hash key to compare, since a
+ * changed hash simply appears as a new entry and prunes the old one). `summarised` counts summariser calls
+ * (including ones that failed).
  *
  * @param headText optional stored-text seam; the server adapter injects `readText`/page text here.
+ * @param previous optional pre-change library, used to count hash changes; without it `changed` is 0.
  */
 export async function updateLibraryIndex(
 	library: Library,
@@ -108,6 +122,7 @@ export async function updateLibraryIndex(
 	summarise: IndexSummariser,
 	now: () => string,
 	headText?: (sha256: string) => string,
+	previous?: Readonly<{ materials: ReadonlyArray<{ id: string; sha256: string }> }> | null,
 ): Promise<IndexUpdateResult> {
 	const index = emptyLibraryIndex(typeof now === "function" ? String(now() ?? "") : "");
 	const bySubject = new Map<string, IndexSubject>();
@@ -134,9 +149,15 @@ export async function updateLibraryIndex(
 		}
 	}
 
+	const before = previous?.materials;
+	const changed = Array.isArray(before)
+		? (library.materials ?? []).filter((m) => {
+			const old = before.find((p) => p.id === m.id);
+			return old !== undefined && old.sha256 !== m.sha256;
+		}).length
+		: 0;
 	const added = [...live].filter((hash) => !cache[hash]).length;
 	const removed = Object.keys(cache).filter((hash) => !live.has(hash)).length;
-	const changed = [...live].filter((hash) => cache[hash] && cache[hash]!.sha256 !== hash).length;
 
 	const extracted = new Map<string, IndexSection[]>();
 	let summarised = 0;
@@ -180,7 +201,7 @@ export async function updateLibraryIndex(
 			outline: entry.outline.map((s) => ({ ...s })),
 		});
 	}
-	return { index, cache: nextCache, added, changed, removed, summarised };
+	return { index, cache: nextCache, materialHashes: materialHashesOf(library), added, changed, removed, summarised };
 }
 
 /** Human-readable Markdown: one `## Subject` per subject, one compact file line per material. */
@@ -192,7 +213,14 @@ export function renderIndexMarkdown(index: LibraryIndex): string {
 		if (!subject.files.length) { lines.push("_No files._", ""); continue; }
 		for (const file of subject.files) {
 			lines.push(`- ${file.id} — ${file.title} — ${file.pages} pp — ${file.summary || "No summary yet."}`);
-			for (const section of file.outline) lines.push(`  - ${section.heading} — pages ${section.from}–${section.to}`);
+			for (const section of file.outline) {
+				const range = `${section.from}–${section.to}`;
+				// Page-chunk fallback headings already carry the range ("Pages 1–10"); don't print it twice.
+				const line = section.heading.includes(range)
+					? `  - ${section.heading}`
+					: `  - ${section.heading} — pages ${range}`;
+				lines.push(line);
+			}
 		}
 		lines.push("");
 	}
