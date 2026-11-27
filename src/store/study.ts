@@ -16,12 +16,15 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { PATHS } from "../../config.ts";
 import { emptyLibrary, SHA256, type Library } from "../core/study/model.ts";
+import { MEDIA_EXTENSIONS, type MediaExtension } from "../core/phone/filing.ts";
 import { emptyMemory, type MaterialMemory } from "../core/study/material-memory.ts";
 import { removeLeftoverTemps, writeFileAtomicSync } from "./atomic-write.ts";
 import { emit } from "../core/events.ts";
 
 const KEY = /^[A-Za-z0-9_-]{1,80}$/;
 const MAX_PAGE_IMAGES_PER_FILE = 240;
+/** Extensions the study store manages: PDFs, text notes and phone media. */
+const MATERIAL_EXTENSIONS = ["pdf", "txt", ...MEDIA_EXTENSIONS] as const;
 
 /** Replace a binary file crash-safely (the shared text writer cannot carry bytes). */
 function writeBytesAtomic(file: string, bytes: Uint8Array): void {
@@ -73,10 +76,19 @@ export function createStudyStore(root: string, announce: () => void = () => {}) 
 
 		// ── Managed PDF copies ─────────────────────────────────────────────────
 		materialPath: (hash: string, ext: "pdf" | "txt" = "pdf") => dir("materials", `${sha(hash)}.${ext}`),
+		mediaPath: (hash: string, ext: MediaExtension) => dir("materials", `${sha(hash)}.${ext}`),
 		hasMaterial: (hash: string) => fs.existsSync(dir("materials", `${sha(hash)}.pdf`)) || fs.existsSync(dir("materials", `${sha(hash)}.txt`)),
 		readText: (hash: string): string => fs.readFileSync(dir("materials", `${sha(hash)}.txt`), "utf8"),
 		/** Store the file once. Returns false when the identical copy already existed (nothing written). Text files are kept as .txt. */
 		saveMaterial(hash: string, bytes: Uint8Array, ext: "pdf" | "txt" = "pdf"): boolean {
+			const file = dir("materials", `${sha(hash)}.${ext}`);
+			if (fs.existsSync(file)) return false;
+			if (sha256Of(bytes) !== hash) throw new Error("File contents do not match their hash.");
+			writeBytesAtomic(file, bytes);
+			return true;
+		},
+		/** Store a phone image/audio under its hash. Verify the bytes before writing; text/PDF names are untouched. */
+		saveMedia(hash: string, bytes: Uint8Array, ext: MediaExtension): boolean {
 			const file = dir("materials", `${sha(hash)}.${ext}`);
 			if (fs.existsSync(file)) return false;
 			if (sha256Of(bytes) !== hash) throw new Error("File contents do not match their hash.");
@@ -123,10 +135,9 @@ export function createStudyStore(root: string, announce: () => void = () => {}) 
 			return removed;
 		},
 
-		/** Remove everything stored for a file nothing references any more: the PDF, its memory, its page images. */
+		/** Remove everything stored for a file nothing references any more: its PDF/text/media copy, memory and page images. */
 		deleteFile(hash: string): void {
-			fs.rmSync(dir("materials", `${sha(hash)}.pdf`), { force: true });
-			fs.rmSync(dir("materials", `${sha(hash)}.txt`), { force: true });
+			for (const ext of MATERIAL_EXTENSIONS) fs.rmSync(dir("materials", `${sha(hash)}.${ext}`), { force: true });
 			fs.rmSync(dir("memory", `${sha(hash)}.json`), { force: true });
 			fs.rmSync(dir("pages", sha(hash)), { recursive: true, force: true });
 		},
@@ -150,7 +161,7 @@ export function createStudyStore(root: string, announce: () => void = () => {}) 
 			let names: string[] = [];
 			try { names = fs.readdirSync(dir("materials")); } catch { /* none yet */ }
 			for (const name of names) {
-				const hash = name.replace(/\.(pdf|txt)$/, "");
+				const hash = name.replace(/\.(pdf|txt|m4a|mp3|wav|ogg|webm|png|jpg|gif|webp)$/, "");
 				if (SHA256.test(hash) && !kept.has(hash)) { this.deleteFile(hash); removed.push(hash); }
 			}
 			return removed;

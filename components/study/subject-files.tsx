@@ -38,6 +38,10 @@ function FileCard({ card, highlighted }: { card: ReturnType<typeof subjectFileCa
 			data-testid="file-card"
 			data-material-id={card.id}
 			data-hl={highlighted}
+			data-media-kind={card.mediaKind ?? ""}
+			data-media-src={card.mediaSrc ?? ""}
+			data-duration-sec={card.durationSec ?? ""}
+			data-date-label={card.dateLabel}
 			className={`flex min-w-0 flex-col rounded-[10px] border bg-card p-3 outline-none transition-colors hover:border-border-strong hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring ${highlighted ? "border-primary" : "border-border"}`}
 		>
 			<div className="flex min-w-0 items-baseline gap-2">

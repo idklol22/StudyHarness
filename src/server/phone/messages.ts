@@ -29,6 +29,7 @@ import { sha256Of } from "../../store/study.ts";
 import { writeFileAtomicSync } from "../../store/atomic-write.ts";
 import { HubClient } from "../cloud-agent/client.ts";
 import { loadCloudAgentConfig, type CloudAgentConfig } from "../cloud-agent/config.ts";
+import { filePhoneMessages, type FilingStudy } from "./filing.ts";
 import type { HubFile, HubOp, HubPullResult, HubRow, OpsResult } from "../cloud-agent/types.ts";
 
 /** A GET refreshes at most once per 5 seconds, in-process only (never on disk). */
@@ -58,6 +59,8 @@ export interface PhoneDeps {
 	messagesFile?: string;
 	filesDir?: string;
 	sha256?: (bytes: Uint8Array) => string;
+	/** Filing study. Tests inject a fake; production resolves the app's Study service lazily. */
+	study?: FilingStudy | (() => FilingStudy | Promise<FilingStudy>);
 }
 
 type Resolved = {
@@ -67,10 +70,12 @@ type Resolved = {
 	messagesFile: string;
 	filesDir: string;
 	sha256: (bytes: Uint8Array) => string;
+	study: () => Promise<FilingStudy>;
 };
 
 function resolve(deps: PhoneDeps): Resolved {
 	const hub = deps.hub;
+	const study = deps.study;
 	return {
 		config: deps.config ?? (() => loadCloudAgentConfig()),
 		hub: typeof hub === "function" ? hub : hub ? () => hub : (config) => new HubClient(config),
@@ -78,6 +83,9 @@ function resolve(deps: PhoneDeps): Resolved {
 		messagesFile: deps.messagesFile ?? PHONE_MESSAGES_FILE,
 		filesDir: deps.filesDir ?? PHONE_FILES_DIR,
 		sha256: deps.sha256 ?? sha256Of,
+		study: typeof study === "function"
+			? async () => study()
+			: study ? async () => study : async () => (await import("../study-runtime.ts")).study,
 	};
 }
 
@@ -129,6 +137,16 @@ async function uploadAttachments(hub: PhoneHub, row: MessageRow, resolved: Resol
 		if (resolved.sha256(bytes) !== attachment.sha256) throw new PhoneInputError("Attachment hash mismatch.");
 		if (!await hub.headFile(attachment.sha256)) await hub.putFile(attachment.sha256, bytes, attachment.mime);
 	}
+}
+
+/** File subject-tagged rows of the saved state into the study library. Never breaks sync or sending. */
+async function fileSubjectRows(resolved: Resolved): Promise<void> {
+	try {
+		const rows = Object.values(parsePhoneState(readText(resolved.messagesFile)).rows)
+			.filter((row) => row.subjectId !== null && !row.deletedAt);
+		if (rows.length === 0) return;
+		await filePhoneMessages(rows, { study: await resolved.study(), filesDir: resolved.filesDir, now: resolved.now });
+	} catch { /* filing is best-effort; the message thread is unaffected */ }
 }
 
 /**
@@ -193,6 +211,7 @@ async function syncLocked(deps: PhoneDeps): Promise<PhoneSyncResult> {
 	const cursor = Number.isFinite(pull?.cursor) ? Math.max(state.cursor, Math.floor(pull.cursor)) : state.cursor;
 	if (cursor !== next.cursor) next = { ...next, cursor };
 	writeJson(resolved.messagesFile, next);
+	await fileSubjectRows(resolved);
 	return { configured: true, rows: Object.keys(next.rows).length, downloaded, acked, retried, cursor: next.cursor };
 }
 
@@ -289,6 +308,7 @@ async function sendLocked(input: unknown, deps: PhoneDeps): Promise<PhoneMessage
 	const pending = mergeMessageChange(state, row);
 	pending.outbox = [...pending.outbox.filter((id) => id !== row.id), row.id];
 	writeJson(resolved.messagesFile, pending);
+	await fileSubjectRows(resolved);
 
 	let status: MessageView["status"] = "queued";
 	try {

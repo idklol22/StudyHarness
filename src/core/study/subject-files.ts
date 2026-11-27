@@ -6,6 +6,17 @@
 import { materialTopicName, subjectOf, topicsOf, type Idea, type Library, type Material } from "./model.ts";
 import { materialTitle, type MaterialProgress } from "./overview.ts";
 import { uniqueMaterialsByHash } from "./reading-totals.ts";
+import { phoneMediaType } from "../phone/filing.ts";
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
+
+/** A short local device date (`27 Nov`), used by media cards where pages would be meaningless. */
+export function cardDate(iso: string): string {
+	const d = new Date(iso);
+	if (Number.isNaN(d.getTime())) return "";
+	const month = MONTHS[d.getMonth()];
+	return `${String(d.getDate()).padStart(2, "0")} ${month ?? ""}`.trim();
+}
 
 export interface FileCardState {
 	label: string;
@@ -25,6 +36,14 @@ export interface SubjectFileCard {
 	addedAt: string;
 	isNote: boolean;
 	href: string;
+	/** Phone media only: "image" or "audio" (T132; UI drawn in T133). */
+	mediaKind?: "image" | "audio";
+	/** Phone media only: the subject-scoped served URL (T133). */
+	mediaSrc?: string;
+	/** Phone audio only: clip length in seconds. */
+	durationSec?: number;
+	/** "DD Mon" local-device date of the phone message (or the file's addedAt). */
+	dateLabel?: string;
 }
 
 /** One section of the grouped grid. `name` is "" for the flat "All" view. */

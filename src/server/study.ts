@@ -10,11 +10,15 @@
  *     images are removed;
  *   - page images are a cache: those used in notes are pinned, the rest are pruned to a cap.
  */
+import fs from "node:fs";
 import path from "node:path";
 import {
 	addMaterial, createSubject, createTopic, setColor, setField, deleteSubject, deleteTopic, moveMaterial, removeMaterial, renameSubject,
 	renameTopic, setContext, setMaterialMeta, type Library, type Material, type StudyScope, type Removal,
 } from "../core/study/model.ts";
+import {
+	mediaExtension, phoneMediaType, upsertPhoneMediaMaterial,
+} from "../core/phone/filing.ts";
 import { readMaterialMeta } from "../core/study/lecture-meta.ts";
 import { addDeadline, editDeadline, removeDeadline, toggleDeadline, type NewDeadline } from "../core/study/deadlines.ts";
 import { lookup, recordBatch, recordPages, type MaterialMemory } from "../core/study/material-memory.ts";
@@ -28,6 +32,20 @@ import { sha256Of, type PageImage, type StudyStore } from "../store/study.ts";
 
 export const MAX_MATERIAL_BYTES = 150 * 1024 * 1024;
 export const MAX_TEXT_BYTES = 5 * 1024 * 1024;
+export const MAX_PHONE_MEDIA_BYTES = 15 * 1024 * 1024;
+
+/** Input to `study.addPhoneMedia` — the wire shape from the phone filing service. */
+export interface PhoneMediaInput {
+	bytes: Uint8Array;
+	fileName: string;
+	scope: StudyScope;
+	mime: string;
+	durationSec?: number;
+	messageId: string;
+	sentAt: string;
+	transcript?: string;
+}
+export interface PhoneMediaResult { material: Material; created: boolean; alreadyStored: boolean }
 const PDF_MAGIC = Buffer.from("%PDF-");
 
 export interface StudyPdf {
@@ -85,6 +103,60 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf) {
 		}
 	}
 
+	/** File a phone image/audio as a subject material, deduped by (sha, scope). */
+	async function addPhoneMedia(input: PhoneMediaInput): Promise<{ material: Material; created: boolean; alreadyStored: boolean }> {
+		const bytes = Buffer.from(input.bytes);
+		if (bytes.length > MAX_PHONE_MEDIA_BYTES) throw new StudyInputError(`A phone attachment must be at most ${MAX_PHONE_MEDIA_BYTES / 1024 / 1024} MB.`);
+		const type = phoneMediaType(input.fileName, input.mime);
+		if (!type) throw new StudyInputError("Only image and audio attachments can be filed as study materials.");
+		const ext = mediaExtension(input.mime);
+		if (!ext) throw new StudyInputError("Unsupported phone attachment type.");
+		const hash = sha256Of(bytes);
+		const wasStored = fs.existsSync(store.mediaPath(hash, ext));
+		const stored = store.saveMedia(hash, bytes, ext);
+		try {
+			return guard(() => change((lib) => {
+				const r = upsertPhoneMediaMaterial(lib, {
+					sha256: hash, fileName: input.fileName, bytes: bytes.length, scope: input.scope,
+					mime: input.mime, durationSec: input.durationSec, messageId: input.messageId,
+					sentAt: input.sentAt, transcript: input.transcript,
+				});
+				return { library: r.library, result: { material: r.material, created: r.created, alreadyStored: wasStored || r.shared } };
+			}));
+		} catch (error) {
+			if (stored && !store.readLibrary().materials.some((m) => m.sha256 === hash)) store.deleteFile(hash);
+			throw error;
+		}
+	}
+
+	/** Replace the text of a note, keeping its scope, meta and phone attachment details. */
+	async function editText(id: string, text: string): Promise<void> {
+		return guard(async () => {
+			if (typeof text !== "string") throw new StudyInputError("Text must be a string.");
+			const bytes = Buffer.from(text, "utf8");
+			if (bytes.length > MAX_TEXT_BYTES) throw new StudyInputError(`That text file is larger than ${MAX_TEXT_BYTES / 1024 / 1024} MB.`);
+			if (bytes.includes(0)) throw new StudyInputError("That file is not text.");
+			const hash = sha256Of(bytes);
+			const pages = textPages(text);
+			const stored = store.saveMaterial(hash, bytes, "txt");
+			try {
+				change((lib) => {
+					const m = lib.materials.find((x) => x.id === id);
+					if (!m) throw new StudyInputError("That file no longer exists.");
+					if (m.kind !== "text" && !m.phone) throw new StudyInputError("Only notes can have their text edited.");
+					return { library: { ...lib, materials: lib.materials.map((x) => x.id === id ? { ...x, sha256: hash, bytes: bytes.length, pageCount: pages.length } : x) }, result: undefined };
+				});
+			} catch (error) {
+				if (stored && !store.readLibrary().materials.some((m) => m.sha256 === hash)) store.deleteFile(hash);
+				throw error;
+			}
+			if (!store.readMemory(hash).read.length) {
+				const outline = textOutline(pages);
+				store.writeMemory(hash, recordBatch(store.readMemory(hash), { pages: pages.map((t, i) => ({ n: i + 1, text: t })), summary: outline.summary, concepts: outline.concepts, toc: outline.toc }));
+			}
+		});
+	}
+
 	const api = {
 		library: (): Library => store.readLibrary(),
 
@@ -133,6 +205,10 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf) {
 				throw error;
 			}
 		},
+		/** File a phone image/audio as a subject material, deduped by sha within the scope. */
+		addPhoneMedia,
+		/** Replace the text of a text material (e.g. a phone note), preserving its scope, meta and phone data. */
+		editText,
 		/** Ideas: fold new ones into a topic's (or the subject's) list. */
 		addIdeas: (target: { subjectId: string; topicId?: string }, incoming: readonly IncomingIdea[]) => guard(() => change((lib) => ({ library: setIdeas(lib, target, mergeIdeas(ideasOf(lib, target), incoming)), result: undefined }))),
 		/** Topic suggestions for a subject-wide file. */
