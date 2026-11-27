@@ -30,6 +30,7 @@ import {
 	WaypointsIcon,
 } from "lucide-react";
 import { useSidebar } from "@/components/sidebar";
+import { useSettingsDialog } from "@/components/settings/settings-dialog.tsx";
 import { LhMark } from "@/components/lh-mark";
 import { Hint } from "@/components/ui/hint";
 import {
@@ -55,6 +56,7 @@ export interface AppRailViewProps {
 }
 
 export function AppRailView({ pathname, drawerOpen, onToggleDrawer, phoneUnread = 0 }: AppRailViewProps) {
+	const { open: openSettings } = useSettingsDialog();
 	const onToday = pathname === "/";
 	const onSubjects = pathname === "/subjects" || pathname.startsWith("/subjects/");
 	const onPhone = pathname === "/phone";
@@ -143,10 +145,15 @@ export function AppRailView({ pathname, drawerOpen, onToggleDrawer, phoneUnread 
 					</button>
 				</Hint>
 
-				<Link href="/settings" aria-label="Settings" className={item(false)}>
+				<button
+					type="button"
+					aria-label="Settings"
+					className={item(false)}
+					onClick={() => openSettings()}
+				>
 					<SettingsIcon className={ICON_CLASS} aria-hidden="true" />
 					<span className={LABEL_CLASS}>Settings</span>
-				</Link>
+				</button>
 			</div>
 		</nav>
 	);

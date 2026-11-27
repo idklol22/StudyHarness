@@ -66,6 +66,29 @@ import { ChatGPTUIProvider } from "./chatgpt-connection.tsx";
 import { NativeSubscriptionUIProvider } from "./subscription-connections.tsx";
 
 /**
+ * SETTINGS-SAVE AUDIT (T114 review): every RECORD-BACKED control in this
+ * dialog writes through the single `write()` seam below and re-renders from
+ * the acknowledged record (General toggles, all Agent controls — models,
+ * tools, quiz, folders, prompts, small tasks, fallback chain — compaction,
+ * Appearance, Graph, and the Claude Code opt-in in the Keys section). The
+ * controls that intentionally live OUTSIDE that
+ * seam are excluded here, not forgotten:
+ *
+ * - this idle-fade opt-out, KeyboardSection and LoginItemSettings are
+ *   device-local/OS-level (localStorage, `lh:keymap`, the OS login item) —
+ *   they have no settings-record field, and the spec forbids changing the
+ *   record shape. Their own state is the single source of truth.
+ * - KeysSection (secrets in the auth store + the custom endpoint's own API),
+ *   ChatGPT/native subscription connections (OAuth/IPC), plugins (plugin
+ *   manager), prompt-text and theme-file editors, and update actions own
+ *   their storage/APIs for the same reason: a settings-record mirror would
+ *   drift from the authority. KeysSection still emits `lh:settings-saved`
+ *   so record readers re-read, but it does not PUT /api/settings.
+ *
+ * `tests/settings-save.test.tsx` asserts both halves: a normalized/rejected
+ * PUT repaints from the ACK (never the optimistic click), and the excluded
+ * controls emit no PUT /api/settings at all.
+ *
  * T52 — device-local opt-out for the idle follow-up fade. General UI state
  * stays in localStorage (never `/api/settings`, no schema change). A change
  * fires a window event so open floating windows update without a reload.
@@ -349,7 +372,7 @@ export function SettingsDialogBody({
 	 *  schema mistake caught by the validation surface). */
 	const write = useCallback(
 		async (
-			section: "general" | "agent" | "models" | "appearance" | "graph" | "compaction",
+			section: "general" | "agent" | "models" | "appearance" | "graph" | "compaction" | "claudeCode",
 			body: object,
 		): Promise<boolean> => {
 			const ticket = ++writeOrder.current.issued;
@@ -520,7 +543,10 @@ export function SettingsDialogBody({
 							)}
 							{active === "keys" && (
 								<SettingsSection title="Providers" testid="section-keys">
-									<KeysSection initialRow={initialRow ?? undefined} />
+									<KeysSection
+										initialRow={initialRow ?? undefined}
+										onClaudeCodeChange={(next) => write("claudeCode", next)}
+									/>
 								</SettingsSection>
 							)}
 							{active === "agent" && (
