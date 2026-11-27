@@ -496,8 +496,10 @@ export function DinoWidget() {
 					<span className="text-[10px] tabular-nums text-muted-foreground">{String(score).padStart(5, "0")}</span>
 				)}
 			</div>
+			{/* Idle/over text lives in a dedicated band below the ground line so
+			    it never sits on top of the sprite in short tiles. */}
 			{label && (
-				<div className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 text-center">
+				<div className="pointer-events-none absolute inset-x-0 bottom-1 text-center leading-none">
 					<span className="text-[10px] font-semibold uppercase tracking-[.08em] text-foreground">{label}</span>
 					{mode === "over" && <span className="ml-1 text-[12px] text-muted-foreground" aria-hidden="true">↻</span>}
 				</div>

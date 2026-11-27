@@ -174,7 +174,7 @@ export function RainWidget({ date }: { date: string }) {
 			ref={host}
 			role="button"
 			tabIndex={0}
-			aria-label="Rain this week, refresh"
+			aria-label="Gust the rain"
 			onClick={onClick}
 			onKeyDown={(event) => {
 				if (event.key !== "Enter" && event.key !== " ") return;
@@ -190,7 +190,6 @@ export function RainWidget({ date }: { date: string }) {
 					{total === null ? "—" : total}
 				</span>
 			</div>
-			{!buffer.ready && <span className="pointer-events-none absolute inset-0 flex items-center justify-center text-muted-foreground">—</span>}
 		</div>
 	);
 }

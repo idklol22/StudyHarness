@@ -5,7 +5,13 @@
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import { describe, it } from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { parseHTML } from "linkedom";
+// tsx compiles the component files with the classic JSX transform.
+(globalThis as Record<string, unknown>).React = React;
 import { rainIntensity, weekdayRainCounts } from "../src/core/today/widgets.ts";
 import {
 	DEFAULT_WIDGET_LAYOUT,
@@ -23,6 +29,21 @@ const dinoSource = readFileSync(new URL("../components/today/widgets/dino-widget
 const notesSource = readFileSync(new URL("../components/today/widgets/notes-widget.tsx", import.meta.url), "utf8");
 const rainSource = readFileSync(new URL("../components/today/widgets/rain-widget.tsx", import.meta.url), "utf8");
 const ALL_IDS = WIDGET_REGISTRY.map((meta) => meta.id);
+
+/** CSS modules are not loadable by tsx; give each class its own key name. */
+registerHooks({
+	load(url, context, nextLoad) {
+		if (url.endsWith(".css")) {
+			return {
+				format: "module",
+				shortCircuit: true,
+				source: "export default new Proxy({}, { get: (_, key) => String(key) });",
+			};
+		}
+		return nextLoad(url, context);
+	},
+});
+const { RainWidget } = await import("../components/today/widgets/rain-widget.tsx");
 
 const NEW_METAS = [
 	{ id: "dino", label: "Dino game", preview: "Jump the cacti. Space or tap", allowedSizes: ["wide", "big"], defaultSize: "wide", defaultPage: "more", testId: "widget-dino" },
@@ -144,6 +165,28 @@ describe("play/jot registry", () => {
 		]);
 		const visible = [...DEFAULT_WIDGET_LAYOUT.pages.study, ...DEFAULT_WIDGET_LAYOUT.pages.more];
 		assert.deepEqual(packWidgetLayout(visible, DEFAULT_WIDGET_LAYOUT.sizes).map((entry) => entry.id), visible);
+	});
+});
+
+describe("rain label placement", () => {
+	it("renders the label row inset by 12px with no CSS-module inset override", () => {
+		// A real render (not just source text) proves the utilities land on the
+		// label element; the CSS check proves unlayered rules cannot undo them.
+		const html = renderToStaticMarkup(React.createElement(RainWidget, { date: "2026-11-25" }));
+		const doc = parseHTML(`<html><body>${html}</body></html>`).document;
+		const labelRow = doc.querySelector('div[class*="rainLabel"]');
+		assert.ok(labelRow, "the label row rendered");
+		assert.ok((labelRow.textContent ?? "").includes("This week"), "the label row holds the heading");
+		const classes = (labelRow.getAttribute("class") ?? "").split(/\s+/);
+		for (const utility of ["absolute", "left-3", "right-3", "top-3"]) {
+			assert.ok(classes.includes(utility), `rendered label keeps ${utility}`);
+		}
+		// Unlayered CSS-module rules beat Tailwind's @layer utilities, so the
+		// module must not declare any positioning on .rainLabel at all.
+		const block = css.match(/\.rainLabel\s*\{([^}]*)\}/)?.[1] ?? "";
+		assert.ok(block, ".rainLabel is defined in the rail CSS");
+		assert.equal(/\b(?:position|inset|top|left|right|bottom)\s*:/.test(block), false,
+			".rainLabel leaves positioning to the rendered utilities");
 	});
 });
 
