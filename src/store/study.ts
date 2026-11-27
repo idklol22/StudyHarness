@@ -2,6 +2,7 @@
  * The Study storage adapter (Study overhaul, owner 2026-11-19). Layout under `<data>/study/`:
  *
  *   library.json                      subjects, topics, material references (core/study/model.ts)
+ *   index.json / index.md             the global library catalogue + hash cache (02-T135)
  *   materials/<sha256>.pdf            ONE managed copy per distinct file
  *   memory/<sha256>.json              the file's page memory (core/study/material-memory.ts)
  *   pages/<sha256>/<n>.<jpg|png>      rendered page images (cache; pruned, see prunePages)
@@ -47,6 +48,7 @@ export interface PageImage { bytes: Buffer; mimeType: "image/jpeg" | "image/png"
 export function createStudyStore(root: string, announce: () => void = () => {}) {
 	const dir = (...parts: string[]) => path.join(root, ...parts);
 	const libraryFile = dir("library.json");
+	const indexJsonFile = dir("index.json");
 	const sha = (value: string) => { if (!SHA256.test(value)) throw new Error("Invalid file hash."); return value; };
 	const key = (value: string) => { if (!KEY.test(value)) throw new Error("Invalid key."); return value; };
 	const readJson = <T>(file: string, fallback: T): T => {
@@ -74,6 +76,22 @@ export function createStudyStore(root: string, announce: () => void = () => {}) 
 			writeJson(libraryFile, library);
 			removeLeftoverTemps(libraryFile);
 			announce();
+		},
+
+		// ── Library index (T135) ───────────────────────────────────────────────
+		/** Path of one index file: `index.json` (machine, with cache) or `index.md` (human). */
+		indexFile: (ext: "json" | "md" = "json") => dir(`index.${ext}`),
+		/** Raw index.json text; "" when it does not exist yet (the adapter parses it defensively). */
+		readIndex(): string {
+			try { return fs.readFileSync(indexJsonFile, "utf8"); }
+			catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return ""; throw error; }
+		},
+		/** Replace both index files crash-safely. The cache stays machine-only in index.json. */
+		writeIndex(json: string, markdown: string): void {
+			for (const [file, text] of [[indexJsonFile, json], [dir("index.md"), markdown]] as const) {
+				fs.mkdirSync(path.dirname(file), { recursive: true });
+				writeFileAtomicSync(file, text);
+			}
 		},
 
 		// ── Managed PDF copies ─────────────────────────────────────────────────

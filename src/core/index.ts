@@ -172,6 +172,8 @@ export * from "./study/ideas.ts";
 export * from "./study/coverage.ts";
 export * from "./study/fields.ts";
 export * from "./study/knowledge-graph.ts";
+// 02-T135: the pure global library index (hash-cached summaries + outlines).
+export * from "./study/library-index.ts";
 // Study media: pure helpers for rendering filed image/audio materials and notes.
 // Browser-safe (the modules only import pure core study rules).
 export { MEDIA_EXTENSIONS, fileDateLabel, filedMediaName, mediaExtension, mediaType } from "./study/media.ts";
