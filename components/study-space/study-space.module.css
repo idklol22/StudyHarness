@@ -1,0 +1,795 @@
+/* 03-T125 — the study-space shell: Files panel (T124) plus the endless tile
+   strip. Layout structure lives in class names on the elements; this module
+   owns the details. Tokens only — no hard-coded colours outside the existing
+   translucent overlays, and the glass/minimal pair mirrors today.module.css. */
+
+.shell {
+	min-width: 0;
+	overflow-x: hidden;
+}
+
+.header {
+	display: flex;
+	align-items: center;
+	padding: 0 12px; /* px-3 */
+	font-size: 17px;
+	font-weight: 600;
+}
+
+.headerTitle {
+	margin: 0;
+	font-size: inherit;
+	font-weight: inherit;
+}
+
+/* T126: 28px toolbar toggle for the Exposé overview. */
+.overviewButton {
+	display: flex;
+	width: 28px;
+	height: 28px;
+	flex: 0 0 28px;
+	align-items: center;
+	justify-content: center;
+	margin-left: auto;
+	padding: 0;
+	border: 0;
+	border-radius: 5px;
+	background: transparent;
+	color: var(--color-muted-foreground);
+	cursor: pointer;
+}
+
+.overviewButton:hover {
+	color: var(--color-accent);
+}
+
+.overviewButton:focus-visible {
+	outline: 2px solid var(--color-ring);
+	outline-offset: -2px;
+}
+
+.body {
+	position: relative;
+	min-height: 0;
+	overflow-x: hidden;
+}
+
+/* ---- The endless horizontal strip ---- */
+.stripPane {
+	position: relative;
+	display: flex;
+	min-width: 0;
+	flex: 1;
+	overflow: hidden;
+}
+
+.strip {
+	display: flex;
+	gap: 12px;
+	align-items: stretch;
+	overflow-x: auto;
+	overflow-y: hidden;
+	width: 100%;
+	padding: 12px 16px 16px;
+	scrollbar-width: thin;
+	overscroll-behavior-x: contain;
+	cursor: grab;
+	touch-action: pan-y;
+}
+
+.stripPanning {
+	cursor: grabbing;
+}
+
+.strip::-webkit-scrollbar {
+	height: 8px;
+}
+
+.strip::-webkit-scrollbar-thumb {
+	border-radius: 999px;
+	background: var(--color-border-strong);
+}
+
+.emptyStrip {
+	display: flex;
+	min-width: 0;
+	flex: 1;
+	align-items: center;
+	justify-content: center;
+	font-size: 13px;
+	text-align: center;
+	color: var(--color-muted-foreground);
+}
+
+/* ---- One column on the strip ---- */
+.column {
+	display: flex;
+	min-width: 280px;
+	flex-direction: column;
+	gap: 10px;
+	cursor: default;
+}
+
+.emptyColumn {
+	display: flex;
+	width: 190px;
+	min-height: 80px;
+	align-items: center;
+	justify-content: center;
+	border: 1px dashed var(--color-border);
+	border-radius: 10px;
+	background: transparent;
+	font-size: 13px;
+	text-align: center;
+	color: var(--color-muted-foreground);
+	cursor: pointer;
+}
+
+.emptyColumnActive {
+	border-color: var(--color-accent);
+}
+
+.splitDivider {
+	position: relative;
+	z-index: 2;
+	width: 100%;
+	height: 6px;
+	flex: 0 0 6px;
+	background: var(--color-border);
+	cursor: row-resize;
+	touch-action: none;
+}
+
+/* 1px visual line centred inside the 6px hit area. */
+.splitDivider::after {
+	position: absolute;
+	top: 50%;
+	right: 0;
+	left: 0;
+	height: 1px;
+	content: "";
+	background: var(--color-border-strong);
+	transform: translateY(-50%);
+}
+
+/* ---- Tile window (the slot chrome; renderers own only the body) ---- */
+.tile {
+	display: flex;
+	min-height: 0;
+	flex-direction: column;
+	overflow: hidden;
+	border: 1px solid var(--color-border);
+	border-radius: 10px;
+	background: color-mix(in srgb, var(--color-card) 88%, transparent);
+	-webkit-backdrop-filter: blur(18px);
+	backdrop-filter: blur(18px);
+	cursor: default;
+}
+
+:global(html[data-glass="off"]) .tile {
+	background: var(--color-card);
+	-webkit-backdrop-filter: none;
+	backdrop-filter: none;
+}
+
+.focused {
+	box-shadow: inset 0 0 0 1.5px var(--color-ring);
+}
+
+.titleBar {
+	display: flex;
+	height: 34px;
+	flex: 0 0 34px;
+	align-items: center;
+	gap: 6px;
+	padding: 0 8px;
+	cursor: grab;
+	touch-action: none;
+	user-select: none;
+}
+
+.focused .titleBar {
+	background: color-mix(in srgb, var(--color-accent) 8%, transparent);
+}
+
+.titleBar:active {
+	cursor: grabbing;
+}
+
+.titleIcon {
+	width: 14px;
+	height: 14px;
+	flex: 0 0 14px;
+	color: var(--color-muted-foreground);
+}
+
+.title {
+	min-width: 0;
+	flex: 1;
+	overflow: hidden;
+	font-size: 13px;
+	font-weight: 500;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.titleButton {
+	display: flex;
+	width: 24px;
+	height: 24px;
+	flex: 0 0 24px;
+	align-items: center;
+	justify-content: center;
+	padding: 0;
+	border: 0;
+	border-radius: 4px;
+	background: transparent;
+	color: var(--color-muted-foreground);
+	cursor: pointer;
+}
+
+.titleButton:hover {
+	background: color-mix(in srgb, var(--color-foreground) 8%, transparent);
+	color: var(--color-accent);
+}
+
+.titleButton:focus-visible {
+	outline: 2px solid var(--color-ring);
+	outline-offset: -2px;
+}
+
+.body {
+	min-height: 0;
+	flex: 1;
+	overflow: auto;
+}
+
+/* ---- The ... menu ---- */
+.menu {
+	position: absolute;
+	top: calc(100% + 8px);
+	right: 8px;
+	z-index: 40;
+	display: flex;
+	min-width: 180px;
+	flex-direction: column;
+	padding: 4px;
+	border: 1px solid var(--color-border);
+	border-radius: 8px;
+	background: var(--color-popover);
+	box-shadow: 0 8px 24px rgb(0 0 0 / .25);
+}
+
+.menuItem {
+	display: flex;
+	min-height: 28px;
+	align-items: center;
+	padding: 0 8px;
+	border: 0;
+	border-radius: 5px;
+	background: transparent;
+	font-size: 12px;
+	text-align: left;
+	color: var(--color-foreground);
+	cursor: pointer;
+}
+
+.menuItem:hover {
+	background: color-mix(in srgb, var(--color-foreground) 8%, transparent);
+}
+
+.menuItem:focus-visible {
+	outline: 2px solid var(--color-ring);
+	outline-offset: -2px;
+}
+
+/* ---- Drag ghost and drop markers (viewport-fixed) ---- */
+.ghost {
+	position: fixed;
+	z-index: 60;
+	display: flex;
+	height: 48px;
+	align-items: center;
+	gap: 8px;
+	padding: 0 10px;
+	border: 1px solid var(--color-ring);
+	border-radius: 10px;
+	background: var(--color-card);
+	box-shadow: 0 12px 32px color-mix(in srgb, var(--color-foreground) 18%, transparent);
+	opacity: .8;
+	pointer-events: none;
+	overflow: hidden;
+}
+
+.ghostTitle {
+	min-width: 0;
+	overflow: hidden;
+	font-size: 13px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.dropLine {
+	position: fixed;
+	z-index: 55;
+	background: var(--color-accent);
+	pointer-events: none;
+}
+
+.dropOutline {
+	position: fixed;
+	z-index: 55;
+	border: 1px solid var(--color-accent);
+	border-radius: 10px;
+	background: color-mix(in srgb, var(--color-accent) 12%, transparent);
+	pointer-events: none;
+}
+
+/* ---- T126: Exposé-style overview of the whole strip ---- */
+/*
+ * The overlay covers the strip area only (it is mounted inside the strip
+ * pane, never over the Files rail). Horizontal scrolling is allowed so the
+ * 0.25 scale floor keeps a very wide strip readable; vertical page scroll
+ * is not. Tokens only, except the sanctioned translucent scrim.
+ */
+.overview {
+	position: absolute;
+	inset: 0;
+	z-index: 50;
+	overflow: hidden;
+	padding: 24px;
+	background: color-mix(in srgb, var(--color-background) 92%, transparent);
+	-webkit-backdrop-filter: blur(4px);
+	backdrop-filter: blur(4px);
+}
+
+:global(html[data-glass="off"]) .overview {
+	background: var(--color-background);
+	-webkit-backdrop-filter: none;
+	backdrop-filter: none;
+}
+
+.overviewSurface {
+	width: 100%;
+	height: 100%;
+	overflow-x: auto;
+	overflow-y: hidden;
+	overscroll-behavior-x: contain;
+}
+
+.overviewContent {
+	position: relative;
+	display: flex;
+	align-items: flex-start;
+	gap: 12px;
+	transform: scale(var(--overview-scale, 1));
+	transform-origin: top left;
+	transition: transform 250ms cubic-bezier(.2,.7,.2,1);
+	width: max-content;
+	min-height: 100%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.overviewContent {
+		transition: none;
+	}
+}
+
+.overviewColumn {
+	position: relative;
+	flex: 0 0 auto;
+	border: 1px solid var(--color-border);
+	border-radius: 10px;
+	background: color-mix(in srgb, var(--color-card) 55%, transparent);
+}
+
+.overviewColumnLabel {
+	position: absolute;
+	top: 6px;
+	left: 8px;
+	font-size: 10px;
+	text-transform: uppercase;
+	letter-spacing: .08em;
+	color: var(--color-muted-foreground);
+}
+
+.overviewTile {
+	position: absolute;
+	left: 0;
+	display: flex;
+	align-items: center;
+	overflow: hidden;
+	padding: 0 10px;
+	border: 1px solid var(--color-border);
+	border-radius: 8px;
+	background: var(--color-card);
+	cursor: pointer;
+	touch-action: none;
+	user-select: none;
+}
+
+.overviewTileFocused {
+	box-shadow: 0 0 0 1.5px var(--color-ring);
+}
+
+.overviewTileTitle {
+	min-width: 0;
+	flex: 1;
+	overflow: hidden;
+	font-size: 12px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.overviewClose {
+	display: flex;
+	width: 20px;
+	height: 20px;
+	flex: 0 0 20px;
+	align-items: center;
+	justify-content: center;
+	margin-left: 6px;
+	padding: 0;
+	border: 0;
+	border-radius: 4px;
+	background: transparent;
+	font-size: 14px;
+	line-height: 1;
+	color: var(--color-muted-foreground);
+	cursor: pointer;
+}
+
+.overviewClose:hover {
+	color: var(--color-accent);
+}
+
+.overviewClose:focus-visible {
+	outline: 2px solid var(--color-ring);
+	outline-offset: -2px;
+}
+
+.overviewTile:focus-visible {
+	outline: 2px solid var(--color-ring);
+	outline-offset: -2px;
+}
+
+/* Drop preview: 2px ring line at a column edge, 1px ring line at a tile. */
+.overviewMarker {
+	position: absolute;
+	z-index: 60;
+	background: var(--color-ring);
+	pointer-events: none;
+}
+
+.overviewGhost {
+	position: fixed;
+	z-index: 60;
+	max-width: 180px;
+	overflow: hidden;
+	padding: 4px 8px;
+	border: 1px solid var(--color-ring);
+	border-radius: 6px;
+	background: var(--color-card);
+	font-size: 12px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	opacity: .9;
+	pointer-events: none;
+}
+
+.overviewEmpty {
+	margin: 0;
+	font-size: 13px;
+	color: var(--color-muted-foreground);
+}
+
+/* ---- Frosted panel: the same rule set as Today's glass ---- */
+.panel {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	flex: 0 0 auto;
+	min-width: 0;
+	overflow: hidden;
+	background: color-mix(in srgb, var(--color-card) 66%, transparent);
+	-webkit-backdrop-filter: blur(18px) saturate(1.15);
+	backdrop-filter: blur(18px) saturate(1.15);
+	border-radius: 18px;
+	box-shadow:
+		inset 0 1px 0 color-mix(in srgb, var(--color-foreground) 8%, transparent),
+		inset 0 0 0 1px color-mix(in srgb, var(--color-foreground) 6%, transparent),
+		0 18px 50px color-mix(in srgb, var(--color-foreground) 16%, transparent);
+}
+
+.expanded {
+	width: var(--files-width, 280px);
+	min-width: var(--files-min-width, 220px);
+	max-width: var(--files-max-width, 360px);
+}
+
+/* Minimal = flat: solid card, one hairline, 12px corners, no blur or shadow. */
+:global(html[data-glass="off"]) .panel {
+	background: var(--color-card);
+	-webkit-backdrop-filter: none;
+	backdrop-filter: none;
+	border: 1px solid var(--color-border);
+	border-radius: 12px;
+	box-shadow: none;
+}
+
+/* ---- Collapsed rail ---- */
+.collapsed {
+	width: 40px;
+	align-items: center;
+	padding-top: 8px;
+	gap: 12px;
+}
+
+.collapsedButton {
+	display: flex;
+	width: 20px;
+	height: 20px;
+	flex: 0 0 20px;
+	align-items: center;
+	justify-content: center;
+	padding: 0;
+	border: 0;
+	border-radius: 4px;
+	background: transparent;
+	color: var(--color-muted-foreground);
+	cursor: pointer;
+}
+
+.collapsedButton:hover {
+	background: var(--color-accent);
+	color: var(--color-foreground);
+}
+
+.collapsedButton:focus-visible {
+	outline: 1px solid var(--color-ring);
+	outline-offset: 1px;
+}
+
+.verticalLabel {
+	font-size: 11px;
+	letter-spacing: .08em;
+	color: var(--color-muted-foreground);
+	writing-mode: vertical-rl;
+}
+
+/* ---- Panel header and filter field ---- */
+.panelHeader {
+	display: flex;
+	height: 36px;
+	flex: 0 0 36px;
+	align-items: center;
+	justify-content: space-between;
+	padding: 0 10px;
+}
+
+.panelTitle {
+	font-size: 11px;
+	text-transform: uppercase;
+	letter-spacing: .08em;
+	color: var(--color-muted-foreground);
+}
+
+.collapseButton {
+	display: flex;
+	width: 20px;
+	height: 20px;
+	flex: 0 0 20px;
+	align-items: center;
+	justify-content: center;
+	padding: 0;
+	border: 0;
+	border-radius: 4px;
+	background: transparent;
+	color: var(--color-muted-foreground);
+	cursor: pointer;
+}
+
+.collapseButton:hover {
+	background: var(--color-accent);
+	color: var(--color-foreground);
+}
+
+.collapseButton:focus-visible {
+	outline: 1px solid var(--color-ring);
+	outline-offset: 1px;
+}
+
+.search {
+	display: flex;
+	height: 28px;
+	flex: 0 0 28px;
+	align-items: center;
+	gap: 6px;
+	margin: 0 10px;
+	border-bottom: 1px solid var(--color-border); /* hairline, no pill */
+	color: var(--color-muted-foreground);
+}
+
+.searchInput {
+	width: 100%;
+	min-width: 0;
+	height: 100%;
+	padding: 0;
+	border: 0;
+	outline: 0;
+	background: transparent;
+	color: var(--color-foreground);
+	font-size: 12px;
+}
+
+.searchInput::placeholder {
+	color: var(--color-muted-foreground);
+}
+
+/* ---- Subject folders and file rows ---- */
+.folders {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	padding: 6px 6px 10px;
+}
+
+.folder {
+	margin-bottom: 2px;
+}
+
+.subject {
+	display: flex;
+	height: 32px;
+	align-items: center;
+	gap: 8px;
+	padding: 0 6px;
+}
+
+.dot {
+	width: 6px;
+	height: 6px;
+	flex: 0 0 6px;
+	border-radius: 50%;
+}
+
+.subjectName {
+	min-width: 0;
+	overflow: hidden;
+	font-size: 12px;
+	font-weight: 600;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.count {
+	margin-left: auto;
+	font-size: 11px;
+	font-variant-numeric: tabular-nums;
+	color: var(--color-muted-foreground);
+}
+
+.file {
+	display: flex;
+	width: 100%;
+	height: 32px;
+	align-items: center;
+	gap: 8px;
+	padding: 0 6px 0 14px;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--color-foreground);
+	font-size: 12px;
+	text-align: left;
+	cursor: pointer;
+}
+
+.file:hover {
+	background: color-mix(in srgb, var(--color-accent) 55%, transparent);
+}
+
+.file:focus-visible {
+	outline: 1px solid var(--color-ring);
+	outline-offset: -1px;
+}
+
+.fileIcon {
+	width: 14px;
+	height: 14px;
+	flex: 0 0 14px;
+	color: var(--color-muted-foreground);
+}
+
+.fileName {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.pages {
+	font-size: 11px;
+	font-variant-numeric: tabular-nums;
+	color: var(--color-muted-foreground);
+}
+
+.empty,
+.loading {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 24px 12px;
+	font-size: 12px;
+	text-align: center;
+	color: var(--color-muted-foreground);
+}
+
+/* ---- 4px resize divider on the panel's right edge ---- */
+.dividerPanel {
+	position: absolute;
+	top: 0;
+	right: 0;
+	bottom: 0;
+	z-index: 1;
+	width: 4px;
+	cursor: col-resize;
+	touch-action: none;
+}
+
+.dividerPanel:hover,
+.dividerPanel:active {
+	background: var(--color-border-strong);
+}
+
+/* ---- Narrow: the panel floats over the tile strip instead of splitting it ---- */
+@media (max-width: 719px) {
+	.expanded {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		left: 0;
+		z-index: 20;
+		width: min(var(--files-width, 280px), 85vw);
+		max-width: none;
+	}
+
+	.collapsed {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		left: 0;
+		z-index: 20;
+	}
+
+	.dividerPanel {
+		display: none;
+	}
+}
+
+/* ---- Slot chrome details shared by the strip and the tile window ---- */
+.tileSlot {
+	display: flex;
+	min-height: 0;
+	flex-direction: column;
+}
+
+.titleSpacer {
+	flex: 1;
+}
+
+.menuRoot {
+	position: relative;
+	display: flex;
+}
+
+.closeButton:hover {
+	color: var(--color-accent);
+}
+
+.tileBody {
+	min-height: 0;
+	flex: 1;
+	overflow: auto;
+}

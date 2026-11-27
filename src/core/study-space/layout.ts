@@ -1,0 +1,522 @@
+/**
+ * 03-T125 — pure layout rules for the study-space tile strip. No React, no DOM,
+ * no IO: the shell imports these through `@/src/core` (see eslint.config.mjs)
+ * and the same rules are pinned by tests/study-space-layout.test.ts.
+ *
+ * A workspace is an endless horizontal strip of columns. Each column holds at
+ * most two stacked tiles; `split` is the height fraction of the first tile.
+ * Every action is pure and returns the SAME object reference when irrelevant.
+ */
+import { isTileKind, type TileKind, type TileRef, type VisibleContextEntry } from "./kinds.ts";
+import { overviewDropAction, type OverviewDrop } from "./overview.ts";
+
+export type { OpenTileOptions, StudySpaceApi, TileComponentProps, TileKind, TileRef, VisibleContextEntry } from "./kinds.ts";
+
+/** The single persisted key. Older/later `lh.studyspace.*` keys are never used. */
+export const STUDY_SPACE_STORAGE_KEY = "lh.studyspace.v1";
+
+export type ColumnWidth = "third" | "half" | "twothirds" | "full";
+
+/** Width as a fraction of the strip's VISIBLE width. `full` may overflow and scroll. */
+export const COLUMN_FRACTIONS: Readonly<Record<ColumnWidth, number>> = {
+	third: 1 / 3,
+	half: 1 / 2,
+	twothirds: 2 / 3,
+	full: 1,
+};
+
+export const COLUMN_CYCLE: readonly ColumnWidth[] = ["third", "half", "twothirds", "full"];
+
+export const SPLIT_MIN = 0.2;
+export const SPLIT_MAX = 0.8;
+export const FILES_MIN_WIDTH = 220;
+export const FILES_MAX_WIDTH = 360;
+export const FILES_DEFAULT_WIDTH = 280;
+
+export interface Column {
+	id: string;
+	width: ColumnWidth;
+	tileIds: string[];
+	/** Height fraction of the first stacked tile; ignored with 0 or 1 tiles. */
+	split: number;
+}
+
+export interface StudySpaceState {
+	columns: Column[];
+	tiles: Record<string, TileRef>;
+	focusedTileId: string | null;
+	filesWidth: number;
+	filesCollapsed: boolean;
+	overviewOpen: boolean;
+}
+
+export interface OpenOpts {
+	columnId?: string;
+	newColumn?: boolean;
+	focus?: boolean;
+}
+
+export type StudySpaceAction =
+	| { type: "open"; tile: TileRef; opts?: OpenOpts }
+	| { type: "close"; id: string }
+	| { type: "focus"; id: string }
+	| { type: "moveTile"; id: string; toColumnId: string; index?: number; newColumn?: boolean }
+	| { type: "stackTile"; id: string; ontoId: string }
+	| { type: "splitTile"; id: string; newColumn?: boolean }
+	| { type: "resizeColumn"; columnId: string; width: ColumnWidth }
+	| { type: "cycleWidth"; columnId: string }
+	| { type: "setSplit"; columnId: string; split: number }
+	| { type: "moveColumn"; columnId: string; toIndex: number }
+	| { type: "moveFocus"; direction: -1 | 1 }
+	| { type: "moveFocusedColumn"; direction: -1 | 1 }
+	| { type: "setFilesWidth"; width: number }
+	| { type: "toggleFilesCollapsed" }
+	| { type: "setOverview"; open: boolean }
+	| { type: "overviewDrop"; id: string; drop: OverviewDrop };
+
+/** Storage seam — localStorage by default, injectable in tests. */
+export type StudySpaceStorage = Pick<Storage, "getItem" | "setItem">;
+
+function clamp(value: number, min: number, max: number): number {
+	return Math.max(min, Math.min(max, value));
+}
+
+function clampSplit(value: number): number {
+	return clamp(value, SPLIT_MIN, SPLIT_MAX);
+}
+
+function isFiniteNumber(value: unknown): value is number {
+	return typeof value === "number" && Number.isFinite(value);
+}
+
+function isColumnWidth(value: unknown): value is ColumnWidth {
+	return typeof value === "string" && Object.prototype.hasOwnProperty.call(COLUMN_FRACTIONS, value);
+}
+
+function makeColumn(id: string, tileIds: string[] = []): Column {
+	return { id, width: "full", tileIds, split: 0.5 };
+}
+
+export function emptyStudySpace(): StudySpaceState {
+	return {
+		columns: [makeColumn("col-1")],
+		tiles: {},
+		focusedTileId: null,
+		filesWidth: FILES_DEFAULT_WIDTH,
+		filesCollapsed: false,
+		overviewOpen: false,
+	};
+}
+
+/**
+ * Ctrl/Cmd+click asks for a new column, but only when the file is NOT already
+ * open. A duplicate open must focus the existing tile and leave columns alone.
+ */
+export function openFileOptions(existing: boolean, opts?: { newColumn?: boolean; focus?: boolean }): OpenOpts {
+	return { newColumn: !existing && Boolean(opts?.newColumn), focus: opts?.focus };
+}
+
+/** Deterministic, collision-free column id derived from the existing `col-N` ids. */
+function nextColumnId(columns: readonly Column[]): string {
+	let max = 0;
+	for (const column of columns) {
+		const match = /^col-(\d+)$/.exec(column.id);
+		if (match) max = Math.max(max, Number(match[1]));
+	}
+	let candidate = `col-${max + 1}`;
+	const used = new Set(columns.map((c) => c.id));
+	while (used.has(candidate)) candidate = `col-${max + 1}-${candidate.length}`;
+	return candidate;
+}
+
+/** Columns left to right, tiles top to bottom. */
+export function readingOrder(state: StudySpaceState): string[] {
+	const out: string[] = [];
+	for (const column of state.columns) for (const id of column.tileIds) if (!out.includes(id)) out.push(id);
+	return out;
+}
+
+function columnIndexOf(state: StudySpaceState, tileId: string): number {
+	return state.columns.findIndex((column) => column.tileIds.includes(tileId));
+}
+
+/**
+ * Where a dragged tile lands when it is stacked before/after `ontoId`.
+ * `moveTile` removes the id from every column first, so the hovered tile's
+ * index is shifted by one when the source sat above it in the same column.
+ * Returns -1 for an invalid drop (the caller then ignores the gesture).
+ * Exported so the strip and its tests share one before/after rule.
+ */
+export function stackInsertIndex(
+	state: StudySpaceState,
+	id: string,
+	ontoId: string,
+	before: boolean,
+): number {
+	if (!id || id === ontoId || !state.tiles[id] || !state.tiles[ontoId]) return -1;
+	const column = state.columns.find((candidate) => candidate.tileIds.includes(ontoId));
+	if (!column) return -1;
+	const ontoAt = column.tileIds.indexOf(ontoId);
+	const sourceAt = column.tileIds.indexOf(id);
+	const targetAt = sourceAt >= 0 && sourceAt < ontoAt ? ontoAt - 1 : ontoAt;
+	return before ? targetAt : targetAt + 1;
+}
+
+/**
+ * The one mutation entry point. Unknown actions and no-ops return the exact
+ * input reference; nothing (including `TileRef.state`) is ever mutated.
+ */
+export function studySpaceReducer(state: StudySpaceState, action: StudySpaceAction): StudySpaceState {
+	switch (action.type) {
+		case "open": {
+			const tile = action.tile;
+			if (!tile || typeof tile.id !== "string" || !tile.id) return state;
+			const opts = action.opts ?? {};
+			if (state.tiles[tile.id]) {
+				if (opts.focus === false || state.focusedTileId === tile.id) return state;
+				return { ...state, focusedTileId: tile.id };
+			}
+			let columns = state.columns;
+			let target: number;
+			if (opts.newColumn) {
+				target = opts.columnId ? columns.findIndex((column) => column.id === opts.columnId) : -1;
+				if (opts.columnId && target < 0) return state;
+				const at = target >= 0 ? target + 1 : columns.length;
+				columns = [...columns.slice(0, at), makeColumn(nextColumnId(columns)), ...columns.slice(at)];
+				target = at;
+			} else if (opts.columnId) {
+				target = columns.findIndex((column) => column.id === opts.columnId);
+				if (target < 0) return state;
+			} else if (state.focusedTileId) {
+				target = columnIndexOf(state, state.focusedTileId);
+				if (target < 0) target = columns.length - 1;
+			} else {
+				target = columns.length - 1;
+			}
+			// Two stacked tiles max: a third open lands in a new right-hand column.
+			if (columns[target] && columns[target]!.tileIds.length >= 2) {
+				const at = target + 1;
+				columns = [...columns.slice(0, at), makeColumn(nextColumnId(columns)), ...columns.slice(at)];
+				target = at;
+			}
+			if (!columns[target]) return state;
+			const nextColumns = columns.map((column, index) =>
+				index === target ? { ...column, tileIds: [...column.tileIds, tile.id] } : column,
+			);
+			return {
+				...state,
+				columns: nextColumns,
+				tiles: { ...state.tiles, [tile.id]: tile },
+				focusedTileId: opts.focus === false ? state.focusedTileId : tile.id,
+			};
+		}
+		case "close": {
+			if (!action.id || !state.tiles[action.id]) return state;
+			const order = readingOrder(state);
+			const at = order.indexOf(action.id);
+			let nextFocus = state.focusedTileId;
+			if (state.focusedTileId === action.id) {
+				nextFocus = at > 0 ? order[at - 1]! : (order[at + 1] ?? null);
+			}
+			const tiles = { ...state.tiles };
+			delete tiles[action.id];
+			let columns = state.columns
+				.map((column) => ({ ...column, tileIds: column.tileIds.filter((id) => id !== action.id) }))
+				.filter((column) => column.tileIds.length > 0 || state.columns.length === 1);
+			if (columns.length === 0) columns = [makeColumn("col-1")];
+			return { ...state, columns, tiles, focusedTileId: nextFocus };
+		}
+		case "focus": {
+			if (!action.id || !state.tiles[action.id] || state.focusedTileId === action.id) return state;
+			return { ...state, focusedTileId: action.id };
+		}
+		case "moveTile": {
+			const { id, toColumnId, index, newColumn } = action;
+			if (!id || !state.tiles[id]) return state;
+			const originalTarget = state.columns.findIndex((column) => column.id === toColumnId);
+			if (originalTarget < 0) return state;
+			// T38: remove from EVERY column first, then insert — never two copies.
+			const columns = state.columns.map((column) => ({
+				...column,
+				tileIds: column.tileIds.filter((candidate) => candidate !== id),
+			}));
+			let target = originalTarget;
+			if (newColumn) {
+				const at = target + 1;
+				columns.splice(at, 0, makeColumn(nextColumnId(columns)));
+				target = at;
+			}
+			// A third tile is split into a new column instead of stacking three.
+			if (!newColumn && columns[target] && columns[target]!.tileIds.length >= 2) {
+				const at = target + 1;
+				columns.splice(at, 0, makeColumn(nextColumnId(columns)));
+				target = at;
+			}
+			const bucket = columns[target];
+			if (!bucket) return state;
+			const length = bucket.tileIds.length;
+			const at = isFiniteNumber(index) ? clamp(Math.trunc(index), 0, length) : length;
+			columns[target] = {
+				...bucket,
+				tileIds: [...bucket.tileIds.slice(0, at), id, ...bucket.tileIds.slice(at)],
+			};
+			return { ...state, columns };
+		}
+		case "stackTile": {
+			if (action.id === action.ontoId || !state.tiles[action.id] || !state.tiles[action.ontoId]) return state;
+			const target = state.columns.find((column) => column.tileIds.includes(action.ontoId));
+			if (!target) return state;
+			const sourceAt = target.tileIds.indexOf(action.id);
+			const ontoAt = target.tileIds.indexOf(action.ontoId);
+			let index = ontoAt + 1;
+			if (sourceAt >= 0 && sourceAt < ontoAt) index -= 1;
+			return studySpaceReducer(state, { type: "moveTile", id: action.id, toColumnId: target.id, index });
+		}
+		case "splitTile": {
+			if (!state.tiles[action.id]) return state;
+			const from = state.columns.find((column) => column.tileIds.includes(action.id));
+			if (!from) return state;
+			return studySpaceReducer(state, { type: "moveTile", id: action.id, toColumnId: from.id, newColumn: true });
+		}
+		case "resizeColumn": {
+			if (!isColumnWidth(action.width)) return state;
+			const at = state.columns.findIndex((column) => column.id === action.columnId);
+			if (at < 0 || state.columns[at]!.width === action.width) return state;
+			const columns = state.columns.slice();
+			columns[at] = { ...columns[at]!, width: action.width };
+			return { ...state, columns };
+		}
+		case "cycleWidth": {
+			const at = state.columns.findIndex((column) => column.id === action.columnId);
+			if (at < 0) return state;
+			const current = COLUMN_CYCLE.indexOf(state.columns[at]!.width);
+			const width = COLUMN_CYCLE[(current + 1) % COLUMN_CYCLE.length]!;
+			const columns = state.columns.slice();
+			columns[at] = { ...columns[at]!, width };
+			return { ...state, columns };
+		}
+		case "setSplit": {
+			if (!isFiniteNumber(action.split)) return state;
+			const at = state.columns.findIndex((column) => column.id === action.columnId);
+			if (at < 0) return state;
+			const split = clampSplit(action.split);
+			if (state.columns[at]!.split === split) return state;
+			const columns = state.columns.slice();
+			columns[at] = { ...columns[at]!, split };
+			return { ...state, columns };
+		}
+		case "moveColumn": {
+			const from = state.columns.findIndex((column) => column.id === action.columnId);
+			if (from < 0 || !isFiniteNumber(action.toIndex)) return state;
+			const to = clamp(Math.trunc(action.toIndex), 0, state.columns.length - 1);
+			if (from === to) return state;
+			const columns = state.columns.slice();
+			const [moved] = columns.splice(from, 1);
+			if (!moved) return state;
+			columns.splice(to, 0, moved);
+			return { ...state, columns };
+		}
+		case "moveFocus": {
+			const order = readingOrder(state);
+			if (order.length === 0) {
+				return state.focusedTileId === null ? state : { ...state, focusedTileId: null };
+			}
+			const at = state.focusedTileId ? order.indexOf(state.focusedTileId) : -1;
+			const next = at < 0
+				? (action.direction === 1 ? order[0]! : order[order.length - 1]!)
+				: order[(at + action.direction + order.length) % order.length]!;
+			if (next === state.focusedTileId) return state;
+			return { ...state, focusedTileId: next };
+		}
+		case "moveFocusedColumn": {
+			if (!state.focusedTileId) return state;
+			const from = columnIndexOf(state, state.focusedTileId);
+			if (from < 0) return state;
+			const to = from + action.direction;
+			if (to < 0 || to >= state.columns.length) return state;
+			const columns = state.columns.slice();
+			const [moved] = columns.splice(from, 1);
+			if (!moved) return state;
+			columns.splice(to, 0, moved);
+			return { ...state, columns };
+		}
+		case "setFilesWidth": {
+			if (!isFiniteNumber(action.width)) return state;
+			const width = clamp(Math.round(action.width), FILES_MIN_WIDTH, FILES_MAX_WIDTH);
+			if (width === state.filesWidth) return state;
+			return { ...state, filesWidth: width };
+		}
+		case "toggleFilesCollapsed":
+			return { ...state, filesCollapsed: !state.filesCollapsed };
+		case "setOverview":
+			if (state.overviewOpen === action.open) return state;
+			return { ...state, overviewOpen: action.open };
+		case "overviewDrop":
+			return studySpaceReducer(state, overviewDropAction(state, action.id, action.drop));
+		default:
+			return state;
+	}
+}
+
+/** Fixed key order: columns first, tiles sorted by id. */
+export function serializeStudySpace(state: StudySpaceState): string {
+	const tiles: Record<string, TileRef> = {};
+	for (const id of Object.keys(state.tiles).sort()) tiles[id] = state.tiles[id]!;
+	return JSON.stringify({
+		columns: state.columns.map((column) => ({
+			id: column.id,
+			width: column.width,
+			tileIds: [...column.tileIds],
+			split: column.split,
+		})),
+		tiles,
+		focusedTileId: state.focusedTileId,
+		filesWidth: state.filesWidth,
+		filesCollapsed: state.filesCollapsed,
+		overviewOpen: state.overviewOpen,
+	});
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+	return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+/**
+ * Defensive parse + repair. Never throws. Duplicates keep the first id, bad
+ * widths become `full`, bad splits are clamped, tiles in no column are moved
+ * into the last column, and references to missing tiles are dropped.
+ */
+export function parseStudySpace(raw: string | null | undefined): StudySpaceState {
+	const fallback = emptyStudySpace();
+	if (typeof raw !== "string") return fallback;
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(raw);
+	} catch {
+		return fallback;
+	}
+	const root = asRecord(parsed);
+	if (!root) return fallback;
+
+	// --- tiles: keep the first valid id; drop unknown kinds / missing titles.
+	const tiles: Record<string, TileRef> = {};
+	const rawTiles = asRecord(root.tiles) ?? (Array.isArray(root.tiles) ? root.tiles as unknown[] : []);
+	for (const value of Object.values(rawTiles)) {
+		const record = asRecord(value);
+		if (!record) continue;
+		const id = record.id;
+		if (typeof id !== "string" || !id || tiles[id]) continue;
+		if (!isTileKind(record.kind) || typeof record.title !== "string" || !record.title) continue;
+		if (typeof record.subjectId !== "string" || !record.subjectId) continue;
+		const tile: TileRef = {
+			id,
+			kind: record.kind as TileKind,
+			subjectId: record.subjectId,
+			title: record.title,
+		};
+		if (typeof record.fileId === "string" && record.fileId) tile.fileId = record.fileId;
+		if (typeof record.chatId === "string" && record.chatId) tile.chatId = record.chatId;
+		const state = asRecord(record.state);
+		if (state) tile.state = { ...state };
+		tiles[id] = tile;
+	}
+
+	// --- columns: dedupe ids, dedupe tile refs, repair width and split.
+	const columns: Column[] = [];
+	const columnIds = new Set<string>();
+	const rawColumns = Array.isArray(root.columns) ? root.columns : [];
+	for (const value of rawColumns) {
+		const record = asRecord(value);
+		if (!record || typeof record.id !== "string" || !record.id || columnIds.has(record.id)) continue;
+		columnIds.add(record.id);
+		const tileIds: string[] = [];
+		const rawIds = Array.isArray(record.tileIds) ? record.tileIds : [];
+		for (const candidate of rawIds) {
+			if (typeof candidate !== "string" || !tiles[candidate] || tileIds.includes(candidate)) continue;
+			tileIds.push(candidate);
+		}
+		columns.push({
+			id: record.id,
+			width: isColumnWidth(record.width) ? record.width : "full",
+			tileIds,
+			split: isFiniteNumber(record.split) ? clampSplit(record.split) : 0.5,
+		});
+	}
+	if (columns.length === 0) columns.push(makeColumn("col-1"));
+
+	// One tile may appear in only one column: keep the first occurrence.
+	const placed = new Set<string>();
+	for (const column of columns) {
+		column.tileIds = column.tileIds.filter((id) => {
+			if (placed.has(id)) return false;
+			placed.add(id);
+			return true;
+		});
+	}
+	// Orphans move into the last column (a third tile starts a new column).
+	for (const id of Object.keys(tiles)) {
+		if (placed.has(id)) continue;
+		let last = columns[columns.length - 1]!;
+		if (last.tileIds.length >= 2) {
+			last = makeColumn(nextColumnId(columns));
+			columns.push(last);
+		}
+		last.tileIds.push(id);
+		placed.add(id);
+	}
+
+	const focused = typeof root.focusedTileId === "string" && tiles[root.focusedTileId]
+		? root.focusedTileId
+		: null;
+	const width = isFiniteNumber(root.filesWidth)
+		? clamp(Math.round(root.filesWidth), FILES_MIN_WIDTH, FILES_MAX_WIDTH)
+		: FILES_DEFAULT_WIDTH;
+	return {
+		columns,
+		tiles,
+		focusedTileId: focused,
+		filesWidth: width,
+		filesCollapsed: typeof root.filesCollapsed === "boolean" ? root.filesCollapsed : false,
+		overviewOpen: typeof root.overviewOpen === "boolean" ? root.overviewOpen : false,
+	};
+}
+
+export function readStudySpace(raw?: string | null, storage?: StudySpaceStorage): StudySpaceState {
+	let source = raw;
+	if (source === undefined) {
+		try {
+			source = (storage ?? (typeof localStorage !== "undefined" ? localStorage : undefined))?.getItem(STUDY_SPACE_STORAGE_KEY) ?? null;
+		} catch {
+			source = null;
+		}
+	}
+	return parseStudySpace(source);
+}
+
+export function writeStudySpace(state: StudySpaceState, storage?: StudySpaceStorage): void {
+	try {
+		const target = storage ?? (typeof localStorage !== "undefined" ? localStorage : undefined);
+		target?.setItem(STUDY_SPACE_STORAGE_KEY, serializeStudySpace(state));
+	} catch {
+		// Storage can be unavailable (private mode / SSR): never break the shell.
+	}
+}
+
+/** One compact context entry per open tile, in reading order. Titles are
+ *  never truncated; `page` is reported only for a finite positive integer. */
+export function visibleContext(state: StudySpaceState): VisibleContextEntry[] {
+	const out: VisibleContextEntry[] = [];
+	for (const id of readingOrder(state)) {
+		const tile = state.tiles[id];
+		if (!tile) continue;
+		const rawPage = tile.state?.page;
+		const page = isFiniteNumber(rawPage) && Number.isInteger(rawPage) && rawPage > 0 ? rawPage : undefined;
+		out.push({
+			kind: tile.kind,
+			...(tile.fileId ? { fileId: tile.fileId } : {}),
+			title: tile.title,
+			...(page !== undefined ? { page } : {}),
+		});
+	}
+	return out;
+}

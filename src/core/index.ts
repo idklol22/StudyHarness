@@ -149,6 +149,9 @@ export * from "./study/overview.ts";
 // T85: the one hash-deduplicated reading-totals helper shared by the subject
 // page, the subjects list and Today.
 export * from "./study/reading-totals.ts";
+// 01-T124: the Workspace Files-panel rules. Nested barrel because components
+// may import ONLY from this one core barrel (import law in eslint.config.mjs).
+export * from "./study-space/index.ts";
 // T78: subject page's pure progress totals and pick-up suggestions.
 export * from "./study/subject-view.ts";
 // T79: subject Files tab's idea-aware cards and toolbar rules.
