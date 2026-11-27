@@ -1,7 +1,12 @@
 /**
- * The library mirror: diff the Study library against cloud-mirror.json, upload
- * any material file the Hub does not have yet, then push the changed `h_*`
- * rows through /ops and announce the pass with `harness.mirrored`.
+ * The library mirror: diff the Study library against cloud-mirror.json and
+ * push the changed `h_subject`, `h_topic` and `h_deadline` rows through /ops,
+ * then announce the pass with `harness.mirrored`.
+ *
+ * Library files stay on this machine — the mirror never reads, uploads or
+ * tracks them. `h_material` rows left in an older state file are handled by
+ * the normal vanished-row diff: each is re-sent once with `deletedAt` so it
+ * disappears from the cloud and the phone, and is never sent again.
  *
  * The Study model has no updatedAt (it hard-deletes rows), so the state file
  * keeps the last content hash: an unchanged row keeps its old stamp, a new or
@@ -31,35 +36,26 @@ interface StoredRow {
 export interface MirrorState {
 	version: 1;
 	rows: Record<string, StoredRow>;
-	files: Record<string, { uploadedAt: string }>;
-}
-
-export interface MirrorStats {
-	materials: number;
-	bytes: number;
 }
 
 export interface MirrorDiff {
 	ops: HubOp[];
-	filesToUpload: string[];
 	next: MirrorState;
-	stats: MirrorStats;
 }
 
-export interface MirrorResult extends MirrorStats {
+export interface MirrorResult {
 	ops: number;
-	uploadedFiles: number;
 }
 
 export function emptyMirrorState(): MirrorState {
-	return { version: 1, rows: {}, files: {} };
+	return { version: 1, rows: {} };
 }
 
 const rowKey = (table: HubTable, id: string): string => `${table}:${id}`;
 const hashOf = (content: unknown): string => createHash("sha256").update(JSON.stringify(content)).digest("hex");
 type Content = Record<string, unknown>;
 
-/** The four CLOUD-PLAN mirror tables, derived from the local library. */
+/** The three CLOUD-PLAN mirror tables, derived from the local library. */
 function rowsFromLibrary(library: Library): Array<{ table: HubTable; id: string; content: Content }> {
 	const rows: Array<{ table: HubTable; id: string; content: Content }> = [];
 	for (const [order, subject] of library.subjects.entries()) {
@@ -74,24 +70,6 @@ function rowsFromLibrary(library: Library): Array<{ table: HubTable; id: string;
 			table: "h_topic",
 			id: topic.id,
 			content: { subjectId: topic.subjectId, name: topic.name, order: topic.order },
-		});
-	}
-	for (const material of library.materials) {
-		rows.push({
-			table: "h_material",
-			id: material.id,
-			content: {
-				subjectId: material.scope.subjectId,
-				topicId: material.scope.topicId ?? null,
-				fileName: material.fileName,
-				title: material.meta?.title ?? material.fileName,
-				kind: material.kind === "text" ? "text" : "pdf",
-				sha256: material.sha256,
-				pageCount: material.pageCount,
-				lecture: material.meta?.lecture ?? null,
-				date: material.meta?.date ?? null,
-				addedAt: material.addedAt,
-			},
 		});
 	}
 	for (const deadline of library.deadlines ?? []) {
@@ -138,17 +116,10 @@ export function diffLibrary(library: Library, previous: MirrorState = emptyMirro
 		rows[key] = { row, hash: old.hash };
 	}
 
-	const shas = [...new Set(library.materials.map((material) => material.sha256))];
-	const files: Record<string, { uploadedAt: string }> = {};
-	for (const sha of shas) files[sha] = { uploadedAt: previous.files[sha]?.uploadedAt ?? now };
-	return {
-		ops,
-		filesToUpload: shas.filter((sha) => !previous.files[sha]),
-		next: { version: 1, rows, files },
-		stats: { materials: library.materials.length, bytes: library.materials.reduce((sum, m) => sum + m.bytes, 0) },
-	};
+	return { ops, next: { version: 1, rows } };
 }
 
+/** Old state files may carry a `files` field; it is intentionally ignored. */
 export function readMirrorState(file: string = MIRROR_FILE): MirrorState {
 	try {
 		const raw = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<MirrorState> | null;
@@ -160,15 +131,7 @@ export function readMirrorState(file: string = MIRROR_FILE): MirrorState {
 				rows[key] = stored;
 			}
 		}
-		const files: Record<string, { uploadedAt: string }> = {};
-		if (raw.files && typeof raw.files === "object" && !Array.isArray(raw.files)) {
-			for (const [sha, value] of Object.entries(raw.files)) {
-				if (typeof (value as { uploadedAt?: unknown } | null)?.uploadedAt === "string") {
-					files[sha] = { uploadedAt: (value as { uploadedAt: string }).uploadedAt };
-				}
-			}
-		}
-		return { version: 1, rows, files };
+		return { version: 1, rows };
 	} catch {
 		return emptyMirrorState(); // absent/corrupt state: mirror everything once more
 	}
@@ -180,7 +143,7 @@ export function writeMirrorState(state: MirrorState, file: string = MIRROR_FILE)
 }
 
 export interface MirrorDeps {
-	store: Pick<StudyStore, "readLibrary" | "materialPath">;
+	store: Pick<StudyStore, "readLibrary">;
 	hub: MirrorHubClient;
 	stateFile?: string;
 	now?: string;
@@ -190,24 +153,6 @@ export interface MirrorDeps {
 export async function mirrorLibrary({ store, hub, stateFile = MIRROR_FILE, now = new Date().toISOString() }: MirrorDeps): Promise<MirrorResult> {
 	const library = store.readLibrary();
 	const diff = diffLibrary(library, readMirrorState(stateFile), now);
-	let uploadedFiles = 0;
-
-	for (const sha of diff.filesToUpload) {
-		const material = library.materials.find((m) => m.sha256 === sha);
-		if (!material) continue;
-		const ext = material.kind === "text" ? "txt" : "pdf";
-		const local = store.materialPath(sha, ext);
-		if (!fs.existsSync(local)) {
-			// The file was deleted concurrently: leave it out of the state so a later pass retries.
-			delete diff.next.files[sha];
-			continue;
-		}
-		if (!(await hub.headFile(sha))) {
-			const bytes = await fs.promises.readFile(local);
-			await hub.putFile(sha, new Uint8Array(bytes), ext === "txt" ? "text/plain" : "application/pdf");
-			uploadedFiles++;
-		}
-	}
 
 	for (let i = 0; i < diff.ops.length; i += 10) await hub.pushOps(diff.ops.slice(i, i + 10));
 	writeMirrorState(diff.next, stateFile);
@@ -215,7 +160,7 @@ export async function mirrorLibrary({ store, hub, stateFile = MIRROR_FILE, now =
 		type: "harness.mirrored",
 		source: "harness",
 		ts: now,
-		payload: { at: now, materials: diff.stats.materials, bytes: diff.stats.bytes },
+		payload: { at: now },
 	});
-	return { ...diff.stats, ops: diff.ops.length, uploadedFiles };
+	return { ops: diff.ops.length };
 }
