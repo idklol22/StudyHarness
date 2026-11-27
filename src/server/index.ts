@@ -97,6 +97,30 @@ export {
 	type PlannerNoteDeps,
 	type PlannerNoteMap,
 } from "./planner-notes.ts";
+export {
+	createPlannerPhotos,
+	findPlannerPhoto,
+	MAX_PLANNER_PHOTO_BYTES,
+	parsePlannerPhotoDataUrl,
+	parsePlannerPhotoIndex,
+	plannerPhotoFolder,
+	plannerPhotoStamp,
+	plannerPhotoUrl,
+	plannerPhotos,
+	safePlannerPhotoName,
+	savePlannerNotePhotos,
+	PLANNER_PHOTOS_INDEX,
+	type ParsedPlannerPhoto,
+	type PlannerPhotoDeps,
+	type PlannerPhotoExt,
+	type PlannerPhotoFile,
+	type PlannerPhotoIndex,
+	type PlannerPhotoInput,
+	type PlannerPhotosOptions,
+	type PlannerPhotoRewrite,
+	type PlannerPhotoSaved,
+	type PlannerPhotoStore,
+} from "./planner-photos.ts";
 // T100: subject delete also soft-deletes the linked Planner tasks through the hub.
 export {
 	emptyPendingSubjectDeletes,

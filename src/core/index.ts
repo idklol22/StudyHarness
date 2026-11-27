@@ -180,6 +180,7 @@ export { MEDIA_EXTENSIONS, fileDateLabel, filedMediaName, mediaExtension, mediaT
 export type { MediaExtension, MediaType } from "./study/media.ts";
 export {
 	noteMediaUrl,
+	notePhotoUrl,
 	resolveNoteMediaUrl,
 	splitNoteMedia,
 	type NoteMediaInfo,

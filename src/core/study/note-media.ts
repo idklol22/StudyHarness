@@ -9,14 +9,15 @@
  *
  * Legacy `phone://<sha>` and `/api/phone/file/<sha>` sources from notes filed
  * before the Phone feature was removed are still recognised; new links use the
- * subject-scoped `/api/study/subjects/<subjectId>/files/<sha>` route.
+ * subject-scoped `/api/study/subjects/<subjectId>/files/<sha>` route. Planner
+ * note photos use the sibling `/photos/<sha>` route and need no library lookup.
  */
 import { SHA256 } from "./model.ts";
 import { mediaTypeOfName, type MediaType } from "./media.ts";
 
 export type NoteSegment =
 	| { kind: "markdown"; text: string }
-	| { kind: "image"; sha: string; alt: string }
+	| { kind: "image"; sha: string; alt: string; /** Set for Planner photos, whose URL is not a library material URL. */ url?: string }
 	| { kind: "audio"; sha: string; name: string };
 
 /** The library facts a media token needs. `type` is derived from name/mime when absent. */
@@ -35,6 +36,11 @@ export type NoteMediaLookup = (sha: string) => NoteMediaValue | undefined;
 /** The subject-scoped URL the served-file route exposes (sha is validated hex; no path input). */
 export function noteMediaUrl(sha: string, subjectId: string): string {
 	return `/api/study/subjects/${encodeURIComponent(subjectId)}/files/${sha}`;
+}
+
+/** The subject-scoped URL of a Planner note photo (served from the photo index, not the library). */
+export function notePhotoUrl(subjectId: string, sha: string): string {
+	return `/api/study/subjects/${encodeURIComponent(subjectId)}/photos/${sha}`;
 }
 
 /**
@@ -62,6 +68,9 @@ export function resolveNoteMediaUrl(src: string, subjectId: string): string | nu
 }
 
 const shaOf = (src: string): string | null => resolveNoteMediaUrl(src, "s")?.split("/").pop() ?? null;
+
+/** `/api/study/subjects/<subjectId>/photos/<sha>` — a Planner photo, no material needed. */
+const PHOTO_SOURCE = /^\/api\/study\/subjects\/([^/]+)\/photos\/([a-fA-F0-9]{64})$/;
 
 const infoOf = (value: NoteMediaValue | undefined): NoteMediaInfo | undefined => {
 	if (value == null) return undefined;
@@ -105,12 +114,26 @@ export function splitNoteMedia(text: string, mediaOf: NoteMediaLookup): NoteSegm
 	let prose = "";
 	// Whole-token pattern: optional `!`, label, and a media source. Labels never
 	// contain ']' or newlines; sources never contain whitespace or ')'.
-	const token = /(!?)\[([^\]\n]*)\]\((phone:\/\/[a-fA-F0-9]{64}|\/api\/phone\/file\/[a-fA-F0-9]{64}|\/api\/study\/subjects\/[^)\s]+\/files\/[a-fA-F0-9]{64})\)/g;
+	const token = /(!?)\[([^\]\n]*)\]\((phone:\/\/[a-fA-F0-9]{64}|\/api\/phone\/file\/[a-fA-F0-9]{64}|\/api\/study\/subjects\/[^)\s]+\/(?:files|photos)\/[a-fA-F0-9]{64})\)/g;
 	const flush = () => { if (prose) { segments.push({ kind: "markdown", text: prose }); prose = ""; } };
 	let last = 0;
 	for (const match of source.matchAll(token)) {
 		const at = match.index ?? 0;
-		const sha = shaOf(match[3] ?? "");
+		const src = match[3] ?? "";
+		const photo = PHOTO_SOURCE.exec(src);
+		if (photo) {
+			// A Planner photo lives in its own index under the subject in the URL;
+			// no library material lookup (and no mediaOf entry) is required.
+			let url: string;
+			try { url = notePhotoUrl(decodeURIComponent(photo[1]!), photo[2]!); }
+			catch { continue; } // malformed encoding → leave the raw Markdown alone
+			prose += source.slice(last, at);
+			last = at + match[0].length;
+			flush();
+			segments.push({ kind: "image", sha: photo[2]!.toLowerCase(), alt: match[2] || photo[2]!, url });
+			continue;
+		}
+		const sha = shaOf(src);
 		const info = sha ? infoOf(mediaOf(sha)) : undefined;
 		if (!sha || !info) continue; // unknown sha → leave the raw Markdown alone
 		const type = typeOf(info);
