@@ -15,7 +15,13 @@ export async function GET(_request: Request, { params }: { params: Promise<{ sha
 		if (!result.configured) return Response.json({ configured: false }, { status: 404 });
 		if (!result.file) return Response.json({ error: "File not found." }, { status: 404 });
 		return new Response(new Uint8Array(result.file.bytes), {
-			headers: { "Content-Type": result.file.mime, "Cache-Control": "private, max-age=3600" },
+			headers: {
+				"Content-Type": result.file.mime,
+				"Cache-Control": "private, max-age=3600",
+				// An attachment opened directly (e.g. an SVG) must never run script.
+				"Content-Security-Policy": "sandbox",
+				"X-Content-Type-Options": "nosniff",
+			},
 		});
 	} catch {
 		console.error("[phone] could not read attachment");

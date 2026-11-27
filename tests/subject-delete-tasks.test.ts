@@ -183,6 +183,37 @@ describe("pending subject deletes", () => {
 		assert.deepEqual(hub.pulls, [0, 0, 0]);
 	});
 
+	it("reads every page of a long change log before deleting", async () => {
+		const file = tempFile();
+		queueSubjectDelete("sub_1", file);
+		const hub = new FakeHub();
+		hub.pull = async (since = 0) => {
+			hub.pulls.push(since);
+			return since === 0
+				? { changes: [{ table: "category", row: category("cat_1", "sub_1") }], cursor: 5000, more: true }
+				: { changes: [{ table: "task", row: task("task_1") }], cursor: 5001, more: false };
+		};
+
+		const result = await flushPendingSubjectDeletes({ hub, config: () => config, pendingFile: file });
+		assert.equal(result.pending, 0);
+		assert.deepEqual(hub.pulls, [0, 5000]);
+		assert.deepEqual(hub.pushes[0]!.map((entry) => entry.row.id).sort(), ["cat_1", "task_1"]);
+	});
+
+	it("keeps an id queued while an earlier flush is still running", async () => {
+		const file = tempFile();
+		queueSubjectDelete("sub_1", file);
+		const hub = new FakeHub();
+		hub.pull = async () => {
+			queueSubjectDelete("sub_2", file);
+			return { changes: [], cursor: 0, more: false };
+		};
+
+		const result = await flushPendingSubjectDeletes({ hub, config: () => config, pendingFile: file });
+		assert.equal(result.pending, 1);
+		assert.deepEqual(readPendingSubjectDeletes(file).ids, ["sub_2"]);
+	});
+
 	it("leaves the id pending when a pull is truncated or the hub is unconfigured", async () => {
 		const file = tempFile();
 		queueSubjectDelete("sub_1", file);

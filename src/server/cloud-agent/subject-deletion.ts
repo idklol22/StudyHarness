@@ -163,9 +163,9 @@ export interface SubjectDeleteResult {
 }
 
 /**
- * Flush every pending id. One pull gathers all sync pages; a pull that still
- * has `more` after HubClient's page limit leaves the ids pending — deleting
- * from a partial row set is never safe. Any hub failure leaves them pending
+ * Flush every pending id. All sync pages are gathered first; a pull that stops
+ * advancing leaves the ids pending — deleting from a partial row set is never
+ * safe. Any hub failure leaves them pending
  * and is swallowed: a subject-delete retry must never fail the whole pass.
  */
 export async function flushPendingSubjectDeletes(deps: SubjectDeleteDeps = {}): Promise<SubjectDeleteResult> {
@@ -177,10 +177,17 @@ export async function flushPendingSubjectDeletes(deps: SubjectDeleteDeps = {}): 
 	let hub: SubjectDeleteHub;
 	try {
 		hub = typeof resolved.hub === "function" ? resolved.hub(config) : resolved.hub;
-		const pull = await hub.pull(0);
-		if (pull?.more) throw new Error("Hub sync has more pages; refusing a partial delete.");
 		let cache = emptyTodayCache();
-		for (const change of pull?.changes ?? []) cache = mergeChange(cache, change as HubPullChange);
+		// The hub's change log only grows, so one capped pull is not enough: keep
+		// reading from the returned cursor until the whole log has been seen.
+		let cursor = 0;
+		for (;;) {
+			const pull = await hub.pull(cursor);
+			for (const change of pull?.changes ?? []) cache = mergeChange(cache, change as HubPullChange);
+			if (!pull?.more) break;
+			if (!(pull.cursor > cursor)) throw new Error("Hub sync stalled; refusing a partial delete.");
+			cursor = pull.cursor;
+		}
 		const tasks = Object.values(cache.rows.task ?? {}) as TaskRow[];
 		const categories = Object.values(cache.rows.category ?? {}) as CategoryRow[];
 		const rows: SubjectDeleteRows = { tasks, categories };
@@ -193,8 +200,11 @@ export async function flushPendingSubjectDeletes(deps: SubjectDeleteDeps = {}): 
 			flushed.push(id);
 		}
 		if (ops.length) await hub.pushOps(ops);
-		writePendingSubjectDeletes(emptyPendingSubjectDeletes(), resolved.pendingFile);
-		return { configured: true, pending: 0, flushed: flushed.length, ops: ops.length };
+		// Re-read: another delete may have been queued while the hub was busy.
+		const done = new Set(flushed);
+		const remaining = readPendingSubjectDeletes(resolved.pendingFile).ids.filter((id) => !done.has(id));
+		writePendingSubjectDeletes({ version: 1, ids: remaining }, resolved.pendingFile);
+		return { configured: true, pending: remaining.length, flushed: flushed.length, ops: ops.length };
 	} catch {
 		// Keep the ids exactly as they were: the next pass retries them.
 		return { configured: true, pending: state.ids.length, flushed: 0, ops: 0 };
