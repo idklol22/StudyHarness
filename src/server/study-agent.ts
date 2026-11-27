@@ -9,6 +9,7 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { ModelRole } from "../../config.ts";
 import type { PiEngine } from "../agent/models.ts";
 import { keepIdeas, type WorkerEnv } from "../agent/subagents/study-workers.ts";
+import { runVisualMaker } from "../agent/subagents/visual-maker.ts";
 import { ideasOf } from "../core/study/ideas.ts";
 import { studyTools } from "../agent/tools/study.ts";
 import { emptyCards, type CardSet } from "../core/study/cards.ts";
@@ -78,6 +79,28 @@ export function studyContributions(
 			const snapshotId = sha256Of(img.bytes);
 			chatStore.saveImageSnapshot(chatId, snapshotId, { mimeType: "image/png", data, width: img.width, height: img.height });
 			return { data, mimeType: "image/png", width: img.width, height: img.height, snapshotId };
+		},
+		async pageFigure({ sha256, page, region }) {
+			const img = await study.pageFigure(sha256, page, region);
+			const data = img.bytes.toString("base64");
+			const snapshotId = sha256Of(img.bytes);
+			chatStore.saveImageSnapshot(chatId, snapshotId, { mimeType: "image/png", data, width: img.width, height: img.height });
+			return { data, mimeType: "image/png", width: img.width, height: img.height, snapshotId };
+		},
+		async addMaterial({ bytes, fileName, scope }) {
+			const { material } = await study.addMaterial({ bytes, fileName, scope });
+			// Planner-sourced text materials read as "generated" in the Files panel (fileKindOf).
+			study.setMaterialMeta(material.id, { source: "planner" });
+			return { id: material.id, subjectId: material.scope.subjectId, ...(material.scope.topicId ? { topicId: material.scope.topicId } : {}), fileName: material.fileName };
+		},
+		async visualSpawn({ brief, diagramType }) {
+			const result = await runVisualMaker({ brief, diagramType }, {
+				engine: deps.engineFor("visualMaker"),
+				abortSignal: deps.signal,
+				onUsage: deps.onUsage,
+				chatId,
+			});
+			return { svg: result.svg, notes: result.notes };
 		},
 		cards() {
 			const lib2 = study.library();

@@ -152,6 +152,15 @@ function isImageResult(v: unknown): v is ImageFileResult {
 	);
 }
 
+/** A native refinement failure authored by a tool body (invalidInputResult):
+ *  it carries `isError: true` and native `content`, so toToolResult must not
+ *  re-wrap it as a plain value. */
+function isAuthoredFailure(v: unknown): v is AgentToolResult<unknown> {
+	if (!v || typeof v !== "object") return false;
+	const candidate = v as Partial<AgentToolResult<unknown>>;
+	return candidate.isError === true && Array.isArray(candidate.content);
+}
+
 /**
  * Map a tool body's return to the native AgentToolResult — the parity the
  * old toPiTool tail owned: string results pass verbatim to the model,
@@ -160,6 +169,10 @@ function isImageResult(v: unknown): v is ImageFileResult {
  * parts with details ?? null.
  */
 export function toToolResult(result: unknown): AgentToolResult<unknown> {
+	// A tool body may authorise its own refinement failure (invalidInputResult)
+	// instead of throwing: pass a native failure result through untouched so
+	// the isError flag and its problem list survive to the model and record.
+	if (isAuthoredFailure(result)) return result;
 	if (isImageResult(result)) {
 		return {
 			content: [

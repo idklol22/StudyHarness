@@ -162,6 +162,7 @@ export * from "./study/board.ts";
 export * from "./study/lecture-meta.ts";
 export * from "./study/notes.ts";
 export * from "./study/cards.ts";
+export * from "./study/generated.ts";
 export * from "./study/map.ts";
 export * from "./study/map-layout.ts";
 export * from "./study/diagram.ts";

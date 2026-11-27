@@ -10,13 +10,18 @@
  */
 import { Type } from "typebox";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { serverExecute, type ImageFileResult } from "../tool-execute.ts";
-import { addCards, editCard, groupSummaries, rateCard, removeCard, studyQueue, type Card, type CardSet, type StudyMode } from "../../core/study/cards.ts";
+import { invalidInputResult, serverExecute, type ImageFileResult } from "../tool-execute.ts";
+import { DIAGRAM_TYPES } from "../skills/diagram-design.ts";
+import { addCards, editCard, emptyCards, groupSummaries, rateCard, removeCard, studyQueue, type Card, type CardSet, type StudyMode } from "../../core/study/cards.ts";
+import {
+	generatedFileName, generatedTileRef, resolveScope, validateCards, validateOpenFile, validatePageSnapshot, validateQuestions,
+	type GeneratedCard, type GeneratedQuestion, type TileRefFields,
+} from "../../core/study/generated.ts";
 import { visibleMaterials } from "../../core/study/doctrine.ts";
 import { diagramFromFlat } from "../../core/study/diagram.ts";
 import { figureRegion, type FigureRegion } from "../../core/study/figures.ts";
 import type { ShowFigureDetails } from "../../core/contracts.ts";
-import type { ChatPlacement, Library } from "../../core/study/model.ts";
+import { placementWriteScope, subjectOf, topicOf, type ChatPlacement, type Library, type StudyScope } from "../../core/study/model.ts";
 import { parseRange } from "../../core/study/material-memory.ts";
 import type { TextRun } from "../../core/study/text-boxes.ts";
 
@@ -31,6 +36,12 @@ export interface StudyToolPorts {
 	pageTextRuns(sha256: string, page: number): Promise<TextRun[]>;
 	/** Crop a page region at crop resolution and save it as this chat's image snapshot. */
 	figure(input: { sha256: string; page: number; region: FigureRegion }): Promise<{ data: string; mimeType: "image/png"; width: number; height: number; snapshotId: string }>;
+	/** Render a page (or a region of it) as a PNG snapshot for a `page_snapshot` reply. */
+	pageFigure(input: { sha256: string; page: number; region: FigureRegion }): Promise<{ data: string; mimeType: "image/png"; width: number; height: number; snapshotId: string }>;
+	/** Save a generated text material (deduped by content hash + scope by the service). */
+	addMaterial(input: { bytes: Uint8Array; fileName: string; scope: StudyScope }): Promise<{ id: string; subjectId: string; topicId?: string; fileName: string }>;
+	/** Author one diagram SVG with the visual sub-agent (the only tool that spawns a model). */
+	visualSpawn(input: { brief: string; diagramType?: string }): Promise<{ svg: string; notes?: string }>;
 	/** Every card set in this chat's reach (the topic's, or the subject's and all its topics'), keyed by owner id. */
 	cards(): Array<{ key: string; group: string; set: CardSet }>;
 	saveCards(key: string, set: CardSet): void;
@@ -70,6 +81,28 @@ export function studyTools(ports: StudyToolPorts, mode: "teach" | "plain" = "tea
 		throw new Error("That card no longer exists.");
 	};
 	const show = (c: Card) => `[${c.id}] (${c.group}) Q: ${c.q}\n    A: ${c.a}`;
+	/** The record-facing payload every tool below returns (client turns `tile` into a TileRef). */
+	const savedDetails = (tool: string, saved: { id: string; subjectId: string; fileName: string; kind: "generated" | "pdf" }, extra: { fileId?: string; page?: number; title?: string } = {}) => {
+		const ref = generatedTileRef(saved);
+		const details = {
+			tool,
+			saved: true as const,
+			id: saved.id,
+			subjectId: saved.subjectId,
+			fileId: extra.fileId ?? saved.id,
+			...(extra.page !== undefined ? { page: extra.page } : {}),
+			tile: { kind: ref.kind, fileId: ref.fileId!, title: ref.title },
+			title: extra.title ?? saved.fileName,
+		};
+		return details;
+	};
+	/** The label used to name a saved set: the topic's name, or the subject's. */
+	const scopeLabel = (scope: StudyScope): string => {
+		const lib = ports.library();
+		return (scope.topicId ? topicOf(lib, scope.topicId)?.name : undefined)
+			?? subjectOf(lib, scope.subjectId)?.name
+			?? "Study set";
+	};
 
 	const ContextSchema = Type.Object({
 		material: Type.Optional(Type.String({ description: "Material id or file name. Optional when there is only one." })),
@@ -124,6 +157,42 @@ export function studyTools(ports: StudyToolPorts, mode: "teach" | "plain" = "tea
 		}, { description: "Exact region in fractions of the page (0–1), when you know where the figure is. Takes precedence over quote." })),
 		caption: Type.String({ minLength: 1, description: "One short line shown under the image." }),
 	});
+	const OpenFileSchema = Type.Object({
+		fileId: Type.String({ minLength: 1, description: "A file id or exact file name from the Materials list." }),
+		page: Type.Optional(Type.Integer({ minimum: 1, description: "Focus this 1-based PDF page when the tile opens." })),
+	});
+	const PageSnapshotSchema = Type.Object({
+		fileId: Type.String({ minLength: 1, description: "A PDF file id or exact file name from the Materials list." }),
+		page: Type.Integer({ minimum: 1, description: "The 1-based page to attach." }),
+		rect: Type.Optional(Type.Object({
+			x: Type.Number({ minimum: 0, maximum: 1 }), y: Type.Number({ minimum: 0, maximum: 1 }),
+			w: Type.Number({ minimum: 0, maximum: 1 }), h: Type.Number({ minimum: 0, maximum: 1 }),
+		}, { description: "Region to capture in fractions of the page (0–1); omit for the whole page." })),
+	});
+	const ScopeSchema = Type.Object({
+		subjectId: Type.String({ minLength: 1, description: "The subject this set belongs to." }),
+		topicId: Type.Optional(Type.String({ description: "A topic of that subject; omit for subject-wide." })),
+	});
+	const MakeDiagramSchema = Type.Object({
+		topic: Type.String({ minLength: 1, description: "What the diagram must show — the idea and its parts." }),
+		diagramType: Type.Optional(Type.String({ description: "A Diagram Design type id (flowchart, sequence, state, ...). Omit for a geometric or free-form figure." })),
+	});
+	const MakeCardsSchema = Type.Object({
+		scope: ScopeSchema,
+		cards: Type.Array(Type.Object({
+			q: Type.String({ description: "One short question." }),
+			a: Type.String({ description: "Its short answer." }),
+			page: Type.Optional(Type.Integer({ minimum: 1, description: "Source PDF page, when known." })),
+		}), { description: "Up to 24 cards." }),
+	});
+	const MakeQuestionsSchema = Type.Object({
+		scope: ScopeSchema,
+		questions: Type.Array(Type.Object({
+			q: Type.String({ description: "The multiple-choice question." }),
+			options: Type.Array(Type.String(), { description: "The answer options, at least two." }),
+			answer: Type.String({ description: "Exactly one of the options (the correct answer)." }),
+		}), { description: "Up to 12 questions." }),
+	});
 
 	const tools: Record<string, AgentTool<any>> = {
 		study_context: {
@@ -154,7 +223,7 @@ export function studyTools(ports: StudyToolPorts, mode: "teach" | "plain" = "tea
 			label: "show_figure",
 			description: "Show a cropped region of a lecture PDF page in chat as an image card — a diagram, figure, formula or table from the learner's files, not a whole page of text. Read the page first with study_material. Prefer `box` when you know where the figure sits (fractions of the page, 0–1); otherwise give a short `quote` from beside it and its position is found in the PDF's own text layout. Never show a whole page just to show text; the whole page is used only when no region can be found. You receive the crop back as an image so you can teach from it.",
 			parameters: FigureSchema,
-			execute: serverExecute("show_figure", FigureSchema, async (input): Promise<ImageFileResult> => {
+			execute: serverExecute("show_figure", FigureSchema, async (input) => {
 				const m = material(input.materialId);
 				if (m.kind === "text") throw new Error("text files have no pages to crop");
 				if (input.page > m.pageCount) throw new Error(`${m.fileName} has only ${m.pageCount} pages.`);
@@ -175,6 +244,105 @@ export function studyTools(ports: StudyToolPorts, mode: "teach" | "plain" = "tea
 					...(region.wholePage ? { wholePage: true } : {}),
 				};
 				return { text: `Shown: ${caption} (${m.fileName}, p. ${input.page})`, images: [{ data: crop.data, mimeType: crop.mimeType }], details };
+			}),
+		},
+		open_file: {
+			name: "open_file",
+			label: "open_file",
+			description: "Point the learner at one of their subject files in the Workspace. Give the file's id or exact file name; add a page to focus that page. A button appears under this result — the tile opens only when the learner clicks it.",
+			parameters: OpenFileSchema,
+			execute: serverExecute("open_file", OpenFileSchema, async (input) => {
+				const checked = validateOpenFile(input, visibleMaterials(ports.library(), ports.placement()));
+				if (!checked.ok) return invalidInputResult("open_file", [checked.error]);
+				const { material, page } = checked.value;
+				const subjectId = ports.placement().subjectId;
+				const details = savedDetails("open_file", { id: material.id, subjectId, fileName: material.fileName, kind: "pdf" }, { page });
+				return { text: `Found ${material.fileName}${page ? ` at p. ${page}` : ""}. Open it in the workspace from the link below.`, details };
+			}),
+		},
+		page_snapshot: {
+			name: "page_snapshot",
+			label: "page_snapshot",
+			description: "Attach an image of one page of a learner file to the chat. Give the file's id or name and a 1-based page; an optional rect (x, y, w, h in fractions 0–1) crops just that region. The page must have been read first with study_material. The image is shown in this reply with a '<file>, p. N' caption.",
+			parameters: PageSnapshotSchema,
+			execute: serverExecute("page_snapshot", PageSnapshotSchema, async (input) => {
+				const checked = validatePageSnapshot(input, visibleMaterials(ports.library(), ports.placement()));
+				if (!checked.ok) return invalidInputResult("page_snapshot", [checked.error]);
+				const { material, page, rect } = checked.value;
+				const image = await ports.pageFigure({ sha256: material.sha256, page, region: rect ? { ...rect, wholePage: false } : { x: 0, y: 0, w: 1, h: 1, wholePage: false } });
+				const subjectId = ports.placement().subjectId;
+				const details = savedDetails("page_snapshot", { id: material.id, subjectId, fileName: material.fileName, kind: "pdf" }, { page });
+				return { text: `${material.fileName}, p. ${page}`, images: [{ data: image.data, mimeType: image.mimeType }], details };
+			}),
+		},
+		make_diagram: {
+			name: "make_diagram",
+			label: "make_diagram",
+			description: "Create a diagram as an SVG file in the subject's folder. Give the topic and, for structural diagrams, a diagramType from Diagram Design (flowchart, sequence, state, er, tree, timeline, layers, venn, quadrant, …). The visual maker authors and verifies it; the saved file opens as a generated tile.",
+			parameters: MakeDiagramSchema,
+			execute: serverExecute("make_diagram", MakeDiagramSchema, async (input) => {
+				const topic = input.topic.replace(/\s+/g, " ").trim();
+				if (!topic) return invalidInputResult("make_diagram", ["Give a topic for the diagram."]);
+				if (input.diagramType !== undefined && !DIAGRAM_TYPES.some((d) => d.id === input.diagramType)) {
+					return invalidInputResult("make_diagram", [`Unknown diagramType "${input.diagramType}". Use one of: ${DIAGRAM_TYPES.map((d) => d.id).join(", ")}.`]);
+				}
+				const result = await ports.visualSpawn({ brief: topic, diagramType: input.diagramType });
+				if (!result.svg) return invalidInputResult("make_diagram", ["The diagram could not be produced. Nothing was saved."]);
+				const scope = placementWriteScope(ports.placement());
+				const fileName = generatedFileName("diagram", topic, now());
+				const saved = await ports.addMaterial({ bytes: new TextEncoder().encode(result.svg), fileName, scope });
+				const details = savedDetails("make_diagram", { id: saved.id, subjectId: saved.subjectId, fileName: saved.fileName, kind: "generated" });
+				return { text: `Saved diagram ${saved.fileName} to the subject folder.`, details };
+			}),
+		},
+		make_flashcards: {
+			name: "make_flashcards",
+			label: "make_flashcards",
+			description: "Save a set of flashcards the learner asked for as a Markdown file in the subject folder, and add the same cards to their practise deck. Give a scope (subjectId and optional topicId) and 1–24 cards, each with a short q, a and optional page. Cards are authored by you as arguments — no new model is spawned.",
+			parameters: MakeCardsSchema,
+			execute: serverExecute("make_flashcards", MakeCardsSchema, async (input) => {
+				const checked = validateCards(input);
+				if (!checked.ok) return invalidInputResult("make_flashcards", [checked.error]);
+				const scoped = resolveScope({ scope: checked.value.scope }, visibleMaterials(ports.library(), ports.placement()));
+				if (!scoped.ok) return invalidInputResult("make_flashcards", [scoped.error]);
+				const { cards } = checked.value;
+				const scope = placementWriteScope(ports.placement());
+				const fileName = generatedFileName("flashcards", scopeLabel(scope), now());
+				const markdown = ["# Flashcards", "", ...cards.flatMap((c, i) => [`## ${i + 1}. ${c.q}`, "", c.a, ...(c.page ? ["", `(p. ${c.page})`] : []), ""])].join("\n");
+				const saved = await ports.addMaterial({ bytes: new TextEncoder().encode(markdown), fileName, scope });
+				const own = ports.ownCardKey();
+				const entry = ports.cards().find((e) => e.key === own.key);
+				const added = addCards(entry?.set ?? emptyCards(), cards.map((c) => ({ q: c.q, a: c.a, group: own.group, source: c.page ? { page: c.page } : undefined })), "agent", now());
+				ports.saveCards(own.key, added.set);
+				const details = savedDetails("make_flashcards", { ...saved, kind: "generated" });
+				return { text: `Saved ${cards.length} flashcard${cards.length === 1 ? "" : "s"} as ${saved.fileName}. They are in the practise deck too.`, details };
+			}),
+		},
+		make_questions: {
+			name: "make_questions",
+			label: "make_questions",
+			description: "Save a multiple-choice set the learner asked for as a Markdown file in the subject folder, and add its questions to the practise deck. Give a scope (subjectId and optional topicId) and 1–12 questions, each with q, options (at least two) and an answer exactly matching one option. You author the questions as arguments — no new model is spawned.",
+			parameters: MakeQuestionsSchema,
+			execute: serverExecute("make_questions", MakeQuestionsSchema, async (input) => {
+				const checked = validateQuestions(input);
+				if (!checked.ok) return invalidInputResult("make_questions", [checked.error]);
+				const scoped = resolveScope({ scope: checked.value.scope }, visibleMaterials(ports.library(), ports.placement()));
+				if (!scoped.ok) return invalidInputResult("make_questions", [scoped.error]);
+				const { questions } = checked.value;
+				const scope = placementWriteScope(ports.placement());
+				const fileName = generatedFileName("questions", scopeLabel(scope), now());
+				const markdown = ["# Questions", "", ...questions.flatMap((q, i) => [
+					`## ${i + 1}. ${q.q}`, "",
+					...q.options.map((o, n) => `${String.fromCharCode(65 + n)}. ${o}`),
+					"", `Answer: ${q.answer}`, "",
+				])].join("\n");
+				const saved = await ports.addMaterial({ bytes: new TextEncoder().encode(markdown), fileName, scope });
+				const own = ports.ownCardKey();
+				const entry = ports.cards().find((e) => e.key === own.key);
+				const added = addCards(entry?.set ?? emptyCards(), questions.map((q) => ({ q: q.q, a: q.answer, group: own.group })), "agent", now());
+				ports.saveCards(own.key, added.set);
+				const details = savedDetails("make_questions", { ...saved, kind: "generated" });
+				return { text: `Saved ${questions.length} question${questions.length === 1 ? "" : "s"} as ${saved.fileName}. They are in the practise deck too.`, details };
 			}),
 		},
 		study_notes: {
@@ -267,7 +435,10 @@ export function studyTools(ports: StudyToolPorts, mode: "teach" | "plain" = "tea
 		},
 	};
 	if (mode === "plain") {
-		const plainNames = ["study_context", "study_material", "show_figure", "study_notes", "save_chat_notes"] as const;
+		const plainNames = [
+			"study_context", "study_material", "show_figure", "study_notes", "save_chat_notes",
+			"open_file", "page_snapshot", "make_diagram", "make_flashcards", "make_questions",
+		] as const;
 		return Object.fromEntries(plainNames.map(name => [name, tools[name]!])) as Record<string, AgentTool<any>>;
 	}
 	// Teaching/practice chats keep their study tools; note export is only

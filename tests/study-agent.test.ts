@@ -69,6 +69,9 @@ describe("study tools", () => {
 			async read(id, pages) { calls.push(`read ${id} ${pages.join(",")}`); return "read ok"; },
 			async pageTextRuns() { return [{ text: "the recurrence", x: 0.2, y: 0.3, w: 0.4, h: 0.05 }]; },
 			async figure(input) { calls.push(`figure ${input.sha256} p${input.page} ${JSON.stringify(input.region)}`); return { data: "AAAA", mimeType: "image/png" as const, width: 10, height: 10, snapshotId: "a".repeat(64) }; },
+			async pageFigure(input) { calls.push(`pageFigure ${input.sha256} p${input.page}`); return { data: "AAAA", mimeType: "image/png" as const, width: 10, height: 10, snapshotId: "a".repeat(64) }; },
+			async addMaterial(input) { calls.push(`addMaterial ${input.fileName} ${JSON.stringify(input.scope)}`); return { id: "mat_saved", subjectId: input.scope.subjectId, ...(input.scope.topicId ? { topicId: input.scope.topicId } : {}), fileName: input.fileName }; },
+			async visualSpawn(input) { calls.push(`visualSpawn ${input.brief} ${input.diagramType ?? ""}`); return { svg: "<svg/>" }; },
 			cards: () => [{ key: f.topicId, group: "Dynamic programming", set: stores.get(f.topicId) ?? emptyCards() }],
 			saveCards: (key, set) => { stores.set(key, set); },
 			ownCardKey: () => ({ key: f.topicId, group: "Dynamic programming" }),
@@ -148,7 +151,7 @@ describe("study tools", () => {
 	it("plain mode exposes only context/material/figures/notes/note-export and no cards or practice tools", () => {
 		const { ports } = setup();
 		const tools = studyTools(ports, "plain");
-		assert.deepEqual(Object.keys(tools).sort(), ["save_chat_notes", "show_figure", "study_context", "study_material", "study_notes"]);
+		assert.deepEqual(Object.keys(tools).sort(), ["make_diagram", "make_flashcards", "make_questions", "open_file", "page_snapshot", "save_chat_notes", "show_figure", "study_context", "study_material", "study_notes"]);
 		for (const excluded of ["study_cards", "study_practice_next", "study_practice_rate", "probe", "quiz", "explain", "recall", "ask_user_question"]) {
 			assert.equal(tools[excluded], undefined, `${excluded} must not be in a plain study chat`);
 		}
