@@ -8,8 +8,11 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+	ASK_ABOUT_EVENT,
 	makeTileId,
+	nearestChatTile,
 	openFileOptions,
+	parseAskAboutDetail,
 	readStudySpace,
 	readingOrder,
 	STUDY_SPACE_STORAGE_KEY,
@@ -283,6 +286,48 @@ export function StudySpace() {
 		const columnId = typeof opts?.column === "number" ? current.columns[opts.column]?.id : undefined;
 		dispatch({ type: "open", tile: ref, opts: { columnId, focus: opts?.focus } });
 	}, [dispatch]);
+
+	// A selection in a file tile asks for the nearest chat: fill an existing
+	// draft, or open a fresh chat tile when the workspace has none.
+	useEffect(() => {
+		const onAskAbout = (event: Event) => {
+			const detail = parseAskAboutDetail((event as CustomEvent<unknown>).detail);
+			if (!detail) return;
+			const current = stateRef.current;
+			const candidates = Object.values(current.tiles).filter(
+				(tile): tile is TileRef => Boolean(tile)
+					&& (tile.kind === "pdf" || tile.kind === "slides")
+					&& tile.fileId === detail.fileId,
+			);
+			const source = candidates.find((tile) => tile.id === current.focusedTileId) ?? candidates[0];
+			const draftRef = {
+				...(detail.fileId ? { fileId: detail.fileId } : {}),
+				...(detail.page !== undefined ? { page: detail.page } : {}),
+			};
+			const target = nearestChatTile(
+				readingOrder(current).map((id) => current.tiles[id]).filter((tile): tile is TileRef => Boolean(tile)),
+				current.columns,
+				source?.id ?? "",
+			);
+			if (target) {
+				onSetState(target.id, { draft: detail.text, draftRef });
+				return;
+			}
+			dispatch({
+				type: "open",
+				tile: {
+					id: makeTileId(),
+					kind: "chat",
+					subjectId: detail.subjectId,
+					title: "New chat",
+					state: { draft: detail.text, draftRef },
+				},
+				opts: { focus: true },
+			});
+		};
+		window.addEventListener(ASK_ABOUT_EVENT, onAskAbout);
+		return () => window.removeEventListener(ASK_ABOUT_EVENT, onAskAbout);
+	}, [dispatch, onSetState]);
 
 	const filesPanel: FilesPanelState = {
 		width: state.filesWidth,

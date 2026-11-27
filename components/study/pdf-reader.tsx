@@ -5,7 +5,7 @@
  * /api/study/materials/<id>/file and are painted by pdf.js with a selectable text layer; text materials reuse
  * the same shell and show their stored page text instead.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from "react";
 import { flushSync } from "react-dom";
 import Link from "next/link";
 import { ArrowLeftIcon, MinusIcon, PanelLeftIcon, PlusIcon, ScissorsIcon, SearchIcon } from "lucide-react";
@@ -220,7 +220,7 @@ export function PdfReader({ subjectId, materialId, startPage }: { subjectId: str
  * The reader core, embeddable. `compact` (the chat side panel): a thinner toolbar, thumbnails collapsed, keys
  * scoped to the view instead of the window. `jumpKey` re-scrolls to `page` when the host re-opens the same file.
  */
-export function PdfReaderView({ materialId, page: startPage, compact = false, backHref, jumpKey, onSnip }: { materialId: string; page?: number; compact?: boolean; backHref?: string; jumpKey?: number; onSnip?: (snip: ReaderSnip) => void }) {
+export function PdfReaderView({ materialId, page: startPage, compact = false, backHref, jumpKey, onSnip, onPageChange, onAskAbout }: { materialId: string; page?: number; compact?: boolean; backHref?: string; jumpKey?: number; onSnip?: (snip: ReaderSnip) => void; onPageChange?: (page: number) => void; onAskAbout?: (text: string, page: number) => void }) {
 	const [library, setLibrary] = useState<Library | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [lib, setLib] = useState<PdfLib | null>(null);
@@ -241,6 +241,9 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 	const [searching, setSearching] = useState(false);
 	const [snipSource, setSnipSource] = useState<{ src: string; page: number } | null>(null);
 	const [snipError, setSnipError] = useState("");
+	// The floating "Ask about this" affordance is per reader instance: no module
+	// state, so several tiles can hold independent selections at the same time.
+	const [askAbout, setAskAbout] = useState<{ text: string; top: number; left: number } | null>(null);
 
 	const rootEl = useRef<HTMLDivElement>(null);
 	const scrollBox = useRef<HTMLDivElement>(null);
@@ -267,6 +270,28 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 	const materialSha = material?.sha256;
 	const total = isText ? material?.pageCount ?? 0 : pdfTotal;
 	const ready = Boolean(material) && (isText || (Boolean(doc) && sizes.length === pdfTotal));
+
+	// Page notifications are reported once per commit through a ref so the many
+	// callbacks that move `current` never capture a stale handler.
+	const onPageChangeRef = useRef(onPageChange);
+	onPageChangeRef.current = onPageChange;
+	const reportPageChange = useCallback((n: number) => {
+		if (!Number.isFinite(n) || !Number.isInteger(n) || n < 1) return;
+		onPageChangeRef.current?.(n);
+	}, []);
+
+	// In a narrow tile the 150px thumbnail rail would leave too little room for
+	// the pages, so it folds itself away automatically. The toggle still works.
+	useEffect(() => {
+		if (!compact || typeof ResizeObserver === "undefined") return;
+		const el = rootEl.current;
+		if (!el) return;
+		const observer = new ResizeObserver(([entry]) => {
+			if (entry && entry.contentRect.width < 420) setRailOpen(false);
+		});
+		observer.observe(el);
+		return () => observer.disconnect();
+	}, [compact]);
 
 	useEffect(() => {
 		let cancelled = false;
@@ -337,10 +362,11 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 		currentRef.current = current;
 		setPageInput(String(current));
 		setRendered((prev) => prev.has(current) ? prev : new Set(prev).add(current));
+		reportPageChange(current);
 		// A zoom anchored before this page change must not scroll the new page.
 		pendingZoomScroll.current = null;
 		pendingPageAnchor.current = null;
-	}, [current]);
+	}, [current, reportPageChange]);
 
 	// Refs for the current DOM, refreshed whenever the page set changes (the nodes themselves stay stable).
 	useEffect(() => {
@@ -376,6 +402,7 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 		const target = Math.min(total, Math.max(1, Math.floor(n)));
 		currentRef.current = target;
 		setCurrent(target);
+		reportPageChange(target);
 		const box = scrollBox.current;
 		const el = pageEls.current.get(target) ?? box?.querySelector<HTMLElement>(`[data-page="${target}"]`);
 		if (!box || !el) return;
@@ -408,6 +435,7 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 	}, [ready, total]);
 
 	const onScroll = useCallback(() => {
+		if (askAbout) setAskAbout(null);
 		if (!initialScrolled.current || raf.current !== null) return;
 		raf.current = requestAnimationFrame(() => {
 			raf.current = null;
@@ -423,7 +451,7 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 			}
 			if (best !== currentRef.current) { currentRef.current = best; setCurrent(best); }
 		});
-	}, []);
+	}, [askAbout]);
 
 	useEffect(() => () => { if (raf.current !== null) cancelAnimationFrame(raf.current); }, []);
 
@@ -559,6 +587,14 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 				setZoomMenuOpen(false);
 				return;
 			}
+			// A selection prompt is transient: Escape dismisses it without
+			// consuming the key for the surrounding workspace.
+			if (event.key === "Escape" && askAbout) {
+				event.preventDefault();
+				event.stopPropagation();
+				setAskAbout(null);
+				return;
+			}
 			const target = event.target as HTMLElement | null;
 			if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
 			const mod = event.ctrlKey || event.metaKey;
@@ -585,7 +621,7 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 		const host: HTMLElement | Window | null = compact ? rootEl.current : window;
 		host?.addEventListener("keydown", onKey as EventListener);
 		return () => host?.removeEventListener("keydown", onKey as EventListener);
-	}, [compact, fitWidth, goToPage, isText, ready, zoomMenuOpen, zoomTo]);
+	}, [askAbout, compact, fitWidth, goToPage, isText, ready, zoomMenuOpen, zoomTo]);
 
 	// Ctrl/Cmd+wheel and trackpad pinch (a wheel event with ctrlKey) zoom toward
 	// the cursor. The listener must be non-passive to suppress browser zoom;
@@ -660,6 +696,32 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 	const shownError = error ?? (library && !material ? "That file no longer exists." : null);
 	const showSnip = Boolean(compact && onSnip && !isText && !shownError && ready && total > 0);
 	const thumbWidth = 130;
+
+	// A selected passage can be handed to the nearest chat as a pre-filled
+	// draft. Only the body owns this transient UI — no page/selection state is
+	// shared between reader instances.
+	const onPagesMouseUp = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
+		if (!onAskAbout) return;
+		const selection = window.getSelection();
+		const text = selection?.toString().trim() ?? "";
+		if (!text || text.length > 4000 || selection?.rangeCount === 0) { setAskAbout(null); return; }
+		const range = selection!.getRangeAt(0);
+		const rect = range.getBoundingClientRect();
+		const box = event.currentTarget.getBoundingClientRect();
+		setAskAbout({
+			text,
+			top: rect.top - box.top + event.currentTarget.scrollTop - 8,
+			left: rect.left - box.left + event.currentTarget.scrollLeft + rect.width / 2,
+		});
+	}, [onAskAbout]);
+
+	const askAboutNow = useCallback(() => {
+		const pending = askAbout;
+		if (!pending) return;
+		onAskAbout?.(pending.text, current);
+		setAskAbout(null);
+		window.getSelection()?.removeAllRanges();
+	}, [askAbout, current, onAskAbout]);
 
 	const toolbar = (
 		<>
@@ -791,7 +853,7 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 							</ul>
 						</aside>
 					)}
-					<div ref={scrollBox} onScroll={onScroll} data-testid="reader-pages" data-swipe-x="reader-pages"
+					<div ref={scrollBox} onScroll={onScroll} onMouseUp={onPagesMouseUp} data-testid="reader-pages" data-swipe-x="reader-pages"
 						className="relative min-w-0 flex-1 touch-pan-y overflow-auto overscroll-contain overscroll-x-contain">
 						<div className={`flex min-h-full min-w-max flex-col items-center gap-4 ${compact ? "px-2 py-2" : "px-4 py-4"}`}>
 							{Array.from({ length: total }, (_, i) => i + 1).map((n) => {
@@ -815,6 +877,27 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 								);
 							})}
 						</div>
+						{askAbout && (
+							<button
+								type="button"
+								data-testid="reader-ask-about"
+								onPointerDown={(event) => event.preventDefault()}
+								onClick={askAboutNow}
+								className="absolute z-30 whitespace-nowrap text-xs"
+								style={{
+									top: askAbout.top,
+									left: askAbout.left,
+									transform: "translate(-50%, -100%)",
+									padding: "4px 8px",
+									borderRadius: 6,
+									background: "var(--color-popover)",
+									color: "var(--color-foreground)",
+									boxShadow: "0 4px 12px rgb(0 0 0 / .25)",
+								}}
+							>
+								Ask about this
+							</button>
+						)}
 					</div>
 				</div>
 			)}

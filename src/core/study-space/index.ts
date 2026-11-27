@@ -4,6 +4,8 @@ export * from "./files.ts";
 export * from "./kinds.ts";
 /** T125 — layout reducer + persistence for the scrolling tile strip. */
 export * from "./layout.ts";
+/** T128 — pure content helpers shared by the real PDF/slides tiles. */
+export * from "./tile-content.ts";
 /** T125 — pure drop-target / drag-scroll geometry (no DOM). */
 export * from "./geometry.ts";
 /** 04-T126 — pure Exposé overview layout + drop rules. `overviewDropAction`
