@@ -49,6 +49,9 @@ export function Knowledge3D({ placement, embedded = false, focusRequest = null, 
 	const placementRef = useRef(placement);
 	placementRef.current = placement;
 	const rendererRef = useRef<Graph3DRenderer | null>(null);
+	/** Only a NEW token from a list activation may re-frame via focusSubject. Renderer-originated
+	 *  onFocusChange emits a fresh focusRequest object with the same token; it must not re-glide. */
+	const lastAppliedFocusToken = useRef(0);
 	const [map, setMap] = useState<StudyMap | null>(null);
 	const [noGl, setNoGl] = useState("");
 	const [selected, setSelected] = useState<string | null>(null);
@@ -179,9 +182,13 @@ export function Knowledge3D({ placement, embedded = false, focusRequest = null, 
 			try { const raw = localStorage.getItem(CAMERA_KEY); if (raw) camera = JSON.parse(raw); } catch { /* frame itself */ }
 			try {
 				renderer = new Graph3DRenderer(canvas, {
-					// One click selects (and shows a card) and steers the context picker; double click opens the page.
-					onSelect: (nodeId) => { setSelected(nodeId); applyGraphPick(nodeId); },
+					// Topic/idea focus replaces a subject focus: the overview must forget its
+					// focused row so clicking it again frames it instead of opening it.
+					onSelect: (nodeId) => { setSelected(nodeId); applyGraphPick(nodeId); onFocusChange?.(null); },
 					onHub: (subjectId) => { setSelected(`subject:${subjectId}`); applyGraphPick("", subjectId); onFocusChange?.(subjectId); },
+					// Renderer-originated focus sync (e.g. a hub click from the renderer's own
+					// pointer path): keep the overview's focused row in lockstep.
+					onFocusChange: (id) => onFocusChange?.(id),
 					onOpen: (nodeId, group) => {
 						const m = mapRef.current;
 						if (!m) return;
@@ -216,12 +223,15 @@ export function Knowledge3D({ placement, embedded = false, focusRequest = null, 
 		};
 	}, [noGl]);
 
-	/** A subject picked in the /subjects list (or a focus request from elsewhere) glides its whole cluster into view. */
+	/** A subject picked in the /subjects list (or a focus request from elsewhere) glides its whole cluster into view.
+	 *  Only a NEW token may re-frame: renderer-originated onFocusChange emits a fresh object with
+	 *  the same token, and must not duplicate the glide already done by the pointer path. */
 	useEffect(() => {
 		const r = rendererRef.current;
-		if (!r || !focusRequest) return;
+		if (!r || !focusRequest || focusRequest.token <= lastAppliedFocusToken.current) return;
+		lastAppliedFocusToken.current = focusRequest.token;
 		r.focusSubject(focusRequest.subjectId);
-	}, [focusRequest?.token, focusRequest?.subjectId, rendererReady]);
+	}, [focusRequest?.token, rendererReady]);
 
 	useEffect(() => {
 		const r = rendererRef.current;

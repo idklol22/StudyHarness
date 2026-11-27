@@ -240,13 +240,22 @@ export function SubjectsOverview() {
 	/** Monotonic token: every new focus (including re-focusing the same id after a clear)
 	 *  gets a distinct value so the renderer's effect always runs. */
 	const [focusToken, setFocusToken] = useState(0);
+	/** A row double-click fires two click events before dblclick: the second click can open
+	 *  the subject already, so both entry points share one 350ms guard (as the renderer does). */
+	const lastRowOpenAt = useRef(0);
+	const openSubject = useCallback((id: string) => {
+		const now = performance.now();
+		if (now - lastRowOpenAt.current < 350) return;
+		lastRowOpenAt.current = now;
+		router.push(`/subjects/${id}`);
+	}, [router]);
 
 	const onSubjectActivate = useCallback((id: string) => {
-		if (focusedSubjectId === id) { router.push(`/subjects/${id}`); return; }
+		if (focusedSubjectId === id) { openSubject(id); return; }
 		setFocusedSubjectId(id);
 		setFocusToken((n) => n + 1);
-	}, [focusedSubjectId, router]);
-	const onSubjectOpen = useCallback((id: string) => { router.push(`/subjects/${id}`); }, [router]);
+	}, [focusedSubjectId, openSubject]);
+	const onSubjectOpen = useCallback((id: string) => { openSubject(id); }, [openSubject]);
 	/** The renderer syncs focus back: a hub click sets the subject, stage click/Escape clears it. */
 	const onFocusChange = useCallback((id: string | null) => { setFocusedSubjectId(id); }, []);
 

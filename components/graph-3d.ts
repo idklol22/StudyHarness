@@ -43,6 +43,10 @@ export interface Graph3DCallbacks extends RendererCallbacks {
 	onCamera3D?: (state: Camera3DState) => void;
 	/** Study: a group's hub (a subject) was clicked. */
 	onHub?: (groupId: string) => void;
+	/** Study: the click-to-focus target changed. A subject id when a subject is framed,
+	 *  null when a topic/idea takes over or focus is cleared. Keeps the caller's
+	 *  "still-focused subject" state in lockstep with the renderer's. */
+	onFocusChange?: (subjectId: string | null) => void;
 	/** A node was double-clicked: `group` is set when it was a group's hub (a subject). */
 	onOpen?: (nodeId: string, group: string | null) => void;
 	/** The GPU context was lost and cannot be used: the caller should fall back to 2D. */
@@ -366,6 +370,7 @@ export class Graph3DRenderer {
 		this.applySelected(this.layout.ids[hub]!);
 		this.focusOnNode(hub, true);
 		this.focusedId = subjectId;
+		this.callbacks.onFocusChange?.(subjectId);
 		this.callbacks.onHub?.(subjectId);
 	}
 
@@ -924,6 +929,9 @@ export class Graph3DRenderer {
 			}
 			// Still focused: the next click of this same node opens it. Escape / empty-space clears this.
 			this.focusedId = canonicalId;
+			// Keep the overview's subject focus in lockstep: only a hub focus leaves a subject framed.
+			// onHub below reports the subject id; any topic focus clears it.
+			if (!isHub) this.callbacks.onFocusChange?.(null);
 		}
 		// Remember where the camera was when this selection episode began (one step back for Escape).
 		if (!this.selectedId) this.selectionCamera = { position: this.camera.position.clone(), target: this.controls.target.clone() };
