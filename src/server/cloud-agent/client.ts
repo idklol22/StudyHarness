@@ -27,7 +27,6 @@ interface SendOptions {
 	path: string;
 	body?: string | Uint8Array;
 	headers?: Record<string, string>;
-	allowNotFound?: boolean;
 }
 
 export class HubClient implements MirrorHubClient, CommandsHubClient {
@@ -47,7 +46,6 @@ export class HubClient implements MirrorHubClient, CommandsHubClient {
 				body: options.body as BodyInit | undefined,
 				signal: controller.signal,
 			});
-			if (response.status === 404 && options.allowNotFound) return response;
 			if (!response.ok) {
 				const detail = await response.text().catch(() => "");
 				throw new HubError(
@@ -79,20 +77,6 @@ export class HubClient implements MirrorHubClient, CommandsHubClient {
 			path,
 			body: JSON.stringify(payload),
 			headers: { "Content-Type": "application/json" },
-		});
-	}
-
-	async headFile(sha256: string): Promise<boolean> {
-		const response = await this.send({ method: "HEAD", path: `/files/${encodeURIComponent(sha256)}`, allowNotFound: true });
-		return response.ok;
-	}
-
-	async putFile(sha256: string, bytes: Uint8Array, contentType: string): Promise<unknown> {
-		return this.json({
-			method: "PUT",
-			path: `/files/${encodeURIComponent(sha256)}`,
-			body: bytes,
-			headers: { "Content-Type": contentType },
 		});
 	}
 

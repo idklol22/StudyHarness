@@ -49,8 +49,6 @@ export interface HubFile {
 
 /** The slice of the hub the mirror needs (keeps its tests free of the network). */
 export interface MirrorHubClient {
-	headFile(sha256: string): Promise<boolean>;
-	putFile(sha256: string, bytes: Uint8Array, contentType: string): Promise<unknown>;
 	pushOps(ops: readonly HubOp[]): Promise<OpsResult>;
 	postEvent(event: NewHubEvent): Promise<unknown>;
 }
