@@ -1,27 +1,46 @@
-/** T128 — PDF & slides file tiles: pure content helpers + renderer registration. */
+/** T128 — PDF & slides file tiles: pure helpers, shell wiring and renderer registration. */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { registerHooks } from "node:module";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { parseHTML } from "linkedom";
 import {
 	ASK_ABOUT_EVENT,
 	emptyLibrary,
+	emptyStudySpace,
 	nearestChatTile,
 	pagePatch,
 	parseAskAboutDetail,
 	type Column,
 	type Material,
+	type StudySpaceAction,
 	type StudySpaceApi,
+	type StudySpaceState,
 	type TileRef,
 } from "../src/core/index.ts";
 import { PlaceholderTile } from "../components/study-space/tiles/placeholder-tile.tsx";
 import { StudySpaceProvider, tileComponent } from "../components/study-space/tile-registry.tsx";
 
-// Module-load registration order: placeholders first, then the two real tiles.
-// (ESM evaluates these imports in declaration order, and never during render.)
-import "../components/study-space/tiles/pdf-tile.tsx";
-import "../components/study-space/tiles/slides-tile.tsx";
+// CSS modules are a build-time concept; tsx needs a loader shim so the real
+// shell (which imports study-space.module.css) can be imported in node:test.
+registerHooks({
+	load(url, context, nextLoad) {
+		if (url.endsWith(".css")) {
+			return {
+				format: "module",
+				shortCircuit: true,
+				source: "export default new Proxy({}, { get: (_, key) => String(key) });",
+			};
+		}
+		return nextLoad(url, context);
+	},
+});
+
+// Import the PRODUCTION shell, not the tile modules directly. Its module graph
+// is what registers the real renderers in every real bundle; if these imports
+// are dropped from study-space.tsx the assertions below fail.
+const { handleAskAboutEvent, StudySpace } = await import("../components/study-space/study-space.tsx");
 
 const api: StudySpaceApi = {
 	tiles: [],
@@ -129,8 +148,89 @@ describe("parseAskAboutDetail", () => {
 	});
 });
 
+describe("the shell's ASK_ABOUT_EVENT handler", () => {
+	const column = (id: string, tileIds: string[]): Column => ({ id, tileIds, width: "third", split: 0.5 });
+	const chat = (id: string): TileRef => tile({ id, kind: "chat", chatId: id, fileId: undefined, title: id });
+	const stateWith = (tiles: TileRef[], columns: Column[], focusedTileId: string | null = null): StudySpaceState => ({
+		...emptyStudySpace(),
+		tiles: Object.fromEntries(tiles.map((entry) => [entry.id, entry])),
+		columns,
+		focusedTileId,
+	});
+	const event = (detail: unknown) => ({ detail }) as unknown as Event;
+	const capture = () => {
+		const actions: StudySpaceAction[] = [];
+		const updates: Array<[string, Record<string, unknown>]> = [];
+		return {
+			actions,
+			updates,
+			dispatch: (action: StudySpaceAction) => { actions.push(action); },
+			setState: (id: string, partial: Record<string, unknown>) => { updates.push([id, partial]); },
+		};
+	};
+
+	it("is wired by the connected shell module", () => {
+		assert.equal(typeof StudySpace, "function");
+		assert.equal(typeof handleAskAboutEvent, "function");
+	});
+
+	it("ignores a malformed event without touching state", () => {
+		const sink = capture();
+		const current = stateWith([tile(), chat("chat-1")], [column("c1", ["pdf-1"]), column("c2", ["chat-1"])]);
+		handleAskAboutEvent(event({ text: "   ", subjectId: "subject-1" }), current, sink.dispatch, sink.setState);
+		handleAskAboutEvent(event({ text: "hi", subjectId: "" }), current, sink.dispatch, sink.setState);
+		assert.deepEqual(sink.actions, []);
+		assert.deepEqual(sink.updates, []);
+	});
+
+	it("opens a fresh chat with the draft and citation when no chat tile exists", () => {
+		const sink = capture();
+		const current = stateWith([tile({ state: { page: 3 } })], [column("c1", ["pdf-1"])]);
+		handleAskAboutEvent(event({ text: "  read this  ", subjectId: "subject-1", fileId: "file-1", page: 3 }), current, sink.dispatch, sink.setState);
+		assert.deepEqual(sink.updates, []);
+		assert.equal(sink.actions.length, 1);
+		const action = sink.actions[0]!;
+		assert.equal(action.type, "open");
+		if (action.type !== "open") return;
+		assert.equal(action.tile.kind, "chat");
+		assert.equal(action.tile.subjectId, "subject-1");
+		assert.equal(action.tile.title, "New chat");
+		assert.deepEqual(action.tile.state, { draft: "read this", draftRef: { fileId: "file-1", page: 3 } });
+		assert.deepEqual(action.opts, { focus: true });
+	});
+
+	it("fills the nearest chat tile instead of opening a new one", () => {
+		const sink = capture();
+		const current = stateWith(
+			[tile({ state: { page: 2 } }), chat("chat-1")],
+			[column("c1", ["pdf-1"]), column("c2", ["chat-1"])],
+		);
+		handleAskAboutEvent(event({ text: "hello", subjectId: "subject-1", fileId: "file-1", page: 2 }), current, sink.dispatch, sink.setState);
+		assert.deepEqual(sink.actions, []);
+		assert.deepEqual(sink.updates, [["chat-1", { draft: "hello", draftRef: { fileId: "file-1", page: 2 } }]]);
+	});
+
+	it("infers the source by fileId: first candidate by default, focused candidate when set", () => {
+		const pdfA = tile({ id: "pdf-a", fileId: "file-1", state: { page: 2 } });
+		const pdfB = tile({ id: "pdf-b", fileId: "file-1", state: { page: 5 } });
+		const tiles = [pdfA, pdfB, chat("chat-a"), chat("chat-b")];
+		const columns = [
+			column("c1", ["pdf-a"]), column("c2", ["chat-a"]), column("c3", ["pdf-b", "chat-b"]),
+		];
+		const detail = { text: "passage", subjectId: "subject-1", fileId: "file-1", page: 2 };
+
+		const first = capture();
+		handleAskAboutEvent(event(detail), stateWith(tiles, columns), first.dispatch, first.setState);
+		assert.deepEqual(first.updates.map(([id]) => id), ["chat-a"], "candidates[0] is the source when nothing is focused");
+
+		const focused = capture();
+		handleAskAboutEvent(event(detail), stateWith(tiles, columns, "pdf-b"), focused.dispatch, focused.setState);
+		assert.deepEqual(focused.updates.map(([id]) => id), ["chat-b"], "the focused tile of the same file wins");
+	});
+});
+
 describe("tile renderer registration", () => {
-	it("the two real modules replace only their own placeholders at module load", () => {
+	it("the production shell registers the two real tiles, leaving the other placeholders", () => {
 		assert.notEqual(tileComponent("pdf"), PlaceholderTile);
 		assert.notEqual(tileComponent("slides"), PlaceholderTile);
 		for (const kind of ["chat", "note", "generated"] as const) {

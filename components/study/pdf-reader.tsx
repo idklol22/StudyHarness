@@ -47,6 +47,17 @@ function rememberedPage(materialId: string): number {
 	} catch { return 1; }
 }
 
+/** A selection only becomes a pending "Ask about this" when it starts in THIS reader's pages. */
+function selectionRangeIn(host: HTMLElement | null): Range | null {
+	const selection = typeof window === "undefined" ? null : window.getSelection();
+	if (!selection || selection.rangeCount === 0) return null;
+	const text = selection.toString().trim();
+	if (!text || text.length > 4000) return null;
+	const range = selection.getRangeAt(0);
+	if (!host || !host.contains(range.commonAncestorContainer)) return null;
+	return range;
+}
+
 /** A small page preview, rendered only while it is near the thumbnail rail's viewport. */
 function Thumbnail({ doc, page, width, height, root }: { doc: PDFDocumentProxy; page: number; width: number; height: number; root: HTMLElement | null }) {
 	const holder = useRef<HTMLDivElement>(null);
@@ -280,10 +291,11 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 		onPageChangeRef.current?.(n);
 	}, []);
 
-	// In a narrow tile the 150px thumbnail rail would leave too little room for
-	// the pages, so it folds itself away automatically. The toggle still works.
+	// Only a file tile folds its rail: a plain compact reader (the chat side
+	// panel) keeps its existing thumbnails behaviour. Callers that supply no
+	// tile callbacks are byte-for-byte unchanged.
 	useEffect(() => {
-		if (!compact || typeof ResizeObserver === "undefined") return;
+		if (!compact || !(onPageChange || onAskAbout) || typeof ResizeObserver === "undefined") return;
 		const el = rootEl.current;
 		if (!el) return;
 		const observer = new ResizeObserver(([entry]) => {
@@ -291,7 +303,7 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 		});
 		observer.observe(el);
 		return () => observer.disconnect();
-	}, [compact]);
+	}, [compact, onAskAbout, onPageChange]);
 
 	useEffect(() => {
 		let cancelled = false;
@@ -699,20 +711,41 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 
 	// A selected passage can be handed to the nearest chat as a pre-filled
 	// draft. Only the body owns this transient UI — no page/selection state is
-	// shared between reader instances.
+	// shared between reader instances. The range must start inside THIS reader,
+	// so a selection made elsewhere cannot surface a prompt on a stray mouseup.
 	const onPagesMouseUp = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
 		if (!onAskAbout) return;
-		const selection = window.getSelection();
-		const text = selection?.toString().trim() ?? "";
-		if (!text || text.length > 4000 || selection?.rangeCount === 0) { setAskAbout(null); return; }
-		const range = selection!.getRangeAt(0);
+		const range = selectionRangeIn(event.currentTarget);
+		if (!range) { setAskAbout(null); return; }
 		const rect = range.getBoundingClientRect();
 		const box = event.currentTarget.getBoundingClientRect();
 		setAskAbout({
-			text,
+			text: range.toString().trim(),
 			top: rect.top - box.top + event.currentTarget.scrollTop - 8,
 			left: rect.left - box.left + event.currentTarget.scrollLeft + rect.width / 2,
 		});
+	}, [onAskAbout]);
+
+	// The prompt is transient: a selection cleared outside reader-pages (a
+	// toolbar click, another tile, a script) must not leave a stale button with
+	// a draft that no longer exists. `selectionchange` sees every such clear.
+	useEffect(() => {
+		if (!onAskAbout) return;
+		const hide = () => setAskAbout(null);
+		const onSelectionChange = () => {
+			if (!selectionRangeIn(scrollBox.current)) hide();
+		};
+		const onPointerDown = (event: PointerEvent) => {
+			const target = event.target as Node | null;
+			if (target && scrollBox.current?.contains(target)) return;
+			hide();
+		};
+		document.addEventListener("selectionchange", onSelectionChange);
+		document.addEventListener("pointerdown", onPointerDown);
+		return () => {
+			document.removeEventListener("selectionchange", onSelectionChange);
+			document.removeEventListener("pointerdown", onPointerDown);
+		};
 	}, [onAskAbout]);
 
 	const askAboutNow = useCallback(() => {
