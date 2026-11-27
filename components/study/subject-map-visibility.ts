@@ -49,6 +49,10 @@ export interface VisibilityOpts {
 	 *  the rest of the neighbour set must not lift it (otherwise hovering a topic or an
 	 *  idea would show every idea and defeat the declutter). */
 	focusIdeaId?: string | null;
+	/** When false, focus/hover never reveals an idea; only `expanded`, `expandedAll`
+	 *  and zoom/viewport may. Defaults to true so Home/overview T58 hover-reveal is
+	 *  unchanged. The subject page passes false so a click can never reveal nodes. */
+	focusReveals?: boolean;
 	zoom: number;
 	viewport?: VisibilityViewport;
 }
@@ -92,7 +96,7 @@ export function visibleGraph(
 		// A parentless idea (a subject-level idea branch) has no topic to group
 		// under: it only appears when focused or when zoomed into in place.
 		if (!n.parentId) {
-			if (opts.focusIds.has(n.id) || (opts.viewport && opts.zoom >= IDEA_REVEAL_ZOOM && inside(n, opts.viewport))) {
+			if ((opts.focusReveals !== false && opts.focusIds.has(n.id)) || (opts.viewport && opts.zoom >= IDEA_REVEAL_ZOOM && inside(n, opts.viewport))) {
 				nodeIds.add(n.id);
 			}
 			continue;
@@ -106,11 +110,11 @@ export function visibleGraph(
 		if (n.kind !== "idea" || !n.parentId) continue;
 		const topic = byId.get(n.parentId);
 		if (!topic) continue;
+		const focusReveals = opts.focusReveals !== false;
 		const shown =
 			opts.expanded.has(n.parentId) ||
 			opts.expandedAll.has(n.parentId) ||
-			opts.focusIds.has(n.id) ||
-			opts.focusIds.has(n.parentId) ||
+			(focusReveals && (opts.focusIds.has(n.id) || opts.focusIds.has(n.parentId))) ||
 			(opts.zoom >= IDEA_REVEAL_ZOOM && !!opts.viewport && inside(topic, opts.viewport));
 		if (!shown) continue;
 		let group = revealed.get(n.parentId);
@@ -128,7 +132,11 @@ export function visibleGraph(
 			// it sits; "show all" lifts the cap entirely. `focusIds` is the whole
 			// neighbourhood and only decides which topics are revealed — it must not
 			// exempt every sibling idea from the cap.
-			if (lifted || idea.id === opts.focusIdeaId || i < IDEA_CAP_PER_TOPIC) nodeIds.add(idea.id);
+			// The hovered idea skips the cap. On the subject page focus never reveals,
+			// so this exemption is disabled along with the focus-based `shown` tests.
+			if (lifted) nodeIds.add(idea.id);
+			else if (opts.focusReveals !== false && idea.id === opts.focusIdeaId) nodeIds.add(idea.id);
+			else if (i < IDEA_CAP_PER_TOPIC) nodeIds.add(idea.id);
 			else hidden++;
 		});
 		if (hidden > 0 && !lifted) {
