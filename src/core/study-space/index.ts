@@ -4,7 +4,11 @@ export * from "./files.ts";
 export * from "./kinds.ts";
 /** T125 — layout reducer + persistence for the scrolling tile strip. */
 export * from "./layout.ts";
-/** T128 — pure content helpers shared by the real PDF/slides tiles. */
+/** T129 — pure block model, serializers, slash commands and typing shortcuts. */
+export * from "./markdown-blocks.ts";
+/** 01-T128 — the cross-tile ask-about event, moved here from tile-content.ts. */
+export * from "./ask-about.ts";
+/** T125 — pure content helpers shared by the real PDF/slides tiles. */
 export * from "./tile-content.ts";
 /** T125 — pure drop-target / drag-scroll geometry (no DOM). */
 export * from "./geometry.ts";

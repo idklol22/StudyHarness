@@ -16,6 +16,7 @@ import {
 	renameTopic, setContext, setMaterialMeta, type Library, type Material, type StudyScope, type Removal,
 } from "../core/study/model.ts";
 import { readMaterialMeta } from "../core/study/lecture-meta.ts";
+import { replaceMaterialText } from "../core/study/note-file.ts";
 import { addDeadline, editDeadline, removeDeadline, toggleDeadline, type NewDeadline } from "../core/study/deadlines.ts";
 import { lookup, recordBatch, recordPages, type MaterialMemory } from "../core/study/material-memory.ts";
 import { isTextName, textOutline, textPages } from "../core/study/text-material.ts";
@@ -28,6 +29,16 @@ import { sha256Of, type PageImage, type StudyStore } from "../store/study.ts";
 
 export const MAX_MATERIAL_BYTES = 150 * 1024 * 1024;
 export const MAX_TEXT_BYTES = 5 * 1024 * 1024;
+/** T129 — the only image types accepted from note pastes, mapped to their storage extension. */
+export const NOTE_IMAGE_MIME: Record<string, string> = {
+	"image/png": "png",
+	"image/jpeg": "jpg",
+	"image/webp": "webp",
+	"image/gif": "gif",
+};
+const NOTE_IMAGE_EXT: Record<string, string> = Object.fromEntries(
+	Object.entries(NOTE_IMAGE_MIME).map(([mime, ext]) => [ext, mime]),
+);
 const PDF_MAGIC = Buffer.from("%PDF-");
 
 export interface StudyPdf {
@@ -148,6 +159,47 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf) {
 		moveMaterial: (id: string, scope: StudyScope) => guard(() => change((lib) => ({ library: moveMaterial(lib, id, scope), result: undefined }))),
 		/** Save a material's editable lecture details (validated in the pure core). */
 		setMaterialMeta: (id: string, meta: unknown) => guard(() => change((lib) => ({ library: setMaterialMeta(lib, id, readMaterialMeta(meta)), result: undefined }))),
+
+		/**
+		 * T129 — replace a note material's text. Hash the new bytes, store them once, remember the
+		 * virtual pages, and update ONLY the named material (other materials may still share the old
+		 * hash). The old stored copy is deliberately kept — another material may reference it.
+		 */
+		saveNoteText(materialId: string, text: string): { material: Material; library: Library } {
+			return guard(() => {
+				const before = store.readLibrary();
+				if (!before.materials.some((m) => m.id === materialId)) throw new StudyInputError("That file no longer exists.");
+				const bytes = Buffer.from(text, "utf8");
+				if (bytes.includes(0)) throw new StudyInputError("A note must be text.");
+				const hash = sha256Of(bytes);
+				store.saveMaterial(hash, bytes, "txt");
+				const pages = textPages(text);
+				if (!store.readMemory(hash).read.length) {
+					const outline = textOutline(pages);
+					store.writeMemory(hash, recordBatch(store.readMemory(hash), { pages: pages.map((page, i) => ({ n: i + 1, text: page })), summary: outline.summary, concepts: outline.concepts, toc: outline.toc }));
+				}
+				return change((lib) => {
+					const library = replaceMaterialText(lib, materialId, text, { hash, bytes: bytes.length, pageCount: pages.length });
+					const material = library.materials.find((m) => m.id === materialId)!;
+					return { library, result: { material, library } };
+				});
+			});
+		},
+
+		/** T129 — store a pasted note image by content hash; crash-safe and idempotent. */
+		saveNoteImage(bytes: Uint8Array, mimeType: string): { hash: string; url: string; mimeType: string } {
+			return guard(() => {
+				const ext = NOTE_IMAGE_MIME[mimeType];
+				if (!ext) throw new StudyInputError("Only PNG, JPEG, WebP and GIF images can be pasted.");
+				const hash = sha256Of(bytes);
+				store.saveNoteImage(hash, ext, bytes);
+				return { hash, url: `/api/study/note-image/${hash}`, mimeType };
+			});
+		},
+		noteImage(hash: string): { bytes: Buffer; mimeType: string } | null {
+			const found = store.readNoteImage(hash, Object.values(NOTE_IMAGE_MIME));
+			return found ? { bytes: found.bytes, mimeType: NOTE_IMAGE_EXT[found.ext] ?? "application/octet-stream" } : null;
+		},
 
 		material(id: string): Material {
 			return store.readLibrary().materials.find((m) => m.id === id) ?? (() => { throw new StudyInputError("That file no longer exists."); })();

@@ -1,12 +1,15 @@
 /**
  * T128 — pure content helpers shared by the real file tiles. No React, DOM
  * or IO: the shell and the renderers both use these rules.
+ *
+ * The cross-tile ask-about event lives in `ask-about.ts` (re-exported by the
+ * study-space barrel); it is deliberately NOT duplicated here.
  */
 import type { TileRef } from "./kinds.ts";
 import type { Column } from "./layout.ts";
 
 /** The only valid page shape: a finite integer ≥ 1, floored from a non-integer. */
-function validPage(value: unknown): number | null {
+export function validPage(value: unknown): number | null {
 	if (typeof value !== "number" || !Number.isFinite(value)) return null;
 	const page = Math.floor(value);
 	return page >= 1 ? page : null;
@@ -96,28 +99,3 @@ function findColumnId(columns: readonly Column[], tileId: string): string | unde
 	return undefined;
 }
 
-/** The window event a passage selection dispatches to the connected shell. */
-export const ASK_ABOUT_EVENT = "lh:study-space-ask-about";
-
-/** Payload of `ASK_ABOUT_EVENT`. `draftRef` is built from `fileId` and `page`. */
-export interface AskAboutDetail {
-	text: string;
-	subjectId: string;
-	fileId?: string;
-	page?: number;
-}
-
-/** Validate an untrusted event payload; trim its text, drop malformed extras. */
-export function parseAskAboutDetail(value: unknown): AskAboutDetail | null {
-	if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-	const input = value as Record<string, unknown>;
-	if (typeof input.subjectId !== "string" || input.subjectId.trim().length === 0) return null;
-	if (typeof input.text !== "string") return null;
-	const text = input.text.trim();
-	if (text.length < 1 || text.length > 4000) return null;
-	const detail: AskAboutDetail = { text, subjectId: input.subjectId.trim() };
-	if (typeof input.fileId === "string" && input.fileId.trim().length > 0) detail.fileId = input.fileId;
-	const page = validPage(input.page);
-	if (page !== null) detail.page = page;
-	return detail;
-}

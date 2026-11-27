@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
 	ASK_ABOUT_EVENT,
+	blocksToMarkdown,
 	makeTileId,
 	nearestChatTile,
 	openFileOptions,
@@ -28,7 +29,7 @@ import {
 	type StudySpaceState,
 	type TileRef,
 } from "@/src/core";
-import { LayoutGridIcon } from "lucide-react";
+import { FilePlus2Icon, LayoutGridIcon } from "lucide-react";
 import { useLibrary } from "@/components/study/subject-panel";
 import { useServerEvent } from "@/components/server-events";
 import { FILES_DEFAULT_WIDTH, FilesPanel, type FilesPanelState } from "./files-panel";
@@ -42,6 +43,9 @@ import "./tiles/placeholder-tile.tsx";
 // in every real bundle — not just in tests that import the tiles directly.
 import "./tiles/pdf-tile.tsx";
 import "./tiles/slides-tile.tsx";
+// T129 — the Markdown note tile replaces the "note" placeholder. Imported last
+// so last-registration-wins hands the kind to this renderer in every bundle.
+import "./tiles/note-tile.tsx";
 import styles from "./study-space.module.css";
 
 export { STUDY_SPACE_STORAGE_KEY };
@@ -124,6 +128,7 @@ export interface StudySpaceViewProps {
 	dragging: DragDescriptor | null;
 	pendingColumnId: string | null;
 	onOpenFile: (entry: FileEntry, opts?: { newColumn?: boolean; focus?: boolean }) => void;
+	onNewNote: (subjectId: string) => void;
 	onFocusColumn: (id: string) => void;
 	onSetState: (id: string, partial: Record<string, unknown>) => void;
 	onOpenTile: (ref: TileRef, opts?: OpenTileOptions) => void;
@@ -139,6 +144,7 @@ export function StudySpaceView({
 	dragging,
 	pendingColumnId,
 	onOpenFile,
+	onNewNote,
 	onFocusColumn,
 	onSetState,
 	onOpenTile,
@@ -153,10 +159,23 @@ export function StudySpaceView({
 		visibleContext: () => visibleContext(state),
 	};
 	const stripPaneRef = useRef<HTMLDivElement | null>(null);
+	// The toolbar's New note needs a subject: the focused tile's, else the first.
+	const focused = state.focusedTileId ? state.tiles[state.focusedTileId] : undefined;
+	const noteSubjectId = focused?.subjectId ?? library.subjects[0]?.id;
 	return (
 		<div className={`flex h-dvh min-w-0 flex-col overflow-x-hidden bg-background text-foreground ${styles.shell}`}>
 			<header className={`h-11 shrink-0 ${styles.header}`}>
 				<h1 className={styles.headerTitle}>Workspace</h1>
+				<button
+					type="button"
+					className={styles.overviewButton}
+					aria-label="New note"
+					title="New note"
+					disabled={!noteSubjectId}
+					onClick={() => { if (noteSubjectId) onNewNote(noteSubjectId); }}
+				>
+					<FilePlus2Icon size={15} aria-hidden="true" />
+				</button>
 				<button
 					type="button"
 					className={styles.overviewButton}
@@ -346,6 +365,22 @@ export function StudySpace() {
 		return () => window.removeEventListener(ASK_ABOUT_EVENT, onAskAbout);
 	}, [dispatch, onSetState]);
 
+	/** T129 — open a blank note tile; the renderer creates the .md material on first edit. */
+	const onNewNote = useCallback((subjectId: string) => {
+		dispatch({
+			type: "open",
+			tile: {
+				id: makeTileId(),
+				kind: "note",
+				subjectId,
+				title: "New note",
+				state: { markdown: blocksToMarkdown([{ type: "paragraph", text: "" }]) },
+			},
+			opts: { focus: true },
+		});
+		if (narrow && !stateRef.current.filesCollapsed) dispatch({ type: "toggleFilesCollapsed" });
+	}, [dispatch, narrow]);
+
 	const filesPanel: FilesPanelState = {
 		width: state.filesWidth,
 		collapsed: state.filesCollapsed,
@@ -359,6 +394,7 @@ export function StudySpace() {
 		onClose: () => {
 			if (!stateRef.current.filesCollapsed) dispatch({ type: "toggleFilesCollapsed" });
 		},
+		onNewNote,
 	};
 
 	return (
@@ -369,6 +405,7 @@ export function StudySpace() {
 			dragging={dragging}
 			pendingColumnId={pendingColumnId}
 			onOpenFile={onOpenFile}
+			onNewNote={onNewNote}
 			onFocusColumn={onFocusColumn}
 			onSetState={onSetState}
 			onOpenTile={onOpenTile}
