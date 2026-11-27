@@ -30,6 +30,8 @@ export interface IndexFile {
 	pages: number;
 	summary: string;
 	outline: IndexSection[];
+	/** Planner-generated / agent-generated material: indexed for the header's open files but never ranked. */
+	generated?: boolean;
 }
 export interface LibraryIndexView { subjects: Array<{ id: string; name: string; files: IndexFile[] }> }
 export interface RankedSection {
@@ -63,8 +65,13 @@ const range = (from: number, to: number) => ({ from: Math.max(1, Math.floor(from
  * Adapt the persisted T135 index (whose sections carry `from`/`to` directly
  * and whose files have no subject id) to this module's view shape. Pure: fresh
  * objects only, with material ids deduped first-occurrence-wins.
+ *
+ * `generatedIds` is the set of material ids the library marks as generated
+ * (Planner hand-offs / generated notes). Retrieval excludes them from ranking
+ * but the header may still show an open one — the server seam supplies the set
+ * from `Material.meta.source === "planner"` via `fileKindOf`.
  */
-export function viewFromT135Index(index: T135Index): LibraryIndexView {
+export function viewFromT135Index(index: T135Index, generatedIds?: ReadonlySet<string>): LibraryIndexView {
 	const seen = new Set<string>();
 	return {
 		subjects: index.subjects.map((subject) => ({
@@ -80,6 +87,7 @@ export function viewFromT135Index(index: T135Index): LibraryIndexView {
 				title: file.title,
 				pages: file.pages,
 				summary: file.summary,
+				...(generatedIds?.has(file.id) ? { generated: true } : {}),
 				outline: file.outline.map((section) => ({ heading: section.heading, pages: range(section.from, section.to) })),
 			})),
 		})),
@@ -139,7 +147,7 @@ export function parseViewContextEntries(viewContext: string, index?: LibraryInde
 export function rankSections(index: LibraryIndexView, query: string, limit = 5): RankedSection[] {
 	const terms = tokenize(query);
 	if (!meaningful(terms)) return [];
-	const files = allFiles(index);
+	const files = allFiles(index).filter(({ file }) => !file.generated);
 	if (!files.length) return [];
 
 	type Candidate = { subject: string; subjectId: string; file: IndexFile; section: IndexSection; tokens: string[]; length: number };
@@ -248,25 +256,31 @@ export function buildIndexHeader(
 	}
 	if (fullLines.join("\n").length <= budget) return fullLines.join("\n");
 
-	// Overflow: keep open files and the highest-scoring files, by score then
-	// library order. Empty summaries still keep title + page count.
+	// Overflow: keep open files and the highest-scoring (non-generated) files.
+	// Duplicate ids are dropped first-occurrence-wins in BOTH branches, so a
+	// file shared by two subjects is never printed twice here either.
 	const keepTop = Math.floor(budget / 120);
 	const ranked = rankSections(index, query, Math.max(keepTop, 0)).map((r) => r.fileId);
 	const keep = new Set([...openIds, ...ranked]);
-	const lines: string[] = [];
+	type Line = { text: string; open: boolean; order: number };
+	const lines: Line[] = [];
+	const seenOverflow = new Set<string>();
+	let order = 0;
 	for (const subject of index.subjects) {
-		const shown = subject.files.filter((file) => keep.has(file.id));
-		const omitted = subject.files.length - shown.length;
-		lines.push(`S ${subject.name} (${subject.files.length} files)`);
-		for (const file of shown) lines.push(fileLine(file));
-		if (omitted > 0) lines.push(`  … ${omitted} more files`);
+		const unique = subject.files.filter((file) => file && !seenOverflow.has(file.id) && !!seenOverflow.add(file.id));
+		const shown = unique.filter((file) => keep.has(file.id));
+		const omitted = unique.length - shown.length;
+		lines.push({ text: `S ${subject.name} (${unique.length} files)`, open: false, order: order++ });
+		for (const file of shown) lines.push({ text: fileLine(file), open: openIds.has(file.id), order: order++ });
+		if (omitted > 0) lines.push({ text: `  … ${omitted} more files`, open: false, order: order++ });
 	}
-	let text = lines.join("\n");
-	if (text.length <= budget) return text;
-	// Final guard: truncate the last line(s) mid-line, never mid-token.
+	// Final guard: open files are emitted FIRST so neither subject headers nor
+	// higher-ranked files can consume the budget and drop a late zero-score
+	// open file. Stable sort keeps library order within each group.
 	const kept: string[] = [];
 	let used = 0;
-	for (const line of lines) {
+	const ordered = [...lines].sort((a, b) => (Number(b.open) - Number(a.open)) || (a.order - b.order));
+	for (const { text: line } of ordered) {
 		const room = budget - used - (kept.length ? 1 : 0);
 		if (room <= 0) break;
 		const piece = truncateLine(line, room);
@@ -290,11 +304,39 @@ export function selectSection(file: IndexFile, sectionOrPages: string): IndexSec
 		?? file.outline.find((s) => from >= s.pages.from && to <= s.pages.to);
 }
 
-/** The immediately preceding/following outline sections, as one-line summaries. */
-export function neighbourhood(file: IndexFile, section: IndexSection): { before?: { heading: string; summary: string }; after?: { heading: string; summary: string } } {
+const NEIGHBOUR_SNIPPET_CHARS = 140;
+
+/** One clean, bounded line from stored text (or the file summary), never a whole section. */
+function snippet(text: unknown): string {
+	const clean = String(text ?? "").replace(/\s+/g, " ").trim();
+	if (!clean) return "";
+	if (clean.length <= NEIGHBOUR_SNIPPET_CHARS) return clean;
+	const head = clean.slice(0, NEIGHBOUR_SNIPPET_CHARS - 1);
+	const space = head.lastIndexOf(" ");
+	return `${(space > 40 ? head.slice(0, space) : head)}…`;
+}
+
+export interface NeighbourSummaryOpts {
+	/** Bounded stored text for one neighbour section's page range; "" when none. */
+	sectionText?: (section: IndexSection) => string;
+}
+
+/**
+ * The immediately preceding/following outline sections, as one-line summaries.
+ * Prefer stored page text, then the file's own summary, and stay honest with
+ * just the page range when neither exists. Pure: the server seam supplies the
+ * text reader; nothing here reads files or mutates the index.
+ */
+export function neighbourhood(file: IndexFile, section: IndexSection, opts?: NeighbourSummaryOpts): { before?: { heading: string; summary: string }; after?: { heading: string; summary: string } } {
 	const i = (file?.outline ?? []).indexOf(section);
 	if (i < 0) return {};
-	const describe = (s: IndexSection) => ({ heading: s.heading, summary: `pp. ${s.pages.from}–${s.pages.to}` });
+	const describe = (s: IndexSection) => {
+		const range = `pp. ${s.pages.from}–${s.pages.to}`;
+		let detail = "";
+		try { detail = snippet(opts?.sectionText?.(s)); } catch { /* no stored text */ }
+		if (!detail) detail = snippet(file?.summary);
+		return { heading: s.heading, summary: detail ? `${range} — ${detail}` : range };
+	};
 	return {
 		...(i > 0 ? { before: describe(file.outline[i - 1]!) } : {}),
 		...(i + 1 < file.outline.length ? { after: describe(file.outline[i + 1]!) } : {}),

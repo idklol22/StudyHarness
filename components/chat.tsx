@@ -199,6 +199,88 @@ function StudyToolOpenButton({ details }: { details: StudyToolDetails }) {
 		</button>
 	);
 }
+/** Record-facing details from find_in_library (src/agent/tools/study.ts). */
+interface FindInLibraryDetails {
+	tool: "find_in_library";
+	sections?: Array<{
+		subject: string;
+		subjectId: string;
+		file: string;
+		fileId: string;
+		section: string;
+		pages: { from: number; to: number };
+		score: number;
+	}>;
+}
+
+/** Record-facing details from read_section (src/agent/tools/study.ts). */
+interface ReadSectionDetails {
+	tool: "read_section";
+	fileId: string;
+	title: string;
+	section: string;
+	pages: { from: number; to: number };
+	subjectId: string;
+	subject?: string;
+}
+
+/** Muted "Open file" affordance for a library hit; opens a tile ONLY on click. */
+function OpenLibraryFileButton({ fileId, subjectId, title, label = "Open file", page }: {
+	fileId: string;
+	subjectId: string;
+	title: string;
+	label?: string;
+	page?: number;
+}) {
+	const space = useStudySpace();
+	const ref = generatedTileRef({ id: fileId, subjectId, fileName: title, kind: "pdf" });
+	const tile: TileRef = { ...ref, id: makeTileId(), ...(page ? { state: { page } } : {}) };
+	return (
+		<button
+			type="button"
+			data-testid="study-tool-open-tile"
+			className="w-fit shrink-0 text-left text-[12px] text-muted-foreground underline-offset-2 hover:underline hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+			onClick={() => space.openTile(tile, { focus: true })}
+		>
+			{label}
+		</button>
+	);
+}
+
+/** find_in_library: up to five compact, muted, clickable section lines. */
+function FindInLibraryResult({ sections }: { sections: NonNullable<FindInLibraryDetails["sections"]> }) {
+	const shown = sections.slice(0, 5);
+	if (!shown.length) return (
+		<p className="my-2 text-xs text-muted-foreground" data-testid="find-in-library-empty">No matching sections.</p>
+	);
+	return (
+		<div className="my-2 flex flex-col gap-1" data-testid="find-in-library-result">
+			{shown.map((s, i) => (
+				<div key={`${s.fileId}-${s.section}-${i}`} className="min-w-0 break-words">
+					<OpenLibraryFileButton
+						fileId={s.fileId}
+						subjectId={s.subjectId}
+						title={s.file}
+						label={`${s.subject} › ${s.file}, ${s.section}, pp. ${s.pages?.from ?? "?"}–${s.pages?.to ?? "?"}`}
+					/>
+				</div>
+			))}
+		</div>
+	);
+}
+
+/** read_section: the section text as an ordinary result with a tiny caption. */
+function ReadSectionResult({ details, text }: { details: ReadSectionDetails; text: string }) {
+	return (
+		<figure className="my-2 min-w-0" data-testid="read-section-result">
+			<div className="whitespace-pre-wrap break-words text-sm">{text}</div>
+			<figcaption className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+				<span className="min-w-0 break-words">{details.title} › {details.section}, pp. {details.pages?.from ?? "?"}–{details.pages?.to ?? "?"}</span>
+				<OpenLibraryFileButton fileId={details.fileId} subjectId={details.subjectId} title={details.title} />
+			</figcaption>
+		</figure>
+	);
+}
 // The DOCK container's fixed width (46rem) and the plan marginalia's
 // geometry (owner, plan-placement round): the bare diagram sits in the
 // dock band's RIGHT flank — MARGIN_GAP from the DOCK container's edge and
@@ -2250,6 +2332,20 @@ export function Chat({
 														<StudyToolOpenButton details={raw} />
 													</div>
 												);
+											}
+											case "tool-find_in_library": {
+												const raw = part.output as FindInLibraryDetails | undefined;
+												if (part.state !== "output-available" || !raw || !Array.isArray(raw.sections)) return <ToolPartRenderer key={pi} part={part} />;
+												return <FindInLibraryResult key={pi} sections={raw.sections} />;
+											}
+											case "tool-read_section": {
+												const raw = part.output as ReadSectionDetails | undefined;
+												const resultText = (part.result?.content ?? []).map((c) => c.type === "text" ? c.text ?? "" : "").join("\n");
+												if (part.state !== "output-available" || !raw?.fileId || !raw.pages || !resultText) return <ToolPartRenderer key={pi} part={part} />;
+												// The tool authors a first "file › section, pp." line; the renderer
+												// shows that as a muted caption instead of duplicating it.
+												const body = resultText.includes("\n") ? resultText.slice(resultText.indexOf("\n") + 1) : resultText;
+												return <ReadSectionResult key={pi} details={raw} text={body} />;
 											}
 											case "tool-page_snapshot": {
 												const raw = part.output as StudyToolDetails | undefined;

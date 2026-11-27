@@ -11,6 +11,7 @@ import {
 	neighbourhood,
 	rankSections,
 	selectSection,
+	viewFromT135Index,
 	type IndexFile,
 	type LibraryIndexView,
 } from "../src/core/library-index.ts";
@@ -119,6 +120,27 @@ describe("buildIndexHeader", () => {
 		assert.ok(lines.some((line) => line.endsWith("…")), "a truncated line ends with an ellipsis");
 		for (const line of lines) assert.ok(!(line.startsWith("  ") && line.includes("…") && !line.endsWith("…")), "no mid-token cut");
 	});
+
+	it("keeps a zero-score open file in the LAST subject under the final char cap", () => {
+		const index = view([
+			{ id: "s1", name: "First subject with a long name", files: [file("early", "A long early file title", "")] },
+			{ id: "s2", name: "Last subject", files: [file("late-open", "Target open file", "")] },
+		]);
+		const header = buildIndexHeader(index, [], "zzzz", { openFileIds: ["late-open"], maxChars: 60 });
+		assert.ok(header.length <= 60);
+		assert.match(header, /late-open Target open file/, "the open file survives the last-resort cut");
+	});
+
+	it("dedupes file ids in the overflow branch, first occurrence wins", () => {
+		const duplicate = file("dup", "First copy", "A summary that is long enough to overflow the small header budget for sure.");
+		const index = view([
+			{ id: "s1", name: "Alpha", files: [duplicate] },
+			{ id: "s2", name: "Beta", files: [{ ...duplicate, title: "Second copy", subjectId: "s2" }] },
+		]);
+		const header = buildIndexHeader(index, [], "zzzz", { maxChars: 80, openFileIds: ["dup"] });
+		assert.equal((header.match(/dup /g) ?? []).length, 1, "the duplicated id is shown once");
+		assert.match(header, /dup First copy/, "first occurrence wins");
+	});
 });
 
 describe("rankSections", () => {
@@ -139,6 +161,21 @@ describe("rankSections", () => {
 		}]);
 		const ranked = rankSections(index, "semaphores");
 		assert.equal(ranked[0]!.fileId, "title");
+	});
+
+	it("excludes generated material from ranking while deduping by id", () => {
+		const outline = [{ heading: "Semaphores", pages: { from: 1, to: 4 } }];
+		const index = view([{
+			id: "s", name: "Library", files: [
+				{ ...file("generated", "Semaphores generated note", "Semaphores explained.", outline), generated: true },
+				file("real", "Semaphores lecture", "Semaphores explained.", outline),
+				file("real", "Duplicate copy", "Semaphores explained.", outline),
+			],
+		}]);
+		const ranked = rankSections(index, "semaphores");
+		assert.equal(ranked.length, 1);
+		assert.equal(ranked[0]!.fileId, "real");
+		assert.equal(ranked[0]!.file, "Semaphores lecture");
 	});
 
 	it("returns [] for stopword-only or tiny queries", () => {
@@ -175,15 +212,33 @@ describe("selectSection / neighbourhood", () => {
 		assert.equal(selectSection(f, ""), undefined);
 	});
 
-	it("returns before/after summaries, and undefined at the ends", () => {
+	it("returns before/after one-line summaries (with a stored-text snippet when there is one), and undefined at the ends", () => {
 		const middle = selectSection(f, "Semaphores and mutexes")!;
 		const around = neighbourhood(f, middle);
 		assert.equal(around.before?.heading, "Process scheduling");
 		assert.match(around.before!.summary, /1–4/);
+		assert.match(around.before!.summary, /processes, threads, memory/, "falls back to the file summary");
 		assert.equal(around.after?.heading, "Deadlock");
 		assert.match(around.after!.summary, /12–18/);
 		assert.deepEqual(neighbourhood(f, f.outline[0]!).before, undefined);
 		assert.deepEqual(neighbourhood(f, f.outline[f.outline.length - 1]!).after, undefined);
+	});
+
+	it("uses a bounded stored-text snippet for a neighbour when supplied", () => {
+		const middle = selectSection(f, "Semaphores and mutexes")!;
+		const around = neighbourhood(f, middle, {
+			sectionText: (s) => s.heading === "Process scheduling" ? "  A process is a program in execution and competes for CPU time.  " : "",
+		});
+		assert.match(around.before!.summary, /A process is a program in execution/);
+		assert.ok(around.before!.summary.length < 200, "the snippet is bounded to one line");
+		assert.match(around.after!.summary, /pp\. 12–18/, "no text → honest page range");
+	});
+
+	it("keeps the honest page-range case when neither stored text nor a file summary exists", () => {
+		const bare = { ...f, summary: "" };
+		const around = neighbourhood(bare, bare.outline[1]!);
+		assert.equal(around.before!.summary, "pp. 1–4");
+		assert.equal(around.after!.summary, "pp. 12–18");
 	});
 });
 

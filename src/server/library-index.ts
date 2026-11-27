@@ -16,6 +16,7 @@ import {
 } from "../core/study/library-index.ts";
 import { studyStore, type StudyStore } from "../store/study.ts";
 import { viewFromT135Index, type LibraryIndexView } from "../core/library-index.ts";
+import { fileKindOf } from "../core/study-space/files.ts";
 
 /** The store surface this adapter needs; injected so tests can use a temp store. */
 export interface IndexStore {
@@ -219,21 +220,33 @@ export function settledIndex(): Promise<void> { return queue; }
 
 // ── T136 token-lean retrieval seams ────────────────────────────────────────────────────────────────
 
-let cachedView: { raw: string; view: LibraryIndexView } | undefined;
+let cachedView: { key: string; view: LibraryIndexView } | undefined;
 
 /**
  * The one cached, synchronous library-index READER for retrieval (T136). T135 writes the file; this
  * reads it defensively and converts it into the public view shape (`subjectId` on each file,
- * `pages: {from,to}` on each section). The cache is keyed by the raw `index.json` bytes, so a rebuild
- * is picked up on the next call without any clock or random timing — identical calls are identical.
+ * `pages: {from,to}` on each section). The cache is keyed by the raw `index.json` bytes plus the
+ * generated-id set, so a rebuild or a library change is picked up on the next call without any
+ * clock or random timing — identical calls are identical.
  */
 export function readLibraryIndex(store: StudyStore = studyStore): LibraryIndexView {
 	let raw = "";
 	try { raw = store.readIndex(); } catch { raw = ""; }
-	if (cachedView && cachedView.raw === raw) return cachedView.view;
+	// Generated material (Planner hand-offs, agent-authored notes/diagrams) is
+	// indexed but must never be ranked as a study source. `fileKindOf` is the
+	// one library-owned rule for that flag; carrying it through the view keeps
+	// the ranker pure while still letting open generated files show in the header.
+	const generatedIds = new Set<string>();
+	try {
+		for (const material of store.readLibrary().materials ?? []) {
+			if (fileKindOf(material) === "generated") generatedIds.add(material.id);
+		}
+	} catch { /* no library yet: nothing is marked generated */ }
+	const key = `${raw}\u0000${[...generatedIds].sort().join(",")}`;
+	if (cachedView && cachedView.key === key) return cachedView.view;
 	const parsed = raw.trim() ? parseIndexJson(raw) : null;
-	const view = viewFromT135Index(parsed ?? emptyLibraryIndex(""));
-	cachedView = { raw, view };
+	const view = viewFromT135Index(parsed ?? emptyLibraryIndex(""), generatedIds);
+	cachedView = { key, view };
 	return view;
 }
 

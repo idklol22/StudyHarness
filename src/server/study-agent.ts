@@ -87,7 +87,12 @@ export function studyContributions(
 				section: section.heading,
 				pages: { ...section.pages },
 				text,
-				...neighbourhood(file, section),
+				// Neighbour summaries are derived from that neighbour's own stored
+				// page text when present (bounded), else the file summary, else an
+				// honest page range — never a whole file.
+				...neighbourhood(file, section, {
+					sectionText: (neighbour) => readSectionText(fileId, `${neighbour.pages.from}-${neighbour.pages.to}`),
+				}),
 				subjectId: subject.id,
 				subjectName: subject.name,
 			};
