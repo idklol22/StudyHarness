@@ -6,7 +6,9 @@
  * because they run the shell's async creation flows instead.
  */
 import {
-	COLUMN_CYCLE,
+	COLUMN_FRACTIONS,
+	COLUMN_MIN_WIDTH,
+	clampColumnWidth,
 	SPLIT_MAX,
 	SPLIT_MIN,
 	type Column,
@@ -31,6 +33,10 @@ export type WorkspaceFocusAction =
 
 /** Marker written into a floating shell's data attribute (renderer seam). */
 export const STUDY_SPACE_FLOAT_KEY = "float";
+
+/** Nominal strip width used to turn a preset fraction into a starting pixel
+ *  width for keyboard resizing when a column has no persisted `pxWidth`. */
+const KEYBOARD_STRIP_WIDTH = 1200;
 
 /** Maximum follow-up nesting: a fourth request focuses its nearest ancestor. */
 export const FOLLOW_UP_MAX_DEPTH = 3;
@@ -228,16 +234,37 @@ export function studySpaceActionForWorkspace(action: KeyAction, state: StudySpac
 				: null;
 		}
 		case "ws-grow-width":
-		case "ws-shrink-width": {
-			if (!column) return null;
-			const current = COLUMN_CYCLE.indexOf(column.width);
-			const step = action === "ws-grow-width" ? 1 : -1;
-			const width = COLUMN_CYCLE[(current + step + COLUMN_CYCLE.length) % COLUMN_CYCLE.length]!;
-			return width === column.width ? null : { type: "resizeColumn", columnId: column.id, width };
-		}
+		case "ws-shrink-width":
 		case "ws-grow-height":
 		case "ws-shrink-height": {
-			if (!column || column.tileIds.length !== 2) return null;
+			const isWidth = action === "ws-grow-width" || action === "ws-shrink-width";
+			const delta = action === "ws-grow-width" || action === "ws-grow-height" ? 40 : -40;
+			const floating = focused ? state.floating[focused] : undefined;
+			if (floating) {
+				// A floating window resizes one frame edge by 40px. The reducer
+				// applies `resizeFloatFrame` with the same 240px floor.
+				const edge = isWidth ? (delta > 0 ? "e" : "w") : (delta > 0 ? "s" : "n");
+				return {
+					type: "resizeFloat",
+					id: focused!,
+					edge,
+					dx: isWidth ? delta : 0,
+					dy: isWidth ? 0 : delta,
+				};
+			}
+			if (!column) return null;
+			if (isWidth) {
+				// Docked columns nudge their exact pixel width. Without one yet,
+				// start from the preset's measured fraction on the nominal strip.
+				const measured = Math.max(COLUMN_MIN_WIDTH,
+					(KEYBOARD_STRIP_WIDTH + 12) * COLUMN_FRACTIONS[column.width] - 12);
+				const width = clampColumnWidth((column.pxWidth ?? measured) + delta);
+				if (width === null) return null;
+				return { type: "setColumnPxWidth", columnId: column.id, width };
+			}
+			// Docked height stays the stacked split (±0.05, clamped); the
+			// existing two-tile-only rule is unchanged.
+			if (column.tileIds.length !== 2) return null;
 			const split = clamp(column.split + (action === "ws-grow-height" ? 0.05 : -0.05), SPLIT_MIN, SPLIT_MAX);
 			return { type: "setSplit", columnId: column.id, split };
 		}

@@ -5,6 +5,9 @@
  * the four-item overflow menu and the pointer-drag handle on its title bar.
  * All layout decisions stay in the parent strip; this component only reports
  * pointer events and asks for the reducer actions it needs.
+ *
+ * T140 — a floating tile exposes eight resize handles (4 edges + 4 corners)
+ * inside the floating shell; each reports its direction to the shell.
  */
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import {
@@ -15,7 +18,7 @@ import {
 	PresentationIcon,
 	XIcon,
 } from "lucide-react";
-import type { OpenTileOptions, Subject, TileComponentProps, TileKind, TileRef } from "@/src/core";
+import type { FloatEdge, OpenTileOptions, Subject, TileComponentProps, TileKind, TileRef } from "@/src/core";
 import { tileComponent } from "./tile-registry.tsx";
 import styles from "./study-space.module.css";
 
@@ -45,11 +48,28 @@ export interface TileWindowProps {
 	floating?: boolean;
 	onDock?: () => void;
 	onRaise?: () => void;
-	onResizePointerDown?: (event: ReactPointerEvent<HTMLDivElement>) => void;
+	/** T140 — the handle's direction is passed to the shell's resize gesture. */
+	onResizePointerDown?: (event: ReactPointerEvent<HTMLDivElement>, edge: FloatEdge) => void;
 	onResizePointerMove?: (event: ReactPointerEvent<HTMLDivElement>) => void;
 	onResizePointerUp?: (event: ReactPointerEvent<HTMLDivElement>) => void;
 	onRaisePointerDown?: (event: ReactPointerEvent<HTMLDivElement>) => void;
 }
+
+/** Edges first, corners last: corners win where the two hit areas overlap. */
+const EDGE_HANDLES: readonly { edge: FloatEdge; className: string }[] = [
+	{ edge: "n", className: "floatResizeN" },
+	{ edge: "e", className: "floatResizeE" },
+	{ edge: "s", className: "floatResizeS" },
+	{ edge: "w", className: "floatResizeW" },
+];
+const CORNER_HANDLES: readonly { edge: FloatEdge; className: string }[] = [
+	{ edge: "ne", className: "floatResizeNE" },
+	{ edge: "nw", className: "floatResizeNW" },
+	{ edge: "se", className: "floatResizeSE" },
+	{ edge: "sw", className: "floatResizeSW" },
+];
+
+export const floatResizeTestId = (edge: FloatEdge, tileId: string): string => `float-resize-${edge}-${tileId}`;
 
 const MENU_ITEMS = [
 	{ label: "Move to new column", action: "new" },
@@ -107,7 +127,18 @@ export function TileWindow({
 		else onClose();
 	};
 
+	const handleProps = (edge: FloatEdge) => ({
+		role: "separator" as const,
+		"aria-label": `Resize floating window ${edge}`,
+		"data-testid": floatResizeTestId(edge, tile.id),
+		onPointerDown: (event: ReactPointerEvent<HTMLDivElement>) => onResizePointerDown?.(event, edge),
+		onPointerMove: onResizePointerMove,
+		onPointerUp: onResizePointerUp,
+		onPointerCancel: onResizePointerUp,
+	});
+
 	return (
+		<>
 		<article
 			data-testid={`tile-${tile.id}`}
 			data-tile-id={tile.id}
@@ -186,18 +217,17 @@ export function TileWindow({
 			<div className={styles.tileBody}>
 				{Body ? <Body {...bodyProps} /> : null}
 			</div>
-			{floating && (
-				<div
-					className={styles.floatResizeGrip}
-					role="separator"
-					aria-label="Resize floating window"
-					data-testid={`float-resize-${tile.id}`}
-					onPointerDown={onResizePointerDown}
-					onPointerMove={onResizePointerMove}
-					onPointerUp={onResizePointerUp}
-					onPointerCancel={onResizePointerUp}
-				/>
-			)}
 		</article>
+		{floating && (
+			<>
+				{EDGE_HANDLES.map(({ edge, className }) => (
+					<div key={edge} className={`${styles.floatResizeHandle} ${styles[className]}`} {...handleProps(edge)} />
+				))}
+				{CORNER_HANDLES.map(({ edge, className }) => (
+					<div key={edge} className={`${styles.floatResizeHandle} ${styles.floatResizeCorner} ${styles[className]}`} {...handleProps(edge)} />
+				))}
+			</>
+		)}
+	</>
 	);
 }

@@ -2,8 +2,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-	COLUMN_CYCLE,
+	COLUMN_MIN_WIDTH,
 	emptyStudySpace,
+	FLOATING_MIN_HEIGHT,
+	FLOATING_MIN_WIDTH,
 	SPLIT_MAX,
 	SPLIT_MIN,
 	studySpaceReducer,
@@ -128,14 +130,29 @@ describe("studySpaceActionForWorkspace — float / dock", () => {
 });
 
 describe("studySpaceActionForWorkspace — sizing", () => {
-	it("grow/shrink width cycles the focused column one step in COLUMN_CYCLE", () => {
-		const s = base(); // col-2 is "half"
+	it("grow/shrink width nudges the focused column by 40 exact pixels", () => {
+		const s = base(); // col-2 is "half" → measured 594px on the 1200px nominal strip
 		assert.deepEqual(studySpaceActionForWorkspace("ws-grow-width", s), {
-			type: "resizeColumn", columnId: "col-2", width: COLUMN_CYCLE[COLUMN_CYCLE.indexOf("half") + 1],
+			type: "setColumnPxWidth", columnId: "col-2", width: 634,
 		});
 		assert.deepEqual(studySpaceActionForWorkspace("ws-shrink-width", s), {
-			type: "resizeColumn", columnId: "col-2", width: COLUMN_CYCLE[COLUMN_CYCLE.indexOf("half") - 1],
+			type: "setColumnPxWidth", columnId: "col-2", width: 554,
 		});
+		assert.deepEqual(studySpaceActionForWorkspace("ws-grow-width", {
+			...s,
+			columns: s.columns.map((column, index) => index === 1 ? { ...column, pxWidth: 500 } : column),
+		}), { type: "setColumnPxWidth", columnId: "col-2", width: 540 });
+		assert.deepEqual(studySpaceActionForWorkspace("ws-grow-width", {
+			...s,
+			floating: {
+				f: {
+					x: 40, y: 40, width: 400, height: 300, z: 1,
+					originColumnId: "col-2", index: 0,
+				},
+			},
+			tiles: { ...s.tiles, f: { id: "f", kind: "pdf", subjectId: "s1", title: "F" } },
+			focusedTileId: "f",
+		}), { type: "resizeFloat", id: "f", edge: "e", dx: 40, dy: 0 });
 	});
 
 	it("grow/shrink height changes the split only for a two-tile column, clamped", () => {
@@ -250,7 +267,7 @@ describe("float constants", () => {
 		assert.equal(frame.originColumnId, "col-2");
 		assert.equal(frame.index, 0);
 		assert.ok(Number.isFinite(frame.x) && Number.isFinite(frame.y));
-		assert.ok(frame.width >= 200 && frame.height >= 120);
+		assert.ok(frame.width >= FLOATING_MIN_WIDTH && frame.height >= FLOATING_MIN_HEIGHT);
 	});
 });
 

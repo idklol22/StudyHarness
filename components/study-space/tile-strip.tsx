@@ -14,10 +14,14 @@ import type { PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent }
 import type { Library, Subject } from "@/src/core";
 import {
 	COLUMN_FRACTIONS,
+	COLUMN_MIN_WIDTH,
 	STUDY_SPACE_FLOAT_KEY,
+	clampColumnWidth,
+	resizeFloatFrame,
 	type Column,
 	type DropTarget,
 	type FloatRect,
+	type FloatEdge as CoreFloatEdge,
 	type FloatingTile,
 	type OpenTileOptions,
 	type StudySpaceAction,
@@ -54,12 +58,12 @@ export interface TileStripProps {
 interface PanGesture { x: number; scrollLeft: number }
 interface TileGesture { id: string; pointerId: number; startX: number; startY: number; started: boolean; width: number; title: string }
 interface SplitGesture { columnId: string; pointerId: number; rect: Rect }
+/** T140 — exact-pixel column resize: remember the start width and pointer x. */
+interface ColumnResizeGesture { columnId: string; pointerId: number; startX: number; startPx: number }
 
 const DRAG_THRESHOLD = 5;
 const FALLBACK_STRIP_WIDTH = 1200;
 const FLOAT_SNAP_MARGIN = 24;
-const FLOAT_MIN_WIDTH = 200;
-const FLOAT_MIN_HEIGHT = 120;
 
 export type FloatEdge = "left" | "right" | "top" | null;
 
@@ -84,7 +88,15 @@ interface FloatGesture {
 	frame: FloatRect;
 	started: boolean;
 }
-interface ResizeGesture { pointerId: number; startX: number; startY: number; frame: FloatRect }
+interface ResizeGesture {
+	pointerId: number;
+	startX: number;
+	startY: number;
+	frame: FloatRect;
+	edge: CoreFloatEdge;
+	lastDx: number;
+	lastDy: number;
+}
 
 /** One floating tile: fixed shell, pointer drag with a 5px threshold,
  * bottom-right resize grip, edge snap on drop, double-click to re-dock. */
@@ -183,25 +195,30 @@ function FloatingWindow({
 		}
 	};
 
-	const onResizeDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+	const onResizeDown = (event: ReactPointerEvent<HTMLDivElement>, edge: CoreFloatEdge) => {
 		if (event.button !== 0) return;
 		event.preventDefault();
 		event.stopPropagation();
 		event.currentTarget.setPointerCapture(event.pointerId);
 		resize.current = {
 			pointerId: event.pointerId, startX: event.clientX, startY: event.clientY,
-			frame: { ...frame },
+			frame: { ...frame }, edge, lastDx: 0, lastDy: 0,
 		};
 	};
 	const onResizeMove = (event: ReactPointerEvent<HTMLDivElement>) => {
 		const gesture = resize.current;
 		if (!gesture || gesture.pointerId !== event.pointerId || !(event.buttons & 1)) return;
 		event.stopPropagation();
-		setFrame(clampFrame({
-			...gesture.frame,
-			width: Math.max(FLOAT_MIN_WIDTH, gesture.frame.width + (event.clientX - gesture.startX)),
-			height: Math.max(FLOAT_MIN_HEIGHT, gesture.frame.height + (event.clientY - gesture.startY)),
-		}));
+		const totalDx = event.clientX - gesture.startX;
+		const totalDy = event.clientY - gesture.startY;
+		setFrame(clampFrame(resizeFloatFrame(gesture.frame, gesture.edge, totalDx, totalDy)));
+		// Send only the delta since the last move: the reducer already applied
+		// the earlier ones, and re-sending totals would compound the resize.
+		const dx = totalDx - gesture.lastDx;
+		const dy = totalDy - gesture.lastDy;
+		gesture.lastDx = totalDx;
+		gesture.lastDy = totalDy;
+		onDispatch({ type: "resizeFloat", id: tile.id, edge: gesture.edge, dx, dy });
 	};
 	const onResizeUp = (event: ReactPointerEvent<HTMLDivElement>) => {
 		if (!resize.current) return;
@@ -210,7 +227,6 @@ function FloatingWindow({
 		if (hasPointerCapture(event.currentTarget, event.pointerId)) {
 			event.currentTarget.releasePointerCapture(event.pointerId);
 		}
-		onDispatch({ type: "setFloatFrame", id: tile.id, ...frame });
 	};
 
 	return (
@@ -313,6 +329,7 @@ export function TileStrip({
 	const pan = useRef<PanGesture | null>(null);
 	const tileGesture = useRef<TileGesture | null>(null);
 	const splitGesture = useRef<SplitGesture | null>(null);
+	const columnResize = useRef<ColumnResizeGesture | null>(null);
 	const [stripWidth, setStripWidth] = useState(FALLBACK_STRIP_WIDTH);
 	const [panning, setPanning] = useState(false);
 
@@ -470,6 +487,46 @@ export function TileStrip({
 		if (hasPointerCapture(event.currentTarget, event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
 	};
 
+	/* ---- Column exact-pixel resize handle ---- */
+	/** Current pixel width of a column: persisted px, else its rendered box. */
+	const columnStartPx = (column: Column, section: HTMLElement | null): number => {
+		if (typeof column.pxWidth === "number" && Number.isFinite(column.pxWidth)) return column.pxWidth;
+		const measured = section ? rectOf(section).width : 0;
+		if (Number.isFinite(measured) && measured > 0) return measured;
+		return Math.max(COLUMN_MIN_WIDTH, (stripWidth + 12) * COLUMN_FRACTIONS[column.width] - 12);
+	};
+
+	const onColumnResizeDown = (
+		event: ReactPointerEvent<HTMLDivElement>, column: Column,
+	) => {
+		if (event.button !== 0) return;
+		event.preventDefault();
+		event.stopPropagation();
+		event.currentTarget.setPointerCapture(event.pointerId);
+		const section = event.currentTarget.closest<HTMLElement>("[data-column-id]");
+		columnResize.current = {
+			columnId: column.id, pointerId: event.pointerId,
+			startX: event.clientX, startPx: columnStartPx(column, section),
+		};
+	};
+
+	const onColumnResizeMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+		const gesture = columnResize.current;
+		if (!gesture || gesture.pointerId !== event.pointerId || !(event.buttons & 1)) return;
+		event.stopPropagation();
+		const width = clampColumnWidth(gesture.startPx + (event.clientX - gesture.startX));
+		if (width !== null) onDispatch({ type: "setColumnPxWidth", columnId: gesture.columnId, width });
+	};
+
+	const onColumnResizeUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+		if (!columnResize.current) return;
+		columnResize.current = null;
+		event.stopPropagation();
+		if (hasPointerCapture(event.currentTarget, event.pointerId)) {
+			event.currentTarget.releasePointerCapture(event.pointerId);
+		}
+	};
+
 	const hasTiles = Object.keys(state.tiles).length > 0;
 
 	return (
@@ -489,13 +546,17 @@ export function TileStrip({
 			) : (
 				state.columns.map((column) => {
 					const tiles = column.tileIds.map((id) => state.tiles[id]).filter((tile): tile is TileRef => Boolean(tile));
+					const flex = column.pxWidth !== undefined
+						? `0 0 ${column.pxWidth}px`
+						: `0 0 calc((var(--strip-width) + 12px) * ${COLUMN_FRACTIONS[column.width]} - 12px)`;
 					return (
 						<section
 							key={column.id}
 							className={styles.column}
 							data-column-id={column.id}
 							// Fractions share the gaps: two 1/2 columns plus one 12px gap fill the strip exactly.
-							style={{ flex: `0 0 calc((var(--strip-width) + 12px) * ${COLUMN_FRACTIONS[column.width]} - 12px)` }}
+							// An exact pxWidth wins; the preset only supplies the fallback fraction.
+							style={{ flex }}
 						>
 							{tiles.length === 0 ? (
 								<button
@@ -541,6 +602,17 @@ export function TileStrip({
 									</div>
 								))
 							)}
+							<div
+								className={styles.columnResizeHandle}
+								data-testid={`column-resize-${column.id}`}
+								role="separator"
+								aria-orientation="vertical"
+								aria-label={`Resize column ${column.id}`}
+								onPointerDown={(event) => onColumnResizeDown(event, column)}
+								onPointerMove={onColumnResizeMove}
+								onPointerUp={onColumnResizeUp}
+								onPointerCancel={onColumnResizeUp}
+							/>
 						</section>
 					);
 				})

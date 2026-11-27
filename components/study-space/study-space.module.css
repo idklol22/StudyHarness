@@ -294,11 +294,42 @@
 
 /* ---- One column on the strip ---- */
 .column {
+	position: relative;
 	display: flex;
-	min-width: 280px;
+	min-width: 240px;
 	flex-direction: column;
 	gap: 10px;
 	cursor: default;
+}
+
+/* T140 — 5px hit strip overlapping the column's right edge. Transparent until
+   hover/drag, then a 2px accent hairline. Lives inside the column so its
+   pointerdown can stop a background pan or tile drag. */
+.columnResizeHandle {
+	position: absolute;
+	top: 0;
+	right: -6px;
+	bottom: 0;
+	z-index: 2;
+	width: 5px;
+	background: transparent;
+	cursor: col-resize;
+	touch-action: none;
+}
+
+.columnResizeHandle::after {
+	position: absolute;
+	top: 0;
+	right: 1px;
+	bottom: 0;
+	width: 2px;
+	content: "";
+	background: transparent;
+}
+
+.columnResizeHandle:hover::after,
+.columnResizeHandle:active::after {
+	background: var(--color-accent);
 }
 
 .emptyColumn {
@@ -1017,8 +1048,8 @@
 .floatingShell {
 	position: fixed;
 	display: flex;
-	min-width: 200px;
-	min-height: 120px;
+	min-width: 240px;
+	min-height: 240px;
 	max-width: none;
 	max-height: none;
 	flex-direction: column;
@@ -1036,16 +1067,80 @@
 	cursor: grab;
 }
 
-.floatingResizeGrip {
+/* T140 — eight resize handles: 8px edges, 12px corners. Edges render first,
+   corners last (higher z) so a corner wins where two hit areas overlap. */
+.floatResizeHandle {
 	position: absolute;
-	right: 0;
+	z-index: 3;
+	touch-action: none;
+}
+
+.floatResizeEdge {
+	position: absolute;
+	z-index: 3;
+	touch-action: none;
+}
+
+.floatResizeN {
+	top: 0;
+	right: 8px;
+	left: 8px;
+	height: 8px;
+	cursor: ns-resize;
+}
+
+.floatResizeS {
+	right: 8px;
 	bottom: 0;
-	z-index: 2;
+	left: 8px;
+	height: 8px;
+	cursor: ns-resize;
+}
+
+.floatResizeE {
+	top: 8px;
+	right: 0;
+	bottom: 8px;
+	width: 8px;
+	cursor: ew-resize;
+}
+
+.floatResizeW {
+	top: 8px;
+	bottom: 8px;
+	left: 0;
+	width: 8px;
+	cursor: ew-resize;
+}
+
+.floatResizeCorner {
+	z-index: 4;
 	width: 12px;
 	height: 12px;
+}
+
+.floatResizeNE {
+	top: 0;
+	right: 0;
 	cursor: nwse-resize;
-	touch-action: none;
-	background: linear-gradient(135deg, transparent 50%, var(--color-border-strong) 50%);
+}
+
+.floatResizeNW {
+	top: 0;
+	left: 0;
+	cursor: nesw-resize;
+}
+
+.floatResizeSE {
+	right: 0;
+	bottom: 0;
+	cursor: nwse-resize;
+}
+
+.floatResizeSW {
+	bottom: 0;
+	left: 0;
+	cursor: nesw-resize;
 }
 
 .floatSnapPreview {

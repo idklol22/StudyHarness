@@ -29,6 +29,10 @@ export const COLUMN_CYCLE: readonly ColumnWidth[] = ["third", "half", "twothirds
 
 export const SPLIT_MIN = 0.2;
 export const SPLIT_MAX = 0.8;
+/** Exact pixel floor shared by columns and floating windows. */
+export const COLUMN_MIN_WIDTH = 240;
+export const FLOATING_MIN_WIDTH = 240;
+export const FLOATING_MIN_HEIGHT = 240;
 export const FILES_MIN_WIDTH = 220;
 export const FILES_MAX_WIDTH = 360;
 export const FILES_DEFAULT_WIDTH = 280;
@@ -39,7 +43,12 @@ export interface Column {
 	tileIds: string[];
 	/** Height fraction of the first stacked tile; ignored with 0 or 1 tiles. */
 	split: number;
+	/** Exact persisted pixel width. When absent, `width` is the preset. */
+	pxWidth?: number;
 }
+
+/** The eight resize directions of a floating frame. */
+export type FloatEdge = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
 
 /** Viewport-space rect of a floating tile, persisted with the layout. */
 export interface FloatRect {
@@ -89,6 +98,8 @@ export type StudySpaceAction =
 	| { type: "raiseFloat"; id: string }
 	| { type: "resetSizes" }
 	| { type: "resizeColumn"; columnId: string; width: ColumnWidth }
+	| { type: "setColumnPxWidth"; columnId: string; width: number }
+	| { type: "resizeFloat"; id: string; edge: FloatEdge; dx: number; dy: number }
 	| { type: "cycleWidth"; columnId: string }
 	| { type: "setSplit"; columnId: string; split: number }
 	| { type: "moveColumn"; columnId: string; toIndex: number }
@@ -112,6 +123,59 @@ function clampSplit(value: number): number {
 
 function isFiniteNumber(value: unknown): value is number {
 	return typeof value === "number" && Number.isFinite(value);
+}
+
+/** Exact column width: finite, never below the 240px floor. Invalid → null.
+ *  The caller uses `null` to signal a no-op and keep the state reference. */
+export function clampColumnWidth(value: unknown): number | null {
+	if (!isFiniteNumber(value)) return null;
+	return Math.max(COLUMN_MIN_WIDTH, value);
+}
+
+function isFloatEdge(value: unknown): value is FloatEdge {
+	return value === "n" || value === "s" || value === "e" || value === "w"
+		|| value === "ne" || value === "nw" || value === "se" || value === "sw";
+}
+
+/**
+ * Pure float resize: `dx`/`dy` move the dragged edges while the opposite edge
+ * stays put; the frame never drops below `min` on either axis. Invalid frame,
+ * edge or deltas return the SAME frame reference (no-op).
+ */
+export function resizeFloatFrame(
+	frame: FloatRect,
+	edge: FloatEdge,
+	dx: number,
+	dy: number,
+	min: number = FLOATING_MIN_WIDTH,
+): FloatRect {
+	if (!frame || !isFloatEdge(edge) || !isFiniteNumber(dx) || !isFiniteNumber(dy)) return frame;
+	if (!isFiniteNumber(frame.x) || !isFiniteNumber(frame.y)
+		|| !isFiniteNumber(frame.width) || !isFiniteNumber(frame.height)
+		|| !isFiniteNumber(min)) return frame;
+	const limit = min;
+	let { x, y, width, height } = frame;
+	const west = edge === "w" || edge === "nw" || edge === "sw";
+	const east = edge === "e" || edge === "ne" || edge === "se";
+	const north = edge === "n" || edge === "ne" || edge === "nw";
+	const south = edge === "s" || edge === "se" || edge === "sw";
+	if (west) {
+		const right = x + width;
+		x = Math.min(right - limit, x + dx);
+		width = right - x;
+	} else if (east) {
+		width = Math.max(limit, width + dx);
+	}
+	if (north) {
+		const bottom = y + height;
+		y = Math.min(bottom - limit, y + dy);
+		height = bottom - y;
+	} else if (south) {
+		height = Math.max(limit, height + dy);
+	}
+	// Guard against absurd (though finite) deltas and negative geometry.
+	if (![x, y, width, height].every(isFiniteNumber)) return frame;
+	return { x, y, width, height };
 }
 
 function isColumnWidth(value: unknown): value is ColumnWidth {
@@ -296,11 +360,19 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 			for (const key of ["x", "y", "width", "height"] as const) {
 				const value = action[key];
 				if (isFiniteNumber(value)) patch[key] = key === "width" || key === "height"
-					? Math.max(key === "width" ? 200 : 120, value)
+					? Math.max(FLOATING_MIN_WIDTH, value)
 					: value;
 			}
 			if (!Object.keys(patch).length) return state;
 			return { ...state, floating: { ...state.floating, [action.id]: { ...entry, ...patch } } };
+		}
+		case "resizeFloat": {
+			const entry = state.floating[action.id];
+			if (!entry || !isFloatEdge(action.edge)) return state;
+			const next = resizeFloatFrame(entry, action.edge, action.dx, action.dy);
+			if (next.x === entry.x && next.y === entry.y
+				&& next.width === entry.width && next.height === entry.height) return state;
+			return { ...state, floating: { ...state.floating, [action.id]: { ...entry, ...next } } };
 		}
 		case "dockTile": {
 			const { id, columnId, index } = action;
@@ -328,10 +400,12 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 			return { ...state, floating: { ...state.floating, [action.id]: { ...entry, z } } };
 		}
 		case "resetSizes": {
-			if (state.columns.every((column) => column.width === "full" && column.split === 0.5)) return state;
+			const needsReset = state.columns.some((column) => column.width !== "full" || column.split !== 0.5
+				|| column.pxWidth !== undefined);
+			if (!needsReset) return state;
 			return {
 				...state,
-				columns: state.columns.map((column) => ({ ...column, width: "full" as const, split: 0.5 })),
+				columns: state.columns.map(({ pxWidth: _pxWidth, ...column }) => ({ ...column, width: "full" as const, split: 0.5 })),
 			};
 		}
 		case "focus": {
@@ -400,6 +474,17 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 			if (at < 0 || state.columns[at]!.width === action.width) return state;
 			const columns = state.columns.slice();
 			columns[at] = { ...columns[at]!, width: action.width };
+			return { ...state, columns };
+		}
+		case "setColumnPxWidth": {
+			const width = clampColumnWidth(action.width);
+			if (width === null) return state;
+			const at = state.columns.findIndex((column) => column.id === action.columnId);
+			if (at < 0 || state.columns[at]!.pxWidth === width) return state;
+			const columns = state.columns.slice();
+			// Only the exact width changes: `width` stays as the preset and
+			// `split` is left untouched (0/1/N tiles all work, including empty).
+			columns[at] = { ...columns[at]!, pxWidth: width };
 			return { ...state, columns };
 		}
 		case "cycleWidth": {
@@ -484,6 +569,7 @@ export function serializeStudySpace(state: StudySpaceState): string {
 			width: column.width,
 			tileIds: [...column.tileIds],
 			split: column.split,
+			...(isFiniteNumber(column.pxWidth) ? { pxWidth: column.pxWidth } : {}),
 		})),
 		tiles,
 		focusedTileId: state.focusedTileId,
@@ -568,6 +654,8 @@ export function parseStudySpace(raw: string | null | undefined): StudySpaceState
 			width: isColumnWidth(record.width) ? record.width : "full",
 			tileIds,
 			split: isFiniteNumber(record.split) ? clampSplit(record.split) : 0.5,
+			...(isFiniteNumber(record.pxWidth) && record.pxWidth >= COLUMN_MIN_WIDTH
+				? { pxWidth: record.pxWidth } : {}),
 		});
 	}
 	if (columns.length === 0) columns.push(makeColumn("col-1"));
@@ -587,8 +675,8 @@ export function parseStudySpace(raw: string | null | undefined): StudySpaceState
 			floating[id] = {
 				x: record.x,
 				y: record.y,
-				width: Math.max(200, record.width),
-				height: Math.max(120, record.height),
+				width: Math.max(FLOATING_MIN_WIDTH, record.width),
+				height: Math.max(FLOATING_MIN_HEIGHT, record.height),
 				z: Math.max(1, Math.trunc(record.z)),
 				...(typeof record.originColumnId === "string" && record.originColumnId
 					? { originColumnId: record.originColumnId } : {}),

@@ -230,13 +230,12 @@ describe("the shell's ASK_ABOUT_EVENT handler", () => {
 });
 
 describe("tile renderer registration", () => {
-	it("the production shell registers the real pdf, slides and note tiles, leaving the other placeholders", () => {
+	it("the production shell registers the real pdf, slides, note and chat tiles, leaving other placeholders", () => {
 		assert.notEqual(tileComponent("pdf"), PlaceholderTile);
 		assert.notEqual(tileComponent("slides"), PlaceholderTile);
 		assert.notEqual(tileComponent("note"), PlaceholderTile, "T129 replaces the note placeholder");
-		for (const kind of ["chat", "generated"] as const) {
-			assert.equal(tileComponent(kind), PlaceholderTile);
-		}
+		assert.notEqual(tileComponent("chat"), PlaceholderTile, "T130 replaces the chat placeholder");
+		assert.equal(tileComponent("generated"), PlaceholderTile);
 	});
 
 	it("renders the reader testid from the pdf tile inside a StudySpaceProvider", () => {
