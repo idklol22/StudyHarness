@@ -324,6 +324,7 @@ export function Chat({
 	idPrefix,
 	topBarExtra,
 	workspaceChats,
+	viewContext,
 }: {
 	chatId: string;
 	title: string;
@@ -360,6 +361,10 @@ export function Chat({
 	idPrefix?: string;
 	/** Rendered last inside the TopBar (the close control in a tiled chat). */
 	topBarExtra?: ReactNode;
+	/** One-turn, non-persisted description of the learner's visible study-space
+	 *  tiles. Forwarded to the session model so every POST carries this tile's
+	 *  current view — never stored in the chat record. */
+	viewContext?: string;
 	/** T27: the /tiles payload map. The host is this transcript; the other
 	 *  entries become uniform windows in the workspace beside it. */
 	workspaceChats?: Record<string, TiledChatPayload>;
@@ -381,7 +386,7 @@ export function Chat({
 	// ({chatId, input} — the stash indirection died with the SDK), and the
 	// turn stream is the VERBATIM AgentEvent passthrough the server emits.
 	const { canonicalMessages, reconciliation, reconcile, pluginQuestionAvailability, pluginQuestionDraft, pluginProblemAvailability, pluginProblemDraft, dismissPluginQuestion, readRecord, messages, nativeMessages, hasConfirmedConversation, contextTokens, send, continueIfOwed, steer, steerQueue, submitAnswer, dismissQuestion, dismissProblem, questionDraft, saveQuestionDraft, status, evaluating, error, stop, clearError, resumeStream, setReattachSettled } =
-		useChatSession({ chatId, initialMessages, initialError, initiallyInFlight });
+		useChatSession({ chatId, initialMessages, initialError, initiallyInFlight, viewContext });
 
 	const controller = useOptionalInteractionLayers();
 	const sessionFindScopeRef = useRef<HTMLDivElement | null>(null);
