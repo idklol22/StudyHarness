@@ -29,7 +29,7 @@ import { focusAction } from "../src/core/graph-3d-focus.ts";
 import type { CanvasData, GraphRenderSettings, RendererCallbacks } from "./graph-canvas.ts";
 import { clusterHue } from "./cluster-geometry.ts";
 import { subscribePowerState } from "./power-mode.ts";
-import { DEFAULT_TUNING, FRAME_FILL, Layout3D, NODE_HUB, NODE_JUNCTION, NODE_ROOT, clusterBounds, fitTargetFrame, focusDistance, focusGroup, focusSet, hash01, hubId, isStaleCamera, pickNearest3D, placeLabels, screenPixelsToWorld, subjectBounds, type ClusterBounds, type GraphTuning, type LabelCandidate } from "./graph-3d-layout.ts";
+import { DEFAULT_TUNING, FRAME_FILL, Layout3D, NODE_HUB, NODE_JUNCTION, NODE_ROOT, STUDY_FIT_MARGIN_PROJECTED, clusterBounds, fitTargetFrame, focusDistance, focusGroup, focusSet, hash01, hubId, isStaleCamera, pickNearest3D, placeLabels, projectedFit, screenPixelsToWorld, subjectBounds, type ClusterBounds, type GraphTuning, type LabelCandidate } from "./graph-3d-layout.ts";
 import { clampPixelRatio } from "./graph-resolution.ts";
 
 export { FOCUS_MIN_FIT, FRAME_FILL, clusterBounds, focusDistance, frameDistance, screenPixelsToWorld, type FocusKind } from "./graph-3d-layout.ts";
@@ -147,7 +147,7 @@ export class Graph3DRenderer {
 	private hasInitialCamera = false;
 	/** The saved camera as passed in, kept until the first setData decides whether it is still valid (T113). */
 	private savedCamera: Camera3DState | null = null;
-	/** The very first framing uses the subject hubs' centre as its orbit target; later fits frame everything. */
+	/** The first Study view looks down onto the subject ring; later fits keep the current view direction. */
 	private firstView = true;
 	private refitOnSettle = false;
 	/** Re-frame once the layout settles even after the learner moved the camera (centre toggled). */
@@ -754,26 +754,43 @@ export class Graph3DRenderer {
 	}
 
 	private fitTarget(): { pos: THREE.Vector3; target: THREE.Vector3; dist: number } {
-		// Frame everything that is visible (the centre included when shown). The pure helper owns the
-		// margins, the radius floor and the first-view target, so the frame tests exercise these inputs.
+		// Frame everything that is visible (the centre included when shown).
 		const shown = this.real.filter((li) => this.nodeVisible[li] && (this.showCentre || this.layout.kind[li] !== NODE_ROOT));
+		const nodes = shown.map((li) => ({ x: this.layout.pos[li * 3]!, y: this.layout.pos[li * 3 + 1]!, z: this.layout.pos[li * 3 + 2]! }));
 		const rect = this.canvas.getBoundingClientRect();
-		const f = fitTargetFrame({
-			study: this.study,
-			// A later fit (Fit button, focus, centre toggle) frames the whole graph again.
-			firstView: this.firstView && !this.interacted,
-			nodes: shown.map((li) => ({ x: this.layout.pos[li * 3]!, y: this.layout.pos[li * 3 + 1]!, z: this.layout.pos[li * 3 + 2]! })),
-			subjects: this.subjectViewBounds(),
-			fovDegrees: FOV,
-			aspect: rect.width / Math.max(rect.height, 1),
-		});
-		const target = new THREE.Vector3(...f.target);
-		this.fogRadius = f.radius;
-		const dist = f.dist;
-		const dir = this.camera.position.clone().sub(this.controls.target); if (dir.lengthSq() < 1e-6) dir.set(0.35, 0.25, 1);
-		// Study: the subjects ring the centre, so the first view looks down onto the ring (subjects all around, none hidden).
-		if (this.study && !this.hasInitialCamera) dir.set(0.22, 1, 0.42);
-		return { pos: target.clone().add(dir.normalize().multiplyScalar(dist)), target, dist };
+		const aspect = rect.width / Math.max(rect.height, 1);
+		// The viewing direction must be known before fitting: Study frames the projection on the
+		// camera's image plane, while Home still fits the same 3D bounding sphere as before.
+		const dir = this.camera.position.clone().sub(this.controls.target);
+		if (dir.lengthSq() < 1e-6) dir.set(0.35, 0.25, 1);
+		// Study: the subjects ring the centre, so a fresh view looks down onto that ring. A saved
+		// camera (including one kept through a stale re-fit) keeps the learner's viewing direction.
+		if (this.study && !this.savedCamera) dir.set(0.22, 1, 0.42);
+		dir.normalize();
+
+		let target: THREE.Vector3, dist: number;
+		if (this.study) {
+			const f = projectedFit(nodes, [dir.x, dir.y, dir.z], [this.camera.up.x, this.camera.up.y, this.camera.up.z], FOV, aspect, STUDY_FIT_MARGIN_PROJECTED);
+			target = new THREE.Vector3(...f.target);
+			dist = f.dist;
+			// Conservative fog radius from the fit distance: the projected frame may sit closer
+			// than the old bounding sphere, so never fog out a node near the viewport edge.
+			this.fogRadius = dist * Math.tan((FOV * Math.PI) / 360);
+		} else {
+			const f = fitTargetFrame({
+				study: false,
+				// A later fit (Fit button, focus, centre toggle) frames the whole graph again.
+				firstView: this.firstView && !this.interacted,
+				nodes,
+				subjects: this.subjectViewBounds(),
+				fovDegrees: FOV,
+				aspect,
+			});
+			target = new THREE.Vector3(...f.target);
+			dist = f.dist;
+			this.fogRadius = f.radius;
+		}
+		return { pos: target.clone().add(dir.clone().multiplyScalar(dist)), target, dist };
 	}
 	private fitNow(): void {
 		const f = this.fitTarget(); this.fitDist = f.dist;
@@ -999,7 +1016,7 @@ export class Graph3DRenderer {
 		if (!layoutMoving && this.refitOnSettle) {
 			this.refitOnSettle = false;
 			if (!this.interacted && this.layout.count) {
-				this.tweenToFit(); // first-view flag is still set, so this keeps the subject-centred target
+				this.tweenToFit(); // first-view flag is still set, so this keeps the same Study screen-space framing
 				this.firstView = false; // the settle re-fit is the last first-view framing
 				again = true;
 			}
