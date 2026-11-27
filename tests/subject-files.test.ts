@@ -6,6 +6,7 @@ import {
 	type SubjectFileCard,
 } from "../src/core/study/subject-files.ts";
 import { topicsOf, type Idea, type Library, type Material, type Topic } from "../src/core/study/model.ts";
+import { noteMediaUrl } from "../src/core/phone/note-markdown.ts";
 import { materialTitle, type MaterialProgress } from "../src/core/study/overview.ts";
 
 const idea = (name: string, materialId: string): Idea => ({
@@ -165,7 +166,7 @@ describe("subjectFileCards", () => {
 
 		const imageCard = cards.find((c) => c.id === "img")!;
 		assert.equal(imageCard.mediaKind, "image");
-		assert.equal(imageCard.mediaSrc, "/api/study/materials/img/file");
+		assert.equal(imageCard.mediaSrc, `/api/study/subjects/s1/files/${image.sha256}`);
 		assert.equal(imageCard.dateLabel, imageDate);
 		assert.equal(imageCard.durationSec, undefined);
 		assert.equal(imageCard.state, "Image");
@@ -174,11 +175,11 @@ describe("subjectFileCards", () => {
 
 		const audioCard = cards.find((c) => c.id === "aud")!;
 		assert.equal(audioCard.mediaKind, "audio");
-		assert.equal(audioCard.mediaSrc, "/api/study/materials/aud/file");
+		assert.equal(audioCard.mediaSrc, noteMediaUrl(audio.sha256, "s1"));
 		assert.equal(audioCard.dateLabel, audioDate);
 		assert.equal(audioCard.durationSec, 42);
-		assert.equal(audioCard.state, "Audio clip");
-		assert.equal(audioCard.pp, `${audioDate} · 42s`);
+		assert.equal(audioCard.state, "42s");
+		assert.equal(audioCard.pp, audioDate);
 		assert.equal(audioCard.description, `Phone · ${audioDate}`);
 		assert.ok(audioCard.href.startsWith("/subjects/s1/read/"));
 	});

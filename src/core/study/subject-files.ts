@@ -7,6 +7,7 @@ import { materialTopicName, subjectOf, topicsOf, type Idea, type Library, type M
 import { materialTitle, type MaterialProgress } from "./overview.ts";
 import { uniqueMaterialsByHash } from "./reading-totals.ts";
 import { phoneMediaType } from "../phone/filing.ts";
+import { noteMediaUrl } from "../phone/note-markdown.ts";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
 
@@ -124,12 +125,19 @@ export function subjectFileCards(library: Library, files: readonly Material[], p
 		const isNote = m.kind === "text";
 		const mediaKind = m.phone ? phoneMediaType(m.fileName, m.phone.mime) : null;
 		const dateLabel = m.phone ? (cardDate(m.phone.sentAt) || cardDate(m.addedAt)) : undefined;
-		const mediaSrc = m.phone && mediaKind ? `/api/study/materials/${encodeURIComponent(m.id)}/file` : undefined;
+		// T133: no path input — the served URL is keyed by the subject and the
+		// validated media sha, so a moved note cannot reach its old subject's files.
+		const mediaSrc = m.phone && mediaKind ? noteMediaUrl(m.sha256, m.scope.subjectId) : undefined;
 		const media = mediaKind && dateLabel
 			? { mediaKind, mediaSrc, durationSec: m.phone?.durationSec, dateLabel }
 			: undefined;
 		const state: FileCardState = media
-			? { label: media.mediaKind === "image" ? "Image" : media.durationSec !== undefined ? "Audio clip" : "Audio", tone: "muted" }
+			? {
+				label: media.mediaKind === "image"
+					? "Image"
+					: media.durationSec !== undefined ? `${Math.max(0, Math.round(media.durationSec))}s` : "Audio",
+				tone: "muted",
+			}
 			: fileCardState(m, p);
 		const topicName = materialTopicName(library, m);
 		return {
@@ -141,9 +149,7 @@ export function subjectFileCards(library: Library, files: readonly Material[], p
 			state: state.label,
 			tone: state.tone,
 			ratio: media || isNote ? 1 : Math.min(1, readPages / Math.max(1, pageCount)),
-			pp: media
-				? `${media.dateLabel}${media.durationSec !== undefined ? ` · ${Math.max(0, Math.round(media.durationSec))}s` : ""}`
-				: isNote ? `${pageCount} page${pageCount === 1 ? "" : "s"}` : `${readPages} / ${pageCount} pp`,
+			pp: media ? media.dateLabel : isNote ? `${pageCount} page${pageCount === 1 ? "" : "s"}` : `${readPages} / ${pageCount} pp`,
 			topicName,
 			addedAt: m.addedAt,
 			isNote,

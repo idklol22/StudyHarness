@@ -7,7 +7,7 @@
  */
 import { Fragment, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { SearchIcon } from "lucide-react";
+import { ImageIcon, MicIcon, SearchIcon } from "lucide-react";
 import {
 	filterSubjectFiles, subjectFileCards, topicsOf,
 	type Library, type Material, type MaterialProgress,
@@ -32,10 +32,11 @@ const segment = (selected: boolean): string =>
 
 function FileCard({ card, highlighted }: { card: ReturnType<typeof subjectFileCards>[number]; highlighted: boolean }) {
 	const stateTone = card.tone === "warn" ? "text-warning" : card.tone === "ok" ? "text-success" : "text-muted-foreground";
+	const MediaIcon = card.mediaKind === "image" ? ImageIcon : card.mediaKind === "audio" ? MicIcon : null;
 	return (
 		<Link
 			href={card.href}
-			data-testid="file-card"
+			data-testid={card.mediaKind ? "phone-media-card" : "file-card"}
 			data-material-id={card.id}
 			data-hl={highlighted}
 			data-media-kind={card.mediaKind ?? ""}
@@ -45,7 +46,12 @@ function FileCard({ card, highlighted }: { card: ReturnType<typeof subjectFileCa
 			className={`flex min-w-0 flex-col rounded-[10px] border bg-card p-3 outline-none transition-colors hover:border-border-strong hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring ${highlighted ? "border-primary" : "border-border"}`}
 		>
 			<div className="flex min-w-0 items-baseline gap-2">
+				{card.mediaKind === "image" && card.mediaSrc && (
+					// eslint-disable-next-line @next/next/no-img-element
+					<img src={card.mediaSrc} alt="" loading="lazy" className="size-10 shrink-0 rounded-md border border-border object-cover" />
+				)}
 				<span className="min-w-0 flex-1 truncate text-[15px] font-semibold">{card.name}</span>
+				{MediaIcon && <MediaIcon className="size-3.5 shrink-0 self-center text-muted-foreground" aria-hidden="true" />}
 				<span className={`shrink-0 text-xs ${stateTone}`}>{card.state}</span>
 			</div>
 			<p className="mt-1.5 min-h-[37px] line-clamp-2 text-[12.5px] leading-[1.5] text-muted-foreground">{card.description}</p>
