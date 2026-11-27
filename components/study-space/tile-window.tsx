@@ -52,6 +52,9 @@ export interface TileWindowProps {
 	onResizePointerDown?: (event: ReactPointerEvent<HTMLDivElement>, edge: FloatEdge) => void;
 	onResizePointerMove?: (event: ReactPointerEvent<HTMLDivElement>) => void;
 	onResizePointerUp?: (event: ReactPointerEvent<HTMLDivElement>) => void;
+	/** Grabbing a resize handle must still focus and raise a background tile;
+	 *  the shell's own onPointerDown never sees the event (stopPropagation). */
+	onResizeFocus?: () => void;
 	onRaisePointerDown?: (event: ReactPointerEvent<HTMLDivElement>) => void;
 }
 

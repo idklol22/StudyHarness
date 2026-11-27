@@ -173,6 +173,30 @@ describe("resizeFloat reducer", () => {
 		assert.equal(next.floating.a!.width, before.width + 60);
 		assert.equal(studySpaceReducer(next, { type: "resizeFloat", id: "a", edge: "e", dx: Number.NaN, dy: 0 }), next);
 	});
+
+	it("treats a resolved frame as authoritative, so render and store agree after a clamp", () => {
+		const s = state([col("col-1", ["a"])], [tile("a")], "a");
+		const floated = studySpaceReducer(s, { type: "floatTile", id: "a" });
+		// A DOM gesture clamps past the 240px floor and sends the resolved frame;
+		// the persisted geometry must be exactly that frame, not a re-applied delta.
+		const resolved = { x: 12, y: 8, width: 240, height: 240 };
+		const next = studySpaceReducer(floated, {
+			type: "resizeFloat", id: "a", edge: "e", dx: -1000, dy: -1000, frame: resolved,
+		});
+		assert.deepEqual(
+			{ x: next.floating.a!.x, y: next.floating.a!.y, width: next.floating.a!.width, height: next.floating.a!.height },
+			resolved,
+		);
+		// Invalid / below-floor resolved frames are ignored (no-op identity).
+		assert.equal(studySpaceReducer(floated, {
+			type: "resizeFloat", id: "a", edge: "e", dx: 0, dy: 0,
+			frame: { x: 0, y: 0, width: 200, height: 320 },
+		}), floated);
+		assert.equal(studySpaceReducer(floated, {
+			type: "resizeFloat", id: "a", edge: "e", dx: 0, dy: 0,
+			frame: { x: Number.NaN, y: 0, width: 300, height: 320 },
+		}), floated);
+	});
 });
 
 describe("keyboard sizing", () => {

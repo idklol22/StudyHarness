@@ -92,10 +92,10 @@ interface ResizeGesture {
 	pointerId: number;
 	startX: number;
 	startY: number;
+	/** Resize is always measured from the frame the store last committed, so a
+	 * clamp (floor or viewport) can never make render and store diverge. */
 	frame: FloatRect;
 	edge: CoreFloatEdge;
-	lastDx: number;
-	lastDy: number;
 }
 
 /** One floating tile: fixed shell, pointer drag with a 5px threshold,
@@ -198,11 +198,16 @@ function FloatingWindow({
 	const onResizeDown = (event: ReactPointerEvent<HTMLDivElement>, edge: CoreFloatEdge) => {
 		if (event.button !== 0) return;
 		event.preventDefault();
+		// Keep stopPropagation so the shell does not start a drag/snap, but
+		// focus and raise explicitly: a background window must come forward
+		// when one of its resize grips is grabbed.
 		event.stopPropagation();
+		onDispatch({ type: "focus", id: tile.id });
+		onDispatch({ type: "raiseFloat", id: tile.id });
 		event.currentTarget.setPointerCapture(event.pointerId);
 		resize.current = {
 			pointerId: event.pointerId, startX: event.clientX, startY: event.clientY,
-			frame: { ...frame }, edge, lastDx: 0, lastDy: 0,
+			frame: { ...frame }, edge,
 		};
 	};
 	const onResizeMove = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -211,14 +216,12 @@ function FloatingWindow({
 		event.stopPropagation();
 		const totalDx = event.clientX - gesture.startX;
 		const totalDy = event.clientY - gesture.startY;
-		setFrame(clampFrame(resizeFloatFrame(gesture.frame, gesture.edge, totalDx, totalDy)));
-		// Send only the delta since the last move: the reducer already applied
-		// the earlier ones, and re-sending totals would compound the resize.
-		const dx = totalDx - gesture.lastDx;
-		const dy = totalDy - gesture.lastDy;
-		gesture.lastDx = totalDx;
-		gesture.lastDy = totalDy;
-		onDispatch({ type: "resizeFloat", id: tile.id, edge: gesture.edge, dx, dy });
+		// One clamped frame from the pointerdown snapshot is both rendered and
+		// persisted, so a clamp (floor or narrow viewport) cannot make the two
+		// diverge and cause the sync effect to snap the window back.
+		const next = clampFrame(resizeFloatFrame(gesture.frame, gesture.edge, totalDx, totalDy));
+		setFrame(next);
+		onDispatch({ type: "resizeFloat", id: tile.id, edge: gesture.edge, dx: totalDx, dy: totalDy, frame: next });
 	};
 	const onResizeUp = (event: ReactPointerEvent<HTMLDivElement>) => {
 		if (!resize.current) return;

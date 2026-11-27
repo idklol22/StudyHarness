@@ -1075,12 +1075,6 @@
 	touch-action: none;
 }
 
-.floatResizeEdge {
-	position: absolute;
-	z-index: 3;
-	touch-action: none;
-}
-
 .floatResizeN {
 	top: 0;
 	right: 8px;

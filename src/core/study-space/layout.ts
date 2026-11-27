@@ -99,7 +99,7 @@ export type StudySpaceAction =
 	| { type: "resetSizes" }
 	| { type: "resizeColumn"; columnId: string; width: ColumnWidth }
 	| { type: "setColumnPxWidth"; columnId: string; width: number }
-	| { type: "resizeFloat"; id: string; edge: FloatEdge; dx: number; dy: number }
+	| { type: "resizeFloat"; id: string; edge: FloatEdge; dx: number; dy: number; frame?: FloatRect }
 	| { type: "cycleWidth"; columnId: string }
 	| { type: "setSplit"; columnId: string; split: number }
 	| { type: "moveColumn"; columnId: string; toIndex: number }
@@ -369,7 +369,18 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 		case "resizeFloat": {
 			const entry = state.floating[action.id];
 			if (!entry || !isFloatEdge(action.edge)) return state;
-			const next = resizeFloatFrame(entry, action.edge, action.dx, action.dy);
+			// A resolved frame (sent by the DOM gesture after viewport clamping)
+			// is authoritative: render and store can never disagree. Callers
+			// without a DOM still send dx/dy and get the pure delta path.
+			let next: FloatRect;
+			if (action.frame) {
+				const f = action.frame;
+				if (![f.x, f.y, f.width, f.height].every(isFiniteNumber)
+					|| f.width < FLOATING_MIN_WIDTH || f.height < FLOATING_MIN_HEIGHT) return state;
+				next = { x: f.x, y: f.y, width: f.width, height: f.height };
+			} else {
+				next = resizeFloatFrame(entry, action.edge, action.dx, action.dy);
+			}
 			if (next.x === entry.x && next.y === entry.y
 				&& next.width === entry.width && next.height === entry.height) return state;
 			return { ...state, floating: { ...state.floating, [action.id]: { ...entry, ...next } } };

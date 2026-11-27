@@ -7,7 +7,7 @@
 import React, { act } from "react";
 (globalThis as Record<string, unknown>).React = React;
 import assert from "node:assert/strict";
-import { it } from "node:test";
+import { describe, it } from "node:test";
 import { registerHooks } from "node:module";
 import { createRoot, type Root } from "react-dom/client";
 import { parseHTML } from "linkedom";
@@ -177,4 +177,120 @@ it("a floating window exposes eight grips and dragging e dispatches resizeFloat 
 	} finally {
 		await unmount();
 	}
+});
+
+/** A floating tile must be able to start a resize even when it is behind
+ * another window: stopPropagation suppresses the shell's focus/raise handler. */
+describe("floating resize gesture regressions", () => {
+	it("grabbing a resize grip focuses and raises the tile", async () => {
+		const base = emptyStudySpace();
+		const state: StudySpaceState = {
+			...base,
+			columns: [{ id: "col-1", width: "full", tileIds: ["f1"], split: 0.5 }],
+			tiles: { f1: tile("f1") },
+			focusedTileId: null,
+			floating: {
+				f1: { x: 80, y: 80, width: 480, height: 320, z: 1, originColumnId: "col-1", index: 0 },
+			},
+		};
+		const { actions, unmount } = await renderStrip(state);
+		try {
+			const east = dom.document.querySelector<HTMLElement>('[data-testid="float-resize-e-f1"]');
+			assert.ok(east, "the grip exists");
+			await act(async () => {
+				east!.dispatchEvent(pointer("pointerdown", { clientX: 500, clientY: 100 }));
+			});
+			await flush();
+			assert.ok(actions.some((a) => a.type === "focus" && a.id === "f1"), "focus was dispatched");
+			assert.ok(actions.some((a) => a.type === "raiseFloat" && a.id === "f1"), "raiseFloat was dispatched");
+		} finally {
+			await unmount();
+		}
+	});
+
+	it("a clamped resize persists the resolved frame, so a reverse drag has no snap-back", async () => {
+		const base = emptyStudySpace();
+		const state: StudySpaceState = {
+			...base,
+			columns: [{ id: "col-1", width: "full", tileIds: ["f1"], split: 0.5 }],
+			tiles: { f1: tile("f1") },
+			focusedTileId: "f1",
+			floating: {
+				f1: { x: 400, y: 80, width: 480, height: 320, z: 1, originColumnId: "col-1", index: 0 },
+			},
+		};
+		const { actions, unmount } = await renderStrip(state);
+		try {
+			const east = dom.document.querySelector<HTMLElement>('[data-testid="float-resize-e-f1"]')!;
+			await act(async () => {
+				east.dispatchEvent(pointer("pointerdown", { clientX: 880, clientY: 100 }));
+				// Drag far past the 240px floor, then back to a positive width.
+				east.dispatchEvent(pointer("pointermove", { clientX: 200, clientY: 100, buttons: 1 }));
+				east.dispatchEvent(pointer("pointermove", { clientX: 700, clientY: 100, buttons: 1 }));
+				east.dispatchEvent(pointer("pointerup", { clientX: 700, clientY: 100 }));
+			});
+			await flush();
+
+			const resizes = actions.filter((a): a is Extract<StudySpaceAction, { type: "resizeFloat" }> =>
+				a.type === "resizeFloat");
+			assert.ok(resizes.length >= 2, "a resize was dispatched for each move");
+			// The first move clamps at the floor; the second must be measured
+			// from that clamped frame, not from the original 480px snapshot.
+			for (const action of resizes) {
+				assert.ok(action.frame, "the resolved frame is persisted with the action");
+				assert.ok(action.frame.width >= 240, "clamped at the 240px floor");
+			}
+			const last = resizes.at(-1)!.frame!;
+			// Moving back to clientX 700 leaves totalDx = -180 from the original
+			// 480px frame, i.e. 300px. Before the fix the store applied the
+			// *incremental* +500 and persisted 740px while the shell rendered
+			// 300px, so the sync effect snapped the window. Now render and store
+			// share this resolved frame.
+			assert.equal(last.width, 300, "resolved frame is measured from the pointerdown snapshot");
+			// The rendered shell must agree with the dispatched frame.
+			const shell = dom.document.querySelector<HTMLElement>('[data-testid="floating-f1"]')!;
+			assert.equal(shell.style.width, `${last.width}px`, "rendered width matches the persisted frame");
+		} finally {
+			await unmount();
+		}
+	});
+
+	it("clamps into the viewport on narrow screens and persists x/y", async () => {
+		win.innerWidth = 600;
+		win.innerHeight = 500;
+		win.matchMedia = () => ({ matches: true });
+		const base = emptyStudySpace();
+		const state: StudySpaceState = {
+			...base,
+			columns: [{ id: "col-1", width: "full", tileIds: ["f1"], split: 0.5 }],
+			tiles: { f1: tile("f1") },
+			focusedTileId: "f1",
+			floating: {
+				f1: { x: 500, y: 400, width: 480, height: 320, z: 1, originColumnId: "col-1", index: 0 },
+			},
+		};
+		const { actions, unmount } = await renderStrip(state);
+		try {
+			const east = dom.document.querySelector<HTMLElement>('[data-testid="float-resize-e-f1"]')!;
+			await act(async () => {
+				east.dispatchEvent(pointer("pointerdown", { clientX: 980, clientY: 100 }));
+				east.dispatchEvent(pointer("pointermove", { clientX: 1010, clientY: 100, buttons: 1 }));
+				east.dispatchEvent(pointer("pointerup", { clientX: 1010, clientY: 100 }));
+			});
+			await flush();
+
+			const resize = actions.find((a): a is Extract<StudySpaceAction, { type: "resizeFloat" }> =>
+				a.type === "resizeFloat");
+			assert.ok(resize?.frame, "the resolved frame is persisted");
+			assert.ok(resize!.frame!.x >= 0 && resize!.frame!.x <= 600 - resize!.frame!.width,
+				"x is clamped into the narrow viewport");
+			assert.ok(resize!.frame!.y >= 0 && resize!.frame!.y <= 500 - resize!.frame!.height,
+				"y is clamped into the narrow viewport");
+		} finally {
+			await unmount();
+			win.innerWidth = 1280;
+			win.innerHeight = 800;
+			win.matchMedia = () => ({ matches: false });
+		}
+	});
 });
