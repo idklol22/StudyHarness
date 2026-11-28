@@ -9,14 +9,7 @@
  * for both drawing and dropping. A group card carries all of its tab ids as a
  * single horizontally scrolling row; a drop onto one of them joins that group.
  */
-import {
-	COLUMN_FRACTIONS,
-	columnTileIds,
-	floatingTabIds,
-	type Column,
-	type StudySpaceAction,
-	type StudySpaceState,
-} from "./layout.ts";
+import { COLUMN_FRACTIONS, columnTileIds, type Column, type StudySpaceAction, type StudySpaceState } from "./layout.ts";
 
 /** Plain overview-space rectangle (top-left origin, flat numbers only). */
 export interface Rect {
@@ -48,18 +41,10 @@ export interface OverviewColumnBox {
 	tiles: OverviewTabBox[];
 }
 
-/** One second-row floating-card target, in the same unscaled content plane. */
-export interface OverviewFloatBox extends Rect {
-	/** Map key of the float carrying `tabId`. */
-	floatKey: string;
-	tabId: string;
-}
-
-/** What the pointer hovers in the overview: a tab band, a floating card,
- *  a column edge, or empty space. */
+/** What the pointer hovers in the overview: a tab band, a column edge, or
+ *  empty space. */
 export type OverviewDrop =
 	| { type: "tile"; columnId: string; groupId: string; tileId: string; edge: "before" | "after" }
-	| { type: "float"; floatKey: string; tabId: string }
 	| { type: "column-edge"; index: number }
 	| { type: "empty" };
 
@@ -87,17 +72,8 @@ export function overviewTarget(
 	point: { x: number; y: number },
 	boxes: readonly OverviewColumnBox[],
 	gapPx = 12,
-	floatBoxes: readonly OverviewFloatBox[] = [],
 ): OverviewDrop {
 	if (!point || !FINITE(point.x) || !FINITE(point.y) || !boxes) return { type: "empty" };
-
-	// Floating cards live in their own row, so they win before column edges.
-	for (const box of floatBoxes) {
-		if (point.x >= box.x && point.x <= box.x + box.w && point.y >= box.y && point.y <= box.y + box.h) {
-			return { type: "float", floatKey: box.floatKey, tabId: box.tabId };
-		}
-	}
-
 
 	// 1. Column edges: left edge of every column plus the virtual right edge
 	//    after the last one. They take precedence over tab boxes at boundaries.
@@ -199,48 +175,6 @@ export function overviewBoxes(
 	return boxes;
 }
 
-/** Deterministic second-row boxes for every tab carried by a float, in z order.
- *  The component renders these exact rectangles, so drawing and hit-testing
- *  share one layout rule and no DOM measurement is needed. */
-export function overviewFloatBoxes(
-	state: StudySpaceState,
-	boxes: readonly OverviewColumnBox[],
-	cardWidth = 200,
-	cardHeight = 48,
-	gap = 12,
-	rowGap = 28,
-): OverviewFloatBox[] {
-	const width = FINITE(cardWidth) ? Math.max(1, cardWidth) : 200;
-	const height = FINITE(cardHeight) ? Math.max(1, cardHeight) : 48;
-	const spacing = FINITE(gap) ? gap : 12;
-	const rowY = boxes.reduce((bottom, box) => Math.max(bottom,
-		box.tiles.reduce((edge, tab) => Math.max(edge, tab.y + tab.h), 0)), 0)
-		+ (FINITE(rowGap) ? rowGap : 28);
-	const entries: OverviewFloatBox[] = [];
-	for (const [floatKey, entry] of Object.entries(state.floating).sort((a, b) => a[1].z - b[1].z)) {
-		for (const tabId of floatingTabIds(floatKey, entry)) {
-			if (!state.tiles[tabId]) continue;
-			const index = entries.length;
-			entries.push({
-				x: index * (width + spacing),
-				y: rowY,
-				w: width,
-				h: height,
-				floatKey,
-				tabId,
-			});
-		}
-	}
-	return entries;
-}
-
-/** Map key of the float carrying `id` (the key itself or a carried tab). */
-function overviewFloatKeyFor(state: StudySpaceState, id: string): string | null {
-	if (state.floating[id]) return id;
-	return Object.entries(state.floating)
-		.find(([key, entry]) => floatingTabIds(key, entry).includes(id))?.[0] ?? null;
-}
-
 /**
  * Translate an overview drop into an ordinary reducer action. Pure: builds a
  * fresh action and never touches `state`. The reducer then applies it exactly
@@ -253,15 +187,6 @@ export function overviewDropAction(
 	draggedId: string,
 	drop: OverviewDrop,
 ): StudySpaceAction {
-	if (drop.type === "float") {
-		if (drop.tabId === draggedId) return { type: "focus", id: draggedId };
-		const sourceKey = overviewFloatKeyFor(state, draggedId);
-		if (sourceKey) {
-			if (sourceKey === drop.floatKey) return { type: "focus", id: draggedId };
-			return { type: "dockTile", id: sourceKey, ontoId: drop.tabId, activeTabId: draggedId };
-		}
-		return { type: "joinTab", id: draggedId, ontoId: drop.tabId };
-	}
 	if (drop.type === "tile") {
 		if (drop.tileId === draggedId) return { type: "focus", id: draggedId };
 		return { type: "joinTab", id: draggedId, ontoId: drop.tileId };

@@ -42,7 +42,7 @@ const emptyLibrary = { subjects: [], files: [], materials: [] } as unknown as Pa
 
 const tile: TileRef = { id: "a", kind: "pdf", subjectId: "s1", title: "Tile a" };
 
-/** One column with exactly one tile, the layout close/float leaves behind. */
+/** One column with exactly one tile, the layout close leaves behind. */
 const oneTileState: StudySpaceState = {
 	...emptyStudySpace(),
 	columns: [{ id: "col-1", width: "full", groups: ["a"].length ? [{ id: `g-${"col-1"}`, tabIds: [...["a"]], activeTabId: ["a"][0]! }] : [], split: 0.5 }],

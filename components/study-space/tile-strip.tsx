@@ -6,8 +6,6 @@
  * and owns every pointer gesture: background pan, title-bar drag/drop,
  * trackpad scrolling and split-height dragging.
  *
- * T139 — floating tiles render in fixed-position shells above the strip;
- * drag, resize and edge-snap live here so the pure store stays DOM-free.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
@@ -16,23 +14,14 @@ import {
 	COLUMN_FRACTIONS,
 	COLUMN_MIN_WIDTH,
 	FALLBACK_STRIP_WIDTH,
-	FLOATING_MIN_HEIGHT,
-	FLOATING_MIN_WIDTH,
-	STUDY_SPACE_FLOAT_KEY,
 	columnTileIds,
 	fillStripWidths,
-	floatingDecision,
-	floatingTabIds,
 	groupForTile,
-	resizeFloatFrame,
 	stackInsertIndex,
 	widthFromLeftPointer,
 	widthFromPointer,
 	type Column,
 	type DropTarget,
-	type FloatRect,
-	type FloatEdge as CoreFloatEdge,
-	type FloatingTile,
 	type OpenTileOptions,
 	type StudySpaceAction,
 	type StudySpaceState,
@@ -73,15 +62,14 @@ interface PanGesture { x: number; scrollLeft: number }
 interface TileGesture {
 	id: string;
 	pointerId: number;
-	/** Pointerdown/current points feed the pure `floatingDecision` helper. */
 	start: { x: number; y: number };
 	point: { x: number; y: number };
 	buttons: number;
 	shiftKey: boolean;
 	threshold: number;
 	started: boolean;
-	/** Measured docked window rect, used for the new float's frame. */
-	rect: FloatRect;
+	/** Measured docked window rect, used to size the drag ghost. */
+	rect: Rect;
 	title: string;
 }
 interface SplitGesture { columnId: string; pointerId: number; rect: Rect }
@@ -102,281 +90,13 @@ interface ColumnResizeGesture {
 
 const DRAG_THRESHOLD = 5;
 
-export type FloatEdge = "top" | null;
 const hasPointerCapture = (target: EventTarget | null, pointerId: number): boolean =>
 	Boolean(target && typeof (target as Element).hasPointerCapture === "function"
 		&& (target as Element).hasPointerCapture(pointerId));
 
-interface FloatGesture {
-	pointerId: number;
-	startX: number;
-	startY: number;
-	frame: FloatRect;
-	started: boolean;
-}
-interface ResizeGesture {
-	pointerId: number;
-	startX: number;
-	startY: number;
-	/** Resize is always measured from the frame the store last committed, so a
-	 * clamp (floor or viewport) can never make render and store diverge. */
-	frame: FloatRect;
-	/** Last clamped frame, persisted with setFloatFrame on pointerup. */
-	latest: FloatRect;
-	edge: CoreFloatEdge;
-}
-
-/** One floating tile: fixed shell, pointer drag with a 5px threshold,
- * bottom-right resize grip, edge snap on drop, double-click to re-dock. */
-function FloatingWindow({
-	tile, entry, tiles, columns, focused, subject, library, onDispatch, onSetState, onOpenTile, onDockTabOn, stripRef,
-}: {
-	tile: TileRef;
-	entry: FloatingTile;
-	tiles: Record<string, TileRef>;
-	columns: readonly Column[];
-	focused: boolean;
-	subject?: Subject;
-	library?: Library;
-	onDispatch: (action: StudySpaceAction) => void;
-	onSetState: (id: string, partial: Record<string, unknown>) => void;
-	onOpenTile: (ref: TileRef, opts?: OpenTileOptions) => void;
-	onDockTabOn: (draggedId: string, ontoId: string) => void;
-	stripRef: React.RefObject<HTMLElement | null>;
-}) {
-	const initial = (): FloatRect => ({ x: entry.x, y: entry.y, width: entry.width, height: entry.height });
-	const [frame, setFrame] = useState<FloatRect>(initial);
-	const [preview, setPreview] = useState<FloatEdge>(null);
-	const drag = useRef<FloatGesture | null>(null);
-	const resize = useRef<ResizeGesture | null>(null);
-	const shellRef = useRef<HTMLDivElement | null>(null);
-	const tabIds = floatingTabIds(tile.id, entry);
-	const tabTiles = tabIds.map((id) => tiles[id]).filter((candidate): candidate is TileRef => Boolean(candidate));
-	const activeTabId = entry.activeTabId && tabIds.includes(entry.activeTabId) ? entry.activeTabId : tile.id;
-	const floatTabOut = (id: string, point: { x: number; y: number }, start: { x: number; y: number }) => {
-		const shell = shellRef.current?.getBoundingClientRect();
-		onDispatch({
-			type: "floatTab",
-			id,
-			rect: frameFromDrag({
-				left: shell?.left ?? frame.x, top: shell?.top ?? frame.y,
-				right: (shell?.left ?? frame.x) + (shell?.width ?? frame.width),
-				bottom: (shell?.top ?? frame.y) + (shell?.height ?? frame.height),
-				width: shell?.width ?? frame.width, height: shell?.height ?? frame.height,
-			}, start, point),
-		});
-	};
-
-	useEffect(() => {
-		// A persisted (or keyboard-created) frame also clamps into a narrow
-		// viewport, not just frames moved by a pointer gesture.
-		const synced = clampFrame(initial());
-		setFrame((current) => current.x === synced.x && current.y === synced.y
-			&& current.width === synced.width && current.height === synced.height
-			? current : synced);
-	}, [entry.x, entry.y, entry.width, entry.height]);
-
-	const clampFrame = (next: FloatRect): FloatRect => {
-		if (typeof window === "undefined" || typeof window.matchMedia !== "function"
-			|| !window.matchMedia("(max-width: 719px)").matches) return next;
-		// A frame larger than the viewport must shrink first; clamping only the
-		// origin would leave its right/bottom edge off-screen. Keep the 240px
-		// floor, then pin the (now smaller) frame inside the viewport.
-		const width = Math.max(FLOATING_MIN_WIDTH, Math.min(next.width, window.innerWidth));
-		const height = Math.max(FLOATING_MIN_HEIGHT, Math.min(next.height, window.innerHeight));
-		return {
-			...next,
-			width,
-			height,
-			x: Math.max(0, Math.min(next.x, Math.max(0, window.innerWidth - width))),
-			y: Math.max(0, Math.min(next.y, Math.max(0, window.innerHeight - height))),
-		};
-	};
-
-	const onTitleDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-		if (event.button !== 0) return;
-		event.preventDefault();
-		event.currentTarget.setPointerCapture(event.pointerId);
-		onDispatch({ type: "focus", id: tile.id });
-		onDispatch({ type: "raiseFloat", id: tile.id });
-		drag.current = {
-			pointerId: event.pointerId, startX: event.clientX, startY: event.clientY,
-			frame: { ...frame }, started: false,
-		};
-	};
-	const stripView = () => {
-		const strip = stripRef.current;
-		if (!strip) return null;
-		const rect = rectOf(strip);
-		return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
-	};
-	const decide = (gesture: FloatGesture, event: ReactPointerEvent<HTMLDivElement>) => {
-		const view = stripView();
-		if (!view) return { kind: "none" as const };
-		return floatingDecision({
-			id: tile.id,
-			start: { x: gesture.startX, y: gesture.startY },
-			point: { x: event.clientX, y: event.clientY },
-			started: gesture.started,
-			threshold: DRAG_THRESHOLD,
-			buttons: event.buttons || 1,
-			shiftKey: event.shiftKey,
-		}, view, { wasDocked: false });
-	};
-
-	const onTitleMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-		const gesture = drag.current;
-		if (!gesture || gesture.pointerId !== event.pointerId || !(event.buttons & 1)) return;
-		const distance = Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY);
-		if (!gesture.started && distance <= DRAG_THRESHOLD) return;
-		gesture.started = true;
-		const next = clampFrame({
-			...gesture.frame,
-			x: gesture.frame.x + (event.clientX - gesture.startX),
-			y: gesture.frame.y + (event.clientY - gesture.startY),
-		});
-		setFrame(next);
-		// One pointer path: the pure decision only previews a TOP snap.
-		setPreview(decide(gesture, event).kind === "dock" ? "top" : null);
-	};
-	const dockTo = (event: ReactPointerEvent<HTMLDivElement>) => {
-		const first = columns[0];
-		const columnId = entry.originColumnId ?? first?.id;
-		const index = 0; // a top snap docks at the head of the origin column
-		if (!columnId) return;
-		onDispatch({ type: "dockTile", id: tile.id, columnId, index });
-		if (hasPointerCapture(event.currentTarget, event.pointerId)) {
-			event.currentTarget.releasePointerCapture(event.pointerId);
-		}
-	};
-	const onTitleUp = (event: ReactPointerEvent<HTMLDivElement>) => {
-		const gesture = drag.current;
-		if (!gesture || gesture.pointerId !== event.pointerId) return;
-		drag.current = null;
-		if (gesture.started) {
-			const decision = decide(gesture, event);
-			if (decision.kind === "dock") dockTo(event);
-			else onDispatch({ type: "setFloatFrame", id: tile.id, ...frame });
-		}
-		setPreview(null);
-		if (hasPointerCapture(event.currentTarget, event.pointerId)) {
-			event.currentTarget.releasePointerCapture(event.pointerId);
-		}
-	};
-
-	const onResizeDown = (event: ReactPointerEvent<HTMLDivElement>, edge: CoreFloatEdge) => {
-		if (event.button !== 0) return;
-		event.preventDefault();
-		// Keep stopPropagation so the shell does not start a drag/snap, but
-		// focus and raise explicitly: a background window must come forward
-		// when one of its resize grips is grabbed.
-		event.stopPropagation();
-		onDispatch({ type: "focus", id: tile.id });
-		onDispatch({ type: "raiseFloat", id: tile.id });
-		event.currentTarget.setPointerCapture(event.pointerId);
-		resize.current = {
-			pointerId: event.pointerId, startX: event.clientX, startY: event.clientY,
-			frame: { ...frame }, latest: { ...frame }, edge,
-		};
-	};
-	const onResizeMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-		const gesture = resize.current;
-		if (!gesture || gesture.pointerId !== event.pointerId || !(event.buttons & 1)) return;
-		event.stopPropagation();
-		const totalDx = event.clientX - gesture.startX;
-		const totalDy = event.clientY - gesture.startY;
-		// One clamped frame from the pointerdown snapshot is both rendered and
-		// persisted, so a clamp (floor or narrow viewport) cannot make the two
-		// diverge and cause the sync effect to snap the window back.
-		const next = clampFrame(resizeFloatFrame(gesture.frame, gesture.edge, totalDx, totalDy));
-		gesture.latest = next;
-		setFrame(next);
-		onDispatch({ type: "resizeFloat", id: tile.id, edge: gesture.edge, dx: totalDx, dy: totalDy, frame: next });
-	};
-	const onResizeUp = (event: ReactPointerEvent<HTMLDivElement>) => {
-		const gesture = resize.current;
-		if (!gesture) return;
-		resize.current = null;
-		event.stopPropagation();
-		onDispatch({ type: "setFloatFrame", id: tile.id, ...gesture.latest });
-		if (hasPointerCapture(event.currentTarget, event.pointerId)) {
-			event.currentTarget.releasePointerCapture(event.pointerId);
-		}
-	};
-
-	return (
-		<div
-			ref={shellRef}
-			className={styles.floatingShell}
-			style={{
-				left: frame.x, top: frame.y, width: frame.width, height: frame.height,
-				zIndex: 40 + entry.z,
-			}}
-			data-testid={`floating-${tile.id}`}
-			data-tile-id={tile.id}
-			data-floating-tile={STUDY_SPACE_FLOAT_KEY}
-			onPointerDown={() => {
-				onDispatch({ type: "focus", id: tile.id });
-				onDispatch({ type: "raiseFloat", id: tile.id });
-			}}
-		>
-			<TileWindow
-				tile={tile}
-				focused={focused}
-				subject={subject}
-				library={library}
-				tabs={tabTiles}
-				activeTabId={activeTabId}
-				groupId={entry.groupId}
-				onSetActiveTab={(tabId) => onDispatch({ type: "setActiveTab", groupId: entry.groupId ?? tile.id, tabId })}
-				onCloseTab={(tabId) => onDispatch({ type: "close", id: tabId })}
-				onTabFloat={floatTabOut}
-				onTabDockOn={onDockTabOn}
-				onFocus={() => onDispatch({ type: "focus", id: activeTabId })}
-				onClose={() => onDispatch({ type: "close", id: activeTabId })}
-				onCycleWidth={() => undefined}
-				onMoveNewColumn={() => undefined}
-				onStackPrevious={() => undefined}
-				onSetState={onSetState}
-				onOpenTile={onOpenTile}
-				onTitlePointerDown={onTitleDown}
-				onTitlePointerMove={onTitleMove}
-				onTitlePointerUp={onTitleUp}
-				floating
-				onDock={() => {
-					const columnId = entry.originColumnId ?? columns[0]?.id;
-					if (columnId) onDispatch({ type: "dockTile", id: tile.id, columnId, index: 0 });
-				}}
-				onResizePointerDown={onResizeDown}
-				onResizePointerMove={onResizeMove}
-				onResizePointerUp={onResizeUp}
-			/>
-			{preview === "top" && (
-				<div className={styles.floatSnapPreview} style={{ left: 0, top: 0, width: "100vw", height: 2 }} aria-hidden="true" />
-			)}
-		</div>
-	);
-}
-
 function rectOf(element: Element): Rect {
 	const r = element.getBoundingClientRect();
 	return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
-}
-
-const rectFromFrame = (frame: FloatRect): Rect => ({
-	left: frame.x, top: frame.y,
-	right: frame.x + frame.width, bottom: frame.y + frame.height,
-	width: frame.width, height: frame.height,
-});
-
-/** A docked window's frame follows the pointer with its original grab offset. */
-function frameFromDrag(rect: Rect, start: { x: number; y: number }, point: { x: number; y: number }): FloatRect {
-	return {
-		x: Math.max(0, Math.round(rect.left + point.x - start.x)),
-		y: Math.max(0, Math.round(rect.top + point.y - start.y)),
-		width: Math.max(FLOATING_MIN_WIDTH, Number.isFinite(rect.width) ? rect.width : 480),
-		height: Math.max(FLOATING_MIN_HEIGHT, Number.isFinite(rect.height) ? rect.height : 320),
-	};
 }
 
 function targetStyle(rect: Rect, kind: "edge" | "stack" | "tab" | "background"): React.CSSProperties {
@@ -465,36 +185,17 @@ export function TileStrip({
 		onDispatch({ type: "open", tile: ref, opts: { columnId, focus: opts?.focus } });
 	}, [onDispatch, state.columns]);
 
-	/** Dropping a tab onto another group's (or float's) tab bar: a floating
-	 *  source docks with `ontoId`; a docked source simply joins that group. */
+	/** Dropping a tab onto another group's tab bar joins that group. */
 	const onDockTabOn = useCallback((draggedId: string, ontoId: string) => {
 		if (!draggedId || !ontoId || draggedId === ontoId) return;
-		// A tab carried by a multi-tab float docks with the float's map key.
-		const floatKey = Object.entries(state.floating)
-			.find(([key, entry]) => key === draggedId || floatingTabIds(key, entry).includes(draggedId))?.[0];
-		if (floatKey) onDispatch({ type: "dockTile", id: floatKey, ontoId, activeTabId: draggedId });
-		else onDispatch({ type: "joinTab", id: draggedId, ontoId });
-	}, [onDispatch, state.floating]);
-
-	/** The measured DOM frame of a docked tile, for the Float button. */
-	const tileFrame = (id: string): FloatRect | undefined => {
-		const strip = stripRef.current;
-		const element = strip && [...strip.querySelectorAll<HTMLElement>("[data-tile-id]")]
-			.find((candidate) => candidate.dataset.tileId === id);
-		if (!element) return undefined;
-		const rect = rectOf(element);
-		return {
-			x: rect.left, y: rect.top,
-			width: Math.max(FLOATING_MIN_WIDTH, rect.width),
-			height: Math.max(FLOATING_MIN_HEIGHT, rect.height),
-		};
-	};
+		onDispatch({ type: "joinTab", id: draggedId, ontoId });
+	}, [onDispatch]);
 
 	/* ---- Empty-space drag-to-pan ---- */
 	const onBackgroundPointerDown = (event: ReactPointerEvent<HTMLElement>) => {
 		if (event.button !== 0) return;
 		const target = event.target as HTMLElement;
-		if (target.closest("[data-column-id], [data-floating-tile]")) return;
+		if (target.closest("[data-column-id]")) return;
 		pan.current = { x: event.clientX, scrollLeft: event.currentTarget.scrollLeft };
 		setPanning(true);
 	};
@@ -571,7 +272,7 @@ export function TileStrip({
 			shiftKey: event.shiftKey,
 			threshold: DRAG_THRESHOLD,
 			started: false,
-			rect: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
+			rect,
 			title: tile.title,
 		};
 		onDispatch({ type: "focus", id: tile.id });
@@ -599,39 +300,6 @@ export function TileStrip({
 		if (!gesture || gesture.pointerId !== event.pointerId) return;
 		tileGesture.current = null;
 		if (hasPointerCapture(event.currentTarget, event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-		const point = { x: event.clientX, y: event.clientY };
-		const strip = stripRef.current;
-		const stripRect = strip ? rectOf(strip) : null;
-		const decision = stripRect
-			? floatingDecision({
-				id: gesture.id, start: gesture.start, point, started: gesture.started,
-				threshold: DRAG_THRESHOLD, buttons: event.buttons || 1, shiftKey: event.shiftKey,
-			}, {
-				left: stripRect.left, top: stripRect.top, width: stripRect.width, height: stripRect.height,
-			}, { wasDocked: true })
-			: { kind: "none" as const };
-		if (gesture.started && decision.kind === "float") {
-			// The measured docked window keeps its grab offset; the ghost and
-			// its insert-line marker disappear with the float.
-			onDispatch({
-				type: "floatTab",
-				id: gesture.id,
-				rect: frameFromDrag({
-					left: gesture.rect.x, top: gesture.rect.y,
-					right: gesture.rect.x + gesture.rect.width,
-					bottom: gesture.rect.y + gesture.rect.height,
-					width: gesture.rect.width, height: gesture.rect.height,
-				}, gesture.start, point),
-			});
-			onDraggingChange(null);
-			return;
-		}
-		if (gesture.started && decision.kind === "dock") {
-			const columnId = decision.targetColumnId ?? state.columns[0]?.id;
-			if (columnId) onDispatch({ type: "moveTile", id: gesture.id, toColumnId: columnId, index: 0 });
-			onDraggingChange(null);
-			return;
-		}
 		const target = dragging?.target ?? null;
 		if (gesture.started && target) {
 			if (target.kind === "stack") {
@@ -873,16 +541,6 @@ export function TileStrip({
 												onTabDragMove={onTabDragMove}
 												onTabDragEnd={onTabDragEnd}
 												onReorderTab={(tabId, toIndex) => onDispatch({ type: "reorderTab", id: tabId, toGroupId: group.id, index: toIndex })}
-												onFloat={() => {
-													onDispatch({ type: "floatTab", id: activeTile.id, ...(tileFrame(activeTile.id) ? { rect: tileFrame(activeTile.id)! } : {}) });
-												}}
-												onTabFloat={(tabId, point, start) => {
-													const frame = tileFrame(activeTile.id) ?? { x: 0, y: 0, width: 480, height: 320 };
-													onDispatch({
-														type: "floatTab", id: tabId,
-														rect: frameFromDrag(rectFromFrame(frame), start, point),
-													});
-												}}
 												onTabDockOn={onDockTabOn}
 												onFocus={() => onDispatch({ type: "focus", id: activeTile.id })}
 												onClose={() => onDispatch({ type: "close", id: activeTile.id })}
@@ -931,28 +589,6 @@ export function TileStrip({
 					);
 				})
 			)}
-
-			{Object.entries(state.floating).map(([id, entry]) => {
-				const tile = state.tiles[id];
-				if (!tile) return null;
-				return (
-					<FloatingWindow
-						key={id}
-						tile={tile}
-						entry={entry}
-						tiles={state.tiles}
-						columns={state.columns}
-						onDockTabOn={onDockTabOn}
-						focused={state.focusedTileId === id}
-						subject={subjectOf(tile.subjectId)}
-						library={library}
-						onDispatch={onDispatch}
-						onSetState={onSetState}
-						onOpenTile={openFromRenderer}
-						stripRef={stripRef}
-					/>
-				);
-			})}
 
 			{dragging && (
 				<>
