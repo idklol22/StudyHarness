@@ -29,6 +29,7 @@ import {
 	type Column,
 	type DragSource,
 	type OpenTileOptions,
+	type ShortcutId,
 	type StudySpaceAction,
 	type StudySpaceState,
 	type TileRef,
@@ -67,6 +68,8 @@ export interface TileStripProps {
 	 *  itself from `clientWidth` (falling back to 1200). Tests inject this seam
 	 *  because linkedom reports `clientWidth === 0`. */
 	stripWidth?: number;
+	/** T158 — the window ⋯ menu runs gallery shortcuts on this tile. */
+	onRunShortcut?: (id: ShortcutId) => void;
 }
 
 interface PanGesture { x: number; scrollLeft: number }
@@ -144,7 +147,7 @@ function measureDndGeometry(root: HTMLElement | null): DndGeometry {
 
 export function TileStrip({
 	state, onDispatch, library, onSetState,
-	stripWidth: measuredWidth,
+	stripWidth: measuredWidth, onRunShortcut,
 }: TileStripProps) {
 	const [internalWidth, setInternalWidth] = useState(FALLBACK_STRIP_WIDTH);
 	// A supplied width is the test seam (and lets the shell share one measure);
@@ -498,6 +501,7 @@ export function TileStrip({
 													const action = stackBelowPreviousAction(state, activeTile.id);
 													if (action) onDispatch(action);
 												}}
+												onRunShortcut={onRunShortcut}
 												onSetState={onSetState}
 												onOpenTile={openFromRenderer}
 											/>
