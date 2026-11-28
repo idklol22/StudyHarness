@@ -11,7 +11,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
-import type { Library, Subject } from "@/src/core";
+import type { DndGeometry, Library, Rect, Subject } from "@/src/core";
 import {
 	COLUMN_FRACTIONS,
 	COLUMN_MIN_WIDTH,
@@ -23,13 +23,12 @@ import {
 	fillStripWidths,
 	floatingDecision,
 	floatingTabIds,
-	groupForTile,
 	resizeFloatFrame,
-	stackInsertIndex,
+	scrollLeftForDrag,
 	widthFromLeftPointer,
 	widthFromPointer,
 	type Column,
-	type DropTarget,
+	type DragSource,
 	type FloatRect,
 	type FloatEdge as CoreFloatEdge,
 	type FloatingTile,
@@ -38,18 +37,23 @@ import {
 	type StudySpaceState,
 	type TileRef,
 } from "@/src/core";
-import { dropTargetFromPoint, newColumnPlacement, scrollLeftForDrag, type ColumnBox, type Rect, type TabBox, type TileBox } from "@/src/core/study-space/geometry.ts";
-import { TileWindow } from "./tile-window.tsx";
+import { kindIcon, TileWindow } from "./tile-window.tsx";
+import { DragFeedback } from "./drag-feedback.tsx";
+import { useWorkspaceDrag } from "./use-workspace-drag.tsx";
 import styles from "./study-space.module.css";
 
-/** The drag ghost/marker descriptor, owned by the shell but updated here. */
+/**
+ * @deprecated T153 — the live drag state belongs to `useWorkspaceDrag` now.
+ * The shell prop is retained so embedders (and existing tests) keep compiling;
+ * it is no longer read to paint a ghost or marker.
+ */
 export interface TileDragging {
 	id: string;
 	title: string;
 	width: number;
 	x: number;
 	y: number;
-	target: DropTarget | null;
+	target: unknown;
 }
 
 export type DragDescriptor = TileDragging;
@@ -70,20 +74,6 @@ export interface TileStripProps {
 }
 
 interface PanGesture { x: number; scrollLeft: number }
-interface TileGesture {
-	id: string;
-	pointerId: number;
-	/** Pointerdown/current points feed the pure `floatingDecision` helper. */
-	start: { x: number; y: number };
-	point: { x: number; y: number };
-	buttons: number;
-	shiftKey: boolean;
-	threshold: number;
-	started: boolean;
-	/** Measured docked window rect, used for the new float's frame. */
-	rect: FloatRect;
-	title: string;
-}
 interface SplitGesture { columnId: string; pointerId: number; rect: Rect }
 /** T140 — exact-pixel column resize: remember both adjacent start widths so
  * the divider trades pixels and neither side drops below the 240px floor. */
@@ -363,6 +353,40 @@ function rectOf(element: Element): Rect {
 	return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
 }
 
+const EMPTY_RECT: Rect = { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+
+/**
+ * T153 — `DndGeometry` measured from the live DOM. Every column, group, tab
+ * bar and tab carries a `data-dnd-*` hook so the pure resolver never sees the
+ * DOM itself. Called on drag start and whenever the strip scrolls.
+ */
+function measureDndGeometry(root: HTMLElement | null): DndGeometry {
+	if (!root) return { strip: EMPTY_RECT, columns: [] };
+	const columns = Array.from(root.querySelectorAll<HTMLElement>("[data-dnd-column]")).map((element, fallbackIndex) => {
+		const groups = Array.from(element.querySelectorAll<HTMLElement>("[data-dnd-group]")).map((group) => {
+			const bar = group.querySelector<HTMLElement>("[data-dnd-tabbar]")
+				?? group.querySelector<HTMLElement>("[data-dnd-titlebar]")
+				?? group;
+			return {
+				id: group.dataset.groupId ?? "",
+				rect: rectOf(group),
+				tabBar: rectOf(bar),
+				tabs: Array.from(group.querySelectorAll<HTMLElement>("[data-dnd-tab]")).map((tab) => ({
+					id: tab.dataset.tabId ?? "",
+					rect: rectOf(tab),
+				})),
+			};
+		});
+		return {
+			id: element.dataset.columnId ?? `col-${fallbackIndex}`,
+			index: Number(element.dataset.dndColumnIndex ?? fallbackIndex),
+			rect: rectOf(element),
+			groups,
+		};
+	});
+	return { strip: rectOf(root), columns };
+}
+
 const rectFromFrame = (frame: FloatRect): Rect => ({
 	left: frame.x, top: frame.y,
 	right: frame.x + frame.width, bottom: frame.y + frame.height,
@@ -379,48 +403,8 @@ function frameFromDrag(rect: Rect, start: { x: number; y: number }, point: { x: 
 	};
 }
 
-function targetStyle(rect: Rect, kind: "edge" | "stack" | "tab" | "background"): React.CSSProperties {
-	if (kind === "edge" || kind === "tab") {
-		return {
-			position: "fixed",
-			left: rect.left,
-			top: rect.top,
-			width: 2,
-			height: Math.max(0, rect.height),
-			background: "var(--color-accent)",
-			pointerEvents: "none",
-			zIndex: 61,
-		};
-	}
-	if (kind === "stack") {
-		return {
-			position: "fixed",
-			left: rect.left,
-			top: rect.top,
-			width: Math.max(0, rect.width),
-			height: 1,
-			background: "var(--color-accent)",
-			pointerEvents: "none",
-			zIndex: 61,
-		};
-	}
-	// A plain background drop is a thin insertion line at the nearest column
-	// edge — never a phantom empty column. Reuse the same 2px accent line as an
-	// edge target (geometry.ts resolves the nearest edge into `marker`).
-	return {
-		position: "fixed",
-		left: rect.left,
-		top: rect.top,
-		width: 2,
-		height: Math.max(0, rect.height),
-		background: "var(--color-accent)",
-		pointerEvents: "none",
-		zIndex: 61,
-	};
-}
-
 export function TileStrip({
-	state, onDispatch, library, pendingColumnId, dragging, onDraggingChange, onFocusColumn, onSetState,
+	state, onDispatch, library, onSetState,
 	stripWidth: measuredWidth,
 }: TileStripProps) {
 	const [internalWidth, setInternalWidth] = useState(FALLBACK_STRIP_WIDTH);
@@ -431,11 +415,28 @@ export function TileStrip({
 		: internalWidth;
 	const stripRef = useRef<HTMLElement | null>(null);
 	const pan = useRef<PanGesture | null>(null);
-	const tileGesture = useRef<TileGesture | null>(null);
-	const tabGesture = useRef<{ id: string; pointerId: number } | null>(null);
 	const splitGesture = useRef<SplitGesture | null>(null);
 	const columnResize = useRef<ColumnResizeGesture | null>(null);
 	const [panning, setPanning] = useState(false);
+
+	/** The one drag system for docked tabs and windows. BL wires `drop` into
+	 *  the reducer; until then the injected dispatch is the test seam. */
+	const dnd = useWorkspaceDrag({
+		measure: () => measureDndGeometry(stripRef.current),
+		dispatch: (action) => onDispatch(action as unknown as StudySpaceAction),
+	});
+
+	const beginTabDrag = (event: ReactPointerEvent<HTMLDivElement>, tabId: string) => {
+		const column = state.columns.find((candidate) => columnTileIds(candidate).includes(tabId));
+		const group = column?.groups.find((candidate) => candidate.tabIds.includes(tabId));
+		if (!group) return;
+		onDispatch({ type: "focus", id: tabId });
+		dnd.begin({ kind: "tab", tabId, fromGroupId: group.id }, event);
+	};
+	const beginWindowDrag = (event: ReactPointerEvent<HTMLDivElement>, groupId: string, id: string) => {
+		onDispatch({ type: "focus", id });
+		dnd.begin({ kind: "window", groupId }, event);
+	};
 
 	// `--strip-width` is the visible width of the strip, not of its scroll content.
 	useEffect(() => {
@@ -524,189 +525,6 @@ export function TileStrip({
 		if (!element) return;
 		const delta = event.deltaX || event.deltaY;
 		element.scrollLeft += delta;
-	};
-
-	/* ---- Title-bar drag / drop (docked tiles) ---- */
-	const measure = () => {
-		const strip = stripRef.current;
-		if (!strip) return { columns: [] as ColumnBox[], tiles: [] as TileBox[] };
-		const columns: ColumnBox[] = [];
-		for (const element of strip.querySelectorAll<HTMLElement>("[data-column-id]")) {
-			const id = element.dataset.columnId;
-			if (!id) continue;
-			columns.push({ id, rect: rectOf(element) });
-		}
-		// 03-T142 — collect tile ids through columnTileIds: only the active tab
-		// of each group has a rendered tile element to measure. Each tile also
-		// reports its tab strip so a drop on a tab is a reorder, not a new column.
-		const tiles: TileBox[] = [];
-		for (const element of strip.querySelectorAll<HTMLElement>("[data-tile-id]")) {
-			const id = element.dataset.tileId;
-			const groupId = element.dataset.groupId;
-			if (!id || !groupId) continue;
-			const tabBoxes: TabBox[] = [];
-			for (const tab of element.querySelectorAll<HTMLElement>("[data-tab-id]")) {
-				const tabId = tab.dataset.tabId;
-				if (!tabId) continue;
-				tabBoxes.push({ id: tabId, rect: rectOf(tab) });
-			}
-			tiles.push({ id, rect: rectOf(element), ...(tabBoxes.length ? { tabs: tabBoxes } : {}) });
-		}
-		return { columns, tiles };
-	};
-
-	const onTitlePointerDown = (event: ReactPointerEvent<HTMLDivElement>, id: string) => {
-		const tile = state.tiles[id];
-		if (!tile) return;
-		if (event.button !== 0) return;
-		event.preventDefault();
-		event.currentTarget.setPointerCapture(event.pointerId);
-		const rect = rectOf(event.currentTarget.closest("[data-tile-id]") ?? event.currentTarget);
-		tileGesture.current = {
-			id: tile.id,
-			pointerId: event.pointerId,
-			start: { x: event.clientX, y: event.clientY },
-			point: { x: event.clientX, y: event.clientY },
-			buttons: event.buttons,
-			shiftKey: event.shiftKey,
-			threshold: DRAG_THRESHOLD,
-			started: false,
-			rect: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
-			title: tile.title,
-		};
-		onDispatch({ type: "focus", id: tile.id });
-	};
-
-	const onTitlePointerMove = (event: ReactPointerEvent<HTMLElement>) => {
-		const gesture = tileGesture.current;
-		if (!gesture || gesture.pointerId !== event.pointerId) return;
-		gesture.point = { x: event.clientX, y: event.clientY };
-		gesture.buttons = event.buttons;
-		gesture.shiftKey = event.shiftKey;
-		const distance = Math.hypot(event.clientX - gesture.start.x, event.clientY - gesture.start.y);
-		if (!gesture.started && distance <= DRAG_THRESHOLD) return;
-		gesture.started = true;
-		const { columns, tiles } = measure();
-		const target = dropTargetFromPoint({ x: event.clientX, y: event.clientY }, columns, tiles);
-		onDraggingChange({
-			id: gesture.id, title: gesture.title, width: gesture.rect.width,
-			x: event.clientX + 12, y: event.clientY + 12, target,
-		});
-	};
-
-	const onTitlePointerUp = (event: ReactPointerEvent<HTMLElement>) => {
-		const gesture = tileGesture.current;
-		if (!gesture || gesture.pointerId !== event.pointerId) return;
-		tileGesture.current = null;
-		if (hasPointerCapture(event.currentTarget, event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-		const point = { x: event.clientX, y: event.clientY };
-		const strip = stripRef.current;
-		const stripRect = strip ? rectOf(strip) : null;
-		const decision = stripRect
-			? floatingDecision({
-				id: gesture.id, start: gesture.start, point, started: gesture.started,
-				threshold: DRAG_THRESHOLD, buttons: event.buttons || 1, shiftKey: event.shiftKey,
-			}, {
-				left: stripRect.left, top: stripRect.top, width: stripRect.width, height: stripRect.height,
-			}, { wasDocked: true })
-			: { kind: "none" as const };
-		if (gesture.started && decision.kind === "float") {
-			// The measured docked window keeps its grab offset; the ghost and
-			// its insert-line marker disappear with the float.
-			onDispatch({
-				type: "floatTab",
-				id: gesture.id,
-				rect: frameFromDrag({
-					left: gesture.rect.x, top: gesture.rect.y,
-					right: gesture.rect.x + gesture.rect.width,
-					bottom: gesture.rect.y + gesture.rect.height,
-					width: gesture.rect.width, height: gesture.rect.height,
-				}, gesture.start, point),
-			});
-			onDraggingChange(null);
-			return;
-		}
-		if (gesture.started && decision.kind === "dock") {
-			const columnId = decision.targetColumnId ?? state.columns[0]?.id;
-			if (columnId) onDispatch({ type: "moveTile", id: gesture.id, toColumnId: columnId, index: 0 });
-			onDraggingChange(null);
-			return;
-		}
-		const target = dragging?.target ?? null;
-		if (gesture.started && target) {
-			if (target.kind === "stack") {
-				// Drop on a tile's middle band: reorder into that group at the
-				// slot immediately before/after the hovered tab. The index is
-				// computed AFTER removing the source, so a source already ahead
-				// of the target shifts one slot left.
-				const at = stackInsertIndex(state, gesture.id, target.tileId, target.before);
-				const home = at >= 0 ? groupForTile(state, target.tileId) : undefined;
-				if (home) onDispatch({ type: "reorderTab", id: gesture.id, toGroupId: home.group.id, index: at });
-				else onDispatch({ type: "joinTab", id: gesture.id, ontoId: target.tileId });
-			} else {
-				// A column edge or background drop inserts a NEW column. Use the
-				// pure placement rule so it lands on-screen and fully visible.
-				const strip = stripRef.current;
-				const view = strip
-					? { scrollLeft: strip.scrollLeft, width: strip.clientWidth, gap: 12 }
-					: { scrollLeft: 0, width: stripWidth, gap: 12 };
-				const placement = newColumnPlacement(state, view, target.columnId);
-				// The reducer inserts the fresh column immediately right of
-				// `toColumnId`, so the placement index maps to that anchor.
-				const anchor = placement.index > 0 ? state.columns[placement.index - 1]?.id : undefined;
-				onDispatch({ type: "moveTile", id: gesture.id, toColumnId: anchor ?? target.columnId, newColumn: true });
-				// Reveal the new column after the store commits.
-				if (strip) requestAnimationFrame(() => { strip.scrollLeft = placement.scrollLeft; });
-			}
-		}
-		onDraggingChange(null);
-	};
-
-	/* ---- Tab-strip pointer drag (5px threshold) → reorderTab ---- */
-	const tabDropAt = (event: ReactPointerEvent<HTMLElement>, id: string, width: number, title: string): DropTarget => {
-		const { columns, tiles } = measure();
-		const target = dropTargetFromPoint({ x: event.clientX, y: event.clientY }, columns, tiles);
-		if (target?.kind === "tab" || target?.kind === "stack") {
-			onDraggingChange({ id, title, width, x: event.clientX + 12, y: event.clientY + 12, target });
-		} else {
-			onDraggingChange({ id, title, width, x: event.clientX + 12, y: event.clientY + 12, target: null });
-		}
-		return target;
-	};
-
-	const onTabDragStart = (event: ReactPointerEvent<HTMLDivElement>, id: string) => {
-		const tile = state.tiles[id];
-		if (!tile) return;
-		tabGesture.current = { id, pointerId: event.pointerId };
-		const strip = event.currentTarget.closest<HTMLElement>("[data-tile-id]");
-		tabDropAt(event, id, strip ? rectOf(strip).width : 120, tile.title);
-	};
-
-	const onTabDragMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-		const gesture = tabGesture.current;
-		if (!gesture || gesture.pointerId !== event.pointerId) return;
-		tabDropAt(event, gesture.id, 120, state.tiles[gesture.id]?.title ?? "");
-	};
-
-	const onTabDragEnd = (event: ReactPointerEvent<HTMLDivElement>) => {
-		const gesture = tabGesture.current;
-		if (!gesture || gesture.pointerId !== event.pointerId) return;
-		tabGesture.current = null;
-		// Resolve at the drop point itself: the render-time `dragging` snapshot
-		// can lag one pointermove behind under rapid gestures.
-		const { columns, tiles } = measure();
-		const target = dropTargetFromPoint({ x: event.clientX, y: event.clientY }, columns, tiles);
-		if (target?.kind === "tab" || target?.kind === "stack") {
-			const ontoId = target.kind === "tab" ? target.tabId : target.tileId;
-			const home = groupForTile(state, ontoId);
-			if (home) {
-				const index = stackInsertIndex(state, gesture.id, ontoId, target.before);
-				if (index >= 0) {
-					onDispatch({ type: "reorderTab", id: gesture.id, toGroupId: home.group.id, index });
-				}
-			}
-		}
-		onDraggingChange(null);
 	};
 
 	/* ---- Split divider drag ---- */
@@ -812,13 +630,17 @@ export function TileStrip({
 	// 02-T141 — the resolved widths are the single source of truth for CSS:
 	// they fill the measured strip exactly (or scroll at the 240px floor).
 	const filledWidths = fillStripWidths(state.columns, stripWidth, 12);
+	const sourceTile = dnd.drag.source?.kind === "tab" ? state.tiles[dnd.drag.source.tabId] : undefined;
+	const SourceIcon = sourceTile ? kindIcon(sourceTile.kind) : undefined;
 
 	return (
 		<main
 			ref={stripRef}
 			className={`${styles.strip} ${panning ? styles.stripPanning : ""}`}
 			data-testid="study-strip"
+			data-dnd-strip
 			style={{ "--strip-width": `${stripWidth}px` } as React.CSSProperties}
+			onScroll={dnd.remeasure}
 			onPointerDown={onBackgroundPointerDown}
 			onPointerMove={onStripPointerMove}
 			onPointerUp={endPan}
@@ -836,6 +658,8 @@ export function TileStrip({
 							key={column.id}
 							className={styles.column}
 							data-column-id={column.id}
+							data-dnd-column
+							data-dnd-column-index={index}
 							// fillStripWidths is authoritative: it reconciles the persisted
 							// pxWidth targets with "always fill the visible strip".
 							style={{ flex }}
@@ -847,6 +671,9 @@ export function TileStrip({
 								const tabTiles = group.tabIds.map((id) => state.tiles[id]).filter((tile): tile is TileRef => Boolean(tile));
 								return (
 									<div key={group.id} className={styles.tileSlot}
+										data-dnd-group
+										data-group-id={group.id}
+										data-dnd-group-index={groupIndex}
 										style={groupIndex === 0 && groups.length > 1
 											? { flex: `0 0 calc((100% - 10px) * ${column.split})` }
 											: { flex: 1 }}>
@@ -869,21 +696,13 @@ export function TileStrip({
 												activeTabId={group.activeTabId}
 												groupId={group.id}
 												onSetActiveTab={(tabId) => onDispatch({ type: "setActiveTab", groupId: group.id, tabId })}
-												onTabDragStart={onTabDragStart}
-												onTabDragMove={onTabDragMove}
-												onTabDragEnd={onTabDragEnd}
-												onReorderTab={(tabId, toIndex) => onDispatch({ type: "reorderTab", id: tabId, toGroupId: group.id, index: toIndex })}
+												/* T153 — one pointer drag for docked tabs and windows. */
+												onWorkspaceTabDown={beginTabDrag}
+												onWorkspaceWindowDown={(event) => beginWindowDrag(event, group.id, activeTile.id)}
+												nativeDrag={false}
 												onFloat={() => {
 													onDispatch({ type: "floatTab", id: activeTile.id, ...(tileFrame(activeTile.id) ? { rect: tileFrame(activeTile.id)! } : {}) });
 												}}
-												onTabFloat={(tabId, point, start) => {
-													const frame = tileFrame(activeTile.id) ?? { x: 0, y: 0, width: 480, height: 320 };
-													onDispatch({
-														type: "floatTab", id: tabId,
-														rect: frameFromDrag(rectFromFrame(frame), start, point),
-													});
-												}}
-												onTabDockOn={onDockTabOn}
 												onFocus={() => onDispatch({ type: "focus", id: activeTile.id })}
 												onClose={() => onDispatch({ type: "close", id: activeTile.id })}
 												onCloseTab={(tabId) => onDispatch({ type: "close", id: tabId })}
@@ -895,9 +714,6 @@ export function TileStrip({
 												}}
 												onSetState={onSetState}
 												onOpenTile={openFromRenderer}
-												onTitlePointerDown={onTitlePointerDown}
-												onTitlePointerMove={onTitlePointerMove}
-												onTitlePointerUp={onTitlePointerUp}
 											/>
 										)}
 									</div>
@@ -954,16 +770,11 @@ export function TileStrip({
 				);
 			})}
 
-			{dragging && (
-				<>
-					<div className={styles.ghost} style={{ left: dragging.x, top: dragging.y, width: dragging.width }}>
-						{dragging.title}
-					</div>
-					{dragging.target && (
-						<div style={targetStyle(dragging.target.marker, dragging.target.kind)} aria-hidden="true" />
-					)}
-				</>
-			)}
+			<DragFeedback
+				drag={dnd.drag}
+				title={sourceTile?.title ?? ""}
+				icon={SourceIcon ? <SourceIcon size={14} /> : undefined}
+			/>
 		</main>
 	);
 }

@@ -13,6 +13,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type MouseEvent as ReactMouseEvent } from "react";
 import {
 	FileTextIcon,
+	GripVerticalIcon,
 	LayersIcon,
 	Maximize2Icon,
 	MessageSquareIcon,
@@ -48,10 +49,13 @@ export interface TileWindowProps {
 	onSetActiveTab?: (tabId: string) => void;
 	onCloseTab?: (tabId: string) => void;
 	onReorderTab?: (tabId: string, toIndex: number) => void;
-	/** Pointer-drag reordering of a tab (5px threshold, owned by TabButton). */
-	onTabDragStart?: (event: ReactPointerEvent<HTMLDivElement>, tabId: string) => void;
-	onTabDragMove?: (event: ReactPointerEvent<HTMLDivElement>) => void;
-	onTabDragEnd?: (event: ReactPointerEvent<HTMLDivElement>) => void;
+	/** T153 — the one pointer drag system. Docked windows forward their tab
+	 *  and title-bar/grip pointerdowns to `useWorkspaceDrag`; the old reorder
+	 *  and HTML5 drag paths are only left for floating windows (lane BK). */
+	onWorkspaceTabDown?: (event: ReactPointerEvent<HTMLDivElement>, tabId: string) => void;
+	onWorkspaceWindowDown?: (event: ReactPointerEvent<HTMLDivElement>) => void;
+	/** False for docked windows: no HTML5 drag-and-drop in the new system. */
+	nativeDrag?: boolean;
 	/** 04-T143 — pull a tab out of this group into its own floating window. */
 	onTabFloat?: (tabId: string, point: { x: number; y: number }, start: { x: number; y: number }) => void;
 	/** 04-T143 — drop a tab from another group/float onto this tab bar. */
@@ -63,9 +67,9 @@ export interface TileWindowProps {
 	onStackPrevious: () => void;
 	onSetState: (id: string, partial: Record<string, unknown>) => void;
 	onOpenTile: (ref: TileRef, opts?: OpenTileOptions) => void;
-	onTitlePointerDown: (event: ReactPointerEvent<HTMLDivElement>, id: string) => void;
-	onTitlePointerMove: (event: ReactPointerEvent<HTMLDivElement>) => void;
-	onTitlePointerUp: (event: ReactPointerEvent<HTMLDivElement>) => void;
+	onTitlePointerDown?: (event: ReactPointerEvent<HTMLDivElement>, id: string) => void;
+	onTitlePointerMove?: (event: ReactPointerEvent<HTMLDivElement>) => void;
+	onTitlePointerUp?: (event: ReactPointerEvent<HTMLDivElement>) => void;
 	/** T139 — set on a floating tile: the shell owns drag, dock and resize. */
 	floating?: boolean;
 	/** The title-bar toggle: float a docked tile, dock a floating one. */
@@ -109,24 +113,24 @@ const MENU_ITEMS = [
 ] as const;
 
 /** One Chrome-style tab: icon + truncated title + close ×, with middle-click
- *  close. Both drag paths are supported: a pointer drag past 5px either asks
- *  the strip to reorder it (HEAD) or pulls it into a float (BH), while the
- *  native dragstart/drop path docks it onto another group's tab bar (BH). */
+ *  close. Docked tabs hand their pointerdown to the one pointer drag system
+ *  (T153); the native dragstart/drop and float-out paths remain only for
+ *  floating windows, which lane BK owns. */
 function TabButton({
-	info, active, onSelect, onClose,
-	onDragStart, onDragMove, onDragEnd,
-	onDragBegin, onTabPointerDown, onTabPointerMove, onTabPointerUp,
+	info, active, index, onSelect, onClose,
+	onDragBegin, nativeDrag, onWorkspaceDown,
+	onTabPointerDown, onTabPointerMove, onTabPointerUp,
 }: {
 	info: TileRef;
 	active: boolean;
+	index: number;
 	onSelect: (id: string) => void;
 	onClose: (id: string) => void;
-	/** Pointer-drag reordering of a tab (5px threshold, owned by the strip). */
-	onDragStart?: (event: ReactPointerEvent<HTMLDivElement>, tabId: string) => void;
-	onDragMove?: (event: ReactPointerEvent<HTMLDivElement>) => void;
-	onDragEnd?: (event: ReactPointerEvent<HTMLDivElement>) => void;
 	/** 04-T143 — native dragstart/drop docks this tab onto another tab bar. */
 	onDragBegin?: () => void;
+	/** T153 — the new pointer-only drag session owns the whole gesture. */
+	onWorkspaceDown?: (event: ReactPointerEvent<HTMLDivElement>, tabId: string) => void;
+	nativeDrag?: boolean;
 	/** 04-T143 — pointer-drag past the threshold pulls the tab into a float. */
 	onTabPointerDown?: (event: ReactPointerEvent<HTMLDivElement>, id: string) => void;
 	onTabPointerMove?: (event: ReactPointerEvent<HTMLDivElement>) => void;
@@ -147,19 +151,21 @@ function TabButton({
 			className={`${styles.tab} ${active ? styles.tabActive : ""}`}
 			data-testid={`tab-${id}`}
 			data-tab-id={id}
+			data-dnd-tab
+			data-tab-index={index}
 			role="tab"
 			aria-selected={active}
 			title={info.title}
-			draggable
+			draggable={nativeDrag !== false}
 			onDragStart={(event) => {
-				// Native drag owns the gesture: stand down both the pointer float
-				// (BH) and the pointer reorder (HEAD) so one drag has one outcome.
+				// Native drag owns the floating gesture: stand down the pointer float.
 				onDragBegin?.();
 				gesture.current = null;
 				event.dataTransfer?.setData("text/tab-id", id);
 				event.dataTransfer?.setData("text/plain", id);
 			}}
 			onPointerDown={(event: ReactPointerEvent<HTMLDivElement>) => {
+				if (onWorkspaceDown) { onWorkspaceDown(event, id); return; }
 				onTabPointerDown?.(event, id);
 				if (event.button !== 0) return;
 				gesture.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, started: false };
@@ -169,6 +175,7 @@ function TabButton({
 				}
 			}}
 			onPointerMove={(event: ReactPointerEvent<HTMLDivElement>) => {
+				if (onWorkspaceDown) return;
 				onTabPointerMove?.(event);
 				const activeGesture = gesture.current;
 				if (!activeGesture || activeGesture.pointerId !== event.pointerId) return;
@@ -176,30 +183,23 @@ function TabButton({
 					const distance = Math.hypot(event.clientX - activeGesture.startX, event.clientY - activeGesture.startY);
 					if (distance <= 5) return;
 					activeGesture.started = true;
-					onDragStart?.(event, id);
-				} else {
-					onDragMove?.(event);
 				}
 			}}
 			onPointerUp={(event: ReactPointerEvent<HTMLDivElement>) => {
+				if (onWorkspaceDown) return;
 				onTabPointerUp?.(event);
 				const activeGesture = gesture.current;
 				gesture.current = null;
 				release(event);
-				if (activeGesture?.started) {
-					suppressClick.current = true;
-					onDragEnd?.(event);
-				}
+				if (activeGesture?.started) suppressClick.current = true;
 			}}
 			onPointerCancel={(event: ReactPointerEvent<HTMLDivElement>) => {
+				if (onWorkspaceDown) return;
 				onTabPointerUp?.(event);
 				const activeGesture = gesture.current;
 				gesture.current = null;
 				release(event);
-				if (activeGesture?.started) {
-					suppressClick.current = true;
-					onDragEnd?.(event);
-				}
+				if (activeGesture?.started) suppressClick.current = true;
 			}}
 			onClick={(event: ReactMouseEvent<HTMLDivElement>) => {
 				if (event.button !== 0) return;
@@ -227,7 +227,8 @@ function TabButton({
 
 export function TileWindow({
 	tile, focused, subject, library, tabs, activeTabId, groupId,
-	onSetActiveTab, onCloseTab, onReorderTab, onTabDragStart, onTabDragMove, onTabDragEnd, onTabFloat, onTabDockOn,
+	onSetActiveTab, onCloseTab, onTabFloat, onTabDockOn,
+	onWorkspaceTabDown, onWorkspaceWindowDown, nativeDrag,
 	onFocus, onClose, onCycleWidth, onMoveNewColumn, onStackPrevious,
 	onSetState, onOpenTile,
 	onTitlePointerDown, onTitlePointerMove, onTitlePointerUp,
@@ -312,22 +313,6 @@ export function TileWindow({
 		onPointerCancel: onResizePointerUp,
 	});
 
-	/** Standalone windows (no TileStrip hit-test) still reorder within their
-	 *  own group: the source is removed first, so shift the hovered slot left
-	 *  when it sits after the dragged tab. */
-	const localTabReorder = (event: ReactPointerEvent<HTMLDivElement>, id: string) => {
-		const strip = event.currentTarget.parentElement;
-		const tabsInDom = Array.from(strip?.querySelectorAll<HTMLElement>("[data-tab-id]") ?? []);
-		let at = tabsInDom.length;
-		for (let i = 0; i < tabsInDom.length; i++) {
-			const rect = tabsInDom[i]!.getBoundingClientRect();
-			if (event.clientX < rect.left + rect.width / 2) { at = i; break; }
-		}
-		const sourceAt = tabs?.findIndex((candidate) => candidate.id === id) ?? -1;
-		if (sourceAt >= 0 && sourceAt < at) at--;
-		onReorderTab?.(id, Math.max(0, at));
-	};
-
 	const showTabs = Boolean(tabs && tabs.length > 1);
 	return (
 		<>
@@ -336,6 +321,7 @@ export function TileWindow({
 			data-tile-id={tile.id}
 			data-group-tab={activeTabId ?? tile.id}
 			data-group-id={groupId}
+			data-dnd-window
 			className={`${styles.tile} ${focused ? styles.focused : ""}`}
 			onPointerDown={onFocus}
 		>
@@ -345,9 +331,11 @@ export function TileWindow({
 					role="tablist"
 					aria-label="Open tabs"
 					data-tab-bar-id={groupId ?? tile.id}
-					onDragOver={(event) => { if (onTabDockOn) event.preventDefault(); }}
+					data-dnd-tabbar
+					data-group-id={groupId ?? tile.id}
+					onDragOver={(event) => { if (nativeDrag !== false && onTabDockOn) event.preventDefault(); }}
 					onDrop={(event) => {
-						if (!onTabDockOn) return;
+						if (nativeDrag === false || !onTabDockOn) return;
 						event.preventDefault();
 						// The native drop owns this gesture: a pointerup that
 						// arrives afterwards must not also float the tab.
@@ -358,21 +346,18 @@ export function TileWindow({
 						if (dragged && dragged !== activeTabId) onTabDockOn(dragged, activeTabId ?? tile.id);
 					}}
 				>
-					{tabs!.map((info) => (
+					{tabs!.map((info, index) => (
 						<TabButton
 							key={info.id}
 							info={info}
+							index={index}
 							active={activeTabId === info.id}
 							onSelect={(id) => onSetActiveTab?.(id)}
 							onClose={(id) => onCloseTab?.(id)}
-							/* main: pointer-drag reordering within the strip. */
-							onDragStart={(event, id) => onTabDragStart?.(event, id)}
-							onDragMove={(event) => onTabDragMove?.(event)}
-							onDragEnd={(event) => {
-								if (onTabDragEnd) onTabDragEnd(event);
-								else localTabReorder(event, info.id);
-							}}
-							/* BH: native dock-on + pointer-drag float-out. */
+							/* T153: docked tabs use the one pointer drag system. */
+							onWorkspaceDown={onWorkspaceTabDown}
+							nativeDrag={nativeDrag}
+							/* BH: native dock-on + pointer-drag float-out (floats only). */
 							onDragBegin={markNativeDrag}
 							onTabPointerDown={onTabDown}
 							onTabPointerMove={onTabMove}
@@ -383,21 +368,29 @@ export function TileWindow({
 			)}
 			<div
 				className={`${styles.titleBar} ${floating ? styles.floatingTitleBar : ""} lh-no-drag`}
+				data-dnd-titlebar
 				onDoubleClick={() => onDock?.()}
 				onPointerDown={(event) => {
 					event.preventDefault();
+					if (onWorkspaceWindowDown) {
+						onWorkspaceWindowDown(event);
+						return;
+					}
 					if (onRaisePointerDown) {
 						onRaisePointerDown(event);
 						return;
 					}
 					onFocus();
 					event.currentTarget.setPointerCapture(event.pointerId);
-					onTitlePointerDown(event, tile.id);
+					onTitlePointerDown?.(event, tile.id);
 				}}
 				onPointerMove={onTitlePointerMove}
 				onPointerUp={onTitlePointerUp}
 				onPointerCancel={onTitlePointerUp}
 			>
+				<span className={styles.tileGrip} data-dnd-grip aria-hidden="true">
+					<GripVerticalIcon size={10} />
+				</span>
 				<Icon size={14} className={styles.titleIcon} aria-hidden="true" />
 				<span className={styles.title} title={tile.title}>{tile.title}</span>
 				<span className={styles.titleSpacer} />
@@ -462,7 +455,7 @@ export function TileWindow({
 					<XIcon size={14} aria-hidden="true" />
 				</button>
 			</div>
-			<div className={styles.tileBody}>
+			<div className={styles.tileBody} data-dnd-tile-body>
 				{Body ? <Body {...bodyProps} /> : null}
 			</div>
 		</article>
