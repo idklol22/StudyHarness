@@ -40,10 +40,8 @@ export const MAX_GROUPS_PER_COLUMN = 3;
 /** Starting height for a group with no persisted pixels (split in two when a
  *  window is stacked). The DOM scales these weights into the real column. */
 export const DEFAULT_GROUP_HEIGHT = 480;
-/** Exact pixel floor shared by columns and floating windows. */
+/** Exact pixel floor for columns. */
 export const COLUMN_MIN_WIDTH = 240;
-export const FLOATING_MIN_WIDTH = 240;
-export const FLOATING_MIN_HEIGHT = 240;
 export const FILES_MIN_WIDTH = 220;
 export const FILES_MAX_WIDTH = 360;
 export const FILES_DEFAULT_WIDTH = 280;
@@ -91,53 +89,12 @@ export function groupForTile(state: StudySpaceState, id: string): { column: Colu
 	return undefined;
 }
 
-/** The eight resize directions of a floating frame. */
-export type FloatEdge = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
-
-/** Viewport-space rect of a floating tile, persisted with the layout. */
-export interface FloatRect {
-	x: number;
-	y: number;
-	width: number;
-	height: number;
-}
-
-/** One floating tile: its exact screen frame plus the slot it came from.
- *  Older records only carry the frame/z/origin; a float may also carry a
- *  whole Chrome-style tab group (`tabIds.length > 1`). */
-export interface FloatingTile extends FloatRect {
-	/** Stacking order; a new float uses `1 + max(existing z)`. */
-	z: number;
-	/** Column it was docked in, so `dockTile` can restore it. */
-	originColumnId?: string;
-	/** Group index inside that column, so `dockTile` restores the position. */
-	index?: number;
-	/** The group the float left, when it was docked before. */
-	groupId?: string;
-	/** Every tab travelling with this float. Defaults to `[tile.id]`. */
-	tabIds?: string[];
-	/** Which of `tabIds` the floating window renders. */
-	activeTabId?: string;
-	/** Group slot inside `originColumnId`, used when re-docking a group. */
-	tabIndex?: number;
-}
-
-/** The tab ids carried by a float, always at least its own id. */
-export function floatingTabIds(id: string, entry: FloatingTile): string[] {
-	const ids = Array.isArray(entry?.tabIds)
-		? entry.tabIds.filter((candidate): candidate is string => typeof candidate === "string" && Boolean(candidate))
-		: [];
-	return ids.length ? [...new Set(ids)] : [id];
-}
-
 export interface StudySpaceState {
 	columns: Column[];
 	tiles: Record<string, TileRef>;
 	focusedTileId: string | null;
 	/** Last group a file/note joined. */
 	activeGroupId?: string;
-	/** Floating tiles are excluded from `columns` but stay in `tiles`. */
-	floating: Record<string, FloatingTile>;
 	filesWidth: number;
 	filesCollapsed: boolean;
 	overviewOpen: boolean;
@@ -172,15 +129,9 @@ export type StudySpaceAction =
 	| { type: "reorderTab"; id: string; toGroupId: string; index: number }
 	| { type: "splitTab"; id: string }
 	| { type: "setActiveTab"; groupId: string; tabId: string }
-	| { type: "floatTile"; id: string; rect?: FloatRect }
-	| { type: "floatTab"; id: string; rect?: FloatRect }
-	| { type: "dockTile"; id: string; columnId?: string; index?: number; ontoId?: string; newGroup?: boolean; activeTabId?: string }
-	| { type: "setFloatFrame"; id: string; x: number; y: number; width?: number; height?: number }
-	| { type: "raiseFloat"; id: string }
 	| { type: "resetSizes" }
 	| { type: "resizeColumn"; columnId: string; width: ColumnWidth }
 	| { type: "setColumnPxWidth"; columnId: string; width: number }
-	| { type: "resizeFloat"; id: string; edge: FloatEdge; dx: number; dy: number; frame?: FloatRect }
 	| { type: "cycleWidth"; columnId: string }
 	| { type: "setSplit"; columnId: string; split: number }
 	| { type: "moveColumn"; columnId: string; toIndex: number }
@@ -318,52 +269,6 @@ export function clampColumnWidth(value: unknown): number | null {
 	return Math.max(COLUMN_MIN_WIDTH, value);
 }
 
-function isFloatEdge(value: unknown): value is FloatEdge {
-	return value === "n" || value === "s" || value === "e" || value === "w"
-		|| value === "ne" || value === "nw" || value === "se" || value === "sw";
-}
-
-/**
- * Pure float resize: `dx`/`dy` move the dragged edges while the opposite edge
- * stays put; the frame never drops below `min` on either axis. Invalid frame,
- * edge or deltas return the SAME frame reference (no-op).
- */
-export function resizeFloatFrame(
-	frame: FloatRect,
-	edge: FloatEdge,
-	dx: number,
-	dy: number,
-	min: number = FLOATING_MIN_WIDTH,
-): FloatRect {
-	if (!frame || !isFloatEdge(edge) || !isFiniteNumber(dx) || !isFiniteNumber(dy)) return frame;
-	if (!isFiniteNumber(frame.x) || !isFiniteNumber(frame.y)
-		|| !isFiniteNumber(frame.width) || !isFiniteNumber(frame.height)
-		|| !isFiniteNumber(min)) return frame;
-	const limit = min;
-	let { x, y, width, height } = frame;
-	const west = edge === "w" || edge === "nw" || edge === "sw";
-	const east = edge === "e" || edge === "ne" || edge === "se";
-	const north = edge === "n" || edge === "ne" || edge === "nw";
-	const south = edge === "s" || edge === "se" || edge === "sw";
-	if (west) {
-		const right = x + width;
-		x = Math.min(right - limit, x + dx);
-		width = right - x;
-	} else if (east) {
-		width = Math.max(limit, width + dx);
-	}
-	if (north) {
-		const bottom = y + height;
-		y = Math.min(bottom - limit, y + dy);
-		height = bottom - y;
-	} else if (south) {
-		height = Math.max(limit, height + dy);
-	}
-	// Guard against absurd (though finite) deltas and negative geometry.
-	if (![x, y, width, height].every(isFiniteNumber)) return frame;
-	return { x, y, width, height };
-}
-
 function isColumnWidth(value: unknown): value is ColumnWidth {
 	return typeof value === "string" && Object.prototype.hasOwnProperty.call(COLUMN_FRACTIONS, value);
 }
@@ -409,45 +314,6 @@ function makeColumn(id: string, allColumns: readonly Column[], tabIds: string[] 
 	return { id, width: "half", groups: [makeGroup(tabIds, nextGroupId(allGroupsOf(allColumns)))], split: 0.5 };
 }
 
-/** Copy of `floating` without one id; no-op when the id is absent. */
-function omitFloating(floating: StudySpaceState["floating"], id: string): StudySpaceState["floating"] {
-	if (!(id in floating)) return floating;
-	const next = { ...floating };
-	delete next[id];
-	return next;
-}
-
-/** Closing one tab of a multi-tab float keeps the other tabs in that window.
- *  The closed id may be carried by a float keyed under a different tab. */
-function omitFloatTab(floating: StudySpaceState["floating"], id: string): StudySpaceState["floating"] {
-	const find = (candidateId: string): [string, FloatingTile] | undefined => {
-		const entry = floating[candidateId];
-		if (entry && floatingTabIds(candidateId, entry).includes(id)) return [candidateId, entry];
-		return Object.entries(floating).find(([key, value]) => floatingTabIds(key, value).includes(id));
-	};
-	const found = find(id);
-	if (!found) return floating;
-	const [key, entry] = found;
-	const ids = floatingTabIds(key, entry);
-	if (ids.length <= 1) return omitFloating(floating, key);
-	const tabIds = ids.filter((candidate) => candidate !== id);
-	return {
-		...floating,
-		[key]: {
-			...entry,
-			tabIds,
-			activeTabId: entry.activeTabId === id || !tabIds.includes(entry.activeTabId ?? "")
-				? tabIds[0]! : entry.activeTabId,
-		},
-	};
-}
-
-/** Off-viewport-free fallback frame, used when no DOM rect was supplied. */
-function defaultFloatRect(columnIndex: number): FloatRect {
-	const slot = Math.max(0, columnIndex);
-	return { x: 80 + slot * 24, y: 80 + slot * 16, width: 480, height: 320 };
-}
-
 export function emptyStudySpace(): StudySpaceState {
 	return {
 		columns: [{ id: "col-1", width: "half", groups: [], split: 0.5 }],
@@ -456,7 +322,6 @@ export function emptyStudySpace(): StudySpaceState {
 		filesWidth: FILES_DEFAULT_WIDTH,
 		filesCollapsed: false,
 		overviewOpen: false,
-		floating: {},
 	};
 }
 
@@ -481,16 +346,10 @@ function nextColumnId(columns: readonly Column[]): string {
 	return candidate;
 }
 
-/** Columns left to right, tabs top to bottom in each group, then floats in z order. */
+/** Columns left to right, tabs top to bottom in each group. */
 export function readingOrder(state: StudySpaceState): string[] {
 	const out: string[] = [];
 	for (const column of state.columns) for (const id of columnTileIds(column)) if (!out.includes(id)) out.push(id);
-	const floating = Object.entries(state.floating).sort((a, b) => a[1].z - b[1].z);
-	for (const [id, entry] of floating) {
-		for (const tabId of floatingTabIds(id, entry)) {
-			if (state.tiles[tabId] && !out.includes(tabId)) out.push(tabId);
-		}
-	}
 	return out;
 }
 
@@ -541,14 +400,6 @@ export function groupById(state: StudySpaceState, id: string): TabGroup | undefi
 export function assertLayoutInvariant(state: StudySpaceState): string[] {
 	const errors: string[] = [];
 	if (!state || !Array.isArray(state.columns)) return ["columns is not an array"];
-	const floating = state.floating && typeof state.floating === "object" ? state.floating : {};
-	const floatingIds = new Set<string>();
-	for (const [id, entry] of Object.entries(floating)) {
-		for (const tabId of floatingTabIds(id, entry)) {
-			floatingIds.add(tabId);
-			if (!state.tiles || !state.tiles[tabId]) errors.push(`floating ${tabId} has no tile`);
-		}
-	}
 	const placed = new Map<string, string>();
 	for (const column of state.columns) {
 		if (!Array.isArray(column.groups)) {
@@ -572,21 +423,11 @@ export function assertLayoutInvariant(state: StudySpaceState): string[] {
 						errors.push(`tile ${id} appears in more than one place`);
 					}
 				} else placed.set(id, `${column.id}/${group.id}`);
-				if (floatingIds.has(id)) {
-					if (!errors.includes(`tile ${id} is both docked and floating`)) {
-						errors.push(`tile ${id} is both docked and floating`);
-					}
-				}
 			}
 		}
 	}
-	for (const id of floatingIds) {
-		if (placed.has(id) && !errors.includes(`tile ${id} is both docked and floating`)) {
-			errors.push(`tile ${id} is both docked and floating`);
-		}
-	}
 	const empty = state.columns.length === 1 && state.columns[0]!.groups.length === 0
-		&& Object.keys(state.tiles).length === 0 && Object.keys(floating).length === 0;
+		&& Object.keys(state.tiles).length === 0;
 	if (!empty && state.columns.some((column) => column.groups.length === 0)) {
 		errors.push("a non-root column has no groups");
 	}
@@ -608,35 +449,9 @@ function removeIdsFromLayout(state: StudySpaceState, ids: readonly string[]): Co
 	}));
 }
 
-/** Removes every occurrence of `id` from all groups/floats. Returns fresh columns. */
+/** Removes every occurrence of `id` from all groups. Returns fresh columns. */
 function removeFromLayout(state: StudySpaceState, id: string): Column[] {
 	return removeIdsFromLayout(state, [id]);
-}
-
-/** All floating ids that must leave the strip with a group of tabs. */
-function floatIds(state: StudySpaceState, id: string): string[] {
-	const entry = state.floating[id];
-	return entry ? floatingTabIds(id, entry) : [id];
-}
-
-/** A fresh floating entry for a docked group, carrying its group identity. */
-function floatEntryFor(
-	state: StudySpaceState,
-	id: string,
-	home: { column: Column; group: TabGroup },
-	rect?: FloatRect,
-): FloatingTile {
-	const z = 1 + Object.values(state.floating).reduce((max, entry) => Math.max(max, entry.z), 0);
-	return {
-		...(rect ?? defaultFloatRect(state.columns.indexOf(home.column))),
-		z,
-		originColumnId: home.column.id,
-		index: home.column.groups.indexOf(home.group),
-		groupId: home.group.id,
-		tabIds: [id],
-		activeTabId: id,
-		tabIndex: home.column.groups.indexOf(home.group),
-	};
 }
 
 /** Prune groups that became empty, then columns that became empty. */
@@ -810,139 +625,7 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 				tiles,
 				focusedTileId: nextFocus,
 				activeGroupId,
-				floating: omitFloatTab(state.floating, action.id),
 			};
-		}
-		case "floatTile":
-		case "floatTab": {
-			const { id, rect } = action;
-			if (!id || !state.tiles[id] || state.floating[id]) return state;
-			// A tab carried by another float is already in exactly one place.
-			if (Object.values(state.floating).some((entry) => floatingTabIds("", entry).includes(id))) return state;
-			const home = groupFor(state, id);
-			if (!home) return state;
-			const measured = rect && [rect.x, rect.y, rect.width, rect.height].every(isFiniteNumber)
-				? {
-					x: rect.x,
-					y: rect.y,
-					width: Math.max(FLOATING_MIN_WIDTH, rect.width),
-					height: Math.max(FLOATING_MIN_HEIGHT, rect.height),
-				}
-				: undefined;
-			const entry = floatEntryFor(state, id, home, measured);
-			// The id leaves EVERY group first, so it can never be in two places.
-			const columns = reconcileHeights(state.columns, pruneEmptyGroups(removeFromLayout(state, id)));
-			const floating = { ...state.floating, [id]: entry };
-			const activeGroupId = state.activeGroupId;
-			const repaired = activeGroupId && !columns.some((column) => column.groups.some((group) => group.id === activeGroupId));
-			return {
-				...state,
-				columns,
-				floating,
-				focusedTileId: id,
-				...(repaired ? { activeGroupId: undefined } : {}),
-			};
-		}
-		case "setFloatFrame": {
-			const entry = state.floating[action.id];
-			if (!entry) return state;
-			const patch: Partial<FloatingTile> = {};
-			for (const key of ["x", "y", "width", "height"] as const) {
-				const value = action[key];
-				if (isFiniteNumber(value)) patch[key] = key === "width" || key === "height"
-					? Math.max(FLOATING_MIN_WIDTH, value)
-					: value;
-			}
-			if (!Object.keys(patch).length) return state;
-			return { ...state, floating: { ...state.floating, [action.id]: { ...entry, ...patch } } };
-		}
-		case "resizeFloat": {
-			const entry = state.floating[action.id];
-			if (!entry || !isFloatEdge(action.edge)) return state;
-			// A resolved frame (sent by the DOM gesture after viewport clamping)
-			// is authoritative: render and store can never disagree. Callers
-			// without a DOM still send dx/dy and get the pure delta path.
-			let next: FloatRect;
-			if (action.frame) {
-				const f = action.frame;
-				if (![f.x, f.y, f.width, f.height].every(isFiniteNumber)
-					|| f.width < FLOATING_MIN_WIDTH || f.height < FLOATING_MIN_HEIGHT) return state;
-				next = { x: f.x, y: f.y, width: f.width, height: f.height };
-			} else {
-				next = resizeFloatFrame(entry, action.edge, action.dx, action.dy);
-			}
-			if (next.x === entry.x && next.y === entry.y
-				&& next.width === entry.width && next.height === entry.height) return state;
-			return { ...state, floating: { ...state.floating, [action.id]: { ...entry, ...next } } };
-		}
-		case "dockTile": {
-			const { id, columnId, index, ontoId, newGroup, activeTabId } = action;
-			const entry = state.floating[id];
-			if (!id || !entry || !state.tiles[id]) return state;
-			const ids = floatingTabIds(id, entry).filter((tabId) => Boolean(state.tiles[tabId]));
-			if (!ids.length) return state;
-			// Which of the dragged float's tabs the user actually dropped. When
-			// omitted it is the map key, preserving the older callers.
-			const activate = activeTabId && ids.includes(activeTabId) ? activeTabId : id;
-			// Resolve the drop target BEFORE removing anything: a group that
-			// holds the dragged tile itself is not a valid destination.
-			const onto = ontoId && !ids.includes(ontoId) && ontoId !== id ? ontoId : undefined;
-			const ontoHome = onto ? groupFor(state, onto) : undefined;
-			const ontoFloat = onto && !newGroup ? state.floating[onto] : undefined;
-			// Remove the whole float from the layout in one step: its tabs can
-			// never remain docked (or in another float) after this action.
-			let columns = removeIdsFromLayout(state, ids);
-			const floating = { ...state.floating };
-			for (const tabId of ids) delete floating[tabId];
-			if (ontoFloat) {
-				// Dropping onto another floating window's tab bar joins that
-				// window's group rather than inserting a docked column slot.
-				const targetIds = floatingTabIds(onto!, ontoFloat);
-				const joined = [...new Set([...targetIds, ...ids])];
-				const z = 1 + Object.values(floating).reduce((max, other) => Math.max(max, other.z), 0);
-				floating[onto!] = { ...ontoFloat, tabIds: joined, activeTabId: activate, z };
-				return { ...state, columns: reconcileHeights(state.columns, pruneEmptyGroups(columns)), floating, focusedTileId: activate };
-			}
-			const preferred = columnId ?? ontoHome?.column.id ?? entry.originColumnId ?? columns[0]?.id;
-			let target = columns.findIndex((column) => column.id === preferred);
-			if (target < 0) target = columns.length - 1;
-			if (target < 0) return state;
-			const bucket = columns[target]!;
-			const home = !newGroup && ontoHome
-				? columns.find((column) => column.id === ontoHome.column.id)
-					?.groups.find((group) => group.id === ontoHome.group.id)
-				: undefined;
-			if (home) {
-				const group: TabGroup = {
-					...home,
-					tabIds: [...home.tabIds.filter((tabId) => !ids.includes(tabId)), ...ids],
-					activeTabId: activate,
-				};
-				columns = columns.map((column) => column.id === ontoHome!.column.id
-					? { ...column, groups: column.groups.map((candidate) => candidate.id === group.id ? group : candidate) }
-					: column);
-				return { ...state, columns: reconcileHeights(state.columns, pruneEmptyGroups(columns)), floating, focusedTileId: activate, activeGroupId: group.id };
-			}
-			// T154 — a column holds at most three windows.
-			if (bucket.groups.length >= MAX_GROUPS_PER_COLUMN) return state;
-			const slot = isFiniteNumber(index) ? index : (isFiniteNumber(entry.tabIndex) ? entry.tabIndex : entry.index);
-			const at = isFiniteNumber(slot) ? clamp(Math.trunc(slot), 0, bucket.groups.length) : bucket.groups.length;
-			const group = makeGroup(ids, nextGroupId(bucket.groups));
-			bucket.groups.splice(at, 0, group);
-			return {
-				...state,
-				columns: reconcileHeights(state.columns, pruneEmptyGroups(columns)),
-				floating,
-				focusedTileId: activate,
-				activeGroupId: group.id,
-			};
-		}
-		case "raiseFloat": {
-			const entry = state.floating[action.id];
-			if (!entry) return state;
-			const max = Object.values(state.floating).reduce((top, other) => Math.max(top, other.z), 0);
-			if (entry.z >= max) return state; // already topmost: repeat focus is a no-op
-			return { ...state, floating: { ...state.floating, [action.id]: { ...entry, z: max + 1 } } };
 		}
 		case "resetSizes": {
 			const needsReset = state.columns.some((column) => column.width !== "full" || column.split !== 0.5
@@ -988,7 +671,7 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 					}
 				}
 			}
-			return { ...state, columns, activeGroupId: group.id, floating: omitFloating(state.floating, id) };
+			return { ...state, columns, activeGroupId: group.id };
 		}
 		case "stackTile":
 			// Legacy alias: joining a tab appends it to the target's group.
@@ -1110,23 +793,6 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 		case "joinTab": {
 			const { id, ontoId } = action;
 			if (!id || !ontoId || id === ontoId || !state.tiles[id] || !state.tiles[ontoId]) return state;
-			// 04-T143 review: a tab bar can belong to a floating group too. A
-			// docked source joining one must land in that float atomically.
-			if (!groupFor(state, ontoId)) {
-				const match = Object.entries(state.floating).find(([key, entry]) =>
-					(key === ontoId || floatingTabIds(key, entry).includes(ontoId))
-					&& !floatingTabIds(key, entry).includes(id));
-				if (!match) return state;
-				const [floatKey, entry] = match;
-				const tabIds = [...floatingTabIds(floatKey, entry), id];
-				const z = 1 + Object.values(state.floating).reduce((max, other) => Math.max(max, other.z), 0);
-				return {
-					...state,
-					columns: reconcileHeights(state.columns, pruneEmptyGroups(removeFromLayout(state, id))),
-					floating: { ...state.floating, [floatKey]: { ...entry, tabIds, activeTabId: id, z } },
-					focusedTileId: id,
-				};
-			}
 			const target = groupFor(state, ontoId);
 			if (!target) return state;
 			const columns = removeFromLayout(state, id);
@@ -1142,7 +808,7 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 				activeTabId: id,
 			};
 			const pruned = reconcileHeights(state.columns, pruneEmptyGroups(columns));
-			return { ...state, columns: pruned, activeGroupId: group.id, floating: omitFloating(state.floating, id) };
+			return { ...state, columns: pruned, activeGroupId: group.id };
 		}
 		case "reorderTab": {
 			const { id, toGroupId, index } = action;
@@ -1166,7 +832,7 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 				}
 			}
 			if (!found) return state;
-			return { ...state, columns: reconcileHeights(state.columns, pruneEmptyGroups(columns)), activeGroupId: toGroupId, floating: omitFloating(state.floating, id) };
+			return { ...state, columns: reconcileHeights(state.columns, pruneEmptyGroups(columns)), activeGroupId: toGroupId };
 		}
 		case "splitTab": {
 			const { id } = action;
@@ -1191,21 +857,7 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 			const { groupId, tabId } = action;
 			if (!groupId || !tabId || !state.tiles[tabId]) return state;
 			const home = groupById(state, groupId);
-			if (!home) {
-				// A floating group's tab strip uses the same action; its group
-				// lives in `floating`, not in a column.
-				const match = Object.entries(state.floating).find(([id, entry]) =>
-					(!entry.groupId || entry.groupId === groupId) && floatingTabIds(id, entry).includes(tabId));
-				if (!match) return state;
-				const [floatId, entry] = match;
-				if (entry.activeTabId === tabId && state.focusedTileId === tabId) return state;
-				return {
-					...state,
-					focusedTileId: tabId,
-					floating: { ...state.floating, [floatId]: { ...entry, activeTabId: tabId } },
-				};
-			}
-			if (!home.tabIds.includes(tabId)) return state;
+			if (!home || !home.tabIds.includes(tabId)) return state;
 			const changed = home.activeTabId !== tabId;
 			const columns = state.columns.map((column) => ({
 				...column,
@@ -1474,22 +1126,6 @@ export function serializeStudySpace(state: StudySpaceState): string {
 		filesWidth: state.filesWidth,
 		filesCollapsed: state.filesCollapsed,
 		overviewOpen: state.overviewOpen,
-		floating: Object.fromEntries(Object.keys(state.floating).sort().map((id) => {
-			const entry = state.floating[id]!;
-			return [id, {
-				x: entry.x,
-				y: entry.y,
-				width: entry.width,
-				height: entry.height,
-				z: entry.z,
-				...(entry.originColumnId ? { originColumnId: entry.originColumnId } : {}),
-				...(isFiniteNumber(entry.index) ? { index: entry.index } : {}),
-				...(entry.groupId ? { groupId: entry.groupId } : {}),
-				...(Array.isArray(entry.tabIds) ? { tabIds: floatingTabIds(id, entry) } : {}),
-				...(entry.activeTabId ? { activeTabId: entry.activeTabId } : {}),
-				...(isFiniteNumber(entry.tabIndex) ? { tabIndex: entry.tabIndex } : {}),
-			}];
-		})),
 	});
 }
 
@@ -1604,54 +1240,24 @@ export function parseStudySpace(raw: string | null | undefined): StudySpaceState
 	}
 	if (columns.length === 0) columns.push(makeColumn("col-1", columns));
 
-	// --- floating: valid frames only, and only for tiles that exist. An id
-	// cannot be both floating and docked: floating wins.
-	const floating: Record<string, FloatingTile> = {};
+	// --- legacy floating tiles: collect every tile a persisted float carried.
+	// Frames are gone, but no tile may be lost: they are appended as one new
+	// column at the strip end below. Frames/z/origin need not be valid.
+	const carriedIds: string[] = [];
 	const rawFloating = asRecord(root.floating);
 	if (rawFloating) {
+		const seen = new Set<string>();
 		for (const [id, value] of Object.entries(rawFloating)) {
 			const record = asRecord(value);
-			if (!record || !tiles[id]) continue;
-			if (!isFiniteNumber(record.x) || !isFiniteNumber(record.y)
-				|| !isFiniteNumber(record.width) || !isFiniteNumber(record.height)
-				|| !isFiniteNumber(record.z)) continue;
-			const rawIds = Array.isArray(record.tabIds) ? record.tabIds : [];
-			const tabIds: string[] = [];
-			for (const candidate of rawIds) {
-				if (typeof candidate !== "string" || !tiles[candidate] || tabIds.includes(candidate)) continue;
-				tabIds.push(candidate);
+			const ids = [id, ...(record && Array.isArray(record.tabIds) ? record.tabIds : [])];
+			for (const candidate of ids) {
+				if (typeof candidate !== "string" || !tiles[candidate] || seen.has(candidate)) continue;
+				seen.add(candidate);
+				carriedIds.push(candidate);
 			}
-			if (!tabIds.includes(id)) tabIds.unshift(id);
-			const active = typeof record.activeTabId === "string" && tabIds.includes(record.activeTabId)
-				? record.activeTabId : id;
-			floating[id] = {
-				x: record.x,
-				y: record.y,
-				width: Math.max(FLOATING_MIN_WIDTH, record.width),
-				height: Math.max(FLOATING_MIN_HEIGHT, record.height),
-				z: Math.max(1, Math.trunc(record.z)),
-				...(typeof record.originColumnId === "string" && record.originColumnId
-					? { originColumnId: record.originColumnId } : {}),
-				...(isFiniteNumber(record.index) ? { index: Math.max(0, Math.trunc(record.index)) } : {}),
-				...(typeof record.groupId === "string" && record.groupId ? { groupId: record.groupId } : {}),
-				tabIds,
-				activeTabId: active,
-				...(isFiniteNumber(record.tabIndex) ? { tabIndex: Math.max(0, Math.trunc(record.tabIndex)) } : {}),
-			};
 		}
 	}
-	const floatingIds = new Set<string>();
-	for (const [id, entry] of Object.entries(floating)) {
-		for (const tabId of floatingTabIds(id, entry)) floatingIds.add(tabId);
-	}
-	// Remove every floating tab id from every group; prune any group left empty.
-	for (const column of columns) {
-		column.groups = column.groups
-			.map((group) => ({ ...group, tabIds: group.tabIds.filter((id) => !floatingIds.has(id)) }))
-			.filter((group) => group.tabIds.length > 0)
-			.map((group) => floatingIds.has(group.activeTabId)
-				? { ...group, activeTabId: group.tabIds[group.tabIds.length - 1]! } : group);
-	}
+	const carried = new Set(carriedIds);
 
 	// One tile may appear in only one group: keep the first occurrence.
 	const placed = new Set<string>();
@@ -1669,14 +1275,19 @@ export function parseStudySpace(raw: string | null | undefined): StudySpaceState
 		}
 	}
 	// Orphans join the last group of the last column (creating one if needed).
+	// Floating tiles are excluded here: they get their own column below.
 	for (const id of Object.keys(tiles)) {
-		if (placed.has(id) || floatingIds.has(id)) continue;
+		if (placed.has(id) || carried.has(id)) continue;
 		let last = columns[columns.length - 1]!;
 		if (!last.groups.length) last.groups.push(makeGroup([], nextGroupId(last.groups)));
 		const group = last.groups[last.groups.length - 1]!;
 		group.tabIds.push(id);
 		placed.add(id);
 	}
+	// Every tile that was floating lands in ONE new column at the end. An id
+	// already docked (a corrupt record) stays where it is rather than doubling.
+	const migrated = carriedIds.filter((id) => !placed.has(id));
+	if (migrated.length) columns.push(makeColumn(nextColumnId(columns), columns, migrated));
 
 	const focused = typeof root.focusedTileId === "string" && tiles[root.focusedTileId]
 		? root.focusedTileId
@@ -1695,7 +1306,6 @@ export function parseStudySpace(raw: string | null | undefined): StudySpaceState
 		filesWidth: width,
 		filesCollapsed: typeof root.filesCollapsed === "boolean" ? root.filesCollapsed : false,
 		overviewOpen: typeof root.overviewOpen === "boolean" ? root.overviewOpen : false,
-		floating,
 	};
 }
 

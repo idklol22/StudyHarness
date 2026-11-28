@@ -218,7 +218,6 @@ describe("legacy parse and round-trip", () => {
 			filesWidth: 280,
 			filesCollapsed: false,
 			overviewOpen: false,
-			floating: {},
 		});
 		const s = parseStudySpace(raw);
 		assert.deepEqual(s.columns.map((column) => columnTileIds(column)), [["a"], ["b", "c"]]);
@@ -297,25 +296,6 @@ describe("newColumnPlacement", () => {
 });
 
 describe("review fixes", () => {
-	it("reorderTab and joinTab remove a re-docked id from floating", () => {
-		const base: StudySpaceState = {
-			...emptyStudySpace(),
-			columns: [{ id: "col-1", width: "full", split: 0.5, groups: [{ id: "g-1", tabIds: ["a"], activeTabId: "a" }] }],
-			tiles: { a: tile("a"), b: tile("b") },
-			floating: { b: { x: 10, y: 10, width: 300, height: 200, z: 1 } },
-		};
-		for (const action of [
-			{ type: "reorderTab" as const, id: "b", toGroupId: "g-1", index: 0 },
-			{ type: "joinTab" as const, id: "b", ontoId: "a" },
-		]) {
-			const next = studySpaceReducer(base, action);
-			assert.deepEqual(next.floating, {}, `${action.type} must undock the id`);
-			assert.deepEqual(assertLayoutInvariant(next), []);
-			assert.equal(Object.keys(next.floating).length, 0);
-		}
-		assert.ok(base.floating.b, "input state is never mutated");
-	});
-
 	it("stackInsertIndex shifts the slot for a source ahead of the target", () => {
 		const s = stateOf([{ id: "g-1", tabs: ["a", "b", "c"], active: "a" }], []);
 		// Dragging `a` before `c`: after removing `a`, `c` sits at index 1.

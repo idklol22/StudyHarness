@@ -14,15 +14,12 @@ import {
 	fillStripWidths,
 	FALLBACK_STRIP_WIDTH,
 	OVERVIEW_CARD_HEIGHT,
-	floatingTabIds,
 	overviewBoxes,
-	overviewFloatBoxes,
 	overviewScale,
 	overviewTarget,
 	studySpaceOverviewDropAction,
 	type OverviewColumnBox,
 	type OverviewDrop,
-	type OverviewFloatBox,
 	type StudySpaceAction,
 	type StudySpaceState,
 	type TileRef,
@@ -60,26 +57,8 @@ const DRAG_THRESHOLD = 5;
 const GAP = 12;
 const FALLBACK_TILE_WIDTH = 480;
 const FALLBACK_TILE_HEIGHT = 400;
-/** Second-row float cards share these constants with `overviewFloatBoxes`. */
-const FLOAT_CARD_WIDTH = 200;
-const FLOAT_CARD_HEIGHT = 48;
-const FLOAT_ROW_GAP = 28;
-const FLOAT_ROW_HEIGHT = FLOAT_CARD_HEIGHT;
-
 const finite = (value: number, fallback: number): number =>
 	Number.isFinite(value) && value > 0 ? value : fallback;
-
-/** The map key of the float carrying `id`, when the tile is floating. */
-function floatKeyFor(state: StudySpaceState, id: string): string | null {
-	if (state.floating[id]) return id;
-	return Object.entries(state.floating)
-		.find(([key, entry]) => floatingTabIds(key, entry).includes(id))?.[0] ?? null;
-}
-
-/** Any tab carried by a float counts as floating, not just the map key. */
-function isFloatingTile(state: StudySpaceState, id: string): boolean {
-	return floatKeyFor(state, id) !== null;
-}
 
 /** Resolve the live strip element from its pane without touching TileStrip. */
 function resolveStrip(pane: HTMLElement | null): HTMLElement | null {
@@ -180,15 +159,6 @@ export function Overview({ state, onDispatch, stripPaneRef, stripWidth: measured
 		return overviewBoxes(state, tileWidth, tileHeight, GAP, widths)
 			.filter((box) => box.tiles.length > 0);
 	}, [state, tileWidth, tileHeight, stripWidth]);
-	// 04-T143 review — floating cards are real drop targets. Boxes are computed
-	// by the same pure rule that positions them, so hit-testing needs no DOM
-	// measurement and a drop joins the target float instead of a random column.
-	const floatBoxes = useMemo(() => overviewFloatBoxes(
-		state, boxes, FLOAT_CARD_WIDTH, FLOAT_CARD_HEIGHT, GAP, FLOAT_ROW_GAP,
-	), [state, boxes]);
-	const floatingCards = floatBoxes
-		.map((box) => ({ box, tile: state.tiles[box.tabId] }))
-		.filter((entry): entry is { box: (typeof floatBoxes)[number]; tile: TileRef } => Boolean(entry.tile));
 	const scale = overviewScale(tileWidth, stripWidth || tileWidth);
 	const marker = drag ? markerFor(drop, boxes) : null;
 
@@ -205,14 +175,10 @@ export function Overview({ state, onDispatch, stripPaneRef, stripWidth: measured
 
 	const zoomTo = useCallback((id: string) => {
 		onDispatch({ type: "focus", id });
-		if (isFloatingTile(state, id)) {
-			// A carried tab has no `floating[id]` entry: raise its whole window.
-			onDispatch({ type: "raiseFloat", id: floatKeyFor(state, id)! });
-		}
 		onDispatch({ type: "setOverview", open: false });
 		// Let React commit the focus change before re-measuring the strip.
 		requestAnimationFrame(() => scrollFocusedIntoView(resolveStrip(stripPaneRef.current), id));
-	}, [onDispatch, stripPaneRef, state]);
+	}, [onDispatch, stripPaneRef]);
 
 	const closeTile = useCallback((id: string) => {
 		onDispatch({ type: "close", id });
@@ -242,7 +208,7 @@ export function Overview({ state, onDispatch, stripPaneRef, stripWidth: measured
 		if (!active.started && distance <= DRAG_THRESHOLD) return;
 		if (!(event.buttons & 1)) { onCardPointerUp(event); return; }
 		active.started = true;
-		const next = overviewTarget(contentPoint(event), boxes, GAP, floatBoxes);
+		const next = overviewTarget(contentPoint(event), boxes, GAP);
 		setDrop(next);
 		setDrag({ id: active.id, title: active.title, x: event.clientX + 12, y: event.clientY + 12 });
 	};
@@ -255,29 +221,7 @@ export function Overview({ state, onDispatch, stripPaneRef, stripWidth: measured
 			event.currentTarget.releasePointerCapture(event.pointerId);
 		}
 		if (active.started) {
-			if (drop.type === "float") {
-				// A second-row float card is a drop target in its own right:
-				// dockTile with ontoId joins its group, for both float and
-				// docked sources (the pure action decides the exact path).
-				onDispatch(studySpaceOverviewDropAction(state, active.id, drop));
-			} else if (isFloatingTile(state, active.id)) {
-				// A floating card dropped on a group joins that group's tabs;
-				// dropped on a column card (or its edge) it re-docks there.
-				const floatKey = floatKeyFor(state, active.id) ?? active.id;
-				if (drop.type === "tile") {
-					onDispatch({ type: "dockTile", id: floatKey, ontoId: drop.tileId });
-				} else {
-					const point = contentPoint(event);
-					const hit = drop.type === "column-edge"
-						? boxes[Math.max(0, Math.min(boxes.length - 1, drop.index))]
-						: boxes.find((box) => point.x >= box.x && point.x <= box.x + box.w);
-					const columnId = hit?.columnId ?? state.columns[0]?.id;
-					if (columnId) onDispatch({ type: "dockTile", id: floatKey, columnId, index: 0, newGroup: true });
-					else onDispatch({ type: "focus", id: active.id });
-				}
-			} else {
-				onDispatch(studySpaceOverviewDropAction(state, active.id, drop));
-			}
+			onDispatch(studySpaceOverviewDropAction(state, active.id, drop));
 		} else if (active.kind === "tile") {
 			// A click without a threshold focuses the tile and zooms back in.
 			zoomTo(active.id);
@@ -376,35 +320,6 @@ export function Overview({ state, onDispatch, stripPaneRef, stripWidth: measured
 						/>
 					)}
 					</div>
-					{floatingCards.length > 0 && (
-						<div
-							className={styles.overviewFloatRow}
-							data-testid="overview-floating-row"
-							style={{ height: FLOAT_ROW_HEIGHT }}
-						>
-							<span className={styles.overviewFloatLabel}>Floating windows</span>
-							{floatingCards.map(({ box, tile }) => (
-								<div
-									key={tile.id}
-									className={`${styles.overviewFloatCard} ${focused === tile.id ? styles.overviewTileFocused : ""}`}
-									data-overview-tile-id={tile.id}
-									data-overview-floating="true"
-									style={{
-										left: box.x, top: 0,
-										width: box.w, height: box.h,
-									}}
-									onPointerDown={(event) => onCardPointerDown(event, {
-										id: tile.id, kind: "tile", title: tile.title,
-									})}
-									onPointerMove={onCardPointerMove}
-									onPointerUp={onCardPointerUp}
-									onPointerCancel={onCardPointerUp}
-								>
-									<span className={styles.overviewTileTitle} title={tile.title}>{tile.title}</span>
-								</div>
-							))}
-						</div>
-					)}
 				</div>
 			</div>
 			{drag && (

@@ -108,7 +108,6 @@ const state: StudySpaceState = {
 	filesWidth: 280,
 	filesCollapsed: false,
 	overviewOpen: false,
-	floating: {},
 };
 const library = { subjects: [], files: [], materials: [] } as unknown as Parameters<typeof TileStrip>[0]["library"];
 
