@@ -6,7 +6,8 @@ export * from "./kinds.ts";
 export * from "./layout.ts";
 /** 02-T141 — pure empty-column pruning + strip-fill maths (no DOM, no React). */
 export * from "./fill.ts";
-/** T139 — pure ws-* shortcut mapping + follow-up/float helpers. */
+/** T139 + 04-T143 — pure ws-* shortcut mapping, follow-up/float helpers and
+ *  the `floatingDecision` pointer-drag rule (all re-exported here). */
 export * from "./shortcuts.ts";
 /** T129 — pure block model, serializers, slash commands and typing shortcuts. */
 export * from "./markdown-blocks.ts";

@@ -14,7 +14,9 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, ty
 import {
 	FileTextIcon,
 	LayersIcon,
+	Maximize2Icon,
 	MessageSquareIcon,
+	Minimize2Icon,
 	PanelLeftIcon,
 	PresentationIcon,
 	XIcon,
@@ -44,6 +46,10 @@ export interface TileWindowProps {
 	onSetActiveTab?: (tabId: string) => void;
 	onCloseTab?: (tabId: string) => void;
 	onReorderTab?: (tabId: string, toIndex: number) => void;
+	/** 04-T143 — pull a tab out of this group into its own floating window. */
+	onTabFloat?: (tabId: string, point: { x: number; y: number }, start: { x: number; y: number }) => void;
+	/** 04-T143 — drop a tab from another group/float onto this tab bar. */
+	onTabDockOn?: (tabId: string, ontoId: string) => void;
 	onFocus: () => void;
 	onClose: () => void;
 	onCycleWidth: () => void;
@@ -56,6 +62,8 @@ export interface TileWindowProps {
 	onTitlePointerUp: (event: ReactPointerEvent<HTMLDivElement>) => void;
 	/** T139 — set on a floating tile: the shell owns drag, dock and resize. */
 	floating?: boolean;
+	/** The title-bar toggle: float a docked tile, dock a floating one. */
+	onFloat?: () => void;
 	onDock?: () => void;
 	onRaise?: () => void;
 	/** T140 — the handle's direction is passed to the shell's resize gesture. */
@@ -84,6 +92,9 @@ const CORNER_HANDLES: readonly { edge: FloatEdge; className: string }[] = [
 
 export const floatResizeTestId = (edge: FloatEdge, tileId: string): string => `float-resize-${edge}-${tileId}`;
 
+/** A tab-drag past this distance leaves the group as a float. */
+const DRAG_THRESHOLD = 5;
+
 const MENU_ITEMS = [
 	{ label: "Move to new column", action: "new" },
 	{ label: "Stack with previous", action: "stack" },
@@ -93,12 +104,15 @@ const MENU_ITEMS = [
 
 /** One Chrome-style tab: icon + truncated title + close ×, with middle-click close. */
 function TabButton({
-	info, active, onSelect, onClose,
+	info, active, onSelect, onClose, onTabPointerDown, onTabPointerMove, onTabPointerUp,
 }: {
 	info: TileRef;
 	active: boolean;
 	onSelect: (id: string) => void;
 	onClose: (id: string) => void;
+	onTabPointerDown: (event: ReactPointerEvent<HTMLDivElement>, id: string) => void;
+	onTabPointerMove: (event: ReactPointerEvent<HTMLDivElement>) => void;
+	onTabPointerUp: (event: ReactPointerEvent<HTMLDivElement>) => void;
 }) {
 	const Icon = kindIcon(info.kind);
 	const id = info.id;
@@ -115,6 +129,10 @@ function TabButton({
 				event.dataTransfer?.setData("text/tab-id", id);
 				event.dataTransfer?.setData("text/plain", id);
 			}}
+			onPointerDown={(event) => onTabPointerDown(event, id)}
+			onPointerMove={onTabPointerMove}
+			onPointerUp={onTabPointerUp}
+			onPointerCancel={onTabPointerUp}
 			onClick={(event: ReactMouseEvent<HTMLDivElement>) => {
 				if (event.button === 0) onSelect(id);
 			}}
@@ -139,16 +157,32 @@ function TabButton({
 
 export function TileWindow({
 	tile, focused, subject, tabs, activeTabId, groupId,
-	onSetActiveTab, onCloseTab, onReorderTab,
+	onSetActiveTab, onCloseTab, onReorderTab, onTabFloat, onTabDockOn,
 	onFocus, onClose, onCycleWidth, onMoveNewColumn, onStackPrevious,
 	onSetState, onOpenTile,
 	onTitlePointerDown, onTitlePointerMove, onTitlePointerUp,
-	floating, onDock, onRaise,
+	floating, onFloat, onDock, onRaise,
 	onResizePointerDown, onResizePointerMove, onResizePointerUp,
 	onRaisePointerDown,
 }: TileWindowProps) {
 	const [menuOpen, setMenuOpen] = useState(false);
 	const menuRoot = useRef<HTMLDivElement | null>(null);
+	const tabGesture = useRef<{ id: string; pointerId: number; x: number; y: number; started: boolean } | null>(null);
+
+	const onTabDown = (event: ReactPointerEvent<HTMLDivElement>, id: string) => {
+		if (event.button !== 0) return;
+		tabGesture.current = { id, pointerId: event.pointerId, x: event.clientX, y: event.clientY, started: false };
+	};
+	const onTabMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+		const gesture = tabGesture.current;
+		if (!gesture || gesture.pointerId !== event.pointerId || !(event.buttons & 1)) return;
+		if (Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) > DRAG_THRESHOLD) gesture.started = true;
+	};
+	const onTabUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+		const gesture = tabGesture.current;
+		tabGesture.current = null;
+		if (gesture?.started) onTabFloat?.(gesture.id, { x: event.clientX, y: event.clientY }, { x: gesture.x, y: gesture.y });
+	};
 
 	useEffect(() => {
 		if (!menuOpen) return;
@@ -210,14 +244,30 @@ export function TileWindow({
 			onPointerDown={onFocus}
 		>
 			{showTabs && (
-				<div className={styles.tabStrip} role="tablist" aria-label="Open tabs">
-					{tabs!.map((info, index) => (
+				<div
+					className={styles.tabStrip}
+					role="tablist"
+					aria-label="Open tabs"
+					data-tab-bar-id={groupId ?? tile.id}
+					onDragOver={(event) => { if (onTabDockOn) event.preventDefault(); }}
+					onDrop={(event) => {
+						if (!onTabDockOn) return;
+						event.preventDefault();
+						const dragged = event.dataTransfer?.getData("text/tab-id")
+							|| event.dataTransfer?.getData("text/plain");
+						if (dragged && dragged !== activeTabId) onTabDockOn(dragged, activeTabId ?? tile.id);
+					}}
+				>
+					{tabs!.map((info) => (
 						<TabButton
 							key={info.id}
 							info={info}
 							active={activeTabId === info.id}
 							onSelect={(id) => onSetActiveTab?.(id)}
 							onClose={(id) => onCloseTab?.(id)}
+							onTabPointerDown={onTabDown}
+							onTabPointerMove={onTabMove}
+							onTabPointerUp={onTabUp}
 						/>
 					))}
 				</div>
@@ -242,6 +292,18 @@ export function TileWindow({
 				<Icon size={14} className={styles.titleIcon} aria-hidden="true" />
 				<span className={styles.title} title={tile.title}>{tile.title}</span>
 				<span className={styles.titleSpacer} />
+				<button
+					type="button"
+					className={`${styles.titleButton} ${styles.floatToggle}`}
+					aria-label={floating ? "Dock window" : "Float window"}
+					title={floating ? "Dock window" : "Float window"}
+					onPointerDown={(event) => event.stopPropagation()}
+					onClick={floating ? onDock : onFloat}
+				>
+					{floating
+						? <Minimize2Icon size={14} aria-hidden="true" />
+						: <Maximize2Icon size={14} aria-hidden="true" />}
+				</button>
 				<button
 					type="button"
 					className={styles.titleButton}

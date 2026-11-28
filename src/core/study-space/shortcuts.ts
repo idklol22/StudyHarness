@@ -8,6 +8,8 @@
 import {
 	COLUMN_FRACTIONS,
 	COLUMN_MIN_WIDTH,
+	FLOATING_MIN_HEIGHT,
+	FLOATING_MIN_WIDTH,
 	clampColumnWidth,
 	SPLIT_MAX,
 	SPLIT_MIN,
@@ -96,6 +98,87 @@ export function floatSnapEdgeForDrag(
 	if (Math.abs(pointer.x - (bounds.x + bounds.width)) <= margin) return "right";
 	if (Math.abs(pointer.y - bounds.y) <= margin) return "top";
 	return null;
+}
+
+/** Pure pointer-drag outcome for a docked or floating tile window.
+ *  `start` is the pointerdown point, `point` the current/up point and `view`
+ *  the strip's viewport rectangle. No DOM, no state: the shell owns the
+ *  measured rect and the reducer action. */
+export interface FloatDragGesture {
+	id: string;
+	start: { x: number; y: number };
+	point: { x: number; y: number };
+	started: boolean;
+	threshold?: number;
+	shiftKey: boolean;
+	buttons: number;
+}
+
+export type FloatingDecision =
+	| { kind: "none" }
+	| { kind: "move"; x: number; y: number }
+	| { kind: "dock"; edge: "top"; targetColumnId?: string }
+	| { kind: "float"; x: number; y: number; width: number; height: number };
+
+export interface FloatingDecisionOptions {
+	/** Snap band at the strip's top edge. Defaults to 24px. */
+	snapMargin?: number;
+	/** A docked tile can be pulled out into a new float; a floating tile just moves. */
+	wasDocked: boolean;
+}
+
+/** Viewport rectangle of the strip in client coordinates. */
+export interface FloatingDecisionView {
+	left: number;
+	top: number;
+	width: number;
+	height: number;
+}
+
+const DECISION_THRESHOLD = 5;
+const DECISION_SNAP_MARGIN = 24;
+const finitePoint = (point: { x: number; y: number } | undefined): boolean =>
+	Boolean(point) && Number.isFinite(point!.x) && Number.isFinite(point!.y);
+
+/**
+ * Resolve a title-bar/tab pointer gesture into one of the four float outcomes.
+ * Hover (no primary button) and sub-threshold movement are ignored; Shift
+ * disables the only snap (TOP). A docked tile dragged beyond the strip bounds
+ * becomes a float whose frame keeps the pointer's grab offset; a floating tile
+ * stays exactly where it was dropped. Left/right/bottom never snap.
+ */
+export function floatingDecision(
+	gesture: FloatDragGesture,
+	view: FloatingDecisionView,
+	opts: FloatingDecisionOptions,
+): FloatingDecision {
+	if (!gesture || !finitePoint(gesture.start) || !finitePoint(gesture.point)
+		|| !view || !finitePoint({ x: view.left, y: view.top })
+		|| !Number.isFinite(view.width) || !Number.isFinite(view.height)) return { kind: "none" };
+	if (!(gesture.buttons & 1)) return { kind: "none" };
+	const threshold = Number.isFinite(gesture.threshold) ? Math.max(0, gesture.threshold!) : DECISION_THRESHOLD;
+	if (Math.hypot(gesture.point.x - gesture.start.x, gesture.point.y - gesture.start.y) <= threshold) {
+		return { kind: "none" };
+	}
+	const margin = Number.isFinite(opts?.snapMargin) ? Math.max(0, opts!.snapMargin!) : DECISION_SNAP_MARGIN;
+	if (!gesture.shiftKey && Math.abs(gesture.point.y - view.top) <= margin) {
+		return { kind: "dock", edge: "top" };
+	}
+	if (!opts?.wasDocked) {
+		return { kind: "move", x: gesture.point.x, y: gesture.point.y };
+	}
+	const outside = gesture.point.x < view.left || gesture.point.x > view.left + view.width
+		|| gesture.point.y < view.top || gesture.point.y > view.top + view.height;
+	if (!outside) return { kind: "none" };
+	// The grab offset is measured from the strip rect (the docked frame's
+	// stand-in): pointer - (start - view.origin), clamped into the viewport.
+	return {
+		kind: "float",
+		x: Math.max(0, gesture.point.x - (gesture.start.x - view.left)),
+		y: Math.max(0, gesture.point.y - (gesture.start.y - view.top)),
+		width: Math.max(FLOATING_MIN_WIDTH, view.width),
+		height: Math.max(FLOATING_MIN_HEIGHT, view.height),
+	};
 }
 
 /** Column holding a tile, or the remembered origin when it is floating. */

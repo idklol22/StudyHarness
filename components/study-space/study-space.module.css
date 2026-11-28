@@ -514,9 +514,9 @@
 
 .titleButton {
 	display: flex;
-	width: 24px;
-	height: 24px;
-	flex: 0 0 24px;
+	width: 26px;
+	height: 26px;
+	flex: 0 0 26px;
 	align-items: center;
 	justify-content: center;
 	padding: 0;
@@ -535,6 +535,12 @@
 .titleButton:focus-visible {
 	outline: 2px solid var(--color-ring);
 	outline-offset: -2px;
+}
+
+/* 04-T143 — the title-bar float/dock toggle reuses .titleButton's 26px
+   geometry, accent hover and focus ring; this hook is its stable class. */
+.floatToggle {
+	color: var(--color-muted-foreground);
 }
 
 .body {
@@ -649,9 +655,7 @@
 
 .overviewContent {
 	position: relative;
-	display: flex;
-	align-items: flex-start;
-	gap: 12px;
+	display: block;
 	transform: scale(var(--overview-scale, 1));
 	transform-origin: top left;
 	transition: transform 250ms cubic-bezier(.2,.7,.2,1);
@@ -663,6 +667,51 @@
 	.overviewContent {
 		transition: none;
 	}
+}
+
+/* 04-T143 — columns form the first row, floating windows a second row. */
+.overviewColumnRow {
+	position: relative;
+	display: flex;
+	align-items: flex-start;
+	gap: 12px;
+	width: max-content;
+}
+
+.overviewFloatRow {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	min-width: 0;
+	margin-top: 16px;
+}
+
+.overviewFloatLabel {
+	flex: 0 0 auto;
+	font-size: 10px;
+	text-transform: uppercase;
+	letter-spacing: .08em;
+	color: var(--color-muted-foreground);
+}
+
+.overviewFloatCard {
+	display: flex;
+	width: 200px;
+	height: 48px;
+	flex: 0 0 200px;
+	align-items: center;
+	overflow: hidden;
+	padding: 0 10px;
+	border: 1px solid var(--color-border);
+	border-radius: 8px;
+	background: var(--color-card);
+	cursor: pointer;
+	touch-action: none;
+	user-select: none;
+}
+
+.overviewFloatCard:hover {
+	border-color: var(--color-accent);
 }
 
 .overviewColumn {
@@ -1060,6 +1109,11 @@
 
 /* ---- Narrow: the panel floats over the tile strip instead of splitting it ---- */
 @media (max-width: 719px) {
+	/* Floating windows stay in the viewport but never cover the Files rail. */
+	.floatingShell {
+		z-index: 19 !important;
+	}
+
 	.expanded {
 		position: absolute;
 		top: 0;
@@ -1132,7 +1186,7 @@
 	cursor: grab;
 }
 
-/* T140 — eight resize handles: 8px edges, 12px corners. Edges render first,
+/* 04-T143 — eight 6px resize grips (4 edges + 4 corners). Edges render first,
    corners last (higher z) so a corner wins where two hit areas overlap. */
 .floatResizeHandle {
 	position: absolute;
@@ -1142,40 +1196,40 @@
 
 .floatResizeN {
 	top: 0;
-	right: 8px;
-	left: 8px;
-	height: 8px;
+	right: 6px;
+	left: 6px;
+	height: 6px;
 	cursor: ns-resize;
 }
 
 .floatResizeS {
-	right: 8px;
+	right: 6px;
 	bottom: 0;
-	left: 8px;
-	height: 8px;
+	left: 6px;
+	height: 6px;
 	cursor: ns-resize;
 }
 
 .floatResizeE {
-	top: 8px;
+	top: 6px;
 	right: 0;
-	bottom: 8px;
-	width: 8px;
+	bottom: 6px;
+	width: 6px;
 	cursor: ew-resize;
 }
 
 .floatResizeW {
-	top: 8px;
-	bottom: 8px;
+	top: 6px;
+	bottom: 6px;
 	left: 0;
-	width: 8px;
+	width: 6px;
 	cursor: ew-resize;
 }
 
 .floatResizeCorner {
 	z-index: 4;
-	width: 12px;
-	height: 12px;
+	width: 6px;
+	height: 6px;
 }
 
 .floatResizeNE {
