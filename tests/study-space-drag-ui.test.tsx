@@ -275,6 +275,28 @@ describe("T153 — pointer drag start, feedback and commit", () => {
 		}
 	});
 
+	it("finishing a drag unfreezes only the strips this gesture froze", async () => {
+		const view = await mount(() => targets.center, () => {});
+		try {
+			// A different strip may be live in another gesture; a blanket sweep
+			// would drop its freeze and let iframes/canvases eat its pointerup.
+			const other = win.document.createElement("div");
+			other.setAttribute("data-dnd-strip", "");
+			other.setAttribute("data-dnd-active", "true");
+			win.document.body.appendChild(other);
+			const own = view.tab.closest<HTMLElement>("[data-dnd-strip]")!;
+			await act(async () => { view.begin(tabSource); });
+			await view.move(24);
+			assert.equal(own.getAttribute("data-dnd-active"), "true", "the gesture froze its own strip");
+			await view.up(24);
+			assert.equal(own.getAttribute("data-dnd-active"), null, "the gesture unfroze its own strip");
+			assert.equal(other.getAttribute("data-dnd-active"), "true", "a different live strip stays frozen");
+			other.remove();
+		} finally {
+			await view.unmount();
+		}
+	});
+
 	it("the source tab dims while dragging and recovers afterwards", async () => {
 		const view = await mount(() => targets.tabbar, () => {});
 		try {

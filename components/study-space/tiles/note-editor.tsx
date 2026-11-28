@@ -897,9 +897,11 @@ export function MarkdownEditor({
 				onClick={(event) => {
 					// An empty note's sole block renders no Markdown, so it has no
 					// hit area of its own. Clicks that land on the container (or on
-					// the pointer-transparent placeholder) still focus its first
-					// editable block instead of silently doing nothing.
-					if (event.target === event.currentTarget) focusBlock(0);
+					// the pointer-transparent placeholder) focus its first editable
+					// block. In a non-empty note the empty space below the last
+					// block is left alone — jumping back to block 0 there would
+					// yank the caret to the top of the document.
+					if (empty && event.target === event.currentTarget) focusBlock(0);
 				}}
 			>
 				<div className={`${styles.placeholder} ${empty ? "" : styles.placeholderHidden}`} data-testid="note-placeholder">{PLACEHOLDER}</div>

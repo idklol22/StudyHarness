@@ -100,6 +100,8 @@ export function NoteTile({ tile, setState, openTile, library }: TileComponentPro
 	/** Last text we believe is on disk — the baseline the guard protects. */
 	const savedRef = useRef("");
 	const clearedRef = useRef(false);
+	/** Keystrokes made while a library load is in flight; promoted when it resolves. */
+	const editedWhileLoading = useRef(false);
 	const createdHere = useRef(false);
 	const fileIdRef = useRef(tileFileId ?? stateFileId);
 	fileIdRef.current = tileFileId ?? stateFileId;
@@ -203,8 +205,11 @@ export function NoteTile({ tile, setState, openTile, library }: TileComponentPro
 		setStatus("idle");
 		setUndo(undefined);
 		if (timer.current !== undefined) window.clearTimeout(timer.current);
-		// Loading drafts are kept in the layout but never saved (guard + no timer).
+		// Loading drafts are kept in the layout but never saved yet. Remember
+		// that the learner edited so the resolved load can promote the draft
+		// instead of replacing those keystrokes with the fetched text.
 		if (loadStateRef.current === "ready") timer.current = window.setTimeout(() => { void saveNow(); }, AUTOSAVE_MS);
+		else editedWhileLoading.current = true;
 	}, [saveNow, setState]);
 	commitRef.current = commit;
 
@@ -241,7 +246,19 @@ export function NoteTile({ tile, setState, openTile, library }: TileComponentPro
 					// arrived in tile state (the notes folder / generated notes).
 					const stateDraft = markdownRef.current;
 					const usable = text.trim() === "" && stateDraft.trim() !== "" ? stateDraft : text;
+					// The fetched text seeds the guard even when the learner typed
+					// during the load: a blank draft must not overwrite the file.
 					savedRef.current = usable;
+					if (editedWhileLoading.current) {
+						// The draft typed while loading is authoritative. Keep it in
+						// the editor and persist it now that the guard can allow a
+						// write; the on-disk baseline stays the fetched text.
+						editedWhileLoading.current = false;
+						loadStateRef.current = "ready";
+						void saveNow();
+						setLoadState("ready");
+						return;
+					}
 					markdownRef.current = usable;
 					setMarkdown(usable);
 					setLoadState("ready");
@@ -250,6 +267,11 @@ export function NoteTile({ tile, setState, openTile, library }: TileComponentPro
 				// Notes-folder and generated notes carry their text in tile state.
 				if (markdownRef.current.trim() !== "") {
 					savedRef.current = markdownRef.current;
+					if (editedWhileLoading.current) {
+						editedWhileLoading.current = false;
+						loadStateRef.current = "ready";
+						void saveNow();
+					}
 					setLoadState("ready");
 					return;
 				}

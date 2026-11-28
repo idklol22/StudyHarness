@@ -77,6 +77,8 @@ interface Gesture {
 	origin: Point;
 	started: boolean;
 	element: Element | null;
+	/** Strips this gesture actually froze; only these may be unfrozen on finish. */
+	frozenStrips: Element[];
 }
 
 const idle = (): DragSnapshot => ({
@@ -118,20 +120,21 @@ export function useWorkspaceDrag({
 		}
 		const strip = active.element.closest("[data-dnd-strip]")
 			?? document.querySelector<HTMLElement>("[data-dnd-strip]");
-		strip?.setAttribute("data-dnd-active", "true");
+		if (strip) {
+			strip.setAttribute("data-dnd-active", "true");
+			if (!active.frozenStrips.includes(strip)) active.frozenStrips.push(strip);
+		}
 	}, []);
 
 	const unmarkDragging = useCallback((active: Gesture | null) => {
 		if (!active?.element) return;
 		active.element.removeAttribute("data-drag-source");
 		if (active.element instanceof HTMLElement) active.element.style.removeProperty("opacity");
-		// Clear every strip, not just the one reachable from the source: a
-		// re-rendered strip can leave the old node detached while the live one
-		// still carries the attribute and freezes every tile body's pointer
-		// events. Idempotent, so overlapping gestures cannot strand it.
-		for (const node of document.querySelectorAll("[data-dnd-active]")) {
-			node.removeAttribute("data-dnd-active");
-		}
+		// Unfreeze only the strips this gesture froze. A blanket sweep of every
+		// `[data-dnd-active]` would release a different strip that is still live
+		// in another gesture, letting iframes/canvases swallow its pointer events.
+		for (const strip of active.frozenStrips) strip.removeAttribute("data-dnd-active");
+		active.frozenStrips.length = 0;
 		if (typeof active.element.releasePointerCapture === "function") {
 			try { active.element.releasePointerCapture(active.pointerId); } catch { /* already released */ }
 		}
@@ -202,7 +205,7 @@ export function useWorkspaceDrag({
 		// handle. Real handlers only forward tab/title-bar pointerdowns, but a
 		// stray bubbled event must not freeze the tile we are trying to type in.
 		if (typeof element?.closest === "function"
-			&& element.closest("[data-dnd-tile-body], [data-dnd-no-drag]")) return;
+			&& element.closest("[data-dnd-tile-body], [data-dnd-no-drag], [data-lh-note-editor]")) return;
 		event.preventDefault?.();
 		if (element && typeof element.setPointerCapture === "function") {
 			try { element.setPointerCapture(event.pointerId); } catch { /* test DOMs may not implement capture */ }
@@ -210,7 +213,7 @@ export function useWorkspaceDrag({
 		gesture.current = {
 			source, pointerId: event.pointerId,
 			origin: { x: event.clientX, y: event.clientY },
-			started: false, element,
+			started: false, element, frozenStrips: [],
 		};
 		setDrag({ source, pointer: { x: event.clientX, y: event.clientY }, target: { kind: "none" }, geometry: null, started: false });
 	}, []);

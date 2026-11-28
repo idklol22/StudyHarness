@@ -24,6 +24,7 @@ registerHooks({
 
 const { NoteTile } = await import("../components/study-space/tiles/note-tile.tsx");
 const { useWorkspaceDrag } = await import("../components/study-space/use-workspace-drag.tsx");
+const { MaterialReader } = await import("../components/study/material-reader.tsx");
 
 const dom = parseHTML("<html><body></body></html>");
 const globals = globalThis as Record<string, unknown>;
@@ -40,6 +41,8 @@ before(async () => {
 		Node: dom.window.Node,
 		HTMLTextAreaElement: dom.window.HTMLTextAreaElement,
 		CustomEvent: dom.window.CustomEvent,
+		// next/link's prefetch shim reads `self.setTimeout` for idle callbacks.
+		self: globalThis,
 		IS_REACT_ACT_ENVIRONMENT: true,
 		requestAnimationFrame: (callback: FrameRequestCallback) => { callback(0); return 0; },
 		cancelAnimationFrame: () => {},
@@ -119,6 +122,16 @@ function mount(tile: TileRef, library?: Library) {
 			openTile() {},
 			library,
 		}));
+	});
+}
+
+/** Mount the subject reader's Edit mode host (the shared `afterEach` tears it down). */
+function mountReader(materialId: string) {
+	host = document.createElement("div");
+	document.body.append(host);
+	root = createRoot(host);
+	act(() => {
+		root!.render(createElement(MaterialReader, { subjectId: "s1", materialId }));
 	});
 }
 
@@ -372,6 +385,48 @@ describe("T157 load guard and pointer safety", () => {
 		assert.match(host.textContent ?? "", /Loaded heading/);
 	});
 
+	it("keeps keystrokes typed during an in-flight load instead of losing them to the fetched text", async () => {
+		let release!: (value: Response) => void;
+		calls = [];
+		globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => {
+			const url = String(input);
+			calls.push({ url, method: init?.method ?? "GET", ...(typeof init?.body === "string" ? { body: init.body } : {}) });
+			if (url === "/api/study/library") return json({ library: libraryOf([libraryMaterial]) });
+			if (/\/api\/study\/pages\/mat_lib\/1\?format=text$/.test(url)) {
+				return new Promise<Response>((resolve) => { release = resolve; });
+			}
+			return json({ text: "" });
+		};
+		mount({ id: "g1b", kind: "note", subjectId: "s1", title: "Notes", fileId: "mat_lib", state: {} });
+		for (let attempt = 0; attempt < 10 && typeof release !== "function"; attempt++) {
+			await act(async () => { await Promise.resolve(); });
+		}
+		assert.equal(typeof release, "function", "the page fetch is in flight");
+
+		// The surface stays mounted while loading, so the learner can type into
+		// the empty block even though the fetched text has not arrived yet.
+		const block = host.querySelector<HTMLElement>('[data-focus-block="0"]');
+		assert.ok(block, "the empty draft is an editable block while loading");
+		await act(async () => { block!.dispatchEvent(new dom.window.Event("click", { bubbles: true })); });
+		const area = host.querySelector<HTMLTextAreaElement>('[data-editor-key="b0"]');
+		assert.ok(area, "a textarea accepts keystrokes during the load");
+		const propsKey = Object.keys(area!).find((key) => key.startsWith("__reactProps"));
+		const props = (area as unknown as Record<string, Record<string, (...args: unknown[]) => void>>)[propsKey!];
+		await act(async () => { props!.onChange!({ target: { value: "Typed while loading" } }); });
+		assert.equal(saves().length, 0, "no save goes out while the load is pending");
+
+		// Resolving the fetch must promote the typed draft, not replace it.
+		await act(async () => { release(json({ text: "# Loaded heading" })); });
+		await flush();
+		assert.equal(host.querySelector('[data-testid="note-loading"]'), null, "the guard reaches ready");
+		assert.match(host.textContent ?? "", /Typed while loading/, "the typed draft survives the load");
+		assert.doesNotMatch(host.textContent ?? "", /Loaded heading/, "fetched text does not overwrite the draft");
+		assert.ok(
+			saves().some((call) => JSON.parse(call.body ?? "{}").text === "Typed while loading"),
+			"the draft is persisted once the guard allows a write",
+		);
+	});
+
 	it("treats an empty new note as ready without a network load", async () => {
 		stubFetch(libraryOf([]), {});
 		mount({ id: "g2", kind: "note", subjectId: "s1", title: "New note", state: {} });
@@ -380,6 +435,17 @@ describe("T157 load guard and pointer safety", () => {
 		await flush();
 		assert.equal(host.querySelector('[data-testid="note-loading"]'), null);
 		assert.equal(saves().length, 0);
+	});
+
+	it("clicking empty space in a non-empty note does not jump the caret to block 0", async () => {
+		stubFetch(libraryOf([libraryMaterial]), libraryPages);
+		mount({ id: "g3a", kind: "note", subjectId: "s1", title: "Notes", fileId: "mat_lib", state: {} });
+		await flush();
+		assert.ok(host.querySelector('[data-focus-block="0"]'), "the note has a rendered first block");
+		const blocks = host.querySelector<HTMLElement>(".blocks");
+		assert.ok(blocks, "the editor renders its blocks container");
+		await act(async () => { blocks!.dispatchEvent(new dom.window.Event("click", { bubbles: true })); });
+		assert.equal(host.querySelector('[data-editor-key="b0"]'), null, "the container click does not focus block 0 in a non-empty note");
 	});
 
 	it("a pointerdown inside the note body does not start a tile drag", async () => {
@@ -429,5 +495,65 @@ describe("T157 load guard and pointer safety", () => {
 		assert.equal(apiRef.current!.drag.source, null, "no drag is armed from a note body");
 		await act(async () => { rootDrag.unmount(); });
 		hostDrag.remove();
+	});
+});
+
+/** T157 step 3 — the shared editor changes apply to the subject reader's Edit mode too. */
+describe("reader Edit mode", () => {
+	const readerMaterial = material("mat_reader", "Reader note.md", 1);
+
+	it("mounts an editable textarea, keeps the load/save guard, and stops pointerdown before a drag", async () => {
+		const loaded = "Reader loaded body";
+		stubFetch(libraryOf([readerMaterial]), { mat_reader: { 1: loaded } });
+		mountReader("mat_reader");
+		await flush();
+		assert.match(host.textContent ?? "", /Reader loaded body/, "the note text is loaded before Edit is offered");
+		const edit = host.querySelector<HTMLElement>('[data-testid="note-edit"]');
+		assert.ok(edit, "the reader offers Edit once its text has arrived");
+		await act(async () => { edit!.dispatchEvent(new dom.window.Event("click", { bubbles: true })); });
+		await flush();
+
+		const editor = host.querySelector<HTMLElement>('[data-testid="note-editor"]');
+		assert.ok(editor, "the reader's Edit mode mounts the shared Markdown editor");
+		assert.ok(editor!.hasAttribute("data-lh-note-editor"), "the editor carries the drag guard marker");
+		const block = host.querySelector<HTMLElement>('[data-focus-block="0"]');
+		assert.ok(block, "the loaded prose is an editable block");
+		await act(async () => { block!.dispatchEvent(new dom.window.Event("click", { bubbles: true })); });
+		const area = host.querySelector<HTMLTextAreaElement>('[data-editor-key="b0"]');
+		assert.ok(area, "an editable textarea appears in the reader");
+		if (!area!.value) area!.value = area!.defaultValue;
+		assert.match(area!.value, /Reader loaded body/);
+
+		// The shared guard still refuses a write made before load is ready, and
+		// an unforced blank draft may not overwrite the loaded reader text.
+		assert.deepEqual(
+			noteSaveDecision({ loadState: "loading", saved: loaded, next: "premature write" }),
+			{ save: false, reason: "loading" },
+		);
+		const propsKey = Object.keys(area!).find((key) => key.startsWith("__reactProps"));
+		const props = (area as unknown as Record<string, Record<string, (...args: unknown[]) => void>>)[propsKey!];
+		assert.equal(typeof props?.onChange, "function");
+		await act(async () => { props!.onChange!({ target: { value: "" } }); });
+		await act(async () => { await new Promise((resolve) => setTimeout(resolve, 700)); });
+		assert.equal(saves().length, 0, "the reader's guard blocks a blank overwrite of a loaded note");
+
+		// A pointerdown inside the reader editor must not arm a tile drag.
+		const strip = document.createElement("div");
+		strip.setAttribute("data-dnd-strip", "");
+		const body = document.createElement("div");
+		body.setAttribute("data-dnd-tile-body", "");
+		body.append(host);
+		strip.append(body);
+		document.body.append(strip);
+		let bubbled = 0;
+		strip.addEventListener("pointerdown", () => { bubbled++; });
+		const down = new dom.window.Event("pointerdown", { bubbles: true, cancelable: true });
+		Object.defineProperties(down, {
+			clientX: { value: 12 }, clientY: { value: 12 }, pointerId: { value: 1 }, button: { value: 0 },
+		});
+		await act(async () => { editor!.dispatchEvent(down); });
+		assert.equal(bubbled, 0, "the reader editor stops pointerdown before a drag handle can see it");
+		assert.equal(strip.hasAttribute("data-dnd-active"), false);
+		strip.remove();
 	});
 });
