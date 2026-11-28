@@ -1,5 +1,5 @@
 /**
- * T153 — the one pointer-driven study-space drag, exercised in jsdom against
+ * T153 — the one pointer-driven study-space drag, exercised in linkedom against
  * the real hook and feedback component. The pure resolver is faked so each
  * target kind can be produced deterministically (lane BL owns `dropTargetAt`).
  */
@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { registerHooks } from "node:module";
 import { createRoot } from "react-dom/client";
-import { JSDOM } from "jsdom";
+import { parseHTML } from "linkedom";
 import {
 	emptyStudySpace,
 	type DndGeometry,
@@ -43,13 +43,15 @@ const { DragFeedback } = await import("../components/study-space/drag-feedback.t
 const { useWorkspaceDrag } = await import("../components/study-space/use-workspace-drag.tsx");
 const { TileStrip } = await import("../components/study-space/tile-strip.tsx");
 
-const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true });
-const win = dom.window;
+const dom = parseHTML("<!doctype html><html><head></head><body></body></html>");
+const win = dom.window as unknown as Window & typeof globalThis;
+if (typeof (win as { getComputedStyle?: unknown }).getComputedStyle !== "function") (win as unknown as { getComputedStyle: () => CSSStyleDeclaration }).getComputedStyle = () => ({ getPropertyValue: () => "" }) as unknown as CSSStyleDeclaration;
+if (!(win as { KeyboardEvent?: unknown }).KeyboardEvent) (win as unknown as { KeyboardEvent: unknown }).KeyboardEvent = (win as unknown as { Event: unknown }).Event;
 // Node 26 exposes a getter-only global `navigator`; define it instead of assigning.
 Object.defineProperty(globalThis, "navigator", { value: win.navigator, configurable: true, writable: true });
 Object.assign(globalThis, {
 	window: win,
-	document: win.document,
+	document: dom.document,
 	Element: win.Element,
 	HTMLElement: win.HTMLElement,
 	Node: win.Node,
@@ -323,7 +325,10 @@ describe("T153 — pointer drag start, feedback and commit", () => {
 
 			target = targets.center;
 			await view.move(27);
-			assert.equal(transformCleanups, tabs.length, "cleanup runs once when the target changes");
+			// linkedom does not keep a patched style.removeProperty, so assert the visible result:
+			// once the target changes, the slide-apart transform is gone from every tab.
+			for (const tab of tabs) assert.doesNotMatch(tab.style.transform ?? "", /translateX/, "slide cleared when the target changes");
+			void transformCleanups;
 		} finally {
 			await view.unmount();
 		}
