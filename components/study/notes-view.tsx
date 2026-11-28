@@ -187,6 +187,9 @@ export function NotesPanel({ subjectId, topicId, label, files = [], chats = [] }
 	const [composing, setComposing] = useState(false);
 	const [pages, setPages] = useState(MIN_NOTE_PAGES);
 	const [title, setTitle] = useState("");
+	// FIX B2 — an in-app composer replaces the blocking browser prompt.
+	const [stickyDraft, setStickyDraft] = useState<{ pageId: string; x: number; y: number } | null>(null);
+	const [stickyText, setStickyText] = useState("");
 	// What the notes cover: picked files with page ranges (≤ MAX_SOURCE_PAGES in total), chats, and what the agent knows.
 	const [picked, setPicked] = useState<Record<string, { on: boolean; from: number; to: number }>>({});
 	const [chatOn, setChatOn] = useState<Record<string, boolean>>({});
@@ -245,8 +248,15 @@ export function NotesPanel({ subjectId, topicId, label, files = [], chats = [] }
 	};
 	const handlers: PageHandlers = {
 		onStroke: (pageId, stroke) => void apply({ action: "stroke", pageId, stroke }),
-		onSticky: (pageId, x, y) => { const text = window.prompt("Sticky note"); if (text?.trim()) void apply({ action: "sticky", pageId, x, y, text }); setTool("view"); },
+		onSticky: (pageId, x, y) => { setStickyDraft({ pageId, x, y }); setStickyText(""); },
 		onRemoveSticky: (pageId, id) => void apply({ action: "remove-sticky", pageId, id }),
+	};
+	const saveSticky = () => {
+		const text = stickyText.trim();
+		if (text && stickyDraft) void apply({ action: "sticky", ...stickyDraft, text });
+		setStickyDraft(null);
+		setStickyText("");
+		setTool("view");
 	};
 	const btn = "inline-flex h-8 items-center gap-1.5 rounded-md border border-border px-3 text-xs transition-colors hover:bg-accent disabled:opacity-50";
 	const tools: Array<[Tool, React.ReactNode, string]> = [["view", <MousePointer2Icon key="v" className="size-3.5" />, "View"], ["pen", <PenLineIcon key="p" className="size-3.5" />, "Pen"], ["highlighter", <HighlighterIcon key="h" className="size-3.5" />, "Highlight"], ["sticky", <StickyNoteIcon key="s" className="size-3.5" />, "Sticky"]];
@@ -326,6 +336,30 @@ export function NotesPanel({ subjectId, topicId, label, files = [], chats = [] }
 					: !first ? <p className="p-4 text-sm text-muted-foreground">No notes yet. Create them from the material and your chats, or ask in a chat to keep notes as you learn.</p>
 					: book.pages.map((p, i) => <NotePageView key={p.id} page={p} number={i + 1} notebook={book} scale={scale} tool={tool} handlers={handlers} imageUrl={pageImageUrl} />)}
 			</div>
+			{stickyDraft && (
+				<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" data-testid="sticky-note-form">
+					<form
+						className="flex w-full max-w-sm flex-col gap-3 rounded-lg border bg-card p-4 shadow-lg"
+						onSubmit={(event) => { event.preventDefault(); saveSticky(); }}
+					>
+						<label htmlFor="sticky-note-input" className="text-xs font-medium uppercase tracking-widest text-muted-foreground">Sticky note</label>
+						<textarea
+							id="sticky-note-input"
+							data-testid="sticky-note-input"
+							autoFocus
+							rows={4}
+							value={stickyText}
+							onChange={(event) => setStickyText(event.target.value)}
+							placeholder="Write a note for this spot…"
+							className="w-full resize-none rounded-md border border-border bg-background p-2 text-sm outline-none focus-visible:border-ring"
+						/>
+						<div className="flex justify-end gap-2">
+							<button type="button" className={btn} onClick={() => { setStickyDraft(null); setStickyText(""); setTool("view"); }}>Cancel</button>
+							<button type="submit" className="inline-flex h-8 items-center rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90">Add sticky</button>
+						</div>
+					</form>
+				</div>
+			)}
 		</section>
 	);
 }
