@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type ComponentProps } from "react";
 import type { ExtraProps } from "streamdown";
-import { ToolContentResponse } from "@/components/ai-elements/message";
+import { displayOnlyPlugins, MessageResponse } from "@/components/ai-elements/message";
 import { MarkdownDisplayOnlyContext, mdComponents } from "@/components/md-blocks";
 import { cn } from "@/lib/utils";
 
@@ -46,15 +46,28 @@ function getComponents() {
 const linkSafety = { enabled: false };
 
 /** Complete, display-only Markdown snapshots through the actual host message
- * pipeline, including its presentation-only tool-math recovery. The local
- * profile never changes transcript controls or plugin renderers. A new snapshot
- * retires the old async code/diagram subtree. */
+ * pipeline. Notes and imported .md files are WYSIWYG: the source is rendered
+ * verbatim, so the presentation-only tool-math recovery in ToolContentResponse
+ * must NOT run here, and remark-breaks (a chat-streaming device) is absent from
+ * `displayOnlyPlugins`. The local profile never changes transcript controls or
+ * plugin renderers. There is deliberately NO `key={text}` here: a keystroke
+ * updates the tree in place, so Mermaid, syntax highlighting and copy corners
+ * are not torn down and remounted on every edit. Async work is cancelled by
+ * its own effects (MermaidInline's `cancelled` guard, CodeBlock's keyed
+ * remount on source change). */
 export function HostMarkdown({ text }: { text: string }) {
 	return (
 		<MarkdownDisplayOnlyContext.Provider value={true}>
-			<ToolContentResponse key={text} mode="static" isAnimating={false} controls={false} components={getComponents()} linkSafety={linkSafety}>
+			<MessageResponse
+				mode="static"
+				isAnimating={false}
+				controls={false}
+				components={getComponents()}
+				linkSafety={linkSafety}
+				plugins={displayOnlyPlugins}
+			>
 				{text}
-			</ToolContentResponse>
+			</MessageResponse>
 		</MarkdownDisplayOnlyContext.Provider>
 	);
 }

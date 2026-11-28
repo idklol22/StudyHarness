@@ -154,6 +154,18 @@ describe("md-blocks — codeSource (pure)", () => {
 		assert.equal(codeSource("const x = 1;"), "const x = 1;");
 		assert.equal(codeSource(<span>const x = 1;</span>), "const x = 1;");
 	});
+
+	it("walks nested rehype wrappers, fragments and text runs so copy never silently copies nothing", () => {
+		// FIX A: the old shallow read returned "" for anything deeper than one
+		// element, breaking copy-code and Mermaid copy.
+		assert.equal(
+			codeSource(<div><span>const </span><em>x</em><span> = 1;</span></div>),
+			"const x = 1;",
+		);
+		assert.equal(codeSource(<>graph TD{"\n"}A --&gt; B</>), "graph TD\nA --> B");
+		assert.equal(codeSource(["a", <span key="b">b</span>, "c"]), "abc");
+		assert.equal(codeSource({ nodeType: "element" } as never), "");
+	});
 });
 
 describe("session-scoped overlays (chrome-melt wave, 2026-09-19)", () => {

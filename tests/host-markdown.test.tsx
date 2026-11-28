@@ -81,7 +81,11 @@ it("SSRs the real host message pipeline with prose, math, code, callouts, tables
 	const html = renderToStaticMarkup(<HostMarkdown text={source} />);
 	const { document: doc } = parseHTML(`<html><body>${html}</body></html>`);
 	assert.ok(doc.querySelector(".lh-prose")); assert.equal(doc.querySelector("h2 strong")?.textContent, "ink");
-	assert.equal(doc.querySelector("em")?.textContent, "emphasis"); assert.ok(doc.querySelector("br"));
+	assert.equal(doc.querySelector("em")?.textContent, "emphasis");
+	// FIX A: display-only snapshots follow CommonMark — a single newline is a
+	// soft wrap, not a <br>. remark-breaks is chat-streaming-only now. (This
+	// assertion used to require the <br>; intentionally updated here.)
+	assert.equal(doc.querySelector("br"), null);
 	assert.equal(doc.querySelector("[data-streamdown='inline-code']")?.textContent, "inline");
 	assert.equal(doc.querySelector("[data-testid='md-callout']")?.getAttribute("data-alert-kind"), "important");
 	assert.ok(!doc.body.textContent?.includes("[!IMPORTANT]")); assert.equal(doc.querySelectorAll("table td").length, 2);
@@ -127,10 +131,22 @@ it("keeps invalid Mermaid heading/message and source visible with no disclosure 
 	assert.match(interactive, /<details/); assert.match(interactive, /Show diagram source/); assert.match(interactive, />Retry</);
 });
 
-it("blocks remote, same-origin and relative Markdown images before mounting any image or preload", async () => {
+it("allows same-origin/relative Markdown images but still blocks remote and unsafe URLs", async () => {
+	// FIX A: the previous `allowedImagePrefixes: []` blocked EVERY http(s)
+	// image, including the app's own /api/study/note-image/<hash> URLs used by
+	// pasted note images. Relative paths and the browser origin are now
+	// allowed; arbitrary remote hosts and dangerous schemes stay blocked.
+	// (This test intentionally replaces the one that pinned the broken behavior.)
 	const f = await fixture();
 	try {
-		for (const url of ["https://example.invalid/one.png", "http://localhost/image.png", "/image.png", "./image.png", "//example.invalid/image.png"]) {
+		for (const url of ["/image.png", "./image.png", "/api/study/note-image/abc"]) {
+			await f.render(<HostMarkdown text={`![Markdown](${url})\n\n<img src="${url}" alt="Dimensioned" width="80" height="60">`} />);
+			assert.ok(document.querySelector("img[src]"), `same-origin image should render: ${url}`);
+			assert.ok(!document.body.textContent?.includes("[Image blocked: Markdown]"), url);
+			assert.ok(!document.body.textContent?.includes("[Image blocked: Dimensioned]"), url);
+			noControls(document);
+		}
+		for (const url of ["https://example.invalid/one.png", "//example.invalid/image.png"]) {
 			await f.render(<HostMarkdown text={`![Markdown](${url})\n\n<img src="${url}" alt="Dimensioned" width="80" height="60">`} />);
 			assert.equal(document.querySelector("img, link[rel='preload'][as='image']"), null, url);
 			assert.ok(document.body.textContent?.includes("[Image blocked: Markdown]"), url);
@@ -138,7 +154,32 @@ it("blocks remote, same-origin and relative Markdown images before mounting any 
 			assert.equal(document.querySelector("[data-streamdown='image-fallback']"), null);
 			noControls(document);
 		}
+		await f.render(<HostMarkdown text={'![x](javascript:bad())\n\n<img src="data:text/html,bad" alt="d">'} />);
+		assert.equal(document.querySelector("img[src^='javascript:'], img[src^='data:'], [href^='javascript:']"), null);
 	} finally { await f.close(); }
+});
+
+it("does not remount the streamdown tree when only the snapshot text changes", async () => {
+	// FIX A: HostMarkdown used `key={text}`, which tore down and rebuilt the
+	// whole subtree on every keystroke (Mermaid/highlighting restarted, copy
+	// corners lost their state). The tree must update in place now.
+	const f = await fixture();
+	try {
+		await f.render(<HostMarkdown text="alpha" />);
+		const tree = document.querySelector(".lh-prose");
+		assert.ok(tree, "the host markdown tree mounted");
+		await f.render(<HostMarkdown text="beta" />);
+		assert.equal(document.querySelector(".lh-prose"), tree, "same DOM node — no subtree remount");
+		assert.ok(document.body.textContent?.includes("beta"));
+	} finally { await f.close(); }
+});
+
+it("display-only newlines soft-wrap while chat keeps hard breaks", () => {
+	// FIX A: remark-breaks belongs to chat streaming, not notes/.md files.
+	const chat = renderToStaticMarkup(<MessageResponse mode="static">{"line one\nline two"}</MessageResponse>);
+	const note = renderToStaticMarkup(<HostMarkdown text={"line one\nline two"} />);
+	assert.match(chat, /<br\s*\/?>/, "chat still renders a bare newline as a hard break");
+	assert.doesNotMatch(note, /<br\s*\/?>/, "a note/imported .md soft-wraps instead");
 });
 
 it("ordinary links keep native click behavior without mounting confirmation UI", async () => {
