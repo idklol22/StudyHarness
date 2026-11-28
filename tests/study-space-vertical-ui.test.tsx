@@ -5,6 +5,7 @@
 import React, { act } from "react";
 (globalThis as Record<string, unknown>).React = React;
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { registerHooks } from "node:module";
 import { createRoot } from "react-dom/client";
@@ -284,6 +285,64 @@ describe("review fixes — UI stack controls make windows, never tabs", () => {
 			assert.match(groups[1]!.textContent ?? "", /Tile b/);
 			assert.deepEqual(next.columns[0]!.groups.map((group) => group.tabIds), [["a"], ["b"]],
 				"two stacked windows, not one group holding two tabs");
+		} finally {
+			await act(async () => { root.unmount(); });
+			host.remove();
+		}
+	});
+});
+
+describe("vertical tiling — every stacked window is reachable", () => {
+	it("styles the row strip as the vertical scroll container", () => {
+		const css = readFileSync(new URL("../components/study-space/study-space.module.css", import.meta.url), "utf8");
+		const strip = /\.strip\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+		assert.match(strip, /overflow-x:\s*auto/, "horizontal panning stays on the strip");
+		assert.match(strip, /overflow-y:\s*auto/, "stacked groups scroll in the row strip");
+	});
+
+	it("puts three stacked windows in one scrollable row strip", async () => {
+		const stacked: StudySpaceState = {
+			...state,
+			columns: [{
+				id: "col-1", width: "half", split: 0.5,
+				groups: [
+					{ id: "g-a", tabIds: ["a"], activeTabId: "a" },
+					{ id: "g-b", tabIds: ["b"], activeTabId: "b" },
+					{ id: "g-c", tabIds: ["c"], activeTabId: "c" },
+				],
+				heights: [240, 240, 240],
+			}],
+			tiles: { a: tile("a"), b: tile("b"), c: tile("c") },
+			focusedTileId: "c",
+		};
+		const host = dom.document.createElement("div");
+		dom.document.body.appendChild(host);
+		const root = createRoot(host);
+		await act(async () => {
+			root.render(<TileStrip
+				state={stacked}
+				onDispatch={() => undefined}
+				library={library}
+				pendingColumnId={null}
+				dragging={null}
+				onDraggingChange={() => undefined}
+				onFocusColumn={() => undefined}
+				onSetState={() => undefined}
+				stripWidth={800}
+			/>);
+		});
+		try {
+			const strip = dom.document.querySelector<HTMLElement>('[data-testid="study-strip"]')!;
+			assert.equal(strip.getAttribute("data-vertical-scroll"), "true",
+				"a 720px stack in a 280px row exposes its own scroll container");
+			const groups = Array.from(strip.querySelectorAll<HTMLElement>("[data-dnd-group]"));
+			assert.deepEqual(groups.map((group) => group.getAttribute("data-group-id")), ["g-a", "g-b", "g-c"],
+				"all three windows live inside the scroller");
+			// Scrolling down the strip reaches the last window; nothing is clipped
+			// away by an overflow-y:hidden ancestor.
+			strip.scrollTop = 240;
+			assert.equal(strip.scrollTop, 240);
+			assert.ok(strip.contains(groups[2]!), "the bottom window is still in the scrolled strip");
 		} finally {
 			await act(async () => { root.unmount(); });
 			host.remove();

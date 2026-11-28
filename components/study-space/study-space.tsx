@@ -26,7 +26,8 @@ import {
 	readStudySpace,
 	readingOrder,
 	rowPageScroll,
-	scrollDeltaFor,
+	rowPagingIndex,
+	rowsOf,
 	STUDY_SPACE_STORAGE_KEY,
 	studySpaceActionForWorkspace,
 	studySpaceReducer,
@@ -44,13 +45,17 @@ import {
 	writeWorkflowState,
 	zoomStepFromPinch,
 	columnTileIds,
+	rowForTile,
 	eventBinding,
+	paneGeometry,
 	type AskAboutDetail,
 	type Column,
 	type FileEntry,
 	type KeyAction,
 	type Library,
 	type OpenTileOptions,
+	type PaneRect,
+	type PaneState,
 	type ShortcutId,
 	type StudySpaceAction,
 	type StudySpaceApi,
@@ -145,6 +150,18 @@ export function handleWorkflowKeyDown(
 	current: WorkflowState,
 	dispatch: (action: WorkflowAction) => void,
 ): void {
+	// Fullscreen exit is checked BEFORE the typing guard: inside a fullscreen
+	// note/chat the focus is a textarea/contenteditable, which used to swallow
+	// Escape. Other typing layers stay owned by their own handlers.
+	if (event.key === "Escape") {
+		const inFullscreen = activeWorkflow(current).grid.fullscreenTileId;
+		if (inFullscreen) {
+			event.preventDefault();
+			event.stopPropagation();
+			dispatch({ type: "grid", action: { type: "setFullscreen", id: null } });
+			return;
+		}
+	}
 	if (isTypingTarget(event.target)) return;
 	// Ctrl+Alt+Left/Right is owned here: stopPropagation keeps the global
 	// `ws-snap-*` binding from also firing on the same chord.
@@ -454,6 +471,27 @@ export function StudySpaceView({
 		mutations?.observe(pane, { childList: true, subtree: true });
 		return () => { observer.disconnect(); mutations?.disconnect(); };
 	}, []);
+	// FIX C — the pane overlay is positioned against the live workspace box,
+	// using the same plain rect the pure `paneGeometry` rule takes.
+	const [paneBox, setPaneBox] = useState<PaneRect>({ left: 0, top: 0, width: 0, height: 0 });
+	useEffect(() => {
+		const element = stripPaneRef.current;
+		if (!element) return;
+		const measure = () => {
+			const rect = element.getBoundingClientRect();
+			setPaneBox({ left: rect.left, top: rect.top, width: rect.width, height: rect.height });
+		};
+		measure();
+		if (typeof ResizeObserver !== "undefined") {
+			const observer = new ResizeObserver(measure);
+			observer.observe(element);
+			return () => observer.disconnect();
+		}
+		if (typeof window !== "undefined") {
+			window.addEventListener("resize", measure);
+			return () => window.removeEventListener("resize", measure);
+		}
+	}, []);
 	// Trackpad pinch is a ctrl+wheel on the strip pane; one zoom step per 80
 	// accumulated pixels. A fired step is consumed so the browser does not zoom.
 	const pinchAccumulator = useRef(0);
@@ -502,6 +540,12 @@ export function StudySpaceView({
 	// original layout (widths, heights, tabs, scroll position) is restored.
 	const fullscreenId = grid.fullscreenTileId && grid.tiles[grid.fullscreenTileId]
 		&& !grid.floating?.[grid.fullscreenTileId] ? grid.fullscreenTileId : null;
+	// FIX C — a pane scale is a VIEW of the focused window. The store keeps
+	// every tab/column untouched, so cycling back to `tabbed` is a true undo.
+	const paneState: PaneState | null = !fullscreenId && grid.pane && grid.tiles[grid.pane.tileId]
+		? grid.pane : null;
+	const paneRect = paneState
+		? paneGeometry(paneState.scale, paneState.anchor, paneBox) : null;
 	const visibleState: StudySpaceState = fullscreenId
 		? {
 			...grid,
@@ -509,10 +553,15 @@ export function StudySpaceView({
 				.filter((column) => columnTileIds(column).includes(fullscreenId))
 				.map((column) => ({
 					...column,
-					groups: column.groups.filter((group) => group.tabIds.includes(fullscreenId)),
+					// Only the focused WINDOW is visible. Its sibling tabs stay in
+					// the untouched `grid`, so no tab bar can switch live state.
+					groups: column.groups
+						.filter((group) => group.tabIds.includes(fullscreenId))
+						.map((group) => ({ ...group, tabIds: [fullscreenId], activeTabId: fullscreenId })),
 				})),
 			floating: fullscreenId && grid.floating?.[fullscreenId]
 				? { [fullscreenId]: grid.floating?.[fullscreenId] } : {},
+			focusedTileId: fullscreenId,
 			overviewOpen: false,
 		}
 		: grid;
@@ -597,6 +646,7 @@ export function StudySpaceView({
 							onFocusColumn={onFocusColumn}
 							onDraggingChange={onDraggingChange}
 							onRunShortcut={onRunShortcut}
+							pane={paneState && paneRect ? { ...paneState, rect: paneRect } : null}
 						/>
 					</StudySpaceProvider>
 					{zoom === "overview" && !fullscreenId && (
@@ -996,16 +1046,17 @@ export function StudySpace() {
 		const focused = current.focusedTileId;
 		const column = focused ? current.columns.find((c) => columnTileIds(c).includes(focused)) : undefined;
 		if (action === "ws-scroll-prev" || action === "ws-scroll-next") {
-			const area = document.querySelector<HTMLElement>('[data-testid="study-strip"]');
+			const direction = action === "ws-scroll-next" ? 1 : -1;
+			// Page the strip of the focused tile's OWN row. The old base-row-only
+			// query paged row 1 while the keyboard focus sat in row 2.
+			const rowId = focused ? rowForTile(current, focused) : rowsOf(current)[0]!.id;
+			const area = document.querySelector<HTMLElement>(`[data-dnd-strip][data-row-id="${rowId}"]`);
 			if (!area) return;
-			const slot = area.querySelector<HTMLElement>("[data-column-id]");
+			const index = rowPagingIndex(current, rowId, direction);
+			const slot = index >= 0
+				? area.querySelectorAll<HTMLElement>("[data-column-id]")[index] ?? null : null;
 			const width = slot?.getBoundingClientRect().width ?? area.clientWidth;
-			const index = scrollDeltaFor(current, action === "ws-scroll-next" ? 1 : -1);
-			// `index` is the target column the pure rule computed; the DOM
-			// scroller itself advances one measured column width.
-			void index;
-			area.scrollLeft = rowPageScroll(area.scrollLeft, area.scrollWidth, area.clientWidth, width,
-				action === "ws-scroll-next" ? 1 : -1);
+			area.scrollLeft = rowPageScroll(area.scrollLeft, area.scrollWidth, area.clientWidth, width, direction);
 			return;
 		}
 		if (action === "ws-new-chat") {

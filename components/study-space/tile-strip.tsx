@@ -20,6 +20,7 @@ import {
 	DEFAULT_GROUP_HEIGHT,
 	FALLBACK_STRIP_WIDTH,
 	GROUP_MIN_HEIGHT,
+	GRID_ROW_MIN_HEIGHT,
 	columnTileIds,
 	fillStripWidths,
 	resizeGroupHeights,
@@ -33,6 +34,9 @@ import {
 	type DragSource,
 	type GridRow,
 	type OpenTileOptions,
+	type PaneAnchor,
+	type PaneRect,
+	type PaneScale,
 	type ShortcutId,
 	type StudySpaceAction,
 	type StudySpaceState,
@@ -74,6 +78,10 @@ export interface TileStripProps {
 	stripWidth?: number;
 	/** T158 — the window ⋯ menu runs gallery shortcuts on this tile. */
 	onRunShortcut?: (id: ShortcutId) => void;
+	/** FIX C — the focused pane's view-only scale/anchor and measured box.
+	 *  The matching window is lifted into this box without moving any store
+	 *  data; every other tile keeps its normal strip position. */
+	pane?: { tileId: string; scale: PaneScale; anchor: PaneAnchor; rect: PaneRect } | null;
 }
 
 interface PanGesture { x: number; scrollLeft: number }
@@ -174,7 +182,7 @@ interface RowStripProps extends TileStripProps {
 /** One row: a horizontally scrolling strip of columns, with its own pan,
  *  wheel, resize and split gestures. Row-local state never leaks to siblings. */
 function RowStrip({
-	state, onDispatch, library, onSetState, stripWidth: measuredWidth, onRunShortcut,
+	state, onDispatch, library, onSetState, stripWidth: measuredWidth, onRunShortcut, pane,
 	row, first, dnd, stripRef: stripRefProp,
 }: RowStripProps) {
 	const [internalWidth, setInternalWidth] = useState(FALLBACK_STRIP_WIDTH);
@@ -423,6 +431,12 @@ function RowStrip({
 	// 02-T141 — the resolved widths are the single source of truth for CSS:
 	// they fill this row's strip exactly (or scroll at the 240px floor).
 	const filledWidths = fillStripWidths(columns, stripWidth, 12);
+	// With up to three stacked groups at 240px each the content is taller than
+	// a ~280px grid row. The strip owns that overflow vertically (see `.strip`),
+	// so every window stays reachable while horizontal paging still works here.
+	const verticalScroll = columns.some((column) => column.groups.length > 1
+		&& (column.heights?.reduce((sum, height) => sum + height, 0)
+			?? column.groups.length * GROUP_MIN_HEIGHT) > GRID_ROW_MIN_HEIGHT);
 
 	return (
 		<main
@@ -430,6 +444,8 @@ function RowStrip({
 			className={`${styles.strip} ${panning ? styles.stripPanning : ""}`}
 			data-testid={first ? "study-strip" : `study-strip-${row.id}`}
 			data-row-id={row.id}
+			data-strip-width={stripWidth}
+			data-vertical-scroll={verticalScroll ? "true" : undefined}
 			data-dnd-strip
 			style={{ "--strip-width": `${stripWidth}px` } as React.CSSProperties}
 			onScroll={dnd.remeasure}
@@ -461,6 +477,13 @@ function RowStrip({
 									? state.tiles[group.activeTabId]
 									: state.tiles[group.tabIds[0]!];
 								const tabTiles = group.tabIds.map((id) => state.tiles[id]).filter((tile): tile is TileRef => Boolean(tile));
+								// FIX C — the pane lifts the FOCUSED tab, even when a
+								// sibling tab was last active. Only the view changes.
+								const paneHere = Boolean(pane && group.tabIds.includes(pane.tileId));
+								const paneTile = paneHere && pane ? state.tiles[pane.tileId] : undefined;
+								const shownTile = paneTile ?? activeTile;
+								const shownTabs = paneTile ? [paneTile] : tabTiles;
+								const shownActiveTabId = paneTile && pane ? pane.tileId : group.activeTabId;
 								const stacked = groups.length > 1;
 								const heights = column.heights && column.heights.length === groups.length
 									? column.heights : undefined;
@@ -472,6 +495,21 @@ function RowStrip({
 											minHeight: GROUP_MIN_HEIGHT,
 										}
 										: { flex: 1, ...(stacked ? { minHeight: GROUP_MIN_HEIGHT } : {}) };
+								// A lifted pane leaves the flex flow: its position is purely
+								// visual, so no stored width/height changes.
+								const slotStyleResolved: React.CSSProperties = paneHere && pane
+									? {
+										...slotStyle,
+										position: "fixed",
+										left: pane.rect.left,
+										top: pane.rect.top,
+										width: pane.rect.width,
+										height: pane.rect.height,
+										flex: "none",
+										minHeight: 0,
+										zIndex: 20,
+									}
+									: slotStyle;
 								// The divider sits BETWEEN slots, never inside the lower
 								// one: its 6px hit area cannot eat into a window's 240px.
 								const upperHeight = heights?.[groupIndex - 1] ?? DEFAULT_GROUP_HEIGHT;
@@ -496,35 +534,37 @@ function RowStrip({
 												onPointerCancel={onSplitPointerUp}
 												onKeyDown={(event) => onSplitKeyDown(event, column, groupIndex)} />
 										)}
-										<div className={styles.tileSlot}
+										<div className={`${styles.tileSlot} ${paneHere && pane ? styles.paneSlot : ""}`}
 											data-dnd-group
 											data-group-id={group.id}
 											data-dnd-group-index={groupIndex}
-											style={slotStyle}>
-											{activeTile && (
+											data-pane-scale={paneHere && pane ? pane.scale : undefined}
+											data-pane-anchor={paneHere && pane ? pane.anchor : undefined}
+											style={slotStyleResolved}>
+											{shownTile && (
 												<TileWindow
-												tile={activeTile}
-												focused={state.focusedTileId === activeTile.id}
-												subject={subjectOf(activeTile.subjectId)}
+												tile={shownTile}
+												focused={state.focusedTileId === shownTile.id}
+												subject={subjectOf(shownTile.subjectId)}
 												library={library}
-												tabs={tabTiles}
-												activeTabId={group.activeTabId}
+												tabs={shownTabs}
+												activeTabId={shownActiveTabId}
 												groupId={group.id}
 												onSetActiveTab={(tabId) => onDispatch({ type: "setActiveTab", groupId: group.id, tabId })}
 												/* T153 — one pointer drag for docked tabs and windows. */
 												onWorkspaceTabDown={beginTabDrag}
-												onWorkspaceWindowDown={(event) => beginWindowDrag(event, group.id, activeTile.id)}
+												onWorkspaceWindowDown={(event) => beginWindowDrag(event, group.id, shownTile.id)}
 												/* The shell owns drag-and-drop; disable the legacy HTML5 path. */
 												nativeDrag={false}
-												onFocus={() => onDispatch({ type: "focus", id: activeTile.id })}
-												onClose={() => onDispatch({ type: "close", id: activeTile.id })}
+												onFocus={() => onDispatch({ type: "focus", id: shownTile.id })}
+												onClose={() => onDispatch({ type: "close", id: shownTile.id })}
 												onCloseTab={(tabId) => onDispatch({ type: "close", id: tabId })}
 												onCycleWidth={() => onDispatch({ type: "cycleWidth", columnId: column.id })}
-												onMoveNewColumn={() => onDispatch({ type: "splitTab", id: activeTile.id })}
+												onMoveNewColumn={() => onDispatch({ type: "splitTab", id: shownTile.id })}
 												onStackPrevious={() => {
 													// Same "previous window in reading order" rule as
 													// ws-stack: a real vertical split, never a tab join.
-													const action = stackBelowPreviousAction(state, activeTile.id);
+													const action = stackBelowPreviousAction(state, shownTile.id);
 													if (action) onDispatch(action);
 												}}
 												onRunShortcut={onRunShortcut}
@@ -608,6 +648,10 @@ export function TileStrip(props: TileStripProps) {
 							first={index === 0}
 							dnd={dnd}
 							stripRef={index === 0 ? firstStripRef : undefined}
+							// Only the first row shares the shell's measured width
+							// (used by the Overview). Every other row measures its
+							// OWN strip instead of inheriting row 0's 280px squeeze.
+							stripWidth={index === 0 ? props.stripWidth : undefined}
 						/>
 						<button
 							type="button"

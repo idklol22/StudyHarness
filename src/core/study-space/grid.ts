@@ -31,6 +31,10 @@ export interface GridRow {
 /** The base row used whenever `rows` / `column.rowId` are absent (legacy v1). */
 export const BASE_ROW_ID = "row-1";
 
+/** Rendered height of one grid row (matches `.gridRow { flex: 1 0 280px }`).
+ *  A column whose stacked windows need more than this scrolls in its row strip. */
+export const GRID_ROW_MIN_HEIGHT = 280;
+
 export type GridKey = {
 	axis: "column" | "row";
 	direction: -1 | 1;
@@ -91,6 +95,20 @@ export function columnsInRow(state: StudySpaceState, rowId: string): Column[] {
 	const id = rowId ?? BASE_ROW_ID;
 	if (!state || !Array.isArray(state.columns)) return [];
 	return state.columns.filter((column) => rowIdOfColumn(column) === id);
+}
+
+/**
+ * Which column of ONE ROW a paging chord targets. Unlike the legacy global
+ * `scrollDeltaFor`, the focus is matched against this row's columns only, so a
+ * second row pages among its own windows instead of the base row's.
+ */
+export function rowPagingIndex(state: StudySpaceState, rowId: string, direction: -1 | 1): number {
+	const columns = columnsInRow(state, rowId);
+	if (!columns.length) return -1;
+	const focused = state?.focusedTileId;
+	const at = focused ? columns.findIndex((column) => tilesOfColumn(column).includes(focused)) : -1;
+	const base = at < 0 ? (direction === 1 ? -1 : columns.length) : at;
+	return Math.max(0, Math.min(columns.length - 1, base + direction));
 }
 
 /** Row of the tile, or of the float's origin column; base row when unknown. */
