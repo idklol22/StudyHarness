@@ -30,10 +30,15 @@ process.env = {
 fs.writeFileSync(process.env.LH_AUTH_FILE!, "{}");
 globalThis.fetch = async () => { throw new Error("CLOSED: unexpected network request"); };
 
-const { handleChatRequest, VIEW_CONTEXT_INSTRUCTION } = await import("../src/server/chat-handler.ts");
+const { handleChatRequest, VIEW_CONTEXT_INSTRUCTION, WORKSPACE_SUBJECT_INSTRUCTION } = await import("../src/server/chat-handler.ts");
 const { chatStore } = await import("../src/store/chats.ts");
 const { createTeacherAgent } = await import("../src/agent/teacher-agent.ts");
 const { runningTurn } = await import("../src/server/turn-runs.ts");
+const { study } = await import("../src/server/study-runtime.ts");
+const { subscribe } = await import("../src/core/events.ts");
+
+const physicsId = study.createSubject("Physics")?.id ?? "";
+const chemistryId = study.createSubject("Chemistry")?.id ?? "";
 
 after(() => {
 	process.env = originalEnv;
@@ -69,6 +74,39 @@ function newChat(title: string) {
 	const chat = chatStore.createChat(title);
 	chatStore.saveSettings(chat.id, { model: { provider: "openrouter", id: "z-ai/glm-5.3-flash" } });
 	return chat;
+}
+
+function newWorkspaceChat(title: string) {
+	const chat = chatStore.createChat(title, undefined, undefined, true);
+	chatStore.saveSettings(chat.id, { model: { provider: "openrouter", id: "z-ai/glm-5.3-flash" } });
+	return chat;
+}
+
+/** 01-T146 — a Workspace POST carries `viewSubjects` at the top level only. */
+function workspacePost(chatId: string, text: string, viewSubjects?: string[]): Request {
+	return new Request("http://test/api/chat", {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({
+			chatId,
+			input: { type: "text", text },
+			...(viewSubjects === undefined ? {} : { viewSubjects }),
+		}),
+	});
+}
+
+async function runWorkspaceTurn(chatId: string, text: string, viewSubjects?: string[]): Promise<AgentOpts> {
+	let captured: AgentOpts | undefined;
+	const factory: BuildAgent = (opts) => {
+		captured = opts;
+		return createTeacherAgent(undefined, { engine: scriptedEngine(), messages: opts.messages });
+	};
+	const ack = await handleChatRequest(workspacePost(chatId, text, viewSubjects), factory);
+	assert.equal(ack.status, 200, await ack.clone().text());
+	const handle = runningTurn(chatId);
+	if (handle) await new Response(handle.subscribe()).text();
+	assert.ok(captured, "the handler built the agent through the injected factory");
+	return captured!;
 }
 
 /** Run one text turn; return the agent-build options the handler composed. */
@@ -139,4 +177,68 @@ test("the header never mutates ChatRecord.messages", async () => {
 	const saved = JSON.stringify(chatStore.getChat(withHeader.id)!.messages);
 	assert.equal(saved.includes(HEADER), false, "the header is not stored in the transcript");
 	assert.equal(saved.includes(VIEW_CONTEXT_INSTRUCTION), false, "the instruction is not stored in the transcript");
+});
+
+// ── 01-T146 — Workspace subject scope ────────────────────────────────────────
+
+test("a Workspace text turn with open tiles saves the inferred placement", async () => {
+	const chat = newWorkspaceChat("workspace: first turn");
+	assert.equal(chatStore.getChat(chat.id)!.placement, undefined, "a fresh Workspace chat is unplaced");
+
+	await runWorkspaceTurn(chat.id, "Can you explain this?", [physicsId]);
+	assert.deepEqual(chatStore.getChat(chat.id)!.placement, {
+		subjectId: physicsId, topicIds: [], startMode: "scratch",
+	});
+});
+
+test("naming another subject switches the placement and emits chats-changed", async () => {
+	const chat = newWorkspaceChat("workspace: switch");
+	await runWorkspaceTurn(chat.id, "First question", [physicsId]);
+
+	let changes = 0;
+	const off = subscribe((event) => { if (event.type === "chats-changed") changes++; });
+	try {
+		await runWorkspaceTurn(chat.id, `Tell me about Chemistry`, [physicsId]);
+	} finally {
+		off();
+	}
+	assert.ok(changes >= 1, "savePlacement announces the list-shape change");
+	assert.equal(chatStore.getChat(chat.id)!.placement?.subjectId, chemistryId);
+});
+
+test("an unrelated turn keeps the current placement", async () => {
+	const chat = newWorkspaceChat("workspace: sticky");
+	await runWorkspaceTurn(chat.id, `Tell me about Chemistry`, [physicsId]);
+	const before = chatStore.getChat(chat.id)!.placement;
+
+	await runWorkspaceTurn(chat.id, "Thanks — can you elaborate on that?");
+
+	assert.deepEqual(chatStore.getChat(chat.id)!.placement, before);
+});
+
+test("a non-Workspace chat never changes placement", async () => {
+	const placed: { subjectId: string; topicIds: string[]; startMode: "scratch" } = { subjectId: physicsId, topicIds: [], startMode: "scratch" };
+	const chat = chatStore.createChat("subject chat: stays put", undefined, placed);
+	chatStore.saveSettings(chat.id, { model: { provider: "openrouter", id: "z-ai/glm-5.3-flash" } });
+
+	await runWorkspaceTurn(chat.id, `Tell me about Chemistry`, [chemistryId]);
+	assert.deepEqual(chatStore.getChat(chat.id)!.placement, placed);
+});
+
+test("viewSubjects is never persisted in the record or the input; unplaced turns get the one-turn instruction", async () => {
+	const chat = newWorkspaceChat("workspace: no signal");
+	const opts = await runWorkspaceTurn(chat.id, "hello there", []);
+
+	// No open tiles and no name/lexical hit → stays unplaced, and the prompt
+	// instruction is composed for this turn only.
+	assert.equal(chatStore.getChat(chat.id)!.placement, undefined);
+	assert.ok(instructionsOf(opts).includes(WORKSPACE_SUBJECT_INSTRUCTION));
+
+	const raw = JSON.stringify(chatStore.getChat(chat.id));
+	assert.equal(raw.includes("viewSubjects"), false, "the top-level field is not persisted");
+	assert.equal(raw.includes(WORKSPACE_SUBJECT_INSTRUCTION), false, "the instruction is not persisted");
+	assert.ok(
+		chatStore.getChat(chat.id)!.messages.some((message) => JSON.stringify(message).includes("hello there")),
+		"the learner's plain text is the only input that lands in the record",
+	);
 });

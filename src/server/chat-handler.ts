@@ -92,6 +92,8 @@ import {
 	type TurnInput,
 } from "../core/input-events.ts";
 import { sanitizeViewContext } from "../core/study-space/context-header.ts";
+import { inferWorkspaceSubject, sanitizeViewSubjects, shouldSwitchSubject } from "../core/study-space/subject-scope.ts";
+import { rankSections } from "../core/library-index.ts";
 import {
 	buildIndexHeader,
 	INDEX_HEADER_LABEL as INDEX_HEADER_INSTRUCTION,
@@ -104,6 +106,11 @@ import type {CallUsage} from "../core/contracts.ts";
 /** Per-turn, non-persistent instruction: what the learner has open in the
  *  Workspace. Appended to the study agent's system context for this turn ONLY. */
 export const VIEW_CONTEXT_INSTRUCTION = "The learner is currently viewing (files open in their study space; not a limit on what you may use):";
+
+/** 01-T146 — one-turn, never persisted: an unplaced Workspace chat answers from
+ *  the WHOLE library (the global find_in_library/read_section tools are unchanged)
+ *  and must never ask the learner to choose a subject. */
+export const WORKSPACE_SUBJECT_INSTRUCTION = "This chat is in the Workspace; answer from the whole library. Do not ask the learner to choose a subject.";
 
 /** Compose the one-turn system instruction, or undefined when there is no context. */
 export function viewContextInstruction(header: string | undefined): string | undefined {
@@ -237,7 +244,7 @@ export async function handleChatRequest(
 	buildAgent?: (opts: AgentBuildOptions & { teaching: boolean }) => TeachingAgent,
 	sideContext: Pick<SideChatService, "snapshot"> = sideChats,
 ): Promise<Response> {
-	let body: { chatId?: unknown; input?: unknown; viewContext?: unknown };
+	let body: { chatId?: unknown; input?: unknown; viewContext?: unknown; viewSubjects?: unknown };
 	try {
 		body = await req.json();
 	} catch {
@@ -256,7 +263,8 @@ export async function handleChatRequest(
 	}
 	// Per-turn only: sanitized here, never attached to ChatInput or the record.
 	const viewContext = sanitizeViewContext(body.viewContext);
-	return handleChatInput(chatId, input, buildAgent, sideContext, viewContext);
+	const viewSubjects = sanitizeViewSubjects(body.viewSubjects);
+	return handleChatInput(chatId, input, buildAgent, sideContext, viewContext, viewSubjects);
 }
 
 /**
@@ -270,9 +278,10 @@ export function handleChatInput(
 	buildAgent?: (opts: AgentBuildOptions & { teaching: boolean }) => TeachingAgent,
 	sideContext: Pick<SideChatService, "snapshot"> = sideChats,
 	viewContext?: string,
+	viewSubjects?: string[],
 ): Promise<Response> {
 	// Usage ledger: everything this turn spawns is attributed to the chat (specific helpers relabel themselves).
-	return withUsageTask("chat", () => handleChatInputInner(chatId, input, buildAgent, sideContext, viewContext), { chatId, ambient: true });
+	return withUsageTask("chat", () => handleChatInputInner(chatId, input, buildAgent, sideContext, viewContext, viewSubjects), { chatId, ambient: true });
 }
 
 async function handleChatInputInner(
@@ -281,6 +290,7 @@ async function handleChatInputInner(
 	buildAgent?: (opts: AgentBuildOptions & { teaching: boolean }) => TeachingAgent,
 	sideContext: Pick<SideChatService, "snapshot"> = sideChats,
 	viewContext?: string,
+	viewSubjects: readonly string[] = [],
 ): Promise<Response> {
 	await reconcilePluginQuestionCompatibility(stores.chatStore, chatId);
 	const initialRecord = stores.chatStore.getChat(chatId);
@@ -288,6 +298,28 @@ async function handleChatInputInner(
 		return Response.json({ error: "Unknown chat" }, { status: 404 });
 	}
 	let record = initialRecord;
+	// 01-T146 — authoritative Workspace subject inference at turn admission.
+	// Text turns only: steers/continue/retry/answers never re-infer, and no
+	// inference happens mid-stream. The resulting record feeds EVERY downstream
+	// read (plainStudy, attachments, study wiring, compaction kind, keepContext).
+	if (record.workspace === true && input.type === "text") {
+		const subjects = study.library().subjects.map(({ id, name }) => ({ id, name }));
+		const ranked = rankSections(readLibraryIndex(), input.text, 8).map((hit) => ({ subjectId: hit.subjectId, score: hit.score }));
+		const decision = inferWorkspaceSubject({
+			openSubjectIds: viewSubjects,
+			query: input.text,
+			currentSubjectId: record.placement?.subjectId,
+			subjects,
+			ranked,
+		});
+		if (shouldSwitchSubject(record.placement?.subjectId, decision)) {
+			const saved = stores.chatStore.savePlacement(
+				chatId,
+				decision.subjectId ? { subjectId: decision.subjectId, topicIds: [], startMode: "scratch" } : null,
+			);
+			if (saved) record = saved;
+		}
+	}
 	// A placed chat that is not a practice session is a plain study chat:
 	// one conversation state, ordinary chat tools, no probe/plan/teach arc.
 	// startMode is deliberately ignored here and everywhere downstream.
@@ -589,6 +621,16 @@ async function handleChatInputInner(
 		pluginContributions = (context, reserved) => {
 			const base = prior?.(context, reserved) ?? { instructions: [], tools: [] };
 			return { ...base, instructions: [extra, ...base.instructions] };
+		};
+	}
+	// 01-T146 — an unplaced Workspace turn still answers from the WHOLE library:
+	// one-turn system instruction only, never a persisted message or a question
+	// about which subject to use. A placed chat gets its normal study wiring.
+	if (record.workspace === true && !record.placement) {
+		const prior = pluginContributions;
+		pluginContributions = (context, reserved) => {
+			const base = prior?.(context, reserved) ?? { instructions: [], tools: [] };
+			return { ...base, instructions: [WORKSPACE_SUBJECT_INSTRUCTION, ...base.instructions] };
 		};
 	}
 	const compactedRecord = stores.chatStore.getChat(chatId);

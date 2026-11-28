@@ -60,8 +60,9 @@ export interface FilesPanelProps {
 	library: Library;
 	state: FilesPanelState;
 	onOpenFile: OnOpenFile;
-	/** Opens a subject-scoped chat tile (T130). */
-	onOpenChat?: (subjectId: string, opts?: { newColumn?: boolean; focus?: boolean }) => void;
+	/** Opens a Workspace chat tile (T130, 01-T146). The folder's subject is a
+	 *  tile hint only — the chat itself starts unplaced and infers its scope. */
+	onOpenChat?: (subjectId: string | undefined, opts?: { newColumn?: boolean; focus?: boolean }) => void;
 }
 
 export function FilesPanel({ library, state, onOpenFile, onOpenChat }: FilesPanelProps) {

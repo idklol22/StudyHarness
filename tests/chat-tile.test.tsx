@@ -6,6 +6,7 @@ import { registerHooks } from "node:module";
 import type { Root } from "react-dom/client";
 import { parseHTML } from "linkedom";
 import { StudySpaceProvider } from "../components/study-space/tile-registry.tsx";
+import { ServerEventsProvider, type NotifySource } from "../components/server-events.tsx";
 import type { StudySpaceApi } from "../src/core";
 import { buildContextHeader } from "../src/core";
 import { inputAppends } from "../src/core/input-events.ts";
@@ -47,10 +48,38 @@ let root: Root | undefined;
 let host: ReturnType<typeof document.createElement>;
 let recorded: ChatEngineProps[] = [];
 
+/** A controllable in-process notification channel for the chip's `chats-changed` subscription. */
+type SourceCallback = (data: string) => void;
+const activeSources: Array<{ handlers: Map<string, SourceCallback[]>; close(): void }> = [];
+function connectFake(): NotifySource {
+	const handlers = new Map<string, SourceCallback[]>();
+	const source = {
+		handlers,
+		close() { const index = activeSources.indexOf(source); if (index >= 0) activeSources.splice(index, 1); },
+		onOpen(_cb: () => void) {},
+		onEvent(name: string, cb: SourceCallback) {
+			const list = handlers.get(name) ?? [];
+			list.push(cb);
+			handlers.set(name, list);
+		},
+	};
+	activeSources.push(source);
+	return source;
+}
+function fire(name: string, payload: unknown): void {
+	for (const source of [...activeSources]) {
+		for (const cb of source.handlers.get(name) ?? []) cb(JSON.stringify(payload));
+	}
+}
+function withEvents(children: React.ReactNode) {
+	return React.createElement(ServerEventsProvider, { connect: connectFake, children });
+}
+
 afterEach(async () => {
 	if (root) await act(async () => root!.unmount());
 	root = undefined;
 	host?.remove();
+	activeSources.length = 0;
 	globalThis.fetch = originalFetch;
 	setChatTileEngineForTests(undefined);
 	recorded = [];
@@ -59,6 +88,12 @@ afterEach(async () => {
 function FakeChat(props: ChatEngineProps) {
 	recorded.push(props);
 	return React.createElement("div", { "data-testid": "fake-chat" }, props.title);
+}
+
+/** Records props AND renders the real header, so the subject chip is in the DOM. */
+function HeaderChat(props: ChatEngineProps) {
+	recorded.push(props);
+	return React.createElement("div", null, props.topBarExtra);
 }
 
 /** A tiny real-session driver: the SAME useChatSession → SessionModel path the
@@ -70,6 +105,7 @@ function SendingChat(props: ChatEngineProps) {
 		chatId: props.chatId!,
 		initialMessages: props.initialMessages,
 		viewContext: props.viewContext,
+		viewSubjects: props.viewSubjects,
 	});
 	return React.createElement(
 		"button",
@@ -112,7 +148,7 @@ async function mount(tileChatId: string, fetchImpl: typeof fetch) {
 	const tile = { id: `chat_${tileChatId}`, kind: "chat" as const, subjectId: "physics", chatId: tileChatId, title: "New chat" };
 	const api = apiWithContext();
 	await act(async () => {
-		root!.render(
+		root!.render(withEvents(
 			React.createElement(
 				StudySpaceProvider,
 				{
@@ -120,7 +156,7 @@ async function mount(tileChatId: string, fetchImpl: typeof fetch) {
 					children: React.createElement(ChatTile, { tile, focused: true, setState: () => {}, openTile: () => {} }),
 				},
 			),
-		);
+		));
 	});
 }
 
@@ -168,12 +204,12 @@ test("ChatTile exposes Follow up in the loaded chat header and calls studySpace.
 		followUp: (id, selection) => { calls.push([id, selection]); },
 	};
 	await act(async () => {
-		root!.render(
+		root!.render(withEvents(
 			React.createElement(
 				StudySpaceProvider,
 				{ value: api, children: React.createElement(ChatTile, { tile, focused: true, setState: () => {}, openTile: () => {} }) },
 			),
-		);
+		));
 	});
 	const button = host!.querySelector<HTMLElement>('[data-testid="chat-tile-follow-up"]');
 	assert.ok(button, "the follow-up action is rendered in the real chat header");
@@ -197,12 +233,12 @@ test("ChatTile keeps the Follow up entry point while the chat record fails to lo
 	const tile = { id: "chat_missing", kind: "chat" as const, subjectId: "physics", chatId: "missing", title: "Parent chat" };
 	const api: StudySpaceApi = { ...apiWithContext(), tiles: [tile], followUp: (id) => { calls.push(id); } };
 	await act(async () => {
-		root!.render(
+		root!.render(withEvents(
 			React.createElement(
 				StudySpaceProvider,
 				{ value: api, children: React.createElement(ChatTile, { tile, focused: true, setState: () => {}, openTile: () => {} }) },
 			),
-		);
+		));
 	});
 	assert.ok(host!.textContent?.includes("Couldn't load chat"));
 	const button = host!.querySelector<HTMLElement>('[data-testid="chat-tile-follow-up"]');
@@ -280,12 +316,14 @@ test("a mounted ChatTile's header flows through useChatSession into the POST bod
 	assert.ok(button, "the mocked engine drives the real useChatSession hook");
 	await act(async () => { button!.click(); });
 	assert.equal(bodies.length, 1, "sending through the composer POSTs one input event");
-	const body = JSON.parse(bodies[0]!) as { chatId: string; input: Record<string, unknown>; viewContext?: string };
+	const body = JSON.parse(bodies[0]!) as { chatId: string; input: Record<string, unknown>; viewContext?: string; viewSubjects?: string[] };
 	assert.equal(body.chatId, "shared");
 	assert.equal(body.input.type, "text");
 	assert.equal(body.input.text, "hello from the composer");
 	assert.equal("viewContext" in body.input, false, "viewContext is a top-level POST field, never part of ChatInput");
+	assert.equal("viewSubjects" in body.input, false, "viewSubjects is a top-level POST field, never part of ChatInput");
 	assert.equal(body.viewContext, buildContextHeader(apiWithContext().visibleContext()));
+	assert.deepEqual(body.viewSubjects, ["physics"], "only the non-chat tile's subject is sent");
 });
 
 test("two tiles sharing one chat id send different headers for their own open files", async () => {
@@ -311,10 +349,10 @@ test("two tiles sharing one chat id send different headers for their own open fi
 			const r = createRoot(hostEl);
 			roots.push(r);
 			await act(async () => {
-				r.render(React.createElement(StudySpaceProvider, {
+				r.render(withEvents(React.createElement(StudySpaceProvider, {
 					value: api,
 					children: React.createElement(ChatTile, { tile, focused: true, setState: () => {}, openTile: () => {} }),
-				}));
+				})));
 			});
 		}
 		for (const hostEl of hosts) {
@@ -330,4 +368,141 @@ test("two tiles sharing one chat id send different headers for their own open fi
 	const headers = bodies.map((raw) => (JSON.parse(raw) as { viewContext?: string }).viewContext);
 	assert.deepEqual(headers, contexts.map((entries) => buildContextHeader(entries)));
 	assert.notEqual(headers[0], headers[1], "the same chat id carries different headers per tile");
+});
+
+// ── 01-T146 — the subject scope chip ─────────────────────────────────────────
+
+const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+const chipSubjects = [
+	{ id: "physics", name: "Physics", createdAt: "2026-01-01T00:00:00Z", context: "" },
+	{ id: "chemistry", name: "Chemistry", createdAt: "2026-01-01T00:00:00Z", context: "" },
+];
+
+type Placement = { subjectId: string; topicIds: string[]; startMode: "scratch" };
+
+/** Serves the library + chat record, records placement PUTs and lets a test
+ *  mutate the server-side placement before firing `chats-changed`. */
+function chipFetch(state: { placement?: Placement }, puts: unknown[]): typeof fetch {
+	return (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+		const url = String(input);
+		if (url === "/api/study/library") return Response.json({ library: { version: 1, subjects: chipSubjects, topics: [], materials: [] } });
+		if (url === "/api/chats/scope") return Response.json({
+			id: "scope", title: "Saved chat", messages: emptyMessages,
+			...(state.placement ? { placement: state.placement } : {}),
+		});
+		if (url === "/api/chats/scope/placement" && init?.method === "PUT") {
+			const body = JSON.parse(String(init.body ?? "{}")) as { placement: Placement | null };
+			puts.push(body);
+			if (body.placement) state.placement = body.placement;
+			else delete state.placement;
+			return Response.json({ id: "scope", placement: body.placement });
+		}
+		if (url === "/api/chat") return Response.json({ ok: true });
+		if (url.endsWith("/stream")) return new Response("", { status: 200 });
+		throw new Error(`Unexpected fetch: ${url}`);
+	}) as typeof fetch;
+}
+
+async function mountChip(fetchImpl: typeof fetch): Promise<void> {
+	globalThis.fetch = fetchImpl;
+	host = document.createElement("div");
+	document.body.append(host);
+	const { createRoot } = await import("react-dom/client");
+	root = createRoot(host);
+	const tile = { id: "chat_scope", kind: "chat" as const, subjectId: "physics", chatId: "scope", title: "New chat" };
+	await act(async () => {
+		root!.render(withEvents(React.createElement(StudySpaceProvider, {
+			value: { ...apiWithContext(), tiles: [tile] },
+			children: React.createElement("div", { "data-tile-id": "chat_scope" },
+				React.createElement(ChatTile, { tile, focused: true, setState: () => {}, openTile: () => {} })),
+		})));
+	});
+	await act(async () => { await flush(); });
+}
+
+const chipButton = (): HTMLElement | null => host!.querySelector<HTMLElement>('[aria-label^="Study subject:"]');
+const scopeDialog = (): HTMLElement | null => document.querySelector<HTMLElement>('[aria-label="Study subject"]');
+
+test("the chip shows the placement subject, lists subjects, and PUTs select/clear bodies", async () => {
+	const state: { placement?: Placement } = { placement: { subjectId: "physics", topicIds: [], startMode: "scratch" } };
+	const puts: unknown[] = [];
+	setChatTileEngineForTests(HeaderChat);
+	await mountChip(chipFetch(state, puts));
+
+	assert.equal(chipButton()?.getAttribute("aria-label"), "Study subject: Physics. Click to change.");
+	assert.ok(chipButton()?.textContent?.includes("Physics"));
+
+	await act(async () => { chipButton()!.click(); });
+	const dialog = scopeDialog();
+	assert.ok(dialog, "clicking the chip opens the subject popover");
+	assert.ok(dialog!.textContent?.includes("All subjects (clear)"));
+	assert.ok(dialog!.textContent?.includes("Physics"));
+	assert.ok(dialog!.textContent?.includes("Chemistry"));
+
+	const chemistry = [...dialog!.querySelectorAll("button")].find((button) => button.textContent === "Chemistry")!;
+	await act(async () => { chemistry.click(); });
+	assert.deepEqual(puts[0], { placement: { subjectId: "chemistry", topicIds: [], startMode: "scratch" } });
+	assert.equal(chipButton()?.getAttribute("aria-label"), "Study subject: Chemistry. Click to change.");
+
+	await act(async () => { chipButton()!.click(); });
+	const clear = [...scopeDialog()!.querySelectorAll("button")].find((button) => button.textContent === "All subjects (clear)")!;
+	await act(async () => { clear.click(); });
+	assert.deepEqual(puts[1], { placement: null });
+	assert.equal(chipButton()?.getAttribute("aria-label"), "Study subject: All subjects. Click to change.");
+});
+
+test("chats-changed updates the chip without a remount or a second engine capture", async () => {
+	setChatTileEngineForTests(HeaderChat);
+	const state: { placement?: Placement } = { placement: { subjectId: "physics", topicIds: [], startMode: "scratch" } };
+	await mountChip(chipFetch(state, []));
+	const captures = recorded.length;
+	assert.equal(captures, 1);
+
+	state.placement = { subjectId: "chemistry", topicIds: [], startMode: "scratch" };
+	await act(async () => { fire("chats-changed", {}); await flush(); });
+
+	assert.equal(recorded.length, captures, "the engine is not remounted or re-captured by a server event");
+	assert.equal(chipButton()?.getAttribute("aria-label"), "Study subject: Chemistry. Click to change.");
+	assert.equal(chipButton()?.getAttribute("title"), "Switched to Chemistry from your question");
+	assert.ok(chipButton()?.textContent?.includes("→ Chemistry"), "the transient switch suffix is shown");
+});
+
+test("the subject popover closes on Escape", async () => {
+	setChatTileEngineForTests(HeaderChat);
+	const state: { placement?: Placement } = { placement: { subjectId: "physics", topicIds: [], startMode: "scratch" } };
+	await mountChip(chipFetch(state, []));
+	await act(async () => { chipButton()!.click(); });
+	assert.ok(scopeDialog());
+
+	const escape = Object.assign(new dom.window.Event("keydown", { bubbles: true, cancelable: true }), { key: "Escape" });
+	await act(async () => { window.dispatchEvent(escape as unknown as KeyboardEvent); });
+	assert.equal(scopeDialog(), null, "Escape closes the popover");
+});
+
+test("narrow screens measure the tile's left edge and clamp the popover", async () => {
+	setChatTileEngineForTests(HeaderChat);
+	const state: { placement?: Placement } = { placement: { subjectId: "physics", topicIds: [], startMode: "scratch" } };
+	await mountChip(chipFetch(state, []));
+
+	const originalMatchMedia = window.matchMedia;
+	const originalWidth = (window as unknown as { innerWidth?: number }).innerWidth;
+	const originalHeight = (window as unknown as { innerHeight?: number }).innerHeight;
+	try {
+		Object.assign(window, { innerWidth: 400, innerHeight: 800 });
+		Object.defineProperty(window, "matchMedia", { configurable: true, value: () => ({ matches: true }) });
+		const chip = chipButton()!;
+		Object.defineProperty(chip, "getBoundingClientRect", { configurable: true, value: () => ({ left: 700, right: 710, top: 10, bottom: 26, width: 10, height: 16 }) });
+		const tile = host!.querySelector<HTMLElement>('[data-tile-id="chat_scope"]')!;
+		Object.defineProperty(tile, "getBoundingClientRect", { configurable: true, value: () => ({ left: 40, right: 300, top: 0, bottom: 200, width: 260, height: 200 }) });
+
+		await act(async () => { chip.click(); });
+		const dialog = scopeDialog()!;
+		// tileLeft + 8 = 48, inside [8, viewport - width - 8] with width 320.
+		assert.equal(dialog.style.left, "48px");
+		assert.equal(dialog.style.width, "320px");
+	} finally {
+		Object.assign(window, { innerWidth: originalWidth, innerHeight: originalHeight });
+		Object.defineProperty(window, "matchMedia", { configurable: true, value: originalMatchMedia });
+	}
 });

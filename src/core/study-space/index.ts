@@ -20,6 +20,8 @@ export * from "./geometry.ts";
 export * from "./context-header.ts";
 /** T134 — pure derivation of a chat's open-tiles context set and chip labels. */
 export * from "./context-set.ts";
+/** 01-T146 — pure Workspace subject inference + viewSubjects sanitization. */
+export * from "./subject-scope.ts";
 /** 04-T126 — pure Exposé overview layout + drop rules. `overviewDropAction`
  *  collides with the older T27 workspace helper of the same name, so the
  *  study-space one is re-exported under a distinct barrel name. The exact

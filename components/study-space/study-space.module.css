@@ -154,6 +154,94 @@
 	pointer-events: auto;
 }
 
+/* 01-T146 — the subject-scope chip sits FIRST in the chip row (left of the
+   file chip). Tokens only; the dot takes its colour from subjectColorCss. */
+.scopeChipRow {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.subjectScopeRoot {
+	display: inline-flex;
+	max-width: 220px;
+	align-items: center;
+	gap: 4px;
+}
+
+.subjectScopeChip {
+	display: inline-flex;
+	max-width: 160px;
+	align-items: center;
+	gap: 4px;
+	padding: 1px 6px;
+	border: 1px solid var(--color-border);
+	border-radius: var(--radius);
+	font-size: 10px;
+	line-height: 1.5;
+	color: var(--color-muted-foreground);
+	cursor: pointer;
+}
+
+.subjectScopeChip:hover {
+	text-decoration: underline;
+}
+
+.subjectScopeChip:focus-visible {
+	outline: 2px solid var(--color-ring);
+	outline-offset: 1px;
+}
+
+.subjectScopeDot {
+	width: 6px;
+	height: 6px;
+	flex: 0 0 6px;
+	border-radius: 50%;
+}
+
+.subjectScopeDot[data-muted="true"] {
+	background: var(--color-muted-foreground);
+	opacity: 0.6;
+}
+
+.subjectScopeLabel,
+.subjectScopeSwitch {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.subjectScopeSwitch {
+	color: var(--color-muted-foreground);
+}
+
+.subjectScopeError {
+	font-size: 10px;
+	white-space: nowrap;
+	color: var(--color-muted-foreground);
+}
+
+.subjectScopeRow {
+	display: flex;
+	min-height: 24px;
+	width: 100%;
+	align-items: center;
+	gap: 6px;
+	padding: 0 2px;
+	font-size: 12px;
+	line-height: 1.5;
+	cursor: pointer;
+}
+
+.subjectScopeRow:hover {
+	background: color-mix(in srgb, var(--color-accent) 10%, transparent);
+}
+
+.subjectScopeRow:focus-visible {
+	outline: 2px solid var(--color-ring);
+	outline-offset: 1px;
+}
+
 @media (max-width: 719px) {
 	.contextChip {
 		max-width: none;
