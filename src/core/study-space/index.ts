@@ -6,7 +6,8 @@ export * from "./kinds.ts";
 export * from "./layout.ts";
 /** 02-T141 — pure empty-column pruning + strip-fill maths (no DOM, no React). */
 export * from "./fill.ts";
-/** T139 — pure ws-* shortcut mapping + follow-up/float helpers. */
+/** T139 + 04-T143 — pure ws-* shortcut mapping, follow-up/float helpers and
+ *  the `floatingDecision` pointer-drag rule (all re-exported here). */
 export * from "./shortcuts.ts";
 /** T145 — pure wiki-link parsing/resolution for the live-preview note editor. */
 export * from "./wiki-links.ts";
@@ -33,9 +34,11 @@ export * from "./subject-scope.ts";
 export {
 	OVERVIEW_CARD_HEIGHT,
 	overviewBoxes,
+	overviewFloatBoxes,
 	overviewScale,
 	overviewTarget,
 	overviewDropAction as studySpaceOverviewDropAction,
 	type OverviewColumnBox,
 	type OverviewDrop,
+	type OverviewFloatBox,
 } from "./overview.ts";
