@@ -19,6 +19,7 @@ import {
 import { type MediaExtension } from "../core/study/media.ts";
 import { readMaterialMeta } from "../core/study/lecture-meta.ts";
 import { replaceMaterialText } from "../core/study/note-file.ts";
+import { noteFileName, parseNoteFile, sanitizeNoteName, serializeNoteFile, uniqueNoteFileName, type NoteFileMeta } from "../core/study-space/note-save.ts";
 import { addDeadline, editDeadline, removeDeadline, toggleDeadline, type NewDeadline } from "../core/study/deadlines.ts";
 import { lookup, recordBatch, recordPages, type MaterialMemory } from "../core/study/material-memory.ts";
 import { isTextName, textOutline, textPages } from "../core/study/text-material.ts";
@@ -109,6 +110,23 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 		}
 	}
 
+	/** Frontmatter of the user-visible `.md` copy, from the library + any existing file. */
+	function noteMetaOf(material: Material, library: Library): NoteFileMeta {
+		const prior = parseNoteFile(store.readNote(material.fileName)).meta;
+		const subject = library.subjects.find((s) => s.id === material.scope.subjectId)?.name ?? "";
+		return {
+			subject: prior.subject ?? subject,
+			title: prior.title ?? material.meta?.title ?? material.fileName.replace(/\.md$/i, ""),
+			date: prior.date ?? material.meta?.date ?? material.addedAt.slice(0, 10),
+		};
+	}
+
+	/** Mirror a saved note into the one user-visible notes folder. */
+	function mirrorNoteFile(material: Material, library: Library, text: string): void {
+		if (material.kind !== "text" || !/\.md$/i.test(material.fileName) || material.meta?.source !== "notes") return;
+		store.writeNote(material.fileName, serializeNoteFile(noteMetaOf(material, library), text));
+	}
+
 	/** Replace the text of a note, keeping its scope, meta and media details. */
 	async function editText(id: string, text: string): Promise<void> {
 		return guard(async () => {
@@ -126,7 +144,9 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 					// Notes are the only editable text. Filed media carries `phone` but has no
 					// `kind: "text"` — editing one would replace its media hash with a text hash.
 					if (m.kind !== "text") throw new StudyInputError("Only notes can have their text edited.");
-					return { library: { ...lib, materials: lib.materials.map((x) => x.id === id ? { ...x, sha256: hash, bytes: bytes.length, pageCount: pages.length } : x) }, result: undefined };
+					const library = { ...lib, materials: lib.materials.map((x) => x.id === id ? { ...x, sha256: hash, bytes: bytes.length, pageCount: pages.length } : x) };
+					mirrorNoteFile(m, lib, text);
+					return { library, result: undefined };
 				});
 			} catch (error) {
 				if (stored && !store.readLibrary().materials.some((m) => m.sha256 === hash)) store.deleteFile(hash);
@@ -206,6 +226,50 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 		setMaterialMeta: (id: string, meta: unknown) => guard(() => change((lib) => ({ library: setMaterialMeta(lib, id, readMaterialMeta(meta)), result: undefined }))),
 
 		/**
+		 * FIX B1 — create a note in ONE call: name + subject + text together, no
+		 * untitled intermediate material and no second `set-meta` round trip.
+		 * The `.md` file in `<data>/notes` is written in the same synchronous
+		 * transaction as the library index. A taken name is suffixed, never
+		 * silently overwritten, and an identical text never re-points another
+		 * note (see the note identity rule in core/study/model.ts).
+		 */
+		createNote(input: { subjectId: string; topicId?: string; name: unknown; subject: unknown; text: string }): {
+			material: Material; library: Library; fileName: string; folder: string; duplicate: boolean;
+		} {
+			return guard(() => {
+				if (typeof input.text !== "string") throw new StudyInputError("The note text must be text.");
+				const bytes = Buffer.from(input.text, "utf8");
+				if (bytes.includes(0)) throw new StudyInputError("A note must be text.");
+				if (bytes.length > MAX_TEXT_BYTES) throw new StudyInputError(`That note is larger than ${MAX_TEXT_BYTES / 1024 / 1024} MB.`);
+				const name = sanitizeNoteName(input.name);
+				const subject = sanitizeNoteName(input.subject, "");
+				const hash = sha256Of(bytes);
+				const pages = textPages(input.text);
+				const date = new Date().toISOString().slice(0, 10);
+				return change((lib) => {
+					const scope = { subjectId: input.subjectId, ...(input.topicId ? { topicId: input.topicId } : {}) };
+					const used = [...store.noteNames(), ...lib.materials.map((m) => m.fileName)];
+					const picked = uniqueNoteFileName(noteFileName(name, date), used);
+					store.saveMaterial(hash, bytes, "txt");
+					store.writeNote(picked.fileName, serializeNoteFile({ subject, title: name, date }, input.text));
+					if (!store.readMemory(hash).read.length) {
+						const outline = textOutline(pages);
+						store.writeMemory(hash, recordBatch(store.readMemory(hash), { pages: pages.map((text, i) => ({ n: i + 1, text })), summary: outline.summary, concepts: outline.concepts, toc: outline.toc }));
+					}
+					const r = addMaterial(lib, { sha256: hash, fileName: picked.fileName, pageCount: pages.length, bytes: bytes.length, scope, kind: "text" });
+					const library = setMaterialMeta(r.library, r.material.id, { source: "notes", kind: "other", title: name, date });
+					const material = library.materials.find((m) => m.id === r.material.id) ?? r.material;
+					return { library, result: { material, library, fileName: picked.fileName, folder: store.notesDir(), duplicate: !picked.unique } };
+				});
+			});
+		},
+
+		/** Resolved folder and current file names, for the save dialog and Settings. */
+		noteFolder(): { path: string; files: string[] } {
+			return { path: store.notesDir(), files: store.noteNames() };
+		},
+
+		/**
 		 * T129 — replace a note material's text. Hash the new bytes, store them once, remember the
 		 * virtual pages, and update ONLY the named material (other materials may still share the old
 		 * hash). The old stored copy is deliberately kept — another material may reference it.
@@ -226,6 +290,7 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 				return change((lib) => {
 					const library = replaceMaterialText(lib, materialId, text, { hash, bytes: bytes.length, pageCount: pages.length });
 					const material = library.materials.find((m) => m.id === materialId)!;
+					mirrorNoteFile(material, lib, text);
 					return { library, result: { material, library } };
 				});
 			});
@@ -320,6 +385,10 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 		/** Startup safety net: remove stored files no material references. */
 		sweep: () => store.sweepUnreferenced(store.readLibrary()),
 	};
+	// Compat: old notes lived only as hash blobs in materials/. Materialise a
+	// real .md copy in <data>/notes on startup. Never overwrite an existing file.
+	try { store.ensureNoteFiles(store.readLibrary()); }
+	catch (error) { console.error("[study] note-file migration was skipped:", error); }
 	return api;
 }
 

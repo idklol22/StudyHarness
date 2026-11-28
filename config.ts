@@ -39,6 +39,8 @@ export const PATHS = {
 	/** Study (Study overhaul, 2026-11): subjects/topics library, managed PDF copies
 	 * (data/study/materials/<sha256>.pdf), per-file page memory, page images, notebooks and cards. */
 	study: path.join(/* turbopackIgnore: true */ DATA_ROOT, "study"),
+	/** User-visible Markdown notes: ONE folder, subject recorded as frontmatter (FIX B1). */
+	notes: path.join(/* turbopackIgnore: true */ DATA_ROOT, "notes"),
 	/** Today home: cached Planner task/category rows plus the local task mirror. */
 	today: path.join(/* turbopackIgnore: true */ DATA_ROOT, "today"),
 	/** Planner hub cache and the legacy attachment store used by filed study materials. */
