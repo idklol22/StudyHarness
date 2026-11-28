@@ -10,25 +10,58 @@ in-app cheat sheet. See [Getting started](getting-started.md) for setup.
 |---|---|
 | Toggle dictation | Mod+D |
 | Open settings | Mod+, |
-| Model selector | Mod+K |
+| Model selector | Mod+Shift+K (Mod+K opens search) |
 | Cycle thinking level | Shift+Tab |
 | Toggle sessions sidebar | Mod+B |
 | Search sessions | Mod+Shift+F |
-| Graph view | Mod+G |
+| Graph view / Subjects | Mod+G (navigates to **/subjects**) |
 | New session | Mod+N |
 | Rename current session | F2 |
 | Toggle all your thinking in the session | Mod+T |
 | Find in session / search graph or chains view | Mod+F |
 | Shortcut cheat sheet | ? |
 
+These rows match the code, not an older draft: the model picker is bound to
+**Mod+Shift+K** in the registry (`src/core/keyboard.ts`) and the former
+“Graph view” chord still fires `jump-graph`, whose dispatcher navigates to
+**/subjects** (`components/keyboard-shortcuts.tsx`).
+
 Surface-specific actions require their surface to be mounted. Bare shortcuts
 such as **?** and **F2** do not fire while typing; modifier shortcuts still do.
+Workspace actions explicitly marked typing-safe also fire from a note field
+(e.g. the pane chords below); the rest keep the old `Mod+Alt` rule.
 
 **Settings → Keyboard** displays the registry and offers Rebind, per-action
 Reset, and Reset all controls. Overrides are stored on this device in
-localStorage (`lh:keymap`), not in the learning-data settings file. Contextual
-question keys are shown as **Fixed — part of this screen**, not rebindable.
-Tab and Esc also have dedicated handling outside ordinary registry dispatch.
+localStorage (`lh:keymap`), not in the learning-data settings file. A rebind
+that would shadow another action is refused with a conflict message, so no
+binding silently takes over an existing one. Contextual question keys are
+shown as **Fixed — part of this screen**, not rebindable. Tab and Esc also
+have dedicated handling outside ordinary registry dispatch.
+
+## Study space: panes, windows and rows
+
+The study space adds a second family of workspace chords (all rebindable in
+Settings → Keyboard and listed in the gallery / cheat sheet):
+
+| Action | Binding |
+|---|---|
+| Larger pane / smaller pane | Alt+= / Alt+- |
+| Move focused pane (anchor) | Alt+← / Alt+→ / Alt+↑ / Alt+↓ |
+| Move window up / down (same column) | Mod+Shift+↑ / Mod+Shift+↓ |
+| Move window to previous / next row | Mod+Shift+PgUp / Mod+Shift+PgDn |
+| Focus stacked window above / below | Alt+Shift+↑ / Alt+Shift+↓ |
+
+**Alt+=** and **Alt+-** step the focused pane's scale through
+**tabbed → 1/4 → 1/2 → full**, wrapping at both ends. **Alt+Arrow** cycles the
+anchor: at 1/4 the four corners (top-left → top-right → bottom-right →
+bottom-left), at 1/2 the four edges (left → right → bottom → top); in tabbed
+and full it does nothing. These are `Alt` chords, so they do not collide with
+browser zoom (`Ctrl+=` / `Ctrl+-`); the dispatcher claims them to stop
+`Alt+←` / `Alt+→` browser history navigation. The older stacked-window focus
+chords moved to **Alt+Shift+↑/↓** so bare Alt+Arrow is free for pane movement.
+Up/down-within-column and cross-row moves are separate chords; neither is
+swallowed by the v2 grid's arrow handler.
 
 ## Keyboard layouts
 

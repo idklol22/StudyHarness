@@ -61,9 +61,11 @@ describe("the thinking pill suffix — ⇧⇥ via the registry", () => {
 describe("the Alt session cycle is RETIRED (owner, 2026-10-10)", () => {
 	// Barely used, felt laggy — session navigation lives IN the search
 	// now (↑/↓ walk the filtered list, Enter opens; sidebar.tsx).
-	it("⌥↵ binds to NOTHING; T154 gives ⌥↑ / ⌥↓ to study-space stacked windows", () => {
-		assert.equal(actionForBinding("alt+arrowup") ?? null, "ws-focus-prev-window");
-		assert.equal(actionForBinding("alt+arrowdown") ?? null, "ws-focus-next-window");
+	it("⌥↵ binds to NOTHING; FIX D gives bare ⌥↑ / ⌥↓ to pane movement", () => {
+		assert.equal(actionForBinding("alt+arrowup") ?? null, "ws-pane-move-up");
+		assert.equal(actionForBinding("alt+arrowdown") ?? null, "ws-pane-move-down");
+		assert.equal(actionForBinding("alt+shift+arrowup") ?? null, "ws-focus-prev-window");
+		assert.equal(actionForBinding("alt+shift+arrowdown") ?? null, "ws-focus-next-window");
 		assert.equal(actionForBinding("alt+enter") ?? null, null);
 	});
 

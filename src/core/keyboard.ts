@@ -88,9 +88,19 @@ export type KeyAction =
 	| "ws-split-tab"
 	// T154 — vertical tiling: move a whole window above/below inside its
 	// column (or split into the neighbouring column at the edge), and move
-	// focus between the stacked windows of one column.
+	// focus between the stacked windows of one column. T158-FIX keeps the
+	// up/down move chords here; cross-ROW moves ride page-up/page-down so the
+	// two gestures are separate and both reachable (see ws-row-move-*).
 	| "ws-move-up" | "ws-move-down"
+	| "ws-row-move-up" | "ws-row-move-down"
 	| "ws-focus-prev-window" | "ws-focus-next-window"
+	// FIX D — pane scale/position chords. Alt+= / Alt+- step the focused pane
+	// tabbed → quarter → half → full; Alt+Arrow cycles its anchor. The study
+	// space claims these in capture phase (handlePaneScaleKeyDown); they stay
+	// in the registry so they are rebindable, documented and cheat-sheet rows.
+	| "ws-scale-up" | "ws-scale-down"
+	| "ws-pane-move-left" | "ws-pane-move-right"
+	| "ws-pane-move-up" | "ws-pane-move-down"
 	// T139 — the Workspace study space mirrors the subject-chat workspace
 	// shortcuts: create a chat/note tile from anywhere on the page.
 	| "ws-new-chat"
@@ -110,6 +120,11 @@ export interface KeyActionDef {
 	 *  question dock's row machine); never dispatched from the registry,
 	 *  so they can't leak to pages where the surface isn't mounted. */
 	displayOnly?: boolean;
+	/** Explicit opt-in for the typing guard. A workspace action whose DEFAULT
+	 *  or a user REBIND uses `mod+shift+` / `alt+` may be fired from a note
+	 *  field when it is marked here; otherwise the generic `mod+alt+` rule
+	 *  still applies (see `isTypingSafeWorkspaceBinding`). */
+	typingSafe?: boolean;
 }
 
 export const KEYBOARD_ACTIONS: readonly KeyActionDef[] = [
@@ -156,8 +171,8 @@ export const KEYBOARD_ACTIONS: readonly KeyActionDef[] = [
 	{ id: "ws-restore", label: "Restore layout", scope: "workspace", binding: "mod+alt+arrowdown" },
 	{ id: "ws-col-prev", label: "Move to previous column", scope: "workspace", binding: "mod+alt+shift+arrowleft" },
 	{ id: "ws-col-next", label: "Move to next column", scope: "workspace", binding: "mod+alt+shift+arrowright" },
-	{ id: "ws-scroll-prev", label: "Scroll row left", scope: "workspace", binding: "mod+alt+pageup" },
-	{ id: "ws-scroll-next", label: "Scroll row right", scope: "workspace", binding: "mod+alt+pagedown" },
+	{ id: "ws-scroll-prev", label: "Scroll row left", scope: "workspace", binding: "mod+alt+pageup", typingSafe: true },
+	{ id: "ws-scroll-next", label: "Scroll row right", scope: "workspace", binding: "mod+alt+pagedown", typingSafe: true },
 	{ id: "ws-focus-1", label: "Focus window 1", scope: "workspace", binding: "mod+alt+1" },
 	{ id: "ws-focus-2", label: "Focus window 2", scope: "workspace", binding: "mod+alt+2" },
 	{ id: "ws-focus-3", label: "Focus window 3", scope: "workspace", binding: "mod+alt+3" },
@@ -191,13 +206,30 @@ export const KEYBOARD_ACTIONS: readonly KeyActionDef[] = [
 	// previous window; `ws-split-tab` keeps the tab behaviour.
 	{ id: "ws-stack", label: "Stack window below previous window", scope: "workspace", binding: "mod+alt+s" },
 	{ id: "ws-split-tab", label: "Split active tab into its own tile", scope: "workspace", binding: "mod+alt+shift+s" },
-	// T154 — Ctrl+Shift+↑/↓ move a whole window within its column; Alt+↑/↓
-	// walk the stacked windows. mod matches Ctrl (and Meta on macOS) so the
-	// physical chord is Ctrl+Shift+Arrow on Windows/Linux.
-	{ id: "ws-move-up", label: "Move window up", scope: "workspace", binding: "mod+shift+arrowup" },
-	{ id: "ws-move-down", label: "Move window down", scope: "workspace", binding: "mod+shift+arrowdown" },
-	{ id: "ws-focus-prev-window", label: "Focus window above", scope: "workspace", binding: "alt+arrowup" },
-	{ id: "ws-focus-next-window", label: "Focus window below", scope: "workspace", binding: "alt+arrowdown" },
+	// T154 — Ctrl+Shift+↑/↓ move a whole window WITHIN its column; the v2
+	// grid's cross-ROW move now rides Ctrl+Shift+PgUp/PgDn, so the capture
+	// layer no longer hijacks these chords (see FIX D, item 2).
+	// mod matches Ctrl (and Meta on macOS) so the physical chord is
+	// Ctrl+Shift+Arrow on Windows/Linux.
+	{ id: "ws-move-up", label: "Move window up", scope: "workspace", binding: "mod+shift+arrowup", typingSafe: true },
+	{ id: "ws-move-down", label: "Move window down", scope: "workspace", binding: "mod+shift+arrowdown", typingSafe: true },
+	{ id: "ws-row-move-up", label: "Move window to previous row", scope: "workspace", binding: "mod+shift+pageup", typingSafe: true },
+	{ id: "ws-row-move-down", label: "Move window to next row", scope: "workspace", binding: "mod+shift+pagedown", typingSafe: true },
+	// Alt+↑/↓ used to walk stacked windows. FIX D hands the bare Alt+Arrow
+	// family to pane positioning, so stacked-window focus moves to
+	// Alt+Shift+↑/↓ (the gallery's legacy cards read these bindings live).
+	{ id: "ws-focus-prev-window", label: "Focus window above", scope: "workspace", binding: "alt+shift+arrowup" },
+	{ id: "ws-focus-next-window", label: "Focus window below", scope: "workspace", binding: "alt+shift+arrowdown" },
+	// FIX D — pane scale/position. eventBinding maps the physical Equal/Minus
+	// keys (and numpad +/-) to `equal`/`minus`, so Alt+= / Alt+- are written
+	// `alt+equal` / `alt+minus`. They never collide with browser zoom (Ctrl+=)
+	// or the resize chords below (mod+alt+equal/minus).
+	{ id: "ws-scale-up", label: "Larger pane", scope: "workspace", binding: "alt+equal", typingSafe: true },
+	{ id: "ws-scale-down", label: "Smaller pane", scope: "workspace", binding: "alt+minus", typingSafe: true },
+	{ id: "ws-pane-move-left", label: "Move pane left", scope: "workspace", binding: "alt+arrowleft", typingSafe: true },
+	{ id: "ws-pane-move-right", label: "Move pane right", scope: "workspace", binding: "alt+arrowright", typingSafe: true },
+	{ id: "ws-pane-move-up", label: "Move pane up", scope: "workspace", binding: "alt+arrowup", typingSafe: true },
+	{ id: "ws-pane-move-down", label: "Move pane down", scope: "workspace", binding: "alt+arrowdown", typingSafe: true },
 	// T139 — the study space's tile-creation chords. mod+alt keeps both
 	// typing-safe, and the labels are the cheat-sheet names (registry-driven).
 	{ id: "ws-new-chat", label: "New chat tile", scope: "workspace", binding: "mod+alt+n" },
@@ -264,12 +296,15 @@ export function actionForBinding(binding: string): KeyAction | undefined {
 	return effectiveKeymap().get(canonicalBinding(binding));
 }
 
-/** The typing guard for workspace chords. The defaults all keep mod+alt, so
- *  they never type a character. A user rebind that drops either one can (alt
- *  alone still inserts characters on many layouts), so it may not fire while
- *  a field owns the keypress — which is why T35's bare `alt+bracketleft` /
- *  `alt+bracketright` stack chords are rejected in a typing surface. */
-export function isTypingSafeWorkspaceBinding(binding: string): boolean {
+/** The typing guard for workspace chords. The historical rule (mod+alt) is
+ *  kept as the default, but an action explicitly marked `typingSafe` may also
+ *  fire from a note field — e.g. the FIX D pane chords bound `alt+equal` /
+ *  `alt+minus` / `alt+arrow*`, and T154's `mod+shift+arrow` window moves. The
+ *  action id is taken from the live map, so a REBIND inherits its action's
+ *  opt-in instead of silently dying in a text field. T35's bare
+ *  `alt+bracketleft` / `alt+bracketright` stay rejected (not marked safe). */
+export function isTypingSafeWorkspaceBinding(binding: string, action?: KeyAction): boolean {
+	if (action && KEYBOARD_ACTIONS.some((def) => def.id === action && def.typingSafe)) return true;
 	return /^mod\+alt\+/.test(binding);
 }
 
@@ -277,9 +312,29 @@ export function isTypingSafeWorkspaceBinding(binding: string): boolean {
  *  supplies `typing` from `isTypingSurface`. Returns null for a guarded chord
  *  or whenever the binding belongs to a non-workspace action. */
 export function workspaceActionForBinding(binding: string, typing: boolean): KeyAction | null {
-	if (typing && !isTypingSafeWorkspaceBinding(binding)) return null;
 	const action = actionForBinding(binding);
-	return action && action.startsWith("ws-") ? action : null;
+	if (!action?.startsWith("ws-")) return null;
+	if (typing && !isTypingSafeWorkspaceBinding(binding, action)) return null;
+	return action;
+}
+
+/** Core-registry conflicts for a candidate rebind, override-aware and ignoring
+ *  the action being changed (and display-only rows, which a surface owns).
+ *  The Settings editor uses this so a new binding cannot silently shadow
+ *  another action — the same rule the study-space gallery already applies. */
+export function keyActionConflicts(
+	binding: string,
+	ignore?: KeyAction,
+	overrides: KeymapOverrides = loadOverrides(),
+): KeyAction[] {
+	const normalized = canonicalBinding(binding);
+	return KEYBOARD_ACTIONS
+		// Tab is intercepted before registry dispatch (the dispatcher's own
+		// Shift+Tab branch), so `cycle-thinking` cannot be shadowed by a
+		// rebind through this map — its binding is display-only in practice.
+		.filter((def) => !def.displayOnly && def.id !== ignore && def.id !== "cycle-thinking"
+			&& normalized === canonicalBinding(overrides[def.id] ?? def.binding))
+		.map((def) => def.id);
 }
 
 /** The effective (override-aware) binding for one action — display use. */

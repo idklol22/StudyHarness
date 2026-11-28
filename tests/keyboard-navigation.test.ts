@@ -44,11 +44,14 @@ describe("T76 app-navigation bindings", () => {
 		assert.equal(formatBinding("alt+2"), `${IS_MAC ? "⌥" : "Alt+"}2`);
 	});
 
-	it("the retired Alt session cycle stays retired; T154 owns Alt+↑/↓ for stacked windows", () => {
-		// Alt+↑/↓ are no longer session-cycle keys: the study space uses them
-		// to walk stacked windows (T154). Alt+Enter still binds to nothing.
-		assert.equal(actionForBinding("alt+arrowup"), "ws-focus-prev-window");
-		assert.equal(actionForBinding("alt+arrowdown"), "ws-focus-next-window");
+	it("the retired Alt session cycle stays retired; FIX D owns bare Alt+↑/↓ for panes", () => {
+		// Alt+↑/↓ are no longer session-cycle keys: FIX D uses bare Alt+Arrow
+		// to move the focused pane, so stacked-window focus moved to
+		// Alt+Shift+↑/↓ (T154). Alt+Enter still binds to nothing.
+		assert.equal(actionForBinding("alt+arrowup"), "ws-pane-move-up");
+		assert.equal(actionForBinding("alt+arrowdown"), "ws-pane-move-down");
+		assert.equal(actionForBinding("alt+shift+arrowup"), "ws-focus-prev-window");
+		assert.equal(actionForBinding("alt+shift+arrowdown"), "ws-focus-next-window");
 		assert.equal(actionForBinding("alt+enter"), undefined, "alt+enter still binds to nothing");
 		assert.equal(actionForBinding("mod+alt+1"), "ws-focus-1");
 		assert.equal(actionForBinding("mod+alt+2"), "ws-focus-2");
