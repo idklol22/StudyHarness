@@ -88,7 +88,6 @@ const state = (columns: Column[], tiles: TileRef[], focusedTileId: string | null
 	filesWidth: 280,
 	filesCollapsed: false,
 	overviewOpen: false,
-	floating: {},
 });
 
 const tabSource = (id: string, fromGroupId: string): DragSource => ({ kind: "tab", tabId: id, fromGroupId });

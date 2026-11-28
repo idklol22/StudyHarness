@@ -709,18 +709,6 @@ export function StudySpace() {
 		}
 		const mapped = studySpaceActionForWorkspace(action, current);
 		if (!mapped) return;
-		if (mapped.type === "floatTile" && typeof document !== "undefined") {
-			const element = document.querySelector<HTMLElement>(`[data-tile-id="${mapped.id}"]`);
-			const rect = element?.getBoundingClientRect();
-			if (rect && Number.isFinite(rect.width) && Number.isFinite(rect.height)) {
-				dispatch({
-					type: "floatTile",
-					id: mapped.id,
-					rect: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
-				});
-				return;
-			}
-		}
 		dispatch(mapped);
 	};
 	useEffect(() => {

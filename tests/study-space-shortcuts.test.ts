@@ -4,8 +4,6 @@ import { describe, it } from "node:test";
 import {
 	columnTileIds, COLUMN_MIN_WIDTH,
 	emptyStudySpace,
-	FLOATING_MIN_HEIGHT,
-	FLOATING_MIN_WIDTH,
 	SPLIT_MAX,
 	SPLIT_MIN,
 	studySpaceReducer,
@@ -15,11 +13,9 @@ import {
 } from "../src/core/study-space/layout.ts";
 import {
 	FOLLOW_UP_MAX_DEPTH,
-	floatStateFor,
 	followUpOpenAction,
 	followUpTitle,
 	scrollDeltaFor,
-	STUDY_SPACE_FLOAT_KEY,
 	studySpaceActionForWorkspace,
 } from "../src/core/study-space/shortcuts.ts";
 import { KEYBOARD_ACTIONS, type KeyAction } from "../src/core/keyboard.ts";
@@ -46,7 +42,6 @@ const state = (columns: Column[], tiles: TileRef[], focusedTileId: string | null
 	filesWidth: 280,
 	filesCollapsed: false,
 	overviewOpen: false,
-	floating: {},
 });
 
 /** A three-column strip: col-1=[a,b], col-2=[c], col-3=[d]; c focused. */
@@ -118,20 +113,6 @@ describe("studySpaceActionForWorkspace — focus, close, overview", () => {
 	});
 });
 
-describe("studySpaceActionForWorkspace — float / dock", () => {
-	it("floats a docked tile using its slot index and docks a floating one back", () => {
-		const s = base();
-		assert.deepEqual(studySpaceActionForWorkspace("ws-toggle-float", s), {
-			type: "floatTile", id: "c",
-		});
-		const floated = studySpaceReducer(s, { type: "floatTile", id: "c" });
-		assert.deepEqual(studySpaceActionForWorkspace("ws-toggle-float", floated), {
-			type: "dockTile", id: "c", columnId: "col-2", index: 0,
-		});
-		assert.equal(studySpaceActionForWorkspace("ws-toggle-float", emptyStudySpace()), null);
-	});
-});
-
 describe("studySpaceActionForWorkspace — sizing", () => {
 	it("grow/shrink width nudges the focused column by 40 exact pixels", () => {
 		const s = base(); // col-2 is "half" → measured 594px on the 1200px nominal strip
@@ -145,17 +126,6 @@ describe("studySpaceActionForWorkspace — sizing", () => {
 			...s,
 			columns: s.columns.map((column, index) => index === 1 ? { ...column, pxWidth: 500 } : column),
 		}), { type: "setColumnPxWidth", columnId: "col-2", width: 540 });
-		assert.deepEqual(studySpaceActionForWorkspace("ws-grow-width", {
-			...s,
-			floating: {
-				f: {
-					x: 40, y: 40, width: 400, height: 300, z: 1,
-					originColumnId: "col-2", index: 0,
-				},
-			},
-			tiles: { ...s.tiles, f: { id: "f", kind: "pdf", subjectId: "s1", title: "F" } },
-			focusedTileId: "f",
-		}), { type: "resizeFloat", id: "f", edge: "e", dx: 40, dy: 0 });
 	});
 
 	it("grow/shrink height changes the split only for a two-group column, clamped", () => {
@@ -269,18 +239,6 @@ describe("follow-up helpers", () => {
 	});
 });
 
-describe("float constants", () => {
-	it("exposes the float key and a default frame for a slot", () => {
-		assert.equal(STUDY_SPACE_FLOAT_KEY, "float");
-		const s = base();
-		const frame = floatStateFor(s.tiles.c!, s.columns[1]!);
-		assert.equal(frame.originColumnId, "col-2");
-		assert.equal(frame.index, 0);
-		assert.ok(Number.isFinite(frame.x) && Number.isFinite(frame.y));
-		assert.ok(frame.width >= FLOATING_MIN_WIDTH && frame.height >= FLOATING_MIN_HEIGHT);
-	});
-});
-
 describe("registry parity", () => {
 	it("every workspace action has a pure mapping entry (new-chat/note deliberately null)", () => {
 		// Two groups (the first holding two tabs) keep every sizing/stack/tab chord live.
@@ -294,7 +252,10 @@ describe("registry parity", () => {
 		for (const def of KEYBOARD_ACTIONS) {
 			if (def.scope !== "workspace" || def.displayOnly) continue;
 			const result = studySpaceActionForWorkspace(def.id, s);
-			if (def.id === "ws-new-chat" || def.id === "ws-new-note" || def.id.startsWith("ws-scroll-")) {
+			// `ws-toggle-float` belongs to the subject-chat workspace surface,
+			// not the study space: floating is gone here, so there is no mapping.
+			if (def.id === "ws-new-chat" || def.id === "ws-new-note" || def.id === "ws-toggle-float"
+				|| def.id.startsWith("ws-scroll-")) {
 				assert.equal(result, null, def.id);
 			} else if (/^ws-focus-[4-9]$/.test(def.id)) {
 				assert.equal(result, null, `${def.id} is out of range for three tiles`);
