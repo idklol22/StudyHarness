@@ -107,7 +107,7 @@ const DRAG_THRESHOLD = 5;
 
 const MENU_ITEMS = [
 	{ label: "Move to new column", action: "new" },
-	{ label: "Stack with previous", action: "stack" },
+	{ label: "Stack below previous window", action: "stack" },
 	{ label: "Cycle width", action: "width" },
 	{ label: "Close", action: "close" },
 ] as const;

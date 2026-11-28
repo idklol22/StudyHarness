@@ -33,7 +33,8 @@ export type WorkspaceFocusAction =
 	| "ws-close" | "ws-toggle-float"
 	| "ws-grow-width" | "ws-shrink-width" | "ws-grow-height" | "ws-shrink-height"
 	| "ws-reset-size" | "ws-prev-tab" | "ws-next-tab" | "ws-overview"
-	| "ws-stack" | "ws-split-tab" | "ws-new-chat" | "ws-new-note";
+	| "ws-stack" | "ws-split-tab" | "ws-move-up" | "ws-move-down"
+	| "ws-focus-prev-window" | "ws-focus-next-window" | "ws-new-chat" | "ws-new-note";
 
 /** Marker written into a floating shell's data attribute (renderer seam). */
 export const STUDY_SPACE_FLOAT_KEY = "float";
@@ -274,6 +275,28 @@ export function followUpFocusTarget(state: StudySpaceState, parentId: string): s
 }
 
 /**
+ * T154 — the predecessor of `id` is the previous WINDOW in reading order
+ * (columns left-to-right, groups top-to-bottom), never another tab of the same
+ * group. The returned action puts `id` in a new group BELOW that predecessor.
+ * Shared by the `ws-stack` chord and the tile-menu stack control so both obey
+ * exactly the same vertical-tiling rule.
+ */
+export function stackBelowPreviousAction(
+	state: StudySpaceState, id: string,
+): Extract<StudySpaceAction, { type: "stackWindow" }> | null {
+	if (!id || !state.tiles[id]) return null;
+	const home = groupForTile(state, id);
+	if (!home) return null;
+	const groups = state.columns.flatMap((candidate) => candidate.groups);
+	const at = groups.indexOf(home.group);
+	const previous = at > 0 ? groups[at - 1] : undefined;
+	if (!previous) return null;
+	const ontoId = previous.tabIds.includes(previous.activeTabId)
+		? previous.activeTabId : previous.tabIds[0];
+	return ontoId ? { type: "stackWindow", id, ontoId, edge: "bottom" } : null;
+}
+
+/**
  * THE pure ws-* mapping. Every binding name is the registry id; an unmapped
  * id, a missing target or an out-of-range focus index returns `null`.
  */
@@ -377,15 +400,18 @@ export function studySpaceActionForWorkspace(action: KeyAction, state: StudySpac
 			return other === focused ? null
 				: { type: "setActiveTab", groupId: home.group.id, tabId: other };
 		}
-		case "ws-stack": {
-			if (!focused) return null;
-			const order = readingOrderForShortcuts(state);
-			const index = order.indexOf(focused);
-			const previous = index > 0 ? order[index - 1] : undefined;
-			return previous ? { type: "stackTile", id: focused, ontoId: previous } : null;
-		}
+		case "ws-stack":
+			return focused ? stackBelowPreviousAction(state, focused) : null;
 		case "ws-split-tab":
 			return focused && state.tiles[focused] ? { type: "splitTile", id: focused } : null;
+		case "ws-move-up":
+			return focused && state.tiles[focused] ? { type: "moveWindow", id: focused, direction: -1 } : null;
+		case "ws-move-down":
+			return focused && state.tiles[focused] ? { type: "moveWindow", id: focused, direction: 1 } : null;
+		case "ws-focus-prev-window":
+			return focused && state.tiles[focused] ? { type: "focusStackedWindow", id: focused, direction: -1 } : null;
+		case "ws-focus-next-window":
+			return focused && state.tiles[focused] ? { type: "focusStackedWindow", id: focused, direction: 1 } : null;
 		case "ws-overview":
 			return { type: "setOverview", open: !state.overviewOpen };
 		case "ws-new-chat":

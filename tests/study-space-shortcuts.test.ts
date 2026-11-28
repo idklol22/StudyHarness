@@ -202,11 +202,38 @@ describe("studySpaceActionForWorkspace — tabs, stack, split, shell actions", (
 		assert.equal(studySpaceActionForWorkspace("ws-prev-tab", base()), null, "single-tile group is a no-op");
 	});
 
-	it("stack onto the previous tile in reading order; split the focused tile", () => {
-		const s = base(); // c focused, previous is b
-		assert.deepEqual(studySpaceActionForWorkspace("ws-stack", s), { type: "stackTile", id: "c", ontoId: "b" });
+	it("ws-stack stacks the focused WINDOW below its predecessor; ws-split-tab stays a tab split", () => {
+		const s = base(); // c is its own window in col-2; the previous window is col-1's [a, b]
+		assert.deepEqual(studySpaceActionForWorkspace("ws-stack", s), {
+			type: "stackWindow", id: "c", ontoId: "a", edge: "bottom",
+		});
 		assert.deepEqual(studySpaceActionForWorkspace("ws-split-tab", s), { type: "splitTile", id: "c" });
-		assert.equal(studySpaceActionForWorkspace("ws-stack", state([col("col-1", ["a"])], [tile("a")], "a")), null);
+		const stacked = studySpaceReducer(s, studySpaceActionForWorkspace("ws-stack", s)!);
+		assert.deepEqual(stacked.columns[0]!.groups.map((group) => group.tabIds), [["a", "b"], ["c"]],
+			"a separate group below the target, never a tab");
+		assert.equal(stacked.focusedTileId, "c");
+		assert.equal(studySpaceActionForWorkspace("ws-stack", state([col("col-1", ["a"])], [tile("a")], "a")), null,
+			"no previous window is a no-op");
+	});
+
+	it("Ctrl+Shift+Up/Down and Alt+Up/Down map to whole-window moves and focus", () => {
+		const s = state([{
+			id: "col-1", width: "half", split: 0.5,
+			groups: [
+				{ id: "g-a", tabIds: ["a"], activeTabId: "a" },
+				{ id: "g-b", tabIds: ["b"], activeTabId: "b" },
+				{ id: "g-c", tabIds: ["c"], activeTabId: "c" },
+			],
+		}], [tile("a"), tile("b"), tile("c")], "b");
+		assert.deepEqual(studySpaceActionForWorkspace("ws-move-up", s), { type: "moveWindow", id: "b", direction: -1 });
+		assert.deepEqual(studySpaceActionForWorkspace("ws-move-down", s), { type: "moveWindow", id: "b", direction: 1 });
+		assert.deepEqual(studySpaceActionForWorkspace("ws-focus-prev-window", s), {
+			type: "focusStackedWindow", id: "b", direction: -1,
+		});
+		assert.deepEqual(studySpaceActionForWorkspace("ws-focus-next-window", s), {
+			type: "focusStackedWindow", id: "b", direction: 1,
+		});
+		assert.equal(studySpaceActionForWorkspace("ws-move-up", emptyStudySpace()), null);
 	});
 
 	it("new-chat and new-note are shell flows, never pure actions", () => {
@@ -283,12 +310,13 @@ describe("float constants", () => {
 
 describe("registry parity", () => {
 	it("every workspace action has a pure mapping entry (new-chat/note deliberately null)", () => {
-		// Two groups (the first holding two tabs) keep every sizing/stack/tab chord live.
+		// A predecessor window plus a multi-tab focused window keeps every
+		// sizing/stack/tab/move chord live.
 		const s = state([{
 			id: "col-1", width: "half", split: 0.5,
 			groups: [
-				{ id: "g-1", tabIds: ["a", "b"], activeTabId: "a" },
-				{ id: "g-2", tabIds: ["c"], activeTabId: "c" },
+				{ id: "g-1", tabIds: ["a"], activeTabId: "a" },
+				{ id: "g-2", tabIds: ["b", "c"], activeTabId: "b" },
 			],
 		}], [tile("a"), tile("b"), tile("c")], "b");
 		for (const def of KEYBOARD_ACTIONS) {

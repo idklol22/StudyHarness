@@ -175,6 +175,12 @@ describe("cheat sheet and Settings rows — pure table check", () => {
 		"ws-overview": "mod+alt+o",
 		"ws-stack": "mod+alt+s",
 		"ws-split-tab": "mod+alt+shift+s",
+		"ws-move-up": "mod+shift+arrowup",
+		"ws-move-down": "mod+shift+arrowdown",
+		"ws-focus-prev-window": "alt+arrowup",
+		"ws-focus-next-window": "alt+arrowdown",
+		"ws-new-chat": "mod+alt+n",
+		"ws-new-note": "mod+shift+n",
 	};
 
 	it("both surfaces register a Workspace group holding every workspace action", () => {

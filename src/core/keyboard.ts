@@ -86,6 +86,11 @@ export type KeyAction =
 	// ride mod+alt so they stay safe while a field owns the keypress.
 	| "ws-stack"
 	| "ws-split-tab"
+	// T154 — vertical tiling: move a whole window above/below inside its
+	// column (or split into the neighbouring column at the edge), and move
+	// focus between the stacked windows of one column.
+	| "ws-move-up" | "ws-move-down"
+	| "ws-focus-prev-window" | "ws-focus-next-window"
 	// T139 — the Workspace study space mirrors the subject-chat workspace
 	// shortcuts: create a chat/note tile from anywhere on the page.
 	| "ws-new-chat"
@@ -182,8 +187,17 @@ export const KEYBOARD_ACTIONS: readonly KeyActionDef[] = [
 	{ id: "ws-overview", label: "Toggle window overview", scope: "workspace", binding: "mod+alt+o" },
 	// T40 — stack/split the focused window. mod matches Ctrl AND Meta, and the
 	// mod+alt+ prefix keeps both chords typing-safe (isTypingSafeWorkspaceBinding).
-	{ id: "ws-stack", label: "Stack window onto previous window (tab)", scope: "workspace", binding: "mod+alt+s" },
+	// T154 — in the study space `ws-stack` now makes a VERTICAL split below the
+	// previous window; `ws-split-tab` keeps the tab behaviour.
+	{ id: "ws-stack", label: "Stack window below previous window", scope: "workspace", binding: "mod+alt+s" },
 	{ id: "ws-split-tab", label: "Split active tab into its own tile", scope: "workspace", binding: "mod+alt+shift+s" },
+	// T154 — Ctrl+Shift+↑/↓ move a whole window within its column; Alt+↑/↓
+	// walk the stacked windows. mod matches Ctrl (and Meta on macOS) so the
+	// physical chord is Ctrl+Shift+Arrow on Windows/Linux.
+	{ id: "ws-move-up", label: "Move window up", scope: "workspace", binding: "mod+shift+arrowup" },
+	{ id: "ws-move-down", label: "Move window down", scope: "workspace", binding: "mod+shift+arrowdown" },
+	{ id: "ws-focus-prev-window", label: "Focus window above", scope: "workspace", binding: "alt+arrowup" },
+	{ id: "ws-focus-next-window", label: "Focus window below", scope: "workspace", binding: "alt+arrowdown" },
 	// T139 — the study space's tile-creation chords. mod+alt keeps both
 	// typing-safe, and the labels are the cheat-sheet names (registry-driven).
 	{ id: "ws-new-chat", label: "New chat tile", scope: "workspace", binding: "mod+alt+n" },
