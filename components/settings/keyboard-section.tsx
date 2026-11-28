@@ -23,6 +23,7 @@ import {
 	KEYBOARD_ACTIONS,
 	eventBinding,
 	formatBinding,
+	keyActionConflicts,
 	loadOverrides,
 	saveOverrides,
 	type KeyAction,
@@ -95,6 +96,18 @@ export function KeyboardSection() {
 			if (e.key === "Control" || e.key === "Meta" || e.key === "Alt" || e.key === "Shift") return;
 			const binding = eventBinding(e);
 			if (!binding) return;
+			// FIX D — the same conflict rule the study-space gallery applies:
+			// a core rebind may not silently shadow another core action.
+			// Resolution is override-aware and ignores the action being
+			// changed; display-only surface keys stay out of the check.
+			if (!rebinding.startsWith("plugin:")) {
+				const clashes = keyActionConflicts(binding, rebinding as KeyAction, loadOverrides());
+				if (clashes.length) {
+					const names = clashes.map((id) => KEYBOARD_ACTIONS.find((a) => a.id === id)?.label ?? id);
+					setRebindError(`Already used by ${names.join(", ")}. Choose another combination.`);
+					return;
+				}
+			}
 			const next = nextOverrides(loadOverrides(), rebinding, binding);
 			if (rebinding.startsWith("plugin:")) {
 				if (!isPluginShortcutBinding(binding)) { setRebindError("Use a Mod/Alt chord or function key. Escape, Tab and Enter are reserved."); return; }

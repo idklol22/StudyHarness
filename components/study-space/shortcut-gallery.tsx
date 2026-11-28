@@ -22,7 +22,7 @@ import {
 	type ShortcutId,
 	type StudySpaceShortcutOverrides,
 } from "@/src/core";
-import { setShortcutRecording } from "./shortcut-capture.ts";
+import { createShortcutRecording } from "./shortcut-capture.ts";
 import styles from "./study-space.module.css";
 
 export interface ShortcutGalleryProps {
@@ -48,6 +48,10 @@ export function ShortcutGallery({ open, onClose, onRun }: ShortcutGalleryProps) 
 	const [overrides, setOverrides] = useState<StudySpaceShortcutOverrides>(() => loadShortcutOverrides());
 	const [listening, setListening] = useState<ShortcutId | null>(null);
 	const [conflict, setConflict] = useState("");
+	// FIX D — one recorder per gallery instance; unmount releases its own
+	// claim instead of writing a shared module boolean that may belong to
+	// another recorder.
+	const recording = useMemo(() => createShortcutRecording(), []);
 
 	useEffect(() => {
 		if (!open) return;
@@ -55,11 +59,11 @@ export function ShortcutGallery({ open, onClose, onRun }: ShortcutGalleryProps) 
 		setQuery("");
 		setConflict("");
 		setListening(null);
-		setShortcutRecording(false);
-	}, [open]);
+		recording.set(false);
+	}, [open, recording]);
 
 	// Never leave the shell muted if the overlay unmounts mid-recording.
-	useEffect(() => () => setShortcutRecording(false), []);
+	useEffect(() => () => recording.release(), [recording]);
 
 	// Rebinding listens on the window in capture phase, so the global shortcut
 	// dispatcher never fires while a new combo is being recorded.
@@ -67,12 +71,12 @@ export function ShortcutGallery({ open, onClose, onRun }: ShortcutGalleryProps) 
 		if (!listening) return;
 		// The shell's capture listener registered first; this flag makes it
 		// stand down so the old chord cannot fire while we record (review 2).
-		setShortcutRecording(true);
+		recording.set(true);
 		const onKeyDown = (event: KeyboardEvent) => {
 			if (event.key === "Escape") {
 				event.preventDefault();
 				event.stopPropagation();
-				setShortcutRecording(false);
+				recording.set(false);
 				setListening(null);
 				setConflict("");
 				return;
@@ -87,7 +91,7 @@ export function ShortcutGallery({ open, onClose, onRun }: ShortcutGalleryProps) 
 			];
 			if (clashes.length) {
 				setConflict(`Already used by ${clashes.join(", ")}. Choose another combination.`);
-				setShortcutRecording(false);
+				recording.set(false);
 				setListening(null);
 				return;
 			}
@@ -95,15 +99,15 @@ export function ShortcutGallery({ open, onClose, onRun }: ShortcutGalleryProps) 
 			saveShortcutOverrides(next);
 			setOverrides(next);
 			setConflict("");
-			setShortcutRecording(false);
+			recording.set(false);
 			setListening(null);
 		};
 		window.addEventListener("keydown", onKeyDown, true);
 		return () => {
 			window.removeEventListener("keydown", onKeyDown, true);
-			setShortcutRecording(false);
+			recording.set(false);
 		};
-	}, [listening, overrides]);
+	}, [listening, overrides, recording]);
 
 	// The overlay itself claims Esc; it never reaches the global abort/dismiss
 	// chain (same one-Esc law as the cheat sheet).
@@ -136,7 +140,7 @@ export function ShortcutGallery({ open, onClose, onRun }: ShortcutGalleryProps) 
 		setConflict("");
 		// Set synchronously: the shell's capture listener may see a keypress
 		// before React flushes the effect that also sets this flag.
-		setShortcutRecording(listening !== id);
+		recording.set(listening !== id);
 		setListening(listening === id ? null : id);
 	};
 	const resetOne = (id: ShortcutId) => {
