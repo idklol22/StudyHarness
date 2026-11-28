@@ -39,6 +39,22 @@ export type ColumnWidth = "third" | "half" | "twothirds" | "full";
  *  vertical slot inside a half-width column; `l`/`r` selects the column. */
 export type Quarter = "tl" | "tr" | "bl" | "br";
 
+export const QUARTERS: readonly Quarter[] = ["tl", "tr", "bl", "br"];
+
+export function isQuarter(value: unknown): value is Quarter {
+	return typeof value === "string" && (QUARTERS as readonly string[]).includes(value);
+}
+
+/** The exact pre-quarter layout, captured once on the first `setQuarter`.
+ *  Moving between corners never overwrites it, so `restoreQuarter` is a true
+ *  undo rather than a second destructive rearrangement. */
+export interface QuarterSnapshot {
+	columns: Column[];
+	rows?: GridRow[];
+	focusedTileId: string | null;
+	activeGroupId?: string;
+}
+
 /** Width as a fraction of the strip's VISIBLE width. `full` may overflow and scroll. */
 export const COLUMN_FRACTIONS: Readonly<Record<ColumnWidth, number>> = {
 	third: 1 / 3,
@@ -153,6 +169,8 @@ export interface StudySpaceState {
 	/** T158 — the quarter the focused window was last placed in, so
 	 *  Ctrl+Alt+Arrow can move to the adjacent quarter. */
 	quarter?: { tileId: string; quadrant: Quarter } | null;
+	/** FIX C — the untouched layout saved before quarter mode, for restore. */
+	quarterSnapshot?: QuarterSnapshot | null;
 	/** Vestigial float marker: floating windows were removed from the UI, but
 	 *  T158's pure guards still treat a marked tile as un-tileable. */
 	floating?: Record<string, FloatingTile>;
@@ -218,6 +236,8 @@ export type StudySpaceAction =
 	| { type: "spreadWindow"; id: string }
 	/** Place the focused window in one quarter of the visible screen. */
 	| { type: "setQuarter"; id: string; quadrant: Quarter }
+	/** FIX C — put the saved pre-quarter layout back (no-op without a snapshot). */
+	| { type: "restoreQuarter" }
 	/** Cycle the focused column's width one preset step (1/3 → 1/2 → 2/3 → full). */
 	| { type: "stepColumnWidth"; id: string; direction: -1 | 1 }
 	/** Fullscreen one window (null restores the untouched layout). */
@@ -1330,6 +1350,21 @@ function reduce(state: StudySpaceState, action: StudySpaceAction): StudySpaceSta
 		}
 		case "setQuarter":
 			return applyQuarter(state, action.id, action.quadrant);
+		case "restoreQuarter": {
+			const snapshot = state.quarterSnapshot;
+			if (!snapshot) return state;
+			const next: StudySpaceState = {
+				...state,
+				columns: cloneQuarterColumns(snapshot.columns),
+				...(snapshot.rows ? { rows: snapshot.rows.map((row) => ({ ...row })) } : {}),
+				focusedTileId: snapshot.focusedTileId,
+				quarter: null,
+				quarterSnapshot: null,
+			};
+			if (snapshot.activeGroupId) next.activeGroupId = snapshot.activeGroupId;
+			else delete next.activeGroupId;
+			return next;
+		}
 		case "stepColumnWidth": {
 			const { id, direction } = action;
 			if (!id || !state.tiles[id] || (direction !== -1 && direction !== 1)) return state;
@@ -1510,11 +1545,33 @@ function reduce(state: StudySpaceState, action: StudySpaceAction): StudySpaceSta
 	}
 }
 
+/** Deep-enough copy of the layout fields a quarter can rearrange. */
+function cloneQuarterColumns(columns: readonly Column[]): Column[] {
+	return columns.map((column) => ({
+		...column,
+		groups: column.groups.map((group) => ({ ...group, tabIds: [...group.tabIds] })),
+		...(column.heights ? { heights: [...column.heights] } : {}),
+	}));
+}
+
+/** Capture the layout exactly once, before the first quarter rearrangement. */
+function captureQuarterSnapshot(state: StudySpaceState): QuarterSnapshot {
+	return {
+		columns: cloneQuarterColumns(state.columns),
+		...(state.rows ? { rows: state.rows.map((row) => ({ ...row })) } : {}),
+		focusedTileId: state.focusedTileId,
+		...(state.activeGroupId ? { activeGroupId: state.activeGroupId } : {}),
+	};
+}
+
 /** T158 — place a whole WINDOW in a screen quarter: a half-width column at
  *  the left/right edge, with its group at the top/bottom of that column. The
  *  group (all its tabs) travels as one; heights and widths stay reconciled. */
 function applyQuarter(state: StudySpaceState, id: string, quadrant: Quarter): StudySpaceState {
-	if (!id || !state.tiles[id] || !["tl", "tr", "bl", "br"].includes(quadrant)) return state;
+	if (!id || !state.tiles[id] || !isQuarter(quadrant)) return state;
+	// The FIRST placement saves the original layout; a later corner change
+	// keeps that same snapshot so undo never loses the user's starting state.
+	const snapshot = state.quarterSnapshot ?? captureQuarterSnapshot(state);
 	const home = groupFor(state, id);
 	if (!home) return state;
 	const left = quadrant === "tl" || quadrant === "bl";
@@ -1580,6 +1637,7 @@ function applyQuarter(state: StudySpaceState, id: string, quadrant: Quarter): St
 		focusedTileId: group.tabIds.includes(focusInGroup) ? focusInGroup : id,
 		activeGroupId: group.id,
 		quarter: { tileId: id, quadrant },
+		quarterSnapshot: snapshot,
 	};
 }
 
@@ -1588,6 +1646,21 @@ function joinTargetGroupForColumn(state: StudySpaceState, columns: Column[], col
 	const column = columns[columnIndex]!;
 	if (column.groups.length) return column.groups.length - 1;
 	return 0;
+}
+
+/** Quarter snapshot uses the same column record as the live layout. */
+function quarterColumnsToJSON(columns: readonly Column[]): unknown[] {
+	return columns.map((column) => ({
+		id: column.id,
+		width: column.width,
+		groups: column.groups.map((group) => ({
+			id: group.id, tabIds: [...group.tabIds], activeTabId: group.activeTabId,
+		})),
+		split: column.split,
+		...(Array.isArray(column.heights) ? { heights: [...column.heights] } : {}),
+		...(isFiniteNumber(column.pxWidth) ? { pxWidth: column.pxWidth } : {}),
+		rowId: rowIdOfColumn(column),
+	}));
 }
 
 /** Fixed key order: columns first, tiles sorted by id. Empty columns are
@@ -1616,6 +1689,18 @@ export function serializeStudySpace(state: StudySpaceState): string {
 		filesWidth: state.filesWidth,
 		filesCollapsed: state.filesCollapsed,
 		overviewOpen: state.overviewOpen,
+		...(state.quarter && isQuarter(state.quarter.quadrant) && state.tiles[state.quarter.tileId]
+			? { quarter: { tileId: state.quarter.tileId, quadrant: state.quarter.quadrant } } : {}),
+		...(state.quarterSnapshot ? {
+			quarterSnapshot: {
+				columns: quarterColumnsToJSON(state.quarterSnapshot.columns),
+				...(state.quarterSnapshot.rows ? {
+					rows: state.quarterSnapshot.rows.map((row) => ({ id: row.id, ...(row.scratch ? { scratch: true } : {}) })),
+				} : {}),
+				focusedTileId: state.quarterSnapshot.focusedTileId,
+				...(state.quarterSnapshot.activeGroupId ? { activeGroupId: state.quarterSnapshot.activeGroupId } : {}),
+			},
+		} : {}),
 	});
 }
 
@@ -1644,6 +1729,39 @@ function parseGroups(value: unknown, usedIds: Set<string>, tiles: Record<string,
 		groups.push({ id: record.id, tabIds, activeTabId: active });
 	}
 	return groups;
+}
+
+function parseQuarterMarker(value: unknown, tiles: Record<string, TileRef>): { tileId: string; quadrant: Quarter } | null {
+	const record = asRecord(value);
+	if (!record || !isQuarter(record.quadrant)) return null;
+	const tileId = record.tileId;
+	if (typeof tileId !== "string" || !tiles[tileId]) return null;
+	return { tileId, quadrant: record.quadrant };
+}
+
+/** Reuse the normal parser for the saved snapshot so every repair rule
+ *  (duplicate ids, unknown rows, orphan tiles) applies to it as well. The
+ *  inner payload deliberately has no quarter fields, so this cannot recurse. */
+function parseQuarterSnapshot(
+	value: unknown, tiles: Record<string, TileRef>, rows: readonly GridRow[],
+): QuarterSnapshot | undefined {
+	const record = asRecord(value);
+	if (!record || !Array.isArray(record.columns)) return undefined;
+	const parsed = parseStudySpace(JSON.stringify({
+		columns: record.columns,
+		rows: Array.isArray(record.rows) ? record.rows : rows,
+		tiles,
+		focusedTileId: record.focusedTileId ?? null,
+		...(typeof record.activeGroupId === "string" ? { activeGroupId: record.activeGroupId } : {}),
+		filesWidth: FILES_DEFAULT_WIDTH,
+	}));
+	if (!parsed.columns.length) return undefined;
+	return {
+		columns: parsed.columns,
+		rows: parsed.rows,
+		focusedTileId: parsed.focusedTileId,
+		...(parsed.activeGroupId ? { activeGroupId: parsed.activeGroupId } : {}),
+	};
 }
 
 /**
@@ -1818,6 +1936,8 @@ export function parseStudySpace(raw: string | null | undefined): StudySpaceState
 	const width = isFiniteNumber(root.filesWidth)
 		? clamp(Math.round(root.filesWidth), FILES_MIN_WIDTH, FILES_MAX_WIDTH)
 		: FILES_DEFAULT_WIDTH;
+	const quarter = parseQuarterMarker(root.quarter, tiles);
+	const quarterSnapshot = parseQuarterSnapshot(root.quarterSnapshot, tiles, rows);
 	return {
 		columns: absorbEmptyColumns(columns, []).map((column) => ({
 			...column, rowId: rowIdOfColumn(column),
@@ -1829,6 +1949,8 @@ export function parseStudySpace(raw: string | null | undefined): StudySpaceState
 		filesWidth: width,
 		filesCollapsed: typeof root.filesCollapsed === "boolean" ? root.filesCollapsed : false,
 		overviewOpen: typeof root.overviewOpen === "boolean" ? root.overviewOpen : false,
+		...(quarter ? { quarter } : {}),
+		...(quarterSnapshot ? { quarterSnapshot } : {}),
 	};
 }
 
