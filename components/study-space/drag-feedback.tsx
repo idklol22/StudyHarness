@@ -16,6 +16,9 @@ export interface DragFeedbackProps {
 	/** Title of a tab-source drag; window sources show "N tabs" instead. */
 	title?: string;
 	icon?: ReactNode;
+	/** Number of tabs in the source group. The strip supplies it because a
+	 *  single-tab window has no rendered tab bar to count in the DOM. */
+	tabCount?: number;
 }
 
 const box = (rect: Rect): CSSProperties => ({
@@ -38,15 +41,29 @@ function byData(selector: string, attribute: "groupId" | "columnId", value: stri
 	return null;
 }
 
-export function DragFeedback({ drag, title = "", icon }: DragFeedbackProps) {
+export function DragFeedback({ drag, title = "", icon, tabCount = 0 }: DragFeedbackProps) {
 	const { source, pointer, target, geometry, started } = drag;
 	const visible = started && Boolean(source);
+
+	// `resolve` allocates a fresh target on every pointermove. Key the
+	// animations on stable primitives so React does not tear down and re-apply
+	// the inline styles each move (which skips the 150ms/160ms transitions).
+	const tabbarGroupId = target.kind === "tabbar" ? target.groupId : "";
+	const tabbarIndex = target.kind === "tabbar" ? target.index : -1;
+	const columns = geometry?.columns ?? [];
+	const gapColumnIndex = target.kind === "gap" ? target.columnIndex : -1;
+	const gapIsTrailing = target.kind === "gap" && gapColumnIndex >= columns.length;
+	const gapColumnId = target.kind === "gap"
+		? (gapIsTrailing
+			? columns.at(-1)?.id
+			: (columns.find((column) => column.index === gapColumnIndex) ?? columns[gapColumnIndex])?.id)
+		: undefined;
 
 	// tabbar: neighbouring tabs slide apart while the bar stays tinted.
 	useEffect(() => {
 		if (!visible || target.kind !== "tabbar") return;
 		if (reducedMotion()) return;
-		const bar = byData("[data-dnd-tabbar]", "groupId", target.groupId);
+		const bar = byData("[data-dnd-tabbar]", "groupId", tabbarGroupId);
 		if (!bar) return;
 		const touched: HTMLElement[] = [];
 		for (const tab of Array.from(bar.querySelectorAll<HTMLElement>("[data-dnd-tab]"))) {
@@ -62,32 +79,30 @@ export function DragFeedback({ drag, title = "", icon }: DragFeedbackProps) {
 				tab.style.removeProperty("transition");
 			}
 		};
-	}, [visible, target]);
+	}, [visible, target.kind, tabbarGroupId, tabbarIndex]);
 
 	// gap: the column at the insertion index makes room, then gives it back.
+	// A trailing gap (after the last column) has no column at `columns.length`,
+	// so widen the last column's right side instead of skipping the animation.
 	useEffect(() => {
-		if (!visible || target.kind !== "gap") return;
+		if (!visible || target.kind !== "gap" || !gapColumnId) return;
 		if (reducedMotion()) return;
-		const column = geometry?.columns.find((candidate) => candidate.index === target.columnIndex)
-			?? geometry?.columns[target.columnIndex];
-		if (!column) return;
-		const element = byData("[data-dnd-column]", "columnId", column.id);
+		const element = byData("[data-dnd-column]", "columnId", gapColumnId);
 		if (!element) return;
-		element.style.transition = "margin-left 160ms ease";
-		element.style.marginLeft = `${GAP_EXPANDED - 12}px`;
+		const margin = gapIsTrailing ? "margin-right" : "margin-left";
+		element.style.transition = `${margin} 160ms ease`;
+		element.style.setProperty(margin, `${GAP_EXPANDED - 12}px`);
 		return () => {
-			element.style.removeProperty("margin-left");
+			element.style.removeProperty(margin);
 			element.style.removeProperty("transition");
 		};
-	}, [visible, target, geometry]);
+	}, [visible, target.kind, gapColumnIndex, gapColumnId, gapIsTrailing]);
 
 	if (!visible || !source || !pointer) return null;
 
-	const tabCount = source.kind === "window"
-		? geometry?.columns.flatMap((column) => column.groups)
-			.find((group) => group.id === source.groupId)?.tabs.length ?? 0
-		: 0;
-	const ghostLabel = source.kind === "window" ? `${tabCount} ${tabCount === 1 ? "tab" : "tabs"}` : title;
+	const ghostLabel = source.kind === "window"
+		? `${tabCount} ${tabCount === 1 ? "tab" : "tabs"}`
+		: title;
 
 	return (
 		<div className={styles.dragLayer} data-testid="dnd-feedback" aria-hidden="true">

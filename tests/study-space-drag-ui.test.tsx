@@ -10,7 +10,18 @@ import { describe, it } from "node:test";
 import { registerHooks } from "node:module";
 import { createRoot } from "react-dom/client";
 import { JSDOM } from "jsdom";
-import type { DndGeometry, DndTarget, DragSource, DropAction, Rect } from "../src/core";
+import {
+	emptyStudySpace,
+	type DndGeometry,
+	type DndTarget,
+	type DragSource,
+	type DropAction,
+	type Rect,
+	type StudySpaceState,
+	type TileComponentProps,
+	type TileRef,
+} from "../src/core";
+import { registerTileKind } from "../components/study-space/tile-registry.tsx";
 
 // CSS modules are class-name only in these tests; keep the real imports intact.
 registerHooks({
@@ -30,6 +41,7 @@ import type { DragResolver, WorkspaceDrag } from "../components/study-space/use-
 
 const { DragFeedback } = await import("../components/study-space/drag-feedback.tsx");
 const { useWorkspaceDrag } = await import("../components/study-space/use-workspace-drag.tsx");
+const { TileStrip } = await import("../components/study-space/tile-strip.tsx");
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true });
 const win = dom.window;
@@ -80,6 +92,7 @@ const targets = {
 	none: { kind: "none" } as DndTarget,
 	tabbar: { kind: "tabbar", groupId: "g-1", index: 1, marker } as DndTarget,
 	gap: { kind: "gap", columnIndex: 1, marker: rect(500, 0, 2, 600) } as DndTarget,
+	gapFirst: { kind: "gap", columnIndex: 0, marker: rect(0, 0, 2, 600) } as DndTarget,
 	stackTop: { kind: "stack", columnId: "col-1", groupId: "g-1", edge: "top", marker: rect(0, 100, 500, 150) } as DndTarget,
 	stackBottom: { kind: "stack", columnId: "col-1", groupId: "g-1", edge: "bottom", marker: rect(0, 250, 500, 150) } as DndTarget,
 	center: { kind: "center", groupId: "g-1", marker: rect(0, 100, 500, 300) } as DndTarget,
@@ -105,25 +118,41 @@ interface HarnessProps {
 	resolve: DragResolver;
 	dispatch: (action: DropAction) => void;
 	apiRef: { current: WorkspaceDrag | null };
+	tabCount?: number;
+	measure?: () => DndGeometry;
 }
 
-function Harness({ resolve, dispatch, apiRef }: HarnessProps) {
-	const api = useWorkspaceDrag({ resolve, dispatch, measure: () => geometry });
+function Harness({ resolve, dispatch, apiRef, tabCount, measure }: HarnessProps) {
+	const api = useWorkspaceDrag({ resolve, dispatch, measure: measure ?? (() => geometry) });
 	apiRef.current = api;
 	return (
 		<div data-dnd-strip>
-			<div data-dnd-tab data-tab-id="a">Paper A</div>
-			<DragFeedback drag={api.drag} title="Paper A" />
+			<div data-dnd-column data-column-id="col-1" data-dnd-column-index="0">
+				<div data-dnd-group data-group-id="g-1">
+					<div data-dnd-tabbar data-group-id="g-1">
+						<div data-dnd-tab data-tab-id="a">Paper A</div>
+						<div data-dnd-tab data-tab-id="b">Paper B</div>
+					</div>
+				</div>
+			</div>
+			<DragFeedback drag={api.drag} title="Paper A" tabCount={tabCount} />
 		</div>
 	);
 }
 
-async function mount(resolve: DragResolver, dispatch: (action: DropAction) => void) {
+async function mount(
+	resolve: DragResolver,
+	dispatch: (action: DropAction) => void,
+	tabCount = 2,
+	measure?: () => DndGeometry,
+) {
 	const host = win.document.createElement("div");
 	win.document.body.appendChild(host);
 	const root = createRoot(host);
 	const apiRef: { current: WorkspaceDrag | null } = { current: null };
-	await act(async () => { root.render(<Harness resolve={resolve} dispatch={dispatch} apiRef={apiRef} />); });
+	await act(async () => {
+		root.render(<Harness resolve={resolve} dispatch={dispatch} apiRef={apiRef} tabCount={tabCount} measure={measure} />);
+	});
 	const tab = win.document.querySelector<HTMLElement>("[data-tab-id='a']")!;
 	const begin = (source: DragSource, x = 10, y = 10) => {
 		apiRef.current!.begin(source, {
@@ -265,6 +294,139 @@ describe("T153 — pointer drag start, feedback and commit", () => {
 			assert.equal(view.apiRef.current!.drag.geometry, geometry);
 		} finally {
 			await view.unmount();
+		}
+	});
+
+	it("a fresh target object each move does not restart the slide animation", async () => {
+		let target: DndTarget = { kind: "tabbar", groupId: "g-1", index: 1, marker: { ...marker } };
+		// Spread means every resolve() call allocates a new object, as the
+		// real resolver does — the effect must key on primitives, not identity.
+		const view = await mount(() => ({ ...target }) as DndTarget, () => {});
+		try {
+			const tabs = [...win.document.querySelectorAll<HTMLElement>("[data-dnd-tab]")];
+			let transformCleanups = 0;
+			for (const tab of tabs) {
+				const style = tab.style;
+				const remove = style.removeProperty.bind(style);
+				style.removeProperty = ((property: string) => {
+					if (property === "transform") transformCleanups++;
+					return remove(property);
+				}) as typeof style.removeProperty;
+			}
+
+			await act(async () => { view.begin(tabSource); });
+			await view.move(24);
+			assert.match(tabs[0]!.style.transform, /translateX/, "the slide-apart style is applied");
+			await view.move(25);
+			await view.move(26);
+			assert.equal(transformCleanups, 0, "no teardown while the target is logically unchanged");
+
+			target = targets.center;
+			await view.move(27);
+			assert.equal(transformCleanups, tabs.length, "cleanup runs once when the target changes");
+		} finally {
+			await view.unmount();
+		}
+	});
+
+	it("the gap widens the leading column and the last column at the trailing boundary", async () => {
+		let target: DndTarget = targets.gapFirst;
+		const view = await mount(() => target, () => {});
+		try {
+			const column = win.document.querySelector<HTMLElement>('[data-column-id="col-1"]')!;
+			await act(async () => { view.begin(tabSource); });
+			await view.move(24);
+			assert.equal(column.style.getPropertyValue("margin-left"), "108px");
+
+			target = targets.gap; // columnIndex === geometry.columns.length (after the last column)
+			await view.move(25);
+			assert.equal(column.style.getPropertyValue("margin-left"), "");
+			assert.equal(column.style.getPropertyValue("margin-right"), "108px");
+		} finally {
+			await view.unmount();
+		}
+	});
+
+	it("a single-tab window ghost uses the group's tab count, not DOM tab nodes", async () => {
+		const view = await mount(() => targets.center, () => {}, 1);
+		try {
+			await act(async () => { view.begin(windowSource); });
+			await view.move(24);
+			assert.match(win.document.querySelector('[data-testid="dnd-ghost"]')?.textContent ?? "", /1 tab/);
+		} finally {
+			await view.unmount();
+		}
+	});
+
+	it("re-resolves the target after auto-scroll remeasures the strip", async () => {
+		const stripOf = () => win.document.querySelector<HTMLElement>("[data-dnd-strip]")!;
+		const measure = (): DndGeometry => ({
+			...geometry,
+			columns: [{ ...geometry.columns[0]!, rect: rect(stripOf().scrollLeft, 0, 500, 600) }],
+		});
+		const resolve: DragResolver = (geo) => ({
+			kind: "gap", columnIndex: 1, marker: rect(geo.columns[0]!.rect.left, 0, 2, 600),
+		});
+		const view = await mount(resolve, () => {}, 2, measure);
+		try {
+			const strip = stripOf();
+			strip.scrollLeft = 20;
+			await act(async () => { view.begin(tabSource); });
+			await view.move(60); // outside the 48px edge zone
+			assert.equal(strip.scrollLeft, 20);
+			assert.equal(win.document.querySelector<HTMLElement>('[data-testid="dnd-gap"]')!.style.left, "-34px");
+			await view.move(10); // in the edge zone: scroll 20 -> 0, then re-resolve
+			assert.equal(strip.scrollLeft, 0);
+			assert.equal(win.document.querySelector<HTMLElement>('[data-testid="dnd-gap"]')!.style.left, "-54px");
+		} finally {
+			await view.unmount();
+		}
+	});
+
+	it("a window ghost uses its group's active tile icon, not the generic grip", async () => {
+		registerTileKind("slides", ((props: TileComponentProps) =>
+			React.createElement("div", { "data-testid": "body-slides" }, props.tile.title)) as never);
+		const slide: TileRef = { id: "s1", kind: "slides", subjectId: "sub", title: "Deck 1" };
+		const state: StudySpaceState = {
+			...emptyStudySpace(),
+			columns: [{
+				id: "col-1", width: "full", split: 0.5,
+				groups: [{ id: "g-1", tabIds: ["s1"], activeTabId: "s1" }],
+			}],
+			tiles: { s1: slide },
+			focusedTileId: "s1",
+		};
+		const library = { subjects: [], files: [], materials: [] } as unknown as Parameters<typeof TileStrip>[0]["library"];
+		const host = win.document.createElement("div");
+		win.document.body.appendChild(host);
+		const root = createRoot(host);
+		try {
+			await act(async () => {
+				root.render(
+					<TileStrip
+						state={state}
+						onDispatch={() => undefined}
+						library={library}
+						pendingColumnId={null}
+						dragging={null}
+						onDraggingChange={() => undefined}
+						onFocusColumn={() => undefined}
+						onSetState={() => undefined}
+						stripWidth={1200}
+					/>,
+				);
+			});
+			const titleBar = win.document.querySelector<HTMLElement>("[data-dnd-titlebar]")!;
+			await act(async () => { titleBar.dispatchEvent(pointer("pointerdown", 10, 10)); });
+			await act(async () => { win.document.dispatchEvent(pointer("pointermove", 24, 10)); });
+			const ghost = win.document.querySelector('[data-testid="dnd-ghost"]')!;
+			assert.match(ghost.textContent ?? "", /1 tab/, "single-tab window reports the group's count");
+			const iconClass = ghost.querySelector("svg")?.getAttribute("class") ?? "";
+			assert.match(iconClass, /lucide-presentation/, "the window's own icon is used");
+			assert.doesNotMatch(iconClass, /lucide-grip-vertical/, "not the generic grip fallback");
+		} finally {
+			await act(async () => { root.unmount(); });
+			host.remove();
 		}
 	});
 });

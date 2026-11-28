@@ -180,11 +180,15 @@ export function useWorkspaceDrag({
 			geometry.current = seams.current.measure();
 			markDragging(active);
 		}
-		const geo = geometry.current ?? seams.current.measure() ?? emptyGeometry();
+		// Scroll first: autoScroll remeasures the strip, so the resolver must
+		// run against that fresh geometry or the painted target lags one move
+		// behind while the pointer sits in the 48px edge zone.
+		const beforeScroll = geometry.current ?? seams.current.measure() ?? emptyGeometry();
+		autoScroll(pointer, beforeScroll);
+		const geo = geometry.current ?? beforeScroll;
 		const next = seams.current.resolve(geo, pointer, active.source);
 		target.current = next;
-		autoScroll(pointer, geo);
-		setDrag({ source: active.source, pointer, target: next, geometry: geometry.current, started: true });
+		setDrag({ source: active.source, pointer, target: next, geometry: geo, started: true });
 	}, [autoScroll, finish, markDragging]);
 
 	const begin = useCallback((source: DragSource, event: DragPointer) => {

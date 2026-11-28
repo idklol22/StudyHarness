@@ -630,8 +630,20 @@ export function TileStrip({
 	// 02-T141 — the resolved widths are the single source of truth for CSS:
 	// they fill the measured strip exactly (or scroll at the 240px floor).
 	const filledWidths = fillStripWidths(state.columns, stripWidth, 12);
-	const sourceTile = dnd.drag.source?.kind === "tab" ? state.tiles[dnd.drag.source.tabId] : undefined;
-	const SourceIcon = sourceTile ? kindIcon(sourceTile.kind) : undefined;
+	const dndSource = dnd.drag.source;
+	const sourceTab = dndSource?.kind === "tab" ? state.tiles[dndSource.tabId] : undefined;
+	// A window source has no single tile in the drag source; use its group's
+	// active tile for the ghost icon (and its tabIds for the ghost count).
+	const sourceGroup = dndSource?.kind === "window"
+		? state.columns.flatMap((column) => column.groups).find((group) => group.id === dndSource.groupId)
+		: undefined;
+	const sourceWindowTab = sourceGroup
+		? state.tiles[sourceGroup.tabIds.includes(sourceGroup.activeTabId)
+			? sourceGroup.activeTabId
+			: sourceGroup.tabIds[0]!]
+		: undefined;
+	const sourceIconTile = sourceTab ?? sourceWindowTab;
+	const SourceIcon = sourceIconTile ? kindIcon(sourceIconTile.kind) : undefined;
 
 	return (
 		<main
@@ -772,8 +784,9 @@ export function TileStrip({
 
 			<DragFeedback
 				drag={dnd.drag}
-				title={sourceTile?.title ?? ""}
+				title={sourceIconTile?.title ?? ""}
 				icon={SourceIcon ? <SourceIcon size={14} /> : undefined}
+				tabCount={sourceGroup?.tabIds.length ?? 0}
 			/>
 		</main>
 	);

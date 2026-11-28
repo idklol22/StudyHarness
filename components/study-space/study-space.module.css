@@ -825,7 +825,7 @@
 }
 
 :global([data-dnd-column]) {
-	transition: margin-left 160ms ease;
+	transition: margin-left 160ms ease, margin-right 160ms ease;
 }
 
 @media (prefers-reduced-motion: reduce) {
