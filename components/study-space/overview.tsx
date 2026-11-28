@@ -13,12 +13,13 @@ import type { PointerEvent as ReactPointerEvent, CSSProperties } from "react";
 import {
 	fillStripWidths,
 	FALLBACK_STRIP_WIDTH,
-	OVERVIEW_CARD_HEIGHT,
 	OVERVIEW_ROW_GAP,
 	rowsOf,
 	floatingTabIds,
 	overviewBoxes,
+	overviewBoxHeight,
 	overviewFloatBoxes,
+	overviewMarkerFor,
 	overviewScale,
 	overviewTarget,
 	studySpaceOverviewDropAction,
@@ -50,14 +51,6 @@ interface CardGesture {
 	started: boolean;
 }
 
-interface Marker {
-	kind: "edge" | "tile";
-	x: number;
-	y: number;
-	w: number;
-	h: number;
-}
-
 const DRAG_THRESHOLD = 5;
 const GAP = 12;
 const FALLBACK_TILE_WIDTH = 480;
@@ -86,42 +79,6 @@ function isFloatingTile(state: StudySpaceState, id: string): boolean {
 /** Resolve the live strip element from its pane without touching TileStrip. */
 function resolveStrip(pane: HTMLElement | null): HTMLElement | null {
 	return pane?.querySelector<HTMLElement>('[data-testid="study-strip"]') ?? null;
-}
-
-/**
- * Marker coordinates live in the SAME unscaled content plane as the cards:
- * the marker is a sibling inside the scaled `overviewContent` element.
- */
-/** Bottom of a card, from its last tab; row bands offset `y` by row index. */
-function boxHeight(box: OverviewColumnBox): number {
-	const last = box.tiles[box.tiles.length - 1];
-	return last ? last.y + last.h : OVERVIEW_CARD_HEIGHT;
-}
-
-function markerFor(drop: OverviewDrop, boxes: readonly OverviewColumnBox[]): Marker | null {
-	if (!boxes.length) return null;
-	if (drop.type === "column-edge") {
-		const last = boxes[boxes.length - 1]!;
-		const x = drop.index >= boxes.length
-			? last.x + last.w
-			: boxes[Math.max(0, drop.index)]!.x;
-		const y = last.y ?? 0;
-		return { kind: "edge", x, y, w: 2, h: Math.max(1, boxHeight(last) - y) };
-	}
-	if (drop.type === "tile") {
-		const box = boxes.find((candidate) => candidate.columnId === drop.columnId);
-		const tab = box?.tiles.find((candidate) => candidate.tileId === drop.tileId);
-		if (!box || !tab) return null;
-		return {
-			kind: "tile",
-			// A thin vertical line on the tab's leading/trailing edge.
-			x: box.x + tab.x + (drop.edge === "after" ? tab.w : 0),
-			y: tab.y,
-			w: 2,
-			h: tab.h,
-		};
-	}
-	return null;
 }
 
 /** Horizontal-only scroll: the strip stays scrollable at the 0.25 scale floor. */
@@ -194,7 +151,9 @@ export function Overview({ state, onDispatch, stripPaneRef, stripWidth: measured
 		.map((box) => ({ box, tile: state.tiles[box.tabId] }))
 		.filter((entry): entry is { box: (typeof floatBoxes)[number]; tile: TileRef } => Boolean(entry.tile));
 	const scale = overviewScale(tileWidth, stripWidth || tileWidth);
-	const marker = drag ? markerFor(drop, boxes) : null;
+	// Marker coordinates live in the same unscaled content plane as the cards:
+	// a sibling inside the scaled `overviewContent` element.
+	const marker = drag ? overviewMarkerFor(drop, boxes) : null;
 
 	/** Convert a viewport point to unscaled overview content coordinates. */
 	const contentPoint = useCallback((event: ReactPointerEvent): { x: number; y: number } => {
@@ -337,7 +296,7 @@ export function Overview({ state, onDispatch, stripPaneRef, stripWidth: measured
 						<span className={styles.overviewRowLabel} aria-hidden="true">Row {band.index + 1}</span>
 					{band.cards.map((box, index) => {
 						if (box.tiles.length === 0) return null; // never render an empty column card
-						const height = boxHeight(box) - (box.y ?? 0);
+						const height = overviewBoxHeight(box) - (box.y ?? 0);
 						return (
 							<div
 								key={box.groupId}

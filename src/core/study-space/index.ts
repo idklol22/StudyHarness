@@ -39,12 +39,15 @@ export {
 	OVERVIEW_CARD_HEIGHT,
 	OVERVIEW_ROW_GAP,
 	overviewBoxes,
+	overviewBoxHeight,
 	overviewFloatBoxes,
+	overviewMarkerFor,
 	overviewScale,
 	overviewTarget,
 	overviewDropAction as studySpaceOverviewDropAction,
 	type OverviewColumnBox,
 	type OverviewDrop,
 	type OverviewFloatBox,
+	type OverviewMarker,
 } from "./overview.ts";
 export * from "./dnd.ts";

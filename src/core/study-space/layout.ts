@@ -171,7 +171,7 @@ export type StudySpaceAction =
 	| { type: "open"; tile: TileRef; opts?: OpenOpts }
 	| { type: "close"; id: string }
 	| { type: "focus"; id: string }
-	| { type: "moveTile"; id: string; toColumnId: string; index?: number; newColumn?: boolean; width?: ColumnWidth }
+	| { type: "moveTile"; id: string; toColumnId: string; index?: number; newColumn?: boolean; insertBefore?: boolean; width?: ColumnWidth }
 	| { type: "stackTile"; id: string; ontoId: string }
 	/** T154 — move the focused window's whole group above/below another
 	 *  window, creating a SEPARATE group (never a tab). */
@@ -207,7 +207,7 @@ export type StudySpaceAction =
 	/** T156 — grid rows. `addRow` with a tileId moves it into the new row. */
 	| { type: "addRow"; atIndex?: number; tileId?: string }
 	| { type: "removeRow"; rowId: string }
-	| { type: "moveTileToRow"; id: string; toRowId: string; columnId?: string; newColumn?: boolean; groupId?: string }
+	| { type: "moveTileToRow"; id: string; toRowId: string; columnId?: string; newColumn?: boolean; insertBefore?: boolean; groupId?: string }
 	| { type: "moveFocusRow"; direction: -1 | 1 }
 	| { type: "moveFocusedTileRow"; direction: -1 | 1 }
 	| { type: "setFilesWidth"; width: number }
@@ -1039,7 +1039,12 @@ function reduce(state: StudySpaceState, action: StudySpaceAction): StudySpaceSta
 			let columns = removeFromLayout(state, id);
 			let target = originalTarget;
 			if (newColumn) {
-				const at = target + 1;
+				// Find the anchor in the PRUNED columns: an empty source column
+				// before it shifts its index. insertBefore targets the leading
+				// slot (overview left edge) instead of the trailing one.
+				const anchorId = state.columns[originalTarget]?.id;
+				const anchorIndex = anchorId ? columns.findIndex((column) => column.id === anchorId) : -1;
+				const at = (anchorIndex >= 0 ? anchorIndex : target) + (action.insertBefore ? 0 : 1);
 				columns.splice(at, 0, makeColumn(nextColumnId(columns), columns));
 				target = at;
 			}
@@ -1395,7 +1400,9 @@ function reduce(state: StudySpaceState, action: StudySpaceAction): StudySpaceSta
 			let target = action.columnId ? inRow.find((column) => column.id === action.columnId) : inRow.at(-1);
 			if (action.newColumn || !target) {
 				const anchor = target ?? inRow.at(-1);
-				const at = anchor ? columns.indexOf(anchor) + 1 : columns.length;
+				const at = anchor
+					? columns.indexOf(anchor) + (action.insertBefore ? 0 : 1)
+					: columns.length;
 				const fresh = makeColumn(nextColumnId(columns), columns, [], toRowId);
 				columns.splice(at, 0, fresh);
 				target = fresh;

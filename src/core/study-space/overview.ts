@@ -68,7 +68,7 @@ export interface OverviewFloatBox extends Rect {
 export type OverviewDrop =
 	| { type: "tile"; columnId: string; groupId: string; tileId: string; edge: "before" | "after"; rowId?: string }
 	| { type: "float"; floatKey: string; tabId: string }
-	| { type: "column-edge"; index: number; rowId?: string }
+	| { type: "column-edge"; index: number; rowId?: string; columnId?: string; edge?: "before" | "after" }
 	| { type: "empty"; rowId?: string };
 
 const FINITE = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
@@ -127,14 +127,29 @@ export function overviewTarget(
 	for (let i = 0; i < boxes.length; i++) {
 		const box = boxes[i]!;
 		if (!FINITE(box.x) || !FINITE(box.w) || !inRowBand(box, point.y)) continue;
-		const row = box.rowId ? { rowId: box.rowId } : {};
-		if (Math.abs(point.x - box.x) <= zone) return { type: "column-edge", index: i, ...row };
+		// T156 — a row-aware edge carries its row's own column slot plus the
+		// column/edge identity, so gridDropAction can place the new column in
+		// that row instead of clamping a global box index. Legacy boxes keep
+		// the original flat shape (index = global box index).
+		// Row bands reset x to 0 and may hold several group cards per column:
+		// count DISTINCT columns in this band, not the global box index.
+		const slot = box.rowId
+			? Math.max(0, [...new Set(boxes
+				.filter((candidate) => candidate.rowId === box.rowId)
+				.map((candidate) => candidate.columnId))].indexOf(box.columnId))
+			: i;
+		const edgeDrop = (index: number, edge: "before" | "after") => ({
+			type: "column-edge" as const,
+			index,
+			...(box.rowId ? { rowId: box.rowId, columnId: box.columnId, edge } : {}),
+		});
+		if (Math.abs(point.x - box.x) <= zone) return edgeDrop(slot, "before");
 		// Every row band owns its own virtual right edge, so another row's
 		// cards cannot claim the space after this one.
 		const next = boxes[i + 1];
 		const lastInBand = !next || (next.rowId ?? "") !== (box.rowId ?? "");
 		if (lastInBand && Math.abs(point.x - (box.x + box.w)) <= zone) {
-			return { type: "column-edge", index: i + 1, ...row };
+			return edgeDrop(slot + 1, "after");
 		}
 	}
 
@@ -237,6 +252,60 @@ export function overviewBoxes(
 		}
 	}
 	return boxes;
+}
+
+/** A drop marker in the overview's unscaled content plane. */
+export interface OverviewMarker {
+	kind: "edge" | "tile";
+	x: number;
+	y: number;
+	w: number;
+	h: number;
+}
+
+/** Bottom of a card, from its last tab; row bands offset `y` by row index. */
+export function overviewBoxHeight(box: OverviewColumnBox): number {
+	const last = box.tiles[box.tiles.length - 1];
+	return last ? last.y + last.h : OVERVIEW_CARD_HEIGHT;
+}
+
+/**
+ * Draw the drop marker from the same boxes `overviewTarget` hit-tested. T156:
+ * a row-aware edge resolves x from its OWN column (the index is row-local and
+ * x resets to 0 in every band) and y/h from that band's box, never the last
+ * row's. Legacy drops keep the original flat behaviour.
+ */
+export function overviewMarkerFor(
+	drop: OverviewDrop,
+	boxes: readonly OverviewColumnBox[],
+): OverviewMarker | null {
+	if (!boxes.length) return null;
+	if (drop.type === "column-edge") {
+		const band = drop.rowId ? boxes.filter((box) => box.rowId === drop.rowId) : [];
+		const group = band.length ? band : boxes;
+		const box = (drop.columnId ? group.find((candidate) => candidate.columnId === drop.columnId) : undefined)
+			?? group[Math.max(0, Math.min(group.length - 1, drop.index))]!;
+		// An explicit edge wins; legacy drops use index >= band length for the
+		// virtual edge after the last column.
+		const after = drop.edge === "after" || (!drop.edge && drop.index >= group.length);
+		const x = after ? box.x + box.w : box.x;
+		const y = box.y ?? 0;
+		return { kind: "edge", x, y, w: 2, h: Math.max(1, overviewBoxHeight(box) - y) };
+	}
+	if (drop.type === "tile") {
+		const box = boxes.find((candidate) => candidate.columnId === drop.columnId);
+		const tab = box?.tiles.find((candidate) => candidate.tileId === drop.tileId);
+		if (!box || !tab) return null;
+		return {
+			kind: "tile",
+			// A thin vertical line on the tab's leading/trailing edge.
+			x: box.x + tab.x + (drop.edge === "after" ? tab.w : 0),
+			y: tab.y,
+			w: 2,
+			h: tab.h,
+		};
+	}
+	return null;
 }
 
 /** Deterministic second-row boxes for every tab carried by a float, in z order.

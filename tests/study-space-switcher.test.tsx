@@ -283,7 +283,8 @@ describe("02-T148 UI: workflow switcher", () => {
 			const dup = buttons.find((button) => button.textContent === "Duplicate")!;
 			const del = buttons.filter((button) => button.textContent === "Delete");
 			assert.equal(del.length, 2);
-			assert.equal(del[1]!.hasAttribute("disabled"), true, "last workflow cannot be deleted");
+			assert.ok(del.every((button) => !button.hasAttribute("disabled")),
+				"both workflows are deletable while more than one remains");
 			act(() => { dup.click(); });
 			act(() => { del[0]!.click(); });
 			act(() => { document.querySelector<HTMLElement>('[data-testid="workflow-new-card"]')!.click(); });
@@ -294,6 +295,33 @@ describe("02-T148 UI: workflow switcher", () => {
 			]);
 		} finally {
 			await view.unmount();
+		}
+	});
+
+	it("only disables Delete when one workflow remains, not for the last card in the list", async () => {
+		const actions: WorkflowAction[] = [];
+		const three = stateOf([["wf-1", "A", []], ["wf-2", "B", []], ["wf-3", "C", []]], "wf-1");
+		const view = await renderSwitcher(three, (action) => { actions.push(action); });
+		try {
+			const del = [...document.querySelectorAll<HTMLElement>("button")]
+				.filter((button) => button.textContent === "Delete");
+			assert.equal(del.length, 3);
+			assert.ok(del.every((button) => !button.hasAttribute("disabled")),
+				"the third/last card is deletable while three workflows remain");
+			act(() => { del[2]!.click(); });
+			assert.deepEqual(actions, [{ type: "deleteWorkflow", id: "wf-3" }]);
+		} finally {
+			await view.unmount();
+		}
+
+		const one = stateOf([["wf-1", "Only", []]], "wf-1");
+		const single = await renderSwitcher(one);
+		try {
+			const del = [...document.querySelectorAll<HTMLElement>("button")]
+				.find((button) => button.textContent === "Delete")!;
+			assert.equal(del.hasAttribute("disabled"), true, "the last remaining workflow cannot be deleted");
+		} finally {
+			await single.unmount();
 		}
 	});
 
@@ -338,7 +366,9 @@ describe("02-T148 UI: workflow switcher", () => {
 
 			// The one-shot click suppression is released at gesture end even
 			// though no card click ever arrived for the cancelled drag.
-			await act(async () => { await new Promise<void>((resolve) => setImmediate(resolve)); });
+			// The one-shot flag is released by a 0ms timer; wait on the same
+			// clock (setImmediate can run before that timer in a quiet loop).
+			await act(async () => { await new Promise<void>((resolve) => setTimeout(resolve, 0)); });
 			act(() => { other.click(); });
 			assert.deepEqual(actions, [{ type: "selectWorkflow", id: "wf-2" }]);
 		} finally {

@@ -77,6 +77,29 @@ interface Gesture {
 	origin: Point;
 	started: boolean;
 	element: Element | null;
+	/** Every strip frozen while this gesture is live (a drop may cross rows). */
+	strips: HTMLElement[];
+}
+
+const inRect = (rect: { left: number; top: number; right: number; bottom: number }, pointer: Point): boolean =>
+	pointer.x >= rect.left && pointer.x <= rect.right && pointer.y >= rect.top && pointer.y <= rect.bottom;
+
+/** The strip under the pointer. Measured row rects are authoritative (DOM
+ *  rects are meaningless in test shims); the DOM rect is a legacy fallback. */
+function stripAt(pointer: Point, geo: DndGeometry | null): HTMLElement | null {
+	if (typeof document === "undefined") return null;
+	const strips = Array.from(document.querySelectorAll<HTMLElement>("[data-dnd-strip]"));
+	if (!strips.length) return null;
+	const row = geo?.rows?.find((candidate) => inRect(candidate.strip, pointer));
+	if (row) {
+		const match = strips.find((strip) => strip.dataset.rowId === row.id);
+		if (match) return match;
+	}
+	const containing = strips.find((strip) => {
+		const rect = strip.getBoundingClientRect();
+		return inRect(rect, pointer);
+	});
+	return containing ?? strips[0] ?? null;
 }
 
 const idle = (): DragSnapshot => ({
@@ -109,25 +132,24 @@ export function useWorkspaceDrag({
 	const seams = useRef({ resolve, dispatch, measure, threshold, edgeZone });
 	seams.current = { resolve, dispatch, measure, threshold, edgeZone };
 
-	/** Mark the source and freeze tile bodies so iframes/canvases cannot steal the drag. */
+	/** Mark the source and freeze EVERY row's tile bodies: a drag can land in
+	 *  another row, whose PDF/iframe bodies would otherwise swallow the gesture. */
 	const markDragging = useCallback((active: Gesture | null) => {
 		if (!active?.element) return;
 		if (active.source.kind === "tab") {
 			active.element.setAttribute("data-drag-source", "tab");
 			if (active.element instanceof HTMLElement) active.element.style.opacity = "0.4";
 		}
-		const strip = active.element.closest("[data-dnd-strip]")
-			?? document.querySelector<HTMLElement>("[data-dnd-strip]");
-		strip?.setAttribute("data-dnd-active", "true");
+		active.strips = Array.from(document.querySelectorAll<HTMLElement>("[data-dnd-strip]"));
+		for (const strip of active.strips) strip.setAttribute("data-dnd-active", "true");
 	}, []);
 
 	const unmarkDragging = useCallback((active: Gesture | null) => {
 		if (!active?.element) return;
 		active.element.removeAttribute("data-drag-source");
 		if (active.element instanceof HTMLElement) active.element.style.removeProperty("opacity");
-		const strip = active.element.closest("[data-dnd-strip]")
-			?? document.querySelector<HTMLElement>("[data-dnd-strip]");
-		strip?.removeAttribute("data-dnd-active");
+		for (const strip of active.strips) strip.removeAttribute("data-dnd-active");
+		active.strips = [];
 		if (typeof active.element.releasePointerCapture === "function") {
 			try { active.element.releasePointerCapture(active.pointerId); } catch { /* already released */ }
 		}
@@ -154,9 +176,12 @@ export function useWorkspaceDrag({
 	}, []);
 
 	const autoScroll = useCallback((pointer: Point, geo: DndGeometry | null) => {
-		const strip = document.querySelector<HTMLElement>("[data-dnd-strip]");
-		if (!strip || !geo) return;
-		const { left, right } = geo.strip;
+		if (!geo) return;
+		const row = geo.rows?.find((candidate) => inRect(candidate.strip, pointer));
+		const strip = stripAt(pointer, geo);
+		if (!strip) return;
+		// Scroll the row the pointer is in, not always the first one.
+		const { left, right } = row?.strip ?? geo.strip;
 		let delta = 0;
 		if (pointer.x < left + seams.current.edgeZone) delta = -AUTOSCROLL_STEP;
 		else if (pointer.x > right - seams.current.edgeZone) delta = AUTOSCROLL_STEP;
@@ -201,7 +226,7 @@ export function useWorkspaceDrag({
 		gesture.current = {
 			source, pointerId: event.pointerId,
 			origin: { x: event.clientX, y: event.clientY },
-			started: false, element,
+			started: false, element, strips: [],
 		};
 		setDrag({ source, pointer: { x: event.clientX, y: event.clientY }, target: { kind: "none" }, geometry: null, started: false });
 	}, []);
@@ -236,14 +261,14 @@ export function useWorkspaceDrag({
 		document.addEventListener("pointerup", onUp);
 		document.addEventListener("pointercancel", onCancel);
 		document.addEventListener("keydown", onKeyDown, true);
-		const strip = document.querySelector<HTMLElement>("[data-dnd-strip]");
-		strip?.addEventListener("scroll", remeasure);
+		const strips = Array.from(document.querySelectorAll<HTMLElement>("[data-dnd-strip]"));
+		for (const strip of strips) strip.addEventListener("scroll", remeasure);
 		return () => {
 			document.removeEventListener("pointermove", onMove);
 			document.removeEventListener("pointerup", onUp);
 			document.removeEventListener("pointercancel", onCancel);
 			document.removeEventListener("keydown", onKeyDown, true);
-			strip?.removeEventListener("scroll", remeasure);
+			for (const strip of strips) strip.removeEventListener("scroll", remeasure);
 		};
 	}, [armed, finish, move, remeasure]);
 

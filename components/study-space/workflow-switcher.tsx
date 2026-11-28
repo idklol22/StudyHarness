@@ -194,7 +194,10 @@ export function WorkflowSwitcher({ state, onDispatch }: WorkflowSwitcherProps) {
 		setDrag(null);
 	};
 
-	const lastId = state.workflows[state.workflows.length - 1]?.id;
+	// Only the last REMAINING workflow is undeletable (workflowReducer rule).
+	// A card being last in the list says nothing about the others: with three
+	// workflows every card, including the third, may be deleted.
+	const canDelete = state.workflows.length > 1;
 
 	return (
 		<div
@@ -306,7 +309,7 @@ export function WorkflowSwitcher({ state, onDispatch }: WorkflowSwitcherProps) {
 								<button
 									type="button"
 									className={styles.workflowCardAction}
-									disabled={workflow.id === lastId}
+									disabled={!canDelete}
 									onClick={(event) => {
 										event.stopPropagation();
 										onDispatch({ type: "deleteWorkflow", id: workflow.id });

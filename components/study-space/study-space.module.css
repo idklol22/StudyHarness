@@ -870,6 +870,15 @@
 	to { width: var(--dnd-gap-width, 120px); }
 }
 
+/* T156 — a new-row boundary: the marker rect is a 2px full-width ring line. */
+.dndRowEdge {
+	position: fixed;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: var(--color-ring);
+}
+
 .dndStack {
 	position: fixed;
 	display: flex;

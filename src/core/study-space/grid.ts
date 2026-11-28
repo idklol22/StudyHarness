@@ -260,13 +260,17 @@ export function gridDropAction(
 		}
 		const targetRow = drop.rowId ?? sourceRow;
 		const inRow = columnsInRow(state, targetRow);
-		const anchor = inRow[Math.max(0, Math.min(inRow.length - 1, drop.index))];
+		// A row-aware overview drop resolves its own column and before/after
+		// edge. Legacy drops (no columnId) keep the old clamped-index rule.
+		const anchor = (drop.columnId ? inRow.find((column) => column.id === drop.columnId) : undefined)
+			?? inRow[Math.max(0, Math.min(inRow.length - 1, drop.index))];
+		const before = drop.edge === "before" ? { insertBefore: true as const } : {};
 		if (targetRow !== sourceRow) {
 			return anchor
-				? { type: "moveTileToRow", id, toRowId: targetRow, columnId: anchor.id, newColumn: true }
+				? { type: "moveTileToRow", id, toRowId: targetRow, columnId: anchor.id, newColumn: true, ...before }
 				: { type: "moveTileToRow", id, toRowId: targetRow, newColumn: true };
 		}
-		return { type: "moveTile", id, toColumnId: anchor?.id ?? "", newColumn: true };
+		return { type: "moveTile", id, toColumnId: anchor?.id ?? "", newColumn: true, ...before };
 	}
 	return { type: "focus", id };
 }
