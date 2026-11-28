@@ -1,5 +1,5 @@
 /**
- * T154 — jsdom render of a stacked column: two windows in ONE column with a
+ * T154 — linkedom render of a stacked column: two windows in ONE column with a
  * draggable divider, whose drag persists floored per-group heights.
  */
 import React, { act } from "react";
@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { registerHooks } from "node:module";
 import { createRoot } from "react-dom/client";
-import { JSDOM } from "jsdom";
+import { parseHTML } from "linkedom";
 import {
 	GROUP_MIN_HEIGHT,
 	studySpaceReducer,
@@ -34,12 +34,39 @@ registerHooks({
 const { TileStrip } = await import("../components/study-space/tile-strip.tsx");
 const { registerTileKind } = await import("../components/study-space/tile-registry.tsx");
 
-const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true });
-const win = dom.window;
+const dom = parseHTML("<!doctype html><html><head></head><body></body></html>");
+const win = dom.window as unknown as Window & typeof globalThis;
+if (typeof (win as { getComputedStyle?: unknown }).getComputedStyle !== "function") (win as unknown as { getComputedStyle: () => CSSStyleDeclaration }).getComputedStyle = () => ({ getPropertyValue: () => "" }) as unknown as CSSStyleDeclaration;
+if (!(win as { KeyboardEvent?: unknown }).KeyboardEvent) {
+	const BaseEvent = (win as unknown as { Event: typeof Event }).Event;
+	// linkedom has no KeyboardEvent: carry key and modifiers like the real one.
+	class ShimKeyboardEvent extends BaseEvent {
+		key: string; code: string; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean;
+		constructor(type: string, init: KeyboardEventInit = {}) {
+			super(type, init);
+			this.key = init.key ?? ""; this.code = init.code ?? "";
+			this.ctrlKey = !!init.ctrlKey; this.shiftKey = !!init.shiftKey; this.altKey = !!init.altKey; this.metaKey = !!init.metaKey;
+		}
+	}
+	(win as unknown as { KeyboardEvent: unknown }).KeyboardEvent = ShimKeyboardEvent;
+}
+if (!(win as { MouseEvent?: unknown }).MouseEvent) {
+	const BaseEvent = (win as unknown as { Event: typeof Event }).Event;
+	// linkedom has no MouseEvent: carry coordinates, button and modifiers.
+	class ShimMouseEvent extends BaseEvent {
+		clientX: number; clientY: number; button: number; buttons: number; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean;
+		constructor(type: string, init: MouseEventInit = {}) {
+			super(type, init);
+			this.clientX = init.clientX ?? 0; this.clientY = init.clientY ?? 0; this.button = init.button ?? 0; this.buttons = init.buttons ?? 0;
+			this.ctrlKey = !!init.ctrlKey; this.shiftKey = !!init.shiftKey; this.altKey = !!init.altKey; this.metaKey = !!init.metaKey;
+		}
+	}
+	(win as unknown as { MouseEvent: unknown }).MouseEvent = ShimMouseEvent;
+}
 Object.defineProperty(globalThis, "navigator", { value: win.navigator, configurable: true, writable: true });
 Object.assign(globalThis, {
 	window: win,
-	document: win.document,
+	document: dom.document,
 	Element: win.Element,
 	HTMLElement: win.HTMLElement,
 	Node: win.Node,
@@ -101,8 +128,8 @@ const click = () => new win.MouseEvent("click", { bubbles: true, cancelable: tru
 describe("T154 — stacked column render", () => {
 	it("renders two groups in one column with a draggable divider", async () => {
 		const actions: StudySpaceAction[] = [];
-		const host = win.document.createElement("div");
-		win.document.body.appendChild(host);
+		const host = dom.document.createElement("div");
+		dom.document.body.appendChild(host);
 		const root = createRoot(host);
 		await act(async () => {
 			root.render(
@@ -120,16 +147,16 @@ describe("T154 — stacked column render", () => {
 			);
 		});
 		try {
-			const columns = win.document.querySelectorAll("[data-dnd-column]");
+			const columns = dom.document.querySelectorAll("[data-dnd-column]");
 			assert.equal(columns.length, 1, "one column");
-			const groups = win.document.querySelectorAll("[data-dnd-group]");
+			const groups = dom.document.querySelectorAll("[data-dnd-group]");
 			assert.equal(groups.length, 2, "two stacked windows in that column");
 			assert.deepEqual(
-				Array.from(groups).map((element) => element.getAttribute("data-group-id")),
+				Array.from(groups).map((element) => (element as Element).getAttribute("data-group-id")),
 				["g-a", "g-b"],
 				"top to bottom order",
 			);
-			const divider = win.document.querySelector<HTMLElement>('[data-testid="split-col-1"]');
+			const divider = dom.document.querySelector<HTMLElement>('[data-testid="split-col-1"]');
 			assert.ok(divider, "the divider between the two windows is rendered");
 			assert.equal(divider!.getAttribute("role"), "separator");
 			assert.match(divider!.getAttribute("aria-label") ?? "", /Resize stacked groups/);
@@ -175,8 +202,8 @@ describe("T154 — stacked column render", () => {
 describe("review fixes — UI stack controls make windows, never tabs", () => {
 	it("the 'Stack below previous window' menu item dispatches stackWindow with the predecessor rule", async () => {
 		const actions: StudySpaceAction[] = [];
-		const host = win.document.createElement("div");
-		win.document.body.appendChild(host);
+		const host = dom.document.createElement("div");
+		dom.document.body.appendChild(host);
 		const root = createRoot(host);
 		await act(async () => {
 			root.render(<TileStrip
@@ -192,12 +219,12 @@ describe("review fixes — UI stack controls make windows, never tabs", () => {
 			/>);
 		});
 		try {
-			const lower = win.document.querySelector<HTMLElement>('[data-group-id="g-b"]')!;
+			const lower = dom.document.querySelector<HTMLElement>('[data-group-id="g-b"]')!;
 			const menuButton = lower.querySelector<HTMLElement>('[aria-label="Tile options"]')!;
 			assert.ok(menuButton);
 			await act(async () => { menuButton.dispatchEvent(click()); });
 			const item = Array.from(lower.querySelectorAll<HTMLElement>('[role="menuitem"]'))
-				.find((button) => button.textContent === "Stack below previous window");
+				.find((button) => (button as HTMLElement).textContent === "Stack below previous window");
 			assert.ok(item, "the visible stack control is relabelled to the vertical semantics");
 			await act(async () => { item!.dispatchEvent(click()); });
 			assert.deepEqual(actions,
@@ -227,8 +254,8 @@ describe("review fixes — UI stack controls make windows, never tabs", () => {
 			focusedTileId: "a",
 		};
 		const actions: StudySpaceAction[] = [];
-		const host = win.document.createElement("div");
-		win.document.body.appendChild(host);
+		const host = dom.document.createElement("div");
+		dom.document.body.appendChild(host);
 		const root = createRoot(host);
 		const render = (current: StudySpaceState) => root.render(<TileStrip
 			state={current}
@@ -243,7 +270,7 @@ describe("review fixes — UI stack controls make windows, never tabs", () => {
 		/>);
 		await act(async () => { render(twoColumns); });
 		try {
-			const button = win.document.querySelector<HTMLElement>('[data-testid="stack-open"]')!;
+			const button = dom.document.querySelector<HTMLElement>('[data-testid="stack-open"]')!;
 			assert.ok(button, "the renderer can call openTile with stackOn");
 			await act(async () => { button.dispatchEvent(click()); });
 			assert.deepEqual(actions, [{ type: "stackWindow", id: "b", ontoId: "a", edge: "bottom" }]);
@@ -251,7 +278,7 @@ describe("review fixes — UI stack controls make windows, never tabs", () => {
 			const next = studySpaceReducer(twoColumns, actions[0]!);
 			assert.equal(next.columns[0]!.groups.length, 2, "the reducer makes two groups in one column");
 			await act(async () => { render(next); });
-			const groups = Array.from(win.document.querySelectorAll<HTMLElement>('[data-column-id="col-1"] [data-dnd-group]'));
+			const groups = Array.from(dom.document.querySelectorAll<HTMLElement>('[data-column-id="col-1"] [data-dnd-group]'));
 			assert.deepEqual(groups.map((element) => element.getAttribute("data-group-id")),
 				["g-a", next.columns[0]!.groups[1]!.id], "two distinct groups in one column");
 			assert.match(groups[0]!.textContent ?? "", /Tile a/);
