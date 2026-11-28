@@ -286,7 +286,7 @@ export type StudySpaceAction =
 	/** Cycle tabbed → quarter → half → full → tabbed (delta -1 walks back). */
 	| { type: "cyclePaneScale"; delta: -1 | 1 }
 	/** Cycle the pane's anchor clockwise (direction -1 counter-clockwise). */
-	| { type: "movePane"; direction: -1 | 1 }
+	| { type: "movePane"; direction: -1 | 1 | "left" | "right" | "up" | "down" }
 	/** Cycle the focused column's width one preset step (1/3 → 1/2 → 2/3 → full). */
 	| { type: "stepColumnWidth"; id: string; direction: -1 | 1 }
 	/** Fullscreen one window (null restores the untouched layout). */
@@ -1441,12 +1441,20 @@ function reduce(state: StudySpaceState, action: StudySpaceAction): StudySpaceSta
 			return { ...state, pane: next };
 		}
 		case "movePane": {
-			if (action.direction !== -1 && action.direction !== 1) return state;
+			// The reducer's native shape is the numeric ±1 step; the shortcut
+			// layer emits arrow names. Accept both so a chord and a card click
+			// agree, and so existing pinned tests keep their numeric form.
+			const direction: -1 | 1 = action.direction === "left" || action.direction === "up"
+				? -1
+				: action.direction === "right" || action.direction === "down"
+					? 1
+					: action.direction;
+			if (direction !== -1 && direction !== 1) return state;
 			const pane = state.pane;
 			if (!pane || !state.tiles[pane.tileId]) return state;
 			const anchors = paneAnchorsForScale(pane.scale);
 			if (!anchors.length) return state;
-			const anchor = cyclePaneAnchor(pane.anchor, action.direction);
+			const anchor = cyclePaneAnchor(pane.anchor, direction);
 			if (anchor === pane.anchor) return state;
 			return { ...state, pane: { ...pane, anchor } };
 		}

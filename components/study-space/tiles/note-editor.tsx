@@ -177,7 +177,9 @@ interface DragState {
 
 const blockText = (block: MarkdownBlock): string => {
 	if (typeof block.text === "string") return block.text;
-	if (block.items?.length) return block.items.map((item) => `${item.done ? "- [x] " : "- "}${item.text}`).join("\n");
+	if (block.items?.length) return block.items.map((item, index) =>
+		block.type === "ordered" ? `${(block.start ?? 1) + index}. ${item.text}`
+			: `${item.done ? "- [x] " : "- "}${item.text}`).join("\n");
 	if (block.rows?.length) return block.rows.map((row) => `| ${row.join(" | ")} |`).join("\n");
 	return "";
 };
@@ -208,6 +210,13 @@ export function keepFocusOnPointerDown(event: ReactPointerEvent): void {
  * input keeps its raw text for the next keystroke instead of crashing the doc.
  */
 export function blockFromRawText(block: MarkdownBlock, raw: string): MarkdownBlock {
+	if (block.type === "list" || block.type === "ordered" || block.type === "todo") {
+		const parsed = markdownToBlocks(raw)[0];
+		if (parsed?.type === block.type) {
+			return { ...block, text: raw, items: parsed.items, ...(parsed.start !== undefined ? { start: parsed.start } : {}) };
+		}
+		return { ...block, text: raw };
+	}
 	if (block.type !== "table" && block.type !== "image") return { ...block, text: raw };
 	if (block.type === "image") {
 		const match = /^\s*!\[([^\]]*)\]\(([^)]*)\)\s*$/.exec(raw);
@@ -216,7 +225,7 @@ export function blockFromRawText(block: MarkdownBlock, raw: string): MarkdownBlo
 			: { ...block, text: raw };
 	}
 	const fromParser = markdownToBlocks(raw)[0];
-	if (fromParser?.type === "table") return { ...block, rows: fromParser.rows, text: raw };
+	if (fromParser?.type === "table") return { ...block, rows: fromParser.rows, align: fromParser.align, text: raw };
 	// A half-typed table (no leading pipe / separator yet) still round-trips as
 	// rows so the user's cells are not lost between keystrokes.
 	const rows = raw.split("\n").map((line) => line.trim()).filter(Boolean)
@@ -238,7 +247,8 @@ function InlineOverlay({ text }: { text: string }) {
 		"aria-hidden": "true",
 	}, overlayTokens(text).map((token, index) => createElement("span", {
 		key: index,
-		className: token.type === "text" ? undefined : styles[`inline${token.type[0]!.toUpperCase()}${token.type.slice(1)}`],
+		className: token.type === "text" || token.type === "escape" ? undefined
+			: styles[`inline${token.type[0]!.toUpperCase()}${token.type.slice(1)}`],
 	}, token.raw)));
 }
 
@@ -347,7 +357,8 @@ export function MarkdownEditor({
 	wikiRef.current = wiki;
 
 	const refKey = (index: number, itemIndex?: number) => itemIndex === undefined ? `b${index}` : `i${index}:${itemIndex}`;
-	const isList = (block: MarkdownBlock | undefined): block is MarkdownBlock & { type: "list" | "todo" } => block?.type === "list" || block?.type === "todo";
+	const isList = (block: MarkdownBlock | undefined): block is MarkdownBlock & { type: "list" | "ordered" | "todo" } =>
+		block?.type === "list" || block?.type === "ordered" || block?.type === "todo";
 
 	useEffect(() => {
 		if (value !== lastEmitted.current) {
@@ -947,7 +958,7 @@ export function MarkdownEditor({
 
 	const headings = blocks
 		.map((block, index) => ({ block, index }))
-		.filter(({ block }) => block.type === "h1" || block.type === "h2");
+		.filter(({ block }) => /^h[1-6]$/.test(block.type));
 
 	const slashMenu = slash && slashRect && typeof document !== "undefined"
 		? createPortal(
@@ -1261,11 +1272,11 @@ export function MarkdownEditor({
 						<div
 							key={index}
 							ref={(element) => { if (element) blockRefs.current.set(index, element); else blockRefs.current.delete(index); }}
-							className={`${styles.block} ${list ? styles.listBlock : ""} ${block.type === "h1" ? styles.h1 : ""} ${block.type === "h2" ? styles.h2 : ""} ${block.type === "callout" ? styles.callout : ""} ${block.type === "quote" ? styles.quote : ""}`}
+							className={`${styles.block} ${list ? styles.listBlock : ""} ${/^h[1-6]$/.test(block.type) ? styles[block.type] : ""} ${block.type === "callout" ? styles.callout : ""} ${block.type === "quote" ? styles.quote : ""}`}
 							data-block-index={index}
 							id={`note-block-${subjectId}-${index}`}
 						>
-							{(block.type === "h1" || block.type === "h2") && (
+							{/^h[1-6]$/.test(block.type) && (
 								<span id={headingAnchor(noteId ?? subjectId, block.text ?? "")} aria-hidden="true" />
 							)}
 							{dropFrom !== null && dropTo === index && <div className={styles.insertionLine} aria-hidden="true" />}
@@ -1346,7 +1357,7 @@ export function MarkdownEditor({
 										ref={(element) => { textareas.current.set(refKey(index), element); }}
 										className={`${styles.textarea} ${styles.textareaRaw} ${block.type === "code" ? styles.code : ""} ${block.type === "math" ? styles.code : ""}`}
 										value={blockRawText(block)}
-										placeholder={index === 0 ? PLACEHOLDER : undefined}
+										placeholder={undefined}
 										rows={1}
 										spellCheck
 										onPointerDown={stopPointer}

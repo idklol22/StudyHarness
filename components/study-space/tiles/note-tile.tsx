@@ -38,6 +38,7 @@ import {
 	markdownMaterialIn,
 	noteTextSaveUrl,
 } from "@/lib/note-text";
+import { headingAnchor } from "@/src/core/study-space/wiki-links.ts";
 import {
 	MarkdownEditor,
 	type SaveStatus,
@@ -64,10 +65,9 @@ function readDraft(state: unknown): string {
 const fileExtension = (name: string) => name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : "";
 
 /** Library entries become the autocomplete/resolution candidates for `[[…]]`. */
-export function noteWikiCandidates(library: Library | undefined, subjectId: string): WikiCandidate[] {
+export function noteWikiCandidates(library: Library | undefined, _subjectId: string): WikiCandidate[] {
 	if (!library) return [];
 	return library.materials
-		.filter((m) => m.scope.subjectId === subjectId)
 		.map((m) => ({
 			id: m.id,
 			fileName: m.fileName,
@@ -236,7 +236,7 @@ function NoteTileSurface({ tile, setState, openTile, subject, library }: TileCom
 	}, []);
 
 	/** Open the in-app save dialog (no native prompt/confirm, ever). */
-	const openSaveDialog = useCallback(async () => {
+	const openSaveDialog = useCallback(async (seedName?: string) => {
 		if (dialogRef.current?.saving) return;
 		let folder = "";
 		let files: string[] = [];
@@ -250,7 +250,8 @@ function NoteTileSurface({ tile, setState, openTile, subject, library }: TileCom
 		} catch { /* a dialog still works without the folder listing */ }
 		const date = new Date().toISOString().slice(0, 10);
 		const firstLine = markdownRef.current.split("\n").find((line) => line.trim())?.replace(/^#{1,2}\s+/, "").trim() ?? "";
-		const name = sanitizeNoteName(tile.title && tile.title !== "New note" ? tile.title : firstLine || "New note");
+		const seeded = typeof seedName === "string" && seedName.trim() ? seedName : undefined;
+		const name = sanitizeNoteName(seeded ?? (tile.title && tile.title !== "New note" ? tile.title : firstLine || "New note"));
 		const picked = uniqueNoteFileName(noteFileName(name, date), files);
 		setDialog({
 			name: picked.fileName.slice(11, -3),
@@ -443,6 +444,20 @@ function NoteTileSurface({ tile, setState, openTile, subject, library }: TileCom
 		openTile(wikiTileRef(candidate, { materialId: candidate.id, subjectId: candidate.subjectId, kind }), { focus: true });
 	}, [candidates, openTile]);
 
+	// FIX B2 — a resolved wiki link opens the target tile and scrolls to the
+	// verified heading anchor when one is available.
+	const onWikiLinkResolved = useCallback((target: { materialId: string; subjectId: string; kind?: "pdf" | "slides" | "note" | "generated" }, heading?: string) => {
+		openTile(wikiTileRef(
+			{ id: target.materialId, fileName: target.materialId, subjectId: target.subjectId },
+			{ materialId: target.materialId, subjectId: target.subjectId, kind: target.kind ?? "note" },
+		), { focus: true });
+		if (heading) requestAnimationFrame(() => {
+			document.getElementById(headingAnchor(target.materialId, heading))?.scrollIntoView({ block: "start" });
+		});
+	}, [openTile]);
+
+	const onCreateNote = useCallback((name: string) => { void openSaveDialog(name); }, [openSaveDialog]);
+
 	const retryLoad = useCallback(() => { setLoadAttempt((attempt) => attempt + 1); }, []);
 
 	// A failed load stays visible with a retry instead of looking like an empty
@@ -472,6 +487,10 @@ function NoteTileSurface({ tile, setState, openTile, subject, library }: TileCom
 				onChange={commit}
 				subjectId={tile.subjectId}
 				onWikiLink={onWikiLink}
+				onWikiLinkResolved={onWikiLinkResolved}
+				onCreateNote={onCreateNote}
+				noteId={sourceRef.current ?? tile.fileId}
+				wikiCandidates={candidates}
 				onImagePaste={onImagePaste}
 				library={candidates}
 				status={status}

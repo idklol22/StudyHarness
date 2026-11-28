@@ -543,6 +543,7 @@ function RowStrip({
 											style={slotStyleResolved}>
 											{shownTile && (
 												<TileWindow
+												key={shownTile.id}
 												tile={shownTile}
 												focused={state.focusedTileId === shownTile.id}
 												subject={subjectOf(shownTile.subjectId)}

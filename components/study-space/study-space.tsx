@@ -48,6 +48,7 @@ import {
 	rowForTile,
 	eventBinding,
 	paneGeometry,
+	paneScaleActionForEvent,
 	type AskAboutDetail,
 	type Column,
 	type FileEntry,
@@ -71,6 +72,9 @@ import { useServerEvent } from "@/components/server-events";
 import { clearOpeningPrompt } from "@/components/opening-prompt";
 import { SessionStarter } from "@/components/start-session";
 import { FILES_DEFAULT_WIDTH, FilesPanel, type FilesPanelState } from "./files-panel";
+import type { NoteDocument } from "@/src/core/study-space/note-search.ts";
+import type { NoteTemplate } from "@/src/core/study-space/note-templates.ts";
+import { isMarkdownMaterial, loadNoteText } from "@/lib/note-text.ts";
 import { StudySpaceProvider } from "./tile-registry.tsx";
 import { TileStrip } from "./tile-strip.tsx";
 import type { DragDescriptor } from "./tile-strip.tsx";
@@ -81,7 +85,7 @@ import { WorkflowSwitcher } from "./workflow-switcher.tsx";
 import "./tiles/placeholder-tile.tsx";
 // T129 — the Markdown note tile replaces the "note" placeholder. Imported last
 // so last-registration-wins hands the kind to this renderer in every bundle.
-import "./tiles/note-tile.tsx";
+import { NOTE_SAVE_REQUEST_EVENT } from "./tiles/note-tile.tsx";
 import noteStyles from "./tiles/note-tile.module.css";
 // T130: the real chat renderer registers at module load; placeholder first,
 // this import last, so last-registration-wins installs ChatTile for "chat".
@@ -144,12 +148,29 @@ function nextChatColumnId(columns: readonly Column[]): string {
 	return candidate;
 }
 
+/** FIX D — Alt+= / Alt+- step the focused pane's scale; Alt+Arrow cycles its
+ *  anchor. Registry/override/typing-guard resolution lives in the pure core
+ *  helper; the shell only claims the event and dispatches the reducer action. */
+function handlePaneScaleKeyDown(
+	event: KeyboardEvent,
+	dispatch: (action: StudySpaceAction) => void,
+): boolean {
+	const action = paneScaleActionForEvent(event, isTypingTarget(event.target));
+	if (!action) return false;
+	event.preventDefault();
+	event.stopPropagation();
+	dispatch(action as StudySpaceAction);
+	return true;
+}
+
 /** The one capture-phase keyboard handler for the v2 root state. */
 export function handleWorkflowKeyDown(
 	event: KeyboardEvent,
 	current: WorkflowState,
 	dispatch: (action: WorkflowAction) => void,
+	options?: KeyHandlerOptions,
 ): void {
+	if (options?.recording) return;
 	// Fullscreen exit is checked BEFORE the typing guard: inside a fullscreen
 	// note/chat the focus is a textarea/contenteditable, which used to swallow
 	// Escape. Other typing layers stay owned by their own handlers.
@@ -162,6 +183,7 @@ export function handleWorkflowKeyDown(
 			return;
 		}
 	}
+	if (handlePaneScaleKeyDown(event, (action) => dispatch({ type: "grid", action }))) return;
 	if (isTypingTarget(event.target)) return;
 	// Ctrl+Alt+Left/Right is owned here: stopPropagation keeps the global
 	// `ws-snap-*` binding from also firing on the same chord.
@@ -173,6 +195,19 @@ export function handleWorkflowKeyDown(
 		return;
 	}
 	const grid = activeWorkflow(current).grid;
+	// FIX D — every claimed gallery chord is reachable in v2 too (the v1
+	// shell already did this; the workflow handler did not).
+	const shortcutId = studySpaceShortcutForBinding(eventBinding(event));
+	if (shortcutId && shouldClaimStudySpaceShortcut(shortcutId, grid)) {
+		event.preventDefault();
+		event.stopPropagation();
+		if (shortcutId === "ws-gallery") options?.onGalleryToggle?.();
+		else {
+			const action = studySpaceShortcutAction(shortcutId, grid);
+			if (action) dispatch({ type: "grid", action });
+		}
+		return;
+	}
 	const key = typeof event.key === "string" ? event.key.toLowerCase() : "";
 	const mod = event.ctrlKey || event.metaKey;
 	if (current.zoom === "overview" && !mod && !event.altKey && !event.shiftKey) {
@@ -199,7 +234,9 @@ export function handleWorkflowKeyDown(
 			return;
 		}
 	}
-	if (mod && !event.altKey) {
+	// FIX D — leave Mod+Shift+↑/↓ to ws-move-up/down (within-column moves);
+	// cross-row moves ride ws-row-move-* on Mod+Shift+PgUp/PgDn.
+	if (mod && !event.altKey && (!event.shiftKey || key === "arrowleft" || key === "arrowright")) {
 		const gridKey = gridKeyFor(key, event.shiftKey);
 		if (gridKey) {
 			event.preventDefault();
@@ -264,7 +301,7 @@ export function handleStudySpaceKeyDown(
 	// flag it would claim the OLD action before the gallery can stopPropagation.
 	if (options.recording) return;
 	if (isWorkflowState(current)) {
-		handleWorkflowKeyDown(event, current, (action) => dispatch(action));
+		handleWorkflowKeyDown(event, current, (action) => dispatch(action), options);
 		return;
 	}
 	// Review 5 — fullscreen Esc is handled BEFORE the typing guard: inside a
@@ -276,6 +313,7 @@ export function handleStudySpaceKeyDown(
 		dispatch({ type: "setFullscreen", id: null });
 		return;
 	}
+	if (handlePaneScaleKeyDown(event, dispatch)) return;
 	if (isTypingTarget(event.target)) return;
 	const mod = event.ctrlKey || event.metaKey;
 	const key = event.key.toLowerCase();
@@ -368,6 +406,9 @@ export interface StudySpaceViewProps {
 	chatError?: string | null;
 	onOpenFile: (entry: FileEntry, opts?: { newColumn?: boolean; focus?: boolean }) => void;
 	onNewNote: (subjectId: string) => void;
+	/** FIX B2 — note search / backlinks data. */
+	notes?: NoteDocument[];
+	userTemplates?: NoteTemplate[];
 	/** Opens a Workspace chat tile; the subject is only a tile hint, never a
 	 *  placement — the chat infers its own subject from the open tiles + query. */
 	onOpenChat: (subjectId: string | undefined, opts?: OpenChatOptions) => void;
@@ -400,6 +441,8 @@ export function StudySpaceView({
 	chatError,
 	onOpenFile,
 	onNewNote,
+	notes,
+	userTemplates,
 	onOpenChat,
 	onAddChat,
 	onFollowUp,
@@ -427,10 +470,26 @@ export function StudySpaceView({
 		else if (action.type === "zoomIn") onDispatch({ type: "setOverview", open: false });
 	}, [onWorkflowDispatch, onDispatch]);
 	const cycleZoom = useCallback(() => dispatchRoot({ type: "setZoom", zoom: NEXT_ZOOM[zoom] }), [dispatchRoot, zoom]);
+	/** FIX B1: an unsaved note gets the in-app name+subject dialog before close. */
+	const requestCloseTile = useCallback((id: string) => {
+		const tile = grid.tiles[id];
+		const state = tile?.state as Record<string, unknown> | undefined;
+		const unsavedNote = tile?.kind === "note" && !tile.fileId && typeof state?.fileId !== "string";
+		const visible = grid.columns.some((column) => column.groups.some((group) =>
+			group.activeTabId === id || (group.tabIds.length === 1 && group.tabIds[0] === id)));
+		if (!unsavedNote || !visible) { onDispatch({ type: "close", id }); return; }
+		let settled = false;
+		const done = (close: boolean) => {
+			if (settled) return;
+			settled = true;
+			if (close) onDispatch({ type: "close", id });
+		};
+		window.dispatchEvent(new CustomEvent(NOTE_SAVE_REQUEST_EVENT, { detail: { tileId: id, done } }));
+	}, [grid.tiles, grid.columns, onDispatch]);
 	const api: StudySpaceApi = {
 		tiles: readingOrder(grid).map((id) => grid.tiles[id]!).filter((tile): tile is TileRef => Boolean(tile)),
 		openTile: onOpenTile,
-		closeTile: (id) => onDispatch({ type: "close", id }),
+		closeTile: requestCloseTile,
 		focusTile: (id) => onDispatch({ type: "focus", id }),
 		visibleContext: () => visibleContext(grid),
 		followUp: onFollowUp,
@@ -631,7 +690,8 @@ export function StudySpaceView({
 			)}
 			<div className={fullscreenId ? styles.fullscreenBody : `flex min-h-0 flex-1 ${styles.body}`}>
 				{!fullscreenId && (
-					<FilesPanel library={library} state={filesPanel} onOpenFile={onOpenFile} onOpenChat={onOpenChat} />
+					<FilesPanel library={library} state={filesPanel} onOpenFile={onOpenFile} onOpenChat={onOpenChat}
+						notes={notes} userTemplates={userTemplates} />
 				)}
 				<div ref={stripPaneRef} className={styles.stripPane}>
 					<StudySpaceProvider value={api}>
@@ -732,6 +792,28 @@ export function StudySpace() {
 	const [narrow, setNarrow] = useState(false);
 	const stateRef = useRef(state);
 	stateRef.current = state;
+	/** FIX B2 — load filed `.md` notes once for client-side search/backlinks. */
+	const [noteDocs, setNoteDocs] = useState<NoteDocument[]>([]);
+	useEffect(() => {
+		const materials = (library?.materials ?? []).filter(isMarkdownMaterial);
+		let cancelled = false;
+		void Promise.all(materials.map(async (material) => {
+			try {
+				const text = await loadNoteText(material);
+				return {
+					id: material.id,
+					title: material.meta?.title || material.fileName.replace(/\.md$/i, ""),
+					subjectId: material.scope.subjectId,
+					text,
+				} satisfies NoteDocument;
+			} catch {
+				return null;
+			}
+		})).then((docs) => {
+			if (!cancelled) setNoteDocs(docs.filter((doc): doc is NoteDocument => Boolean(doc)));
+		});
+		return () => { cancelled = true; };
+	}, [library]);
 	/** The active workflow's grid — every tile/column handler works on this. */
 	const gridOf = useCallback(() => activeWorkflow(stateRef.current).grid, []);
 
@@ -972,6 +1054,22 @@ export function StudySpace() {
 		if (narrow && !gridOf().filesCollapsed) dispatchGrid({ type: "toggleFilesCollapsed" });
 	}, [dispatch, narrow]);
 
+	/** FIX B2 — open a new note tile seeded with template Markdown. */
+	const onNewNoteFromTemplate = useCallback((subjectId: string, _template: NoteTemplate, markdown: string) => {
+		dispatchGrid({
+			type: "open",
+			tile: {
+				id: makeTileId(),
+				kind: "note",
+				subjectId,
+				title: "New note",
+				state: { markdown },
+			},
+			opts: { focus: true },
+		});
+		if (narrow && !gridOf().filesCollapsed) dispatchGrid({ type: "toggleFilesCollapsed" });
+	}, [dispatch, narrow]);
+
 	/**
 	 * T139 — open a follow-up chat as its OWN tile in a new column right of the
 	 * parent. The parent stays open and focused; the new tile carries the
@@ -1045,6 +1143,14 @@ export function StudySpace() {
 		const current = gridOf();
 		const focused = current.focusedTileId;
 		const column = focused ? current.columns.find((c) => columnTileIds(c).includes(focused)) : undefined;
+		// FIX D — in v2 the overview lives on the ROOT state; toggling the grid's
+		// v1 flag was a no-op because it never turns true.
+		if (action === "ws-overview") {
+			const root = stateRef.current as WorkflowState;
+			const zoom = Array.isArray(root.workflows) ? root.zoom : (current.overviewOpen ? "overview" : "grid");
+			dispatch({ type: "setZoom", zoom: zoom === "grid" ? "overview" : "grid" });
+			return;
+		}
 		if (action === "ws-scroll-prev" || action === "ws-scroll-next") {
 			const direction = action === "ws-scroll-next" ? 1 : -1;
 			// Page the strip of the focused tile's OWN row. The old base-row-only
@@ -1119,6 +1225,8 @@ export function StudySpace() {
 			if (!gridOf().filesCollapsed) dispatchGrid({ type: "toggleFilesCollapsed" });
 		},
 		onNewNote,
+		currentSubjectId: grid.focusedTileId ? grid.tiles[grid.focusedTileId]?.subjectId : undefined,
+		onNewNoteFromTemplate,
 	};
 
 	return (
@@ -1132,6 +1240,7 @@ export function StudySpace() {
 			chatError={chatError}
 			onOpenFile={onOpenFile}
 			onNewNote={onNewNote}
+			notes={noteDocs}
 			onOpenChat={onOpenChat}
 			onAddChat={onAddChat}
 			onFollowUp={onFollowUp}
