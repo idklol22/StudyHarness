@@ -11,8 +11,10 @@ import { createRoot } from "react-dom/client";
 import { JSDOM } from "jsdom";
 import {
 	GROUP_MIN_HEIGHT,
+	studySpaceReducer,
 	type StudySpaceAction,
 	type StudySpaceState,
+	type TileComponentProps,
 	type TileRef,
 } from "../src/core";
 
@@ -30,6 +32,7 @@ registerHooks({
 });
 
 const { TileStrip } = await import("../components/study-space/tile-strip.tsx");
+const { registerTileKind } = await import("../components/study-space/tile-registry.tsx");
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true });
 const win = dom.window;
@@ -93,6 +96,7 @@ function pointer(type: string, clientY: number, buttons = 1) {
 	});
 	return event;
 }
+const click = () => new win.MouseEvent("click", { bubbles: true, cancelable: true });
 
 describe("T154 — stacked column render", () => {
 	it("renders two groups in one column with a draggable divider", async () => {
@@ -129,6 +133,13 @@ describe("T154 — stacked column render", () => {
 			assert.ok(divider, "the divider between the two windows is rendered");
 			assert.equal(divider!.getAttribute("role"), "separator");
 			assert.match(divider!.getAttribute("aria-label") ?? "", /Resize stacked groups/);
+			assert.equal(divider!.parentElement?.getAttribute("data-column-id"), "col-1",
+				"the divider is a sibling BETWEEN the two slots, not inside the lower window");
+			assert.equal(groups[1]!.contains(divider!), false, "the lower window keeps its full height");
+			assert.equal(divider!.getAttribute("tabindex"), "0", "the separator is keyboard focusable");
+			assert.equal(divider!.getAttribute("aria-valuemin"), `${GROUP_MIN_HEIGHT}`);
+			assert.equal(divider!.getAttribute("aria-valuenow"), "300");
+			assert.equal(divider!.getAttribute("aria-valuemax"), "600", "max leaves the neighbour 240px");
 			for (const slot of groups) {
 				assert.equal((slot as HTMLElement).style.minHeight, `${GROUP_MIN_HEIGHT}px`);
 			}
@@ -145,6 +156,108 @@ describe("T154 — stacked column render", () => {
 			assert.equal(heights.length, 2);
 			assert.ok(heights[0]! >= GROUP_MIN_HEIGHT && heights[1]! >= GROUP_MIN_HEIGHT, "240px floor on both windows");
 			assert.equal(heights[0]! + heights[1]!, 600, "the divider trades pixels");
+
+			actions.length = 0;
+			await act(async () => {
+				divider!.dispatchEvent(new win.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+			});
+			const keyed = actions.filter((action): action is Extract<StudySpaceAction, { type: "setGroupHeights" }> =>
+				action.type === "setGroupHeights");
+			assert.deepEqual(keyed.map((action) => action.heights), [[310, 290]],
+				"ArrowDown trades 10px exactly like the pointer drag, without a tab join");
+		} finally {
+			await act(async () => { root.unmount(); });
+			host.remove();
+		}
+	});
+});
+
+describe("review fixes — UI stack controls make windows, never tabs", () => {
+	it("the 'Stack below previous window' menu item dispatches stackWindow with the predecessor rule", async () => {
+		const actions: StudySpaceAction[] = [];
+		const host = win.document.createElement("div");
+		win.document.body.appendChild(host);
+		const root = createRoot(host);
+		await act(async () => {
+			root.render(<TileStrip
+				state={state}
+				onDispatch={(action) => actions.push(action)}
+				library={library}
+				pendingColumnId={null}
+				dragging={null}
+				onDraggingChange={() => undefined}
+				onFocusColumn={() => undefined}
+				onSetState={() => undefined}
+				stripWidth={800}
+			/>);
+		});
+		try {
+			const lower = win.document.querySelector<HTMLElement>('[data-group-id="g-b"]')!;
+			const menuButton = lower.querySelector<HTMLElement>('[aria-label="Tile options"]')!;
+			assert.ok(menuButton);
+			await act(async () => { menuButton.dispatchEvent(click()); });
+			const item = Array.from(lower.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+				.find((button) => button.textContent === "Stack below previous window");
+			assert.ok(item, "the visible stack control is relabelled to the vertical semantics");
+			await act(async () => { item!.dispatchEvent(click()); });
+			assert.deepEqual(actions,
+				[{ type: "stackWindow", id: "b", ontoId: "a", edge: "bottom" }],
+				"the menu makes a new window below the previous one, not a tab join");
+		} finally {
+			await act(async () => { root.unmount(); });
+			host.remove();
+		}
+	});
+
+	it("openTile({ stackOn }) produces two groups in one column, not one group with two tabs", async () => {
+		const successor = tile("b");
+		registerTileKind("generated", ((props: TileComponentProps) =>
+			React.createElement("button", {
+				type: "button",
+				"data-testid": "stack-open",
+				onClick: () => props.openTile(successor, { stackOn: "a" }),
+			}, "stack below")) as never);
+		const twoColumns: StudySpaceState = {
+			...state,
+			columns: [
+				{ id: "col-1", width: "half", split: 0.5, groups: [{ id: "g-a", tabIds: ["a"], activeTabId: "a" }] },
+				{ id: "col-2", width: "half", split: 0.5, groups: [{ id: "g-b", tabIds: ["b"], activeTabId: "b" }] },
+			],
+			tiles: { a: { ...tile("a"), kind: "generated" }, b: successor },
+			focusedTileId: "a",
+		};
+		const actions: StudySpaceAction[] = [];
+		const host = win.document.createElement("div");
+		win.document.body.appendChild(host);
+		const root = createRoot(host);
+		const render = (current: StudySpaceState) => root.render(<TileStrip
+			state={current}
+			onDispatch={(action) => actions.push(action)}
+			library={library}
+			pendingColumnId={null}
+			dragging={null}
+			onDraggingChange={() => undefined}
+			onFocusColumn={() => undefined}
+			onSetState={() => undefined}
+			stripWidth={800}
+		/>);
+		await act(async () => { render(twoColumns); });
+		try {
+			const button = win.document.querySelector<HTMLElement>('[data-testid="stack-open"]')!;
+			assert.ok(button, "the renderer can call openTile with stackOn");
+			await act(async () => { button.dispatchEvent(click()); });
+			assert.deepEqual(actions, [{ type: "stackWindow", id: "b", ontoId: "a", edge: "bottom" }]);
+
+			const next = studySpaceReducer(twoColumns, actions[0]!);
+			assert.equal(next.columns[0]!.groups.length, 2, "the reducer makes two groups in one column");
+			await act(async () => { render(next); });
+			const groups = Array.from(win.document.querySelectorAll<HTMLElement>('[data-column-id="col-1"] [data-dnd-group]'));
+			assert.deepEqual(groups.map((element) => element.getAttribute("data-group-id")),
+				["g-a", next.columns[0]!.groups[1]!.id], "two distinct groups in one column");
+			assert.match(groups[0]!.textContent ?? "", /Tile a/);
+			assert.match(groups[1]!.textContent ?? "", /Tile b/);
+			assert.deepEqual(next.columns[0]!.groups.map((group) => group.tabIds), [["a"], ["b"]],
+				"two stacked windows, not one group holding two tabs");
 		} finally {
 			await act(async () => { root.unmount(); });
 			host.remove();

@@ -2,19 +2,24 @@
 
 /**
  * T125 — the endless horizontal strip. It measures the viewport for the
- * `--strip-width` unit, lays out columns (with at most two stacked tiles),
+ * `--strip-width` unit, lays out columns (with up to three stacked windows),
  * and owns every pointer gesture: background pan, title-bar drag/drop,
  * trackpad scrolling and split-height dragging.
  *
  * T139 — floating tiles render in fixed-position shells above the strip;
  * drag, resize and edge-snap live here so the pure store stays DOM-free.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import type {
+	KeyboardEvent as ReactKeyboardEvent,
+	PointerEvent as ReactPointerEvent,
+	WheelEvent as ReactWheelEvent,
+} from "react";
 import type { DndGeometry, Library, Rect, Subject } from "@/src/core";
 import {
 	COLUMN_FRACTIONS,
 	COLUMN_MIN_WIDTH,
+	DEFAULT_GROUP_HEIGHT,
 	FALLBACK_STRIP_WIDTH,
 	FLOATING_MIN_HEIGHT,
 	FLOATING_MIN_WIDTH,
@@ -27,6 +32,7 @@ import {
 	resizeFloatFrame,
 	resizeGroupHeights,
 	scrollLeftForDrag,
+	stackBelowPreviousAction,
 	widthFromLeftPointer,
 	widthFromPointer,
 	type Column,
@@ -102,6 +108,9 @@ interface ColumnResizeGesture {
 }
 
 const DRAG_THRESHOLD = 5;
+/** Arrow keys on a stacked-window divider trade 10px per press — fine enough
+ * to nudge a window, coarse enough to reach any height in a few presses. */
+const SPLIT_KEY_STEP = 10;
 
 export type FloatEdge = "top" | null;
 const hasPointerCapture = (target: EventTarget | null, pointerId: number): boolean =>
@@ -470,7 +479,9 @@ export function TileStrip({
 
 	const openFromRenderer = useCallback((ref: TileRef, opts?: OpenTileOptions) => {
 		if (opts?.stackOn) {
-			onDispatch({ type: "stackTile", id: ref.id, ontoId: opts.stackOn });
+			// A stack is a real vertical window (T154), never a tab join. The
+			// edge is explicit so the reducer never falls back to a legacy path.
+			onDispatch({ type: "stackWindow", id: ref.id, ontoId: opts.stackOn, edge: "bottom" });
 			return;
 		}
 		const columnId = typeof opts?.column === "number" ? state.columns[opts.column]?.id : undefined;
@@ -538,24 +549,32 @@ export function TileStrip({
 		element.scrollLeft += delta;
 	};
 
-	/* ---- Stacked-window divider drag (T154) ---- */
+	/* ---- Stacked-window divider: pointer drag + arrow keys (T154) ---- */
+	/** Persisted heights win; otherwise seed from the two rendered slots and
+	 *  finally from the default height, so a gesture always trades real pixels. */
+	const splitHeights = (element: HTMLElement, column: Column): number[] => {
+		if (column.heights && column.heights.length === column.groups.length) return [...column.heights];
+		const slots = Array.from(element.closest<HTMLElement>("[data-column-id]")
+			?.querySelectorAll<HTMLElement>("[data-dnd-group]") ?? []);
+		const measured = slots.map((slot) => Math.max(GROUP_MIN_HEIGHT, Math.round(slot.getBoundingClientRect().height)));
+		return measured.length === column.groups.length ? measured : column.groups.map(() => DEFAULT_GROUP_HEIGHT);
+	};
+
 	const onSplitPointerDown = (
 		event: ReactPointerEvent<HTMLDivElement>, column: Column, groupIndex: number,
 	) => {
 		if (event.button !== 0) return;
 		event.preventDefault();
 		event.stopPropagation();
-		event.currentTarget.setPointerCapture(event.pointerId);
 		const parent = event.currentTarget.parentElement?.closest<HTMLElement>("[data-column-id]");
+		// Capture only after a real column ancestor is found: a detached divider
+		// must never leave pointer capture behind.
 		if (!parent) return;
+		event.currentTarget.setPointerCapture(event.pointerId);
 		const index = groupIndex - 1; // the divider separates groups[index] and groups[index + 1]
-		const slots = Array.from(parent.querySelectorAll<HTMLElement>("[data-dnd-group]"));
-		const heights = column.heights && column.heights.length === column.groups.length
-			? [...column.heights]
-			: slots.map((slot) => Math.max(GROUP_MIN_HEIGHT, Math.round(slot.getBoundingClientRect().height)));
 		splitGesture.current = {
 			columnId: column.id, pointerId: event.pointerId, rect: rectOf(parent),
-			startY: event.clientY, index, heights,
+			startY: event.clientY, index, heights: splitHeights(event.currentTarget, column),
 		};
 	};
 
@@ -574,6 +593,21 @@ export function TileStrip({
 		splitGesture.current = null;
 		event.stopPropagation();
 		if (hasPointerCapture(event.currentTarget, event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+	};
+
+	/** ArrowUp/ArrowDown on the separator do exactly what a pointer drag does:
+	 *  trade a few pixels between its two neighbours without breaking the floor. */
+	const onSplitKeyDown = (
+		event: ReactKeyboardEvent<HTMLDivElement>, column: Column, groupIndex: number,
+	) => {
+		if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+		event.preventDefault();
+		event.stopPropagation();
+		const index = groupIndex - 1;
+		const heights = splitHeights(event.currentTarget, column);
+		const upper = (heights[index] ?? GROUP_MIN_HEIGHT)
+			+ (event.key === "ArrowUp" ? -SPLIT_KEY_STEP : SPLIT_KEY_STEP);
+		onDispatch({ type: "setGroupHeights", columnId: column.id, heights: resizeGroupHeights(heights, index, upper) });
 	};
 
 	/* ---- Column exact-pixel resize handles (left and right edges) ---- */
@@ -715,25 +749,37 @@ export function TileStrip({
 											minHeight: GROUP_MIN_HEIGHT,
 										}
 										: { flex: 1, ...(stacked ? { minHeight: GROUP_MIN_HEIGHT } : {}) };
+								// The divider sits BETWEEN slots, never inside the lower
+								// one: its 6px hit area cannot eat into a window's 240px.
+								const upperHeight = heights?.[groupIndex - 1] ?? DEFAULT_GROUP_HEIGHT;
+								const lowerHeight = heights?.[groupIndex] ?? DEFAULT_GROUP_HEIGHT;
 								return (
-									<div key={group.id} className={styles.tileSlot}
-										data-dnd-group
-										data-group-id={group.id}
-										data-dnd-group-index={groupIndex}
-										style={slotStyle}>
+									<Fragment key={group.id}>
 										{groupIndex > 0 && (
-											<div className={styles.splitDivider} role="separator" aria-orientation="horizontal"
+											<div className={styles.splitDivider}
+												role="separator"
+												aria-orientation="horizontal"
 												aria-label="Resize stacked groups"
+												aria-valuemin={GROUP_MIN_HEIGHT}
+												aria-valuemax={upperHeight + lowerHeight}
+												aria-valuenow={upperHeight}
+												tabIndex={0}
 												data-testid={groupIndex === 1
 													? `split-${column.id}` : `split-${column.id}-${groupIndex}`}
 												data-split-column={column.id}
 												onPointerDown={(event) => onSplitPointerDown(event, column, groupIndex)}
 												onPointerMove={onSplitPointerMove}
 												onPointerUp={onSplitPointerUp}
-												onPointerCancel={onSplitPointerUp} />
+												onPointerCancel={onSplitPointerUp}
+												onKeyDown={(event) => onSplitKeyDown(event, column, groupIndex)} />
 										)}
-										{activeTile && (
-											<TileWindow
+										<div className={styles.tileSlot}
+											data-dnd-group
+											data-group-id={group.id}
+											data-dnd-group-index={groupIndex}
+											style={slotStyle}>
+											{activeTile && (
+												<TileWindow
 												tile={activeTile}
 												focused={state.focusedTileId === activeTile.id}
 												subject={subjectOf(activeTile.subjectId)}
@@ -755,14 +801,17 @@ export function TileStrip({
 												onCycleWidth={() => onDispatch({ type: "cycleWidth", columnId: column.id })}
 												onMoveNewColumn={() => onDispatch({ type: "splitTab", id: activeTile.id })}
 												onStackPrevious={() => {
-													const previous = state.columns[index - 1]?.groups.at(-1)?.activeTabId;
-													if (previous) onDispatch({ type: "joinTab", id: activeTile.id, ontoId: previous });
+													// Same "previous window in reading order" rule as
+													// ws-stack: a real vertical split, never a tab join.
+													const action = stackBelowPreviousAction(state, activeTile.id);
+													if (action) onDispatch(action);
 												}}
 												onSetState={onSetState}
 												onOpenTile={openFromRenderer}
 											/>
 										)}
 									</div>
+									</Fragment>
 								);
 							})}
 							<div

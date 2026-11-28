@@ -56,7 +56,7 @@ type TileRef = {
      partial patch; they never mutate `tile` themselves.
    - `openTile(ref, opts)` asks the shell to open/focus another tile. `opts.column`
      picks a target column, `opts.focus` requests focus, and `opts.stackOn`
-     names an existing tile id to stack the new tile above.
+     names an existing tile id to stack the new window below it (never a tab).
    - `focused` is information only. Focus is signalled visually by the slot's
      ring — a renderer must **not** draw its own focus background or border.
    - Renderers inherit the tile slot's full size and must not paint a background

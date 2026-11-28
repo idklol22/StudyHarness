@@ -1,5 +1,6 @@
 /** T154 — vertical tiling: stacked windows, persisted heights, keyboard moves. */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import {
 	GROUP_MIN_HEIGHT,
@@ -15,7 +16,7 @@ import {
 	type StudySpaceState,
 	type TileRef,
 } from "../src/core";
-import { studySpaceActionForWorkspace } from "../src/core/study-space/shortcuts.ts";
+import { stackBelowPreviousAction, studySpaceActionForWorkspace } from "../src/core/study-space/shortcuts.ts";
 import { actionForBinding, KEYBOARD_ACTIONS } from "../src/core/keyboard.ts";
 
 const tile = (id: string): TileRef => ({ id, kind: "pdf", subjectId: "s1", title: `Tile ${id}` });
@@ -226,5 +227,36 @@ describe("T154 — shortcut map and cheat-sheet registry", () => {
 		}
 		assert.match(KEYBOARD_ACTIONS.find((entry) => entry.id === "ws-stack")!.label, /below previous window/i);
 		assert.match(KEYBOARD_ACTIONS.find((entry) => entry.id === "ws-split-tab")!.label, /tab/i);
+	});
+});
+
+describe("review fixes — every stack control makes a window, never a tab", () => {
+	it("the tile menu and ws-stack share the same 'previous window in reading order' action", () => {
+		const before = () => state(
+			[
+				column("col-1", [group("g-a", ["a", "b"]), group("g-b", ["c"])]),
+				column("col-2", [group("g-c", ["d"])]),
+			],
+			[tile("a"), tile("b"), tile("c"), tile("d")], "d",
+		);
+		const expected = { type: "stackWindow", id: "d", ontoId: "c", edge: "bottom" } as const;
+		assert.deepEqual(stackBelowPreviousAction(before(), "d"), expected);
+		assert.deepEqual(studySpaceActionForWorkspace("ws-stack", before()), expected,
+			"the chord and the menu handler agree exactly");
+		assert.deepEqual(stackBelowPreviousAction(before(), "c"),
+			{ type: "stackWindow", id: "c", ontoId: "a", edge: "bottom" },
+			"a stacked window's predecessor is the previous GROUP's active tab, not its own tab mate");
+		assert.equal(stackBelowPreviousAction(before(), "a"), null, "the first window has no predecessor");
+	});
+
+	it("both openTile entry points route stackOn through stackWindow with an explicit edge", () => {
+		const shell = readFileSync(new URL("../components/study-space/study-space.tsx", import.meta.url), "utf8");
+		const strip = readFileSync(new URL("../components/study-space/tile-strip.tsx", import.meta.url), "utf8");
+		for (const [name, source] of [["shell", shell], ["strip", strip]] as const) {
+			assert.match(source,
+				/type: "stackWindow", id: ref\.id, ontoId: opts\.stackOn, edge: "bottom"/,
+				`${name} dispatches a vertical stack`);
+			assert.doesNotMatch(source, /type: "stackTile"/, `${name} never uses the tab-join alias`);
+		}
 	});
 });

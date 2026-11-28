@@ -275,6 +275,28 @@ export function followUpFocusTarget(state: StudySpaceState, parentId: string): s
 }
 
 /**
+ * T154 — the predecessor of `id` is the previous WINDOW in reading order
+ * (columns left-to-right, groups top-to-bottom), never another tab of the same
+ * group. The returned action puts `id` in a new group BELOW that predecessor.
+ * Shared by the `ws-stack` chord and the tile-menu stack control so both obey
+ * exactly the same vertical-tiling rule.
+ */
+export function stackBelowPreviousAction(
+	state: StudySpaceState, id: string,
+): Extract<StudySpaceAction, { type: "stackWindow" }> | null {
+	if (!id || !state.tiles[id]) return null;
+	const home = groupForTile(state, id);
+	if (!home) return null;
+	const groups = state.columns.flatMap((candidate) => candidate.groups);
+	const at = groups.indexOf(home.group);
+	const previous = at > 0 ? groups[at - 1] : undefined;
+	if (!previous) return null;
+	const ontoId = previous.tabIds.includes(previous.activeTabId)
+		? previous.activeTabId : previous.tabIds[0];
+	return ontoId ? { type: "stackWindow", id, ontoId, edge: "bottom" } : null;
+}
+
+/**
  * THE pure ws-* mapping. Every binding name is the registry id; an unmapped
  * id, a missing target or an out-of-range focus index returns `null`.
  */
@@ -378,21 +400,8 @@ export function studySpaceActionForWorkspace(action: KeyAction, state: StudySpac
 			return other === focused ? null
 				: { type: "setActiveTab", groupId: home.group.id, tabId: other };
 		}
-		case "ws-stack": {
-			if (!focused) return null;
-			// T154 — the predecessor is the previous WINDOW (group), not the
-			// previous tab of the same group. The whole focused window becomes
-			// a new group BELOW that predecessor: a vertical split, never a tab.
-			const home = focused ? groupForTile(state, focused) : undefined;
-			if (!home) return null;
-			const groups = state.columns.flatMap((candidate) => candidate.groups);
-			const at = groups.indexOf(home.group);
-			const previous = at > 0 ? groups[at - 1] : undefined;
-			if (!previous) return null;
-			const ontoId = previous.tabIds.includes(previous.activeTabId)
-				? previous.activeTabId : previous.tabIds[0];
-			return ontoId ? { type: "stackWindow", id: focused, ontoId, edge: "bottom" } : null;
-		}
+		case "ws-stack":
+			return focused ? stackBelowPreviousAction(state, focused) : null;
 		case "ws-split-tab":
 			return focused && state.tiles[focused] ? { type: "splitTile", id: focused } : null;
 		case "ws-move-up":

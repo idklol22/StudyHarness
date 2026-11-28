@@ -41,7 +41,7 @@ export interface OpenTileOptions {
 	column?: number;
 	/** Focus the newly opened tile. */
 	focus?: boolean;
-	/** Id of an existing tile to stack onto. */
+	/** Id of an existing tile to stack the new window below (never a tab). */
 	stackOn?: string;
 }
 
