@@ -434,9 +434,25 @@ export function StudySpaceView({
 		if (typeof ResizeObserver === "undefined") return;
 		const pane = stripPaneRef.current;
 		if (!pane) return;
+		// Watch the strip itself as well as the pane: with workflow rows the strip
+		// lays out after the first measure (it was read at ~280px and never again),
+		// which squeezed every column to the 240px floor.
 		const observer = new ResizeObserver(measure);
 		observer.observe(pane);
-		return () => observer.disconnect();
+		let watched: Element | null = null;
+		const watchStrip = () => {
+			const strip = pane.querySelector('[data-testid="study-strip"]');
+			if (strip && strip !== watched) {
+				if (watched) observer.unobserve(watched);
+				observer.observe(strip);
+				watched = strip;
+				measure();
+			}
+		};
+		watchStrip();
+		const mutations = typeof MutationObserver === "undefined" ? null : new MutationObserver(watchStrip);
+		mutations?.observe(pane, { childList: true, subtree: true });
+		return () => { observer.disconnect(); mutations?.disconnect(); };
 	}, []);
 	// Trackpad pinch is a ctrl+wheel on the strip pane; one zoom step per 80
 	// accumulated pixels. A fired step is consumed so the browser does not zoom.
