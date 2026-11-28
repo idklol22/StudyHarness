@@ -29,14 +29,12 @@ import { useRouter } from "next/navigation";
 import {
 	actionForBinding,
 	bindingForAction,
-	bindingForShortcut,
+	cheatSheetWorkspaceRows,
 	eventBinding,
 	formatBinding,
-	isStudySpaceShortcutId,
 	isTypingSurface,
 	kbdEventForAction,
 	KEYBOARD_ACTIONS,
-	STUDY_SPACE_SHORTCUTS,
 	workspaceActionForBinding,
 } from "@/src/core";
 import { pluginQuestionKeySuppressed, composingQuestionKey } from "./plugin-question-keys";
@@ -217,13 +215,11 @@ export function KeyboardShortcuts() {
 function CheatSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
 	const headingId = useId();
 	const { rows: pluginRows } = usePluginShortcutRows();
-	// Review 1 — one chord, one row: the study-space key map is the single
-	// source for Workspace rows. A registry row whose EFFECTIVE binding has
-	// been claimed by a gallery def is dropped instead of printed twice with
-	// two different action names (both sides are override-aware).
-	const claimedBindings = new Set(STUDY_SPACE_SHORTCUTS
-		.filter((def) => def.claim)
-		.map((def) => bindingForShortcut(def.id)));
+	// FIX D / review 1 — one chord, one row: the pure merge resolves registry
+	// and gallery bindings together, so a claimed chord keeps the label of
+	// the action that actually runs (never a duplicate or a stale registry
+	// name), with both override maps applied.
+	const workspaceRows = cheatSheetWorkspaceRows();
 	const scopes = CHEAT_SHEET_SCOPES;
 	const scopeLabels: Record<(typeof scopes)[number], string> = {
 		global: "Global",
@@ -247,37 +243,27 @@ function CheatSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
 					<span className="text-xs text-muted-foreground">Esc to close</span>
 				</div>
 				{scopes.map((scope) => {
-					const actions = KEYBOARD_ACTIONS.filter((a) => a.scope === scope
-						&& !(scope === "workspace" && claimedBindings.has(bindingForAction(a.id))));
-					if (actions.length === 0) return null;
+					const rows = scope === "workspace" ? workspaceRows
+						: KEYBOARD_ACTIONS.filter((a) => a.scope === scope).map((a) => ({
+							id: a.id as string, label: a.label, binding: bindingForAction(a.id), source: "registry" as const,
+						}));
+					if (rows.length === 0) return null;
 					return (
 						<div key={scope} className="mb-4">
 							<div className="mb-1.5 text-xs uppercase tracking-widest text-muted-foreground/70">
 								{scopeLabels[scope]}
 							</div>
 							<div className="flex flex-col gap-1">
-								{actions.map((a) => (
-									<div key={a.id} data-testid={`kbd-${a.id}`} className="flex items-center justify-between gap-4 text-sm">
-										<span className="text-muted-foreground">{a.label}</span>
+								{rows.map((row) => (
+									<div key={row.id}
+										data-testid={row.source === "gallery" ? `kbd-studyspace-${row.id}` : `kbd-${row.id}`}
+										className="flex items-center justify-between gap-4 text-sm">
+										<span className="text-muted-foreground">{row.label}</span>
 										<kbd className="rounded-md border border-border bg-background px-1.5 py-0.5 font-mono text-xs text-card-foreground">
-											{formatBinding(bindingForAction(a.id))}
+											{formatBinding(row.binding)}
 										</kbd>
 									</div>
 								))}
-								{/* T158 — Workspace tiling rows come from the SAME
-								    gallery key map, never a copied list. Legacy rows
-								    above already cover the registry-owned ids. */}
-								{scope === "workspace" && STUDY_SPACE_SHORTCUTS
-									.filter((def) => isStudySpaceShortcutId(def.id))
-									.map((def) => (
-										<div key={def.id} data-testid={`kbd-studyspace-${def.id}`}
-											className="flex items-center justify-between gap-4 text-sm">
-											<span className="text-muted-foreground">{def.label}</span>
-											<kbd className="rounded-md border border-border bg-background px-1.5 py-0.5 font-mono text-xs text-card-foreground">
-												{formatBinding(bindingForShortcut(def.id))}
-											</kbd>
-										</div>
-									))}
 							</div>
 						</div>
 					);

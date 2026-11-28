@@ -24,7 +24,15 @@ import {
 	type StudySpaceState,
 	type TileRef,
 } from "./layout.ts";
-import { KEYBOARD_ACTIONS, bindingForAction, type KeyAction } from "../keyboard.ts";
+import { rowForTile } from "./grid.ts";
+import {
+	KEYBOARD_ACTIONS,
+	actionForBinding,
+	bindingForAction,
+	eventBinding,
+	isTypingSafeWorkspaceBinding,
+	type KeyAction,
+} from "../keyboard.ts";
 
 /** Every id in the subject-chat workspace family (registry-driven). */
 export type WorkspaceFocusAction =
@@ -36,7 +44,13 @@ export type WorkspaceFocusAction =
 	| "ws-grow-width" | "ws-shrink-width" | "ws-grow-height" | "ws-shrink-height"
 	| "ws-reset-size" | "ws-prev-tab" | "ws-next-tab" | "ws-overview"
 	| "ws-stack" | "ws-split-tab" | "ws-move-up" | "ws-move-down"
-	| "ws-focus-prev-window" | "ws-focus-next-window" | "ws-new-chat" | "ws-new-note";
+	| "ws-row-move-up" | "ws-row-move-down"
+	| "ws-focus-prev-window" | "ws-focus-next-window" | "ws-new-chat" | "ws-new-note"
+	// FIX D — pane scale/position ids (the study-space capture handler owns
+	// the actual dispatch; see `isPaneScaleKeyAction` / `paneScaleActionFor`).
+	| "ws-scale-up" | "ws-scale-down"
+	| "ws-pane-move-left" | "ws-pane-move-right"
+	| "ws-pane-move-up" | "ws-pane-move-down";
 
 /** Nominal strip width used to turn a preset fraction into a starting pixel
  *  width for keyboard resizing when a column has no persisted `pxWidth`. */
@@ -214,6 +228,18 @@ export function studySpaceActionForWorkspace(action: KeyAction, state: StudySpac
 		}
 		case "ws-close":
 			return focused ? { type: "close", id: focused } : null;
+		case "ws-toggle-float":
+			// Floating was removed (T155). The chord stays live in the study
+			// space as the fullscreen VIEW toggle, so it is no longer a dead
+			// registry row here; the subject-chat workspace keeps its own
+			// float/dock handler on the same event name.
+			return fullscreenAction(state);
+		case "ws-row-move-up":
+		case "ws-row-move-down":
+			// Cross-ROW moves are the grid's own gesture. They are separate
+			// from ws-move-up/down (within-column moves) and ride
+			// Ctrl+Shift+PgUp/PgDn so the v2 capture layer cannot hijack them.
+			return { type: "moveFocusedTileRow", direction: action === "ws-row-move-up" ? -1 : 1 };
 		case "ws-grow-width":
 		case "ws-shrink-width":
 		case "ws-grow-height":
@@ -265,6 +291,17 @@ export function studySpaceActionForWorkspace(action: KeyAction, state: StudySpac
 			return focused && state.tiles[focused] ? { type: "focusStackedWindow", id: focused, direction: -1 } : null;
 		case "ws-focus-next-window":
 			return focused && state.tiles[focused] ? { type: "focusStackedWindow", id: focused, direction: 1 } : null;
+		case "ws-scale-up":
+		case "ws-scale-down":
+		case "ws-pane-move-left":
+		case "ws-pane-move-right":
+		case "ws-pane-move-up":
+		case "ws-pane-move-down":
+			// FIX D — these chords are claimed in the study-space capture
+			// listener (handlePaneScaleKeyDown) and dispatch Agent C's
+			// cyclePaneScale / movePane actions. The bubble listener must not
+			// also map them to a layout action.
+			return null;
 		case "ws-overview":
 			return { type: "setOverview", open: !state.overviewOpen };
 		case "ws-new-chat":
@@ -374,12 +411,25 @@ export const STUDY_SPACE_SHORTCUTS: readonly StudySpaceShortcutDef[] = [
 	{ id: "ws-width-prev", binding: "mod+alt+bracketleft", label: "Narrower column", description: "Cycle the column width back: full → 2/3 → 1/2 → 1/3.", group: "Tiling", claim: true, diagram: { before: [box(2, 2, 90, 96)], after: [box(2, 2, 55, 96), box(60, 2, 38, 96)] } },
 	{ id: "ws-width-next", binding: "mod+alt+bracketright", label: "Wider column", description: "Cycle the column width forward: 1/3 → 1/2 → 2/3 → full.", group: "Tiling", claim: true, diagram: { before: [box(2, 2, 40, 96), box(46, 2, 52, 96)], after: [box(2, 2, 70, 96), box(76, 2, 22, 96)] } },
 	{ id: "ws-overview", binding: "mod+alt+o", label: "Overview", description: "Show every window as a zoomed-out card.", group: "Tiling", legacy: true, diagram: { before: TWO_COLS, after: [box(2, 30, 28, 40), box(36, 30, 28, 40), box(70, 30, 28, 40)] } },
+	// FIX D — pane scale/position. Registry-owned (legacy) so Settings →
+	// Keyboard remains the one rebinding surface; the cards document the
+	// cycle and appear once in the cheat sheet via the registry rows.
+	{ id: "ws-scale-up", binding: "alt+equal", label: "Larger pane", description: "Step the focused pane: tabbed → 1/4 → 1/2 → full (wraps).", group: "Tiling", legacy: true, diagram: { before: QUARTER(0, 0), after: [box(2, 2, 96, 96)] } },
+	{ id: "ws-scale-down", binding: "alt+minus", label: "Smaller pane", description: "Step the focused pane back: full → 1/2 → 1/4 → tabbed (wraps).", group: "Tiling", legacy: true, diagram: { before: [box(2, 2, 96, 96)], after: QUARTER(0, 0) } },
+	{ id: "ws-pane-move-left", binding: "alt+arrowleft", label: "Move pane left", description: "Cycle the pane's anchor left (quarter corners / half edges).", group: "Tiling", legacy: true, diagram: { before: QUARTER(1, 0), after: QUARTER(0, 0) } },
+	{ id: "ws-pane-move-right", binding: "alt+arrowright", label: "Move pane right", description: "Cycle the pane's anchor right (quarter corners / half edges).", group: "Tiling", legacy: true, diagram: { before: QUARTER(0, 0), after: QUARTER(1, 0) } },
+	{ id: "ws-pane-move-up", binding: "alt+arrowup", label: "Move pane up", description: "Cycle the pane's anchor upward (quarter corners / half edges).", group: "Tiling", legacy: true, diagram: { before: QUARTER(0, 1), after: QUARTER(0, 0) } },
+	{ id: "ws-pane-move-down", binding: "alt+arrowdown", label: "Move pane down", description: "Cycle the pane's anchor downward (quarter corners / half edges).", group: "Tiling", legacy: true, diagram: { before: QUARTER(0, 0), after: QUARTER(0, 1) } },
 	// --- Workflows ---
 	{ id: "ws-gallery", binding: "mod+/", label: "Shortcut gallery", description: "Open this searchable gallery of all shortcuts.", group: "Workflows", claim: true, diagram: { before: ONE, after: [box(8, 8, 84, 84)] } },
-	{ id: "ws-move-up", binding: "mod+shift+arrowup", label: "Move window up", description: "Trade places with the window above.", group: "Workflows", legacy: true, diagram: { before: TWO_ROWS, after: TWO_ROWS } },
-	{ id: "ws-move-down", binding: "mod+shift+arrowdown", label: "Move window down", description: "Trade places with the window below.", group: "Workflows", legacy: true, diagram: { before: TWO_ROWS, after: TWO_ROWS } },
-	{ id: "ws-focus-prev-window", binding: "alt+arrowup", label: "Focus window above", description: "Focus the stacked window above.", group: "Workflows", legacy: true, diagram: { before: TWO_ROWS, after: TWO_ROWS } },
-	{ id: "ws-focus-next-window", binding: "alt+arrowdown", label: "Focus window below", description: "Focus the stacked window below.", group: "Workflows", legacy: true, diagram: { before: TWO_ROWS, after: TWO_ROWS } },
+	{ id: "ws-move-up", binding: "mod+shift+arrowup", label: "Move window up", description: "Trade places with the window above in the same column.", group: "Workflows", legacy: true, diagram: { before: TWO_ROWS, after: TWO_ROWS } },
+	{ id: "ws-move-down", binding: "mod+shift+arrowdown", label: "Move window down", description: "Trade places with the window below in the same column.", group: "Workflows", legacy: true, diagram: { before: TWO_ROWS, after: TWO_ROWS } },
+	{ id: "ws-row-move-up", binding: "mod+shift+pageup", label: "Move window to previous row", description: "Move the focused window into the row above.", group: "Workflows", legacy: true, diagram: { before: TWO_ROWS, after: TWO_ROWS } },
+	{ id: "ws-row-move-down", binding: "mod+shift+pagedown", label: "Move window to next row", description: "Move the focused window into the row below.", group: "Workflows", legacy: true, diagram: { before: TWO_ROWS, after: TWO_ROWS } },
+	// FIX D — bare Alt+Arrow belongs to pane positioning. Alt+Shift+Arrow
+	// keeps the older stacked-window focus gesture reachable and documented.
+	{ id: "ws-focus-prev-window", binding: "alt+shift+arrowup", label: "Focus window above", description: "Focus the stacked window above.", group: "Workflows", legacy: true, diagram: { before: TWO_ROWS, after: TWO_ROWS } },
+	{ id: "ws-focus-next-window", binding: "alt+shift+arrowdown", label: "Focus window below", description: "Focus the stacked window below.", group: "Workflows", legacy: true, diagram: { before: TWO_ROWS, after: TWO_ROWS } },
 	// --- Files ---
 	{ id: "ws-toggle-files", binding: "mod+alt+shift+e", label: "Toggle Files panel", description: "Hide or reveal the files rail.", group: "Files", claim: true, diagram: { before: [box(2, 2, 25, 96), box(31, 2, 67, 96)], after: ONE } },
 	{ id: "ws-reset-files-width", binding: "mod+alt+shift+0", label: "Reset Files width", description: "Restore the default files-rail width.", group: "Files", claim: true, diagram: { before: [box(2, 2, 38, 96), box(44, 2, 54, 96)], after: [box(2, 2, 30, 96), box(36, 2, 62, 96)] } },
@@ -477,6 +527,107 @@ export function appShortcutConflicts(binding: string, ignore?: ShortcutId): KeyA
 		.filter((def) => !def.displayOnly && def.id !== ignore
 			&& normalizeShortcutBinding(bindingForAction(def.id)) === normalized)
 		.map((def) => def.id);
+}
+
+/* ---- FIX D — pane scale/position keys (pure contract for the shell) ---- */
+
+export const PANE_SCALE_KEY_ACTION_IDS = [
+	"ws-scale-up", "ws-scale-down",
+	"ws-pane-move-left", "ws-pane-move-right", "ws-pane-move-up", "ws-pane-move-down",
+] as const;
+export type PaneScaleKeyAction = (typeof PANE_SCALE_KEY_ACTION_IDS)[number];
+export type PaneMoveDirection = "left" | "right" | "up" | "down";
+
+/** The action shapes Agent C's layout reducer accepts. Kept here so the shell
+ *  patch has one import and the names stay pinned by a pure test. */
+export type PaneScaleAction =
+	| { type: "cyclePaneScale"; delta: -1 | 1 }
+	| { type: "movePane"; direction: PaneMoveDirection };
+
+export function isPaneScaleKeyAction(id: ShortcutId): id is PaneScaleKeyAction {
+	return (PANE_SCALE_KEY_ACTION_IDS as readonly ShortcutId[]).includes(id);
+}
+
+/** +1 = larger (tabbed → quarter → half → full), -1 = smaller (wraps). */
+export function paneScaleDeltaForAction(id: PaneScaleKeyAction): -1 | 1 {
+	return id === "ws-scale-up" ? 1 : -1;
+}
+
+/** Anchor cycle direction; tabbed/full are a no-op inside the reducer. */
+export function paneMoveDirectionForAction(id: PaneScaleKeyAction): PaneMoveDirection {
+	return id.slice("ws-pane-move-".length) as PaneMoveDirection;
+}
+
+/** One action factory for the capture handler and a gallery card click. */
+export function paneKeyActionFor(id: ShortcutId): PaneScaleAction | null {
+	if (!isPaneScaleKeyAction(id)) return null;
+	return id.startsWith("ws-scale-")
+		? { type: "cyclePaneScale", delta: paneScaleDeltaForAction(id) }
+		: { type: "movePane", direction: paneMoveDirectionForAction(id) };
+}
+
+/**
+ * The pure resolution behind `handlePaneScaleKeyDown`: registry/override aware
+ * and typing-guard aware. The shell only has to claim the resulting event and
+ * dispatch the action; this module owns the chord→action decision so a card
+ * click, a chord and a test cannot disagree.
+ */
+export function paneScaleActionForEvent(
+	event: Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">,
+	typing = false,
+): PaneScaleAction | null {
+	const binding = eventBinding(event as KeyboardEvent);
+	const action = actionForBinding(binding);
+	if (!action || !isPaneScaleKeyAction(action)) return null;
+	if (typing && !isTypingSafeWorkspaceBinding(binding, action)) return null;
+	return paneKeyActionFor(action);
+}
+
+/* ---- FIX D — cheat-sheet merge: one chord, one row, correct label ---- */
+
+export interface CheatSheetRow {
+	id: ShortcutId;
+	label: string;
+	binding: string;
+	source: "registry" | "gallery";
+}
+
+/**
+ * Workspace rows for the cheat sheet, de-duplicated by EFFECTIVE binding.
+ * A gallery card with `claim` owns its chord and replaces the registry row so
+ * the label matches what the chord actually does in the study space; every
+ * other registry row keeps its own label. Both sides are override-aware.
+ */
+export function cheatSheetWorkspaceRows(
+	galleryOverrides: StudySpaceShortcutOverrides = loadShortcutOverrides(),
+): CheatSheetRow[] {
+	const rows: CheatSheetRow[] = [];
+	const indexByBinding = new Map<string, number>();
+	for (const def of KEYBOARD_ACTIONS) {
+		if (def.scope !== "workspace" || def.displayOnly) continue;
+		const binding = bindingForAction(def.id);
+		if (!binding) continue;
+		indexByBinding.set(binding, rows.length);
+		rows.push({ id: def.id, label: def.label, binding, source: "registry" });
+	}
+	for (const def of STUDY_SPACE_SHORTCUTS) {
+		if (def.legacy) continue; // the registry row already renders this id
+		const binding = bindingForShortcut(def.id, galleryOverrides);
+		if (!binding) continue;
+		const existing = indexByBinding.get(binding);
+		if (existing !== undefined) {
+			if (def.claim) rows[existing] = { id: def.id, label: def.label, binding, source: "gallery" };
+			continue;
+		}
+		indexByBinding.set(binding, rows.length);
+		rows.push({ id: def.id, label: def.label, binding, source: "gallery" });
+	}
+	return rows;
+}
+
+/** Row whose strip a paging chord should scroll — never hard-coded row 0. */
+export function pagingRowForShortcut(state: StudySpaceState): string {
+	return rowForTile(state, state.focusedTileId ?? "");
 }
 
 export function isStudySpaceShortcutId(id: ShortcutId): id is StudySpaceShortcutId {
