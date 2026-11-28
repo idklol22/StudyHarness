@@ -1140,9 +1140,12 @@ export function MarkdownEditor({
 							<button key={entry.url} type="button" className={styles.featureRow} data-testid="editor-attachment"
 								onPointerDown={keepFocusOnPointerDown}
 								onClick={() => {
-									const target = mode === "source" ? sourceRef.current : textareas.current.values().next().value;
-									if (target) insertText(target, `![](${entry.url})`);
-									else commit([...blocks, { type: "image", src: entry.url, alt: "" }]);
+									if (mode === "source" && sourceRef.current) insertIntoSource(sourceRef.current, `![](${entry.url})`);
+									else {
+										const target = textareas.current.values().next().value;
+										if (target) insertText(target, `![](${entry.url})`);
+										else commit([...blocks, { type: "image", src: entry.url, alt: "" }]);
+									}
 									setImageMenuOpen(false);
 								}}>{entry.name}</button>
 						))}
