@@ -108,9 +108,13 @@ export function dropTargetAt(geometry: DndGeometry, pointer: Point, source: Drag
 				index++;
 			}
 			if (source.kind === "window" && source.groupId === group.id) return { kind: "none" };
-			if (source.kind === "tab" && source.fromGroupId === group.id
-				&& group.tabs.findIndex((tab) => tab.id === source.tabId) === index) {
-				return { kind: "none" };
+			if (source.kind === "tab" && source.fromGroupId === group.id) {
+				const originalIndex = group.tabs.findIndex((tab) => tab.id === source.tabId);
+				// The slots immediately before and after the dragged tab are the
+				// position it already occupies: lifting it makes them the same slot.
+				if (originalIndex >= 0 && (index === originalIndex || index === originalIndex + 1)) {
+					return { kind: "none" };
+				}
 			}
 			const tabs = group.tabs;
 			const slotX = index < tabs.length ? tabs[index]!.rect.left

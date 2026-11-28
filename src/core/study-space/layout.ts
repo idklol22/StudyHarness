@@ -1104,6 +1104,15 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 				return state;
 			}
 
+			// The tab's slot in the destination group before the lift. A forward
+			// move within its own group shifts the marked slot left by one once
+			// the tab is removed; cross-group drops have no such index (-1).
+			let originalIndex = -1;
+			if (destGroupId && source.kind === "tab") {
+				const destGroup = groupById(state, destGroupId);
+				if (destGroup) originalIndex = destGroup.tabIds.indexOf(source.tabId);
+			}
+
 			// Lift the source tabs out of EVERY group first. The empty source
 			// group (and column) is then pruned by the existing fill rules.
 			let columns = removeIdsFromLayout(state, tabs);
@@ -1111,6 +1120,9 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 			if (target.kind === "gap") {
 				const at = clamp(Math.trunc(target.columnIndex), 0, columns.length);
 				const fresh = makeColumn(nextColumnId(columns), columns, tabs);
+				// makeColumn activates the first tab; keep the dragged window's
+				// active tab in focus so the highlight matches focusedTileId.
+				fresh.groups[0] = { ...fresh.groups[0]!, activeTabId: activate };
 				columns.splice(at, 0, fresh);
 				return {
 					...state,
@@ -1127,7 +1139,7 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 				const surviving = column.groups.findIndex((group) => group.id === target.groupId);
 				const base = surviving >= 0 ? surviving : destGroupIndex;
 				const at = clamp(target.edge === "top" ? base : base + 1, 0, column.groups.length);
-				const group = makeGroup(tabs, nextGroupId(column.groups));
+				const group = { ...makeGroup(tabs, nextGroupId(column.groups)), activeTabId: activate };
 				column.groups.splice(at, 0, group);
 				return {
 					...state,
@@ -1142,16 +1154,20 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 			if (ci < 0) return state;
 			let gi = columns[ci]!.groups.findIndex((group) => group.id === destGroupId);
 			if (gi < 0) {
-				// The destination was the source group and emptied out: restore
-				// it in its original slot instead of dropping the tabs entirely.
-				const group = makeGroup(tabs, destGroupId!);
+				// The destination was the source group and emptied out: restore it
+				// in its original slot, empty, and let the insertion below add its
+				// tabs exactly once.
+				const group = makeGroup([], destGroupId!);
 				columns[ci]!.groups.splice(clamp(destGroupIndex, 0, columns[ci]!.groups.length), 0, group);
 				gi = columns[ci]!.groups.indexOf(group);
 			}
 			const group = columns[ci]!.groups[gi]!;
-			const at = target.kind === "tabbar" && isFiniteNumber(target.index)
-				? clamp(Math.trunc(target.index), 0, group.tabIds.length)
-				: group.tabIds.length;
+			let at = group.tabIds.length;
+			if (target.kind === "tabbar" && isFiniteNumber(target.index)) {
+				at = Math.trunc(target.index);
+				if (originalIndex >= 0 && originalIndex < at) at--;
+				at = clamp(at, 0, group.tabIds.length);
+			}
 			columns[ci]!.groups[gi] = {
 				...group,
 				tabIds: [...group.tabIds.slice(0, at), ...tabs, ...group.tabIds.slice(at)],

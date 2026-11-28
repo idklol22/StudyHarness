@@ -14,6 +14,7 @@ import {
 } from "../src/core/study-space/dnd.ts";
 import type { Rect } from "../src/core/study-space/geometry.ts";
 import {
+	assertLayoutInvariant,
 	COLUMN_MIN_WIDTH,
 	columnTileIds,
 	studySpaceReducer,
@@ -248,9 +249,14 @@ describe("dropTargetAt — no-op exclusions", () => {
 
 	it("a tab onto its own group at a different index is allowed", () => {
 		const source: DragSource = { kind: "tab", tabId: "a", fromGroupId: "g-1" };
-		assert.deepEqual(dropTargetAt(geometry(), { x: 120, y: 15 }, source), {
-			kind: "tabbar", groupId: "g-1", index: 1, marker: rect(100, 0, 2, 30),
+		assert.deepEqual(dropTargetAt(geometry(), { x: 380, y: 15 }, source), {
+			kind: "tabbar", groupId: "g-1", index: 2, marker: rect(200, 0, 2, 30),
 		});
+	});
+
+	it("a tab dropped on the slot immediately after itself is none", () => {
+		const source: DragSource = { kind: "tab", tabId: "a", fromGroupId: "g-1" };
+		assert.deepEqual(dropTargetAt(geometry(), { x: 120, y: 15 }, source), { kind: "none" });
 	});
 });
 
@@ -267,6 +273,37 @@ describe("applyDrop — every action kind", () => {
 		assert.equal(after.activeGroupId, "g-1");
 		assert.deepEqual(before.columns.map((c) => columnTileIds(c)), [["a", "b"], ["c"]], "input untouched");
 		assert.notEqual(after, before);
+	});
+
+	it("a forward same-group tab move lands at the pre-lift marker slot", () => {
+		const before = (): StudySpaceState => state(
+			[column("col-1", [group("g-1", ["a", "b", "c", "d"])])],
+			[tile("a"), tile("b"), tile("c"), tile("d")],
+		);
+		const drop = (index: number) => applyDrop(before(), tabSource("a", "g-1"), {
+			kind: "tabbar", groupId: "g-1", index, marker: NO_MARKER,
+		});
+		assert.deepEqual(columnTileIds(drop(2).columns[0]!), ["b", "a", "c", "d"], "marker between b and c");
+		assert.deepEqual(columnTileIds(drop(3).columns[0]!), ["b", "c", "a", "d"], "marker between c and d");
+		assert.deepEqual(columnTileIds(drop(4).columns[0]!), ["b", "c", "d", "a"], "marker after d");
+		assert.deepEqual(columnTileIds(drop(0).columns[0]!), ["a", "b", "c", "d"], "slot before a is a no-op");
+	});
+
+	it("a self-drop that empties the source group does not duplicate the tab", () => {
+		const before = (): StudySpaceState => state(
+			[column("col-1", [group("g-1", ["a"])]), column("col-2", [group("g-2", ["c"])])],
+			[tile("a"), tile("c")],
+		);
+		const ontoCenter = applyDrop(before(), tabSource("a", "g-1"), {
+			kind: "center", groupId: "g-1", marker: NO_MARKER,
+		});
+		assert.deepEqual(columnTileIds(ontoCenter.columns[0]!), ["a"], "the tab appears exactly once");
+		assert.deepEqual(assertLayoutInvariant(ontoCenter), []);
+		const ontoTabbar = applyDrop(before(), tabSource("a", "g-1"), {
+			kind: "tabbar", groupId: "g-1", index: 1, marker: NO_MARKER,
+		});
+		assert.deepEqual(columnTileIds(ontoTabbar.columns[0]!), ["a"]);
+		assert.deepEqual(assertLayoutInvariant(ontoTabbar), []);
 	});
 
 	it("window / center merges every tab and focuses its active tab", () => {
@@ -334,6 +371,10 @@ describe("applyDrop — every action kind", () => {
 		});
 		assert.deepEqual(after.columns.map((c) => c.id), ["col-1", "col-3"]);
 		assert.deepEqual(columnTileIds(after.columns[1]!), ["c", "d"]);
+		assert.equal(
+			after.columns[1]!.groups[0]!.activeTabId, "d",
+			"the dropped window's active tab is active in the new group, not the first tab",
+		);
 		assert.equal(after.focusedTileId, "d");
 	});
 
@@ -358,15 +399,19 @@ describe("applyDrop — every action kind", () => {
 
 	it("a window dropped on a stack makes one new group with all its tabs", () => {
 		const before = state(
-			[column("col-1", [group("g-1", ["a"])]), column("col-2", [group("g-2", ["c", "d"], "d")])],
-			[tile("a"), tile("c"), tile("d")],
+			[column("col-1", [group("g-1", ["a", "b"], "b")]), column("col-2", [group("g-2", ["c"])])],
+			[tile("a"), tile("b"), tile("c")],
 		);
 		const after = applyDrop(before, { kind: "window", groupId: "g-1" }, {
 			kind: "stack", columnId: "col-2", groupId: "g-2", edge: "bottom", marker: NO_MARKER,
 		});
 		assert.deepEqual(after.columns.map((c) => c.id), ["col-2"]);
-		assert.deepEqual(columnTileIds(after.columns[0]!), ["c", "d", "a"]);
-		assert.equal(after.focusedTileId, "a");
+		assert.deepEqual(columnTileIds(after.columns[0]!), ["c", "a", "b"]);
+		assert.equal(
+			after.columns[0]!.groups[1]!.activeTabId, "b",
+			"the dropped window's active tab is active in the new group, not the first tab",
+		);
+		assert.equal(after.focusedTileId, "b");
 	});
 
 	it("center appends as the last tab and focuses it", () => {
