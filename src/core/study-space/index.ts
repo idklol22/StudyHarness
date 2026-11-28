@@ -10,6 +10,8 @@ export * from "./fill.ts";
 export * from "./shortcuts.ts";
 /** T145 — pure wiki-link parsing/resolution for the live-preview note editor. */
 export * from "./wiki-links.ts";
+/** 01-T149 — pure load/empty-overwrite guard shared by note tiles and the reader. */
+export * from "./note-save.ts";
 /** T129 — pure block model, serializers, slash commands and typing shortcuts. */
 export * from "./markdown-blocks.ts";
 /** 01-T128 — the cross-tile ask-about event, moved here from tile-content.ts. */

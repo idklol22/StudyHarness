@@ -73,7 +73,8 @@ export interface WikiCandidate {
 
 export interface MarkdownEditorProps {
 	value: string;
-	onChange(markdown: string): void;
+	/** `meta.cleared` marks a deliberate select-all + delete or last-block removal. */
+	onChange(markdown: string, meta?: { cleared?: boolean }): void;
 	subjectId: string;
 	onWikiLink(name: string, heading?: string): void;
 	onImagePaste(file: File): Promise<string | null>;
@@ -84,6 +85,8 @@ export interface MarkdownEditorProps {
 	onSave?: () => void;
 	/** Optional quiet notice (e.g. a failed image upload) shown in the footer. */
 	notice?: string;
+	/** Recovery affordance after an intentional clear was saved. */
+	undo?: { label?: string; onClick(): void };
 }
 
 const PLACEHOLDER = "Start writing, or type / for blocks.";
@@ -236,6 +239,7 @@ export function MarkdownEditor({
 	compact = false,
 	onSave,
 	notice,
+	undo,
 }: MarkdownEditorProps) {
 	const [blocks, setBlocks] = useState<MarkdownBlock[]>(() => markdownToBlocks(value));
 	const [focused, setFocused] = useState<number | null>(null);
@@ -254,6 +258,8 @@ export function MarkdownEditor({
 	const textareas = useRef(new Map<string, HTMLTextAreaElement | null>());
 	const blockRefs = useRef(new Map<number, HTMLDivElement | null>());
 	const lastEmitted = useRef(value);
+	/** Set by `onSelect` when the whole block is selected; consumed by a clear. */
+	const fullSelection = useRef(false);
 	const slashRef = useRef(slash);
 	const wikiRef = useRef(wiki);
 	const dragRef = useRef<DragState | null>(null);
@@ -272,11 +278,11 @@ export function MarkdownEditor({
 		}
 	}, [value]);
 
-	const commit = useCallback((next: MarkdownBlock[]) => {
+	const commit = useCallback((next: MarkdownBlock[], meta?: { cleared?: boolean }) => {
 		const markdown = blocksToMarkdown(next);
 		lastEmitted.current = markdown;
 		setBlocks(next);
-		onChange(markdown);
+		onChange(markdown, meta);
 	}, [onChange]);
 
 	const focusKey = useCallback((key: string | null) => {
@@ -372,9 +378,17 @@ export function MarkdownEditor({
 		};
 	}, [slash, wiki, measure]);
 
+	/** Consume the whole-selection marker: only an empty result is a clear. */
+	const takeCleared = useCallback((text: string) => {
+		const cleared = text === "" && fullSelection.current;
+		fullSelection.current = false;
+		return cleared;
+	}, []);
+
 	const updateBlock = useCallback((index: number, text: string) => {
 		const current = blocks[index];
 		if (!current) return;
+		const cleared = takeCleared(text);
 		const shortcut = current.type === "paragraph" ? markdownShortcut(text) : null;
 		const next = blocks.slice();
 		if (shortcut) {
@@ -393,7 +407,7 @@ export function MarkdownEditor({
 		} else {
 			next[index] = blockFromRawText(current, text);
 		}
-		commit(next);
+		commit(next, cleared ? { cleared: true } : undefined);
 
 		// A whole-line `/…` opens the block menu; `[[` opens the note picker.
 		const wholeLine = /^\/[a-z]*$/i.test(text) ? text : null;
@@ -402,22 +416,23 @@ export function MarkdownEditor({
 		if (open >= 0 && text.indexOf("]]", open) === -1) {
 			setWiki({ index, query: text.slice(open + 2), active: 0, start: open, end: text.length });
 		} else setWiki(null);
-	}, [blocks, commit, focusBlock, focusedItem]);
+	}, [blocks, commit, focusBlock, focusedItem, takeCleared]);
 
 	const updateItem = useCallback((index: number, itemIndex: number, text: string) => {
 		const current = blocks[index];
 		if (!isList(current)) return;
+		const cleared = takeCleared(text);
 		const items = (current.items ?? []).slice();
 		items[itemIndex] = { ...(items[itemIndex] ?? { text: "", done: false }), text };
 		const next = blocks.slice();
 		next[index] = { ...current!, items };
-		commit(next);
+		commit(next, cleared ? { cleared: true } : undefined);
 		const open = text.lastIndexOf("[[");
 		if (open >= 0 && text.indexOf("]]", open) === -1) {
 			setWiki({ index, query: text.slice(open + 2), active: 0, start: open, end: text.length });
 		} else setWiki(null);
 		setSlash(null);
-	}, [blocks, commit]);
+	}, [blocks, commit, takeCleared]);
 
 	const toggleItem = (index: number, itemIndex: number) => {
 		const current = blocks[index];
@@ -611,6 +626,7 @@ export function MarkdownEditor({
 		const element = event.currentTarget;
 		const start = element.selectionStart;
 		const end = element.selectionEnd;
+		fullSelection.current = end > start && start === 0 && end === element.value.length;
 		setSelectionActive(end > start);
 		const selected = element.value.slice(start, end);
 		const marks = new Set<string>();
@@ -634,8 +650,9 @@ export function MarkdownEditor({
 	};
 
 	const deleteBlock = (index: number) => {
+		const wasEmpty = blocks.length === 1 && blockText(blocks[0]!).trim() === "";
 		const next = blocks.filter((_, i) => i !== index);
-		commit(next.length ? next : [{ type: "paragraph", text: "" }]);
+		commit(next.length ? next : [{ type: "paragraph", text: "" }], !wasEmpty && !next.length ? { cleared: true } : undefined);
 		setHandleOpen(null);
 		setTurnOpen(null);
 		focusBlock(Math.max(0, index - 1));
@@ -1009,6 +1026,9 @@ export function MarkdownEditor({
 			<div className={styles.footer}>
 				<div className={styles.status} aria-live="polite">
 					{notice && <span className={styles.notice}>{notice}</span>}
+					{undo && (
+						<button type="button" data-testid="note-undo-clear" className={styles.retry} onPointerDown={keepFocusOnPointerDown} onClick={undo.onClick}>{undo.label ?? "Undo clear"}</button>
+					)}
 					{status === "saving" && <span>Saving…</span>}
 					{status === "saved" && <span>Saved</span>}
 					{status === "error" && (

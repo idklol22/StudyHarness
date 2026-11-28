@@ -1,0 +1,285 @@
+/** 01-T149 — note tiles load every Markdown source and never save over unloaded content. */
+import assert from "node:assert/strict";
+import { after, afterEach, before, describe, it } from "node:test";
+import { registerHooks } from "node:module";
+import React, { act, createElement } from "react";
+(globalThis as Record<string, unknown>).React = React;
+import { parseHTML } from "linkedom";
+import type { Root } from "react-dom/client";
+import { noteSaveDecision, type Library, type Material, type TileRef } from "../src/core/index.ts";
+
+// CSS modules are build-time only; tsx needs a loader shim for the CSS import.
+registerHooks({
+	load(url, context, nextLoad) {
+		if (url.endsWith(".css")) {
+			return {
+				format: "module",
+				shortCircuit: true,
+				source: "export default new Proxy({}, { get: (_, key) => String(key) });",
+			};
+		}
+		return nextLoad(url, context);
+	},
+});
+
+const { NoteTile } = await import("../components/study-space/tiles/note-tile.tsx");
+
+const dom = parseHTML("<html><body></body></html>");
+const globals = globalThis as Record<string, unknown>;
+const previous = new Map<string, PropertyDescriptor | undefined>();
+let createRoot: typeof import("react-dom/client").createRoot;
+
+before(async () => {
+	for (const [key, value] of Object.entries({
+		window: dom.window,
+		document: dom.document,
+		navigator: globals.navigator ?? { userAgent: "", platform: "" },
+		Element: dom.window.Element,
+		HTMLElement: dom.window.HTMLElement,
+		Node: dom.window.Node,
+		HTMLTextAreaElement: dom.window.HTMLTextAreaElement,
+		CustomEvent: dom.window.CustomEvent,
+		IS_REACT_ACT_ENVIRONMENT: true,
+		requestAnimationFrame: (callback: FrameRequestCallback) => { callback(0); return 0; },
+		cancelAnimationFrame: () => {},
+	})) {
+		previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+		Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+	}
+	// linkedom's window is a DOM shell, not a timer host.
+	Object.assign(dom.window, { setTimeout, clearTimeout });
+	({ createRoot } = await import("react-dom/client"));
+});
+
+after(() => {
+	for (const [key, descriptor] of previous) {
+		if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+		else delete globals[key];
+	}
+});
+
+type Call = { url: string; method: string; body?: string };
+const originalFetch = globalThis.fetch;
+let calls: Call[] = [];
+let root: Root | undefined;
+let host: HTMLElement;
+
+const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), {
+	status,
+	headers: { "content-type": "application/json" },
+});
+
+function libraryOf(materials: Material[]): Library {
+	return { version: 1, subjects: [], topics: [], materials };
+}
+
+function material(id: string, fileName: string, pageCount: number, meta?: Material["meta"]): Material {
+	return {
+		id,
+		sha256: "a".repeat(64),
+		fileName,
+		pageCount,
+		bytes: 9400,
+		scope: { subjectId: "s1" },
+		addedAt: "2026-01-01T00:00:00Z",
+		kind: "text",
+		...(meta ? { meta } : {}),
+	};
+}
+
+/** Stub only what a note tile fetches; record every call so save timing is assertable. */
+function stubFetch(library: Library, pages: Record<string, Record<number, string>>) {
+	calls = [];
+	globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => {
+		const url = String(input);
+		calls.push({
+			url,
+			method: init?.method ?? "GET",
+			...(typeof init?.body === "string" ? { body: init.body } : {}),
+		});
+		if (url === "/api/study/library") return json({ library });
+		const page = /\/api\/study\/pages\/([^/]+)\/(\d+)\?format=text$/.exec(url);
+		if (page) return json({ text: pages[decodeURIComponent(page[1]!)]?.[Number(page[2])] ?? "" });
+		if (/\/api\/study\/materials\/[^/]+\/text$/.test(url)) return json({ library });
+		if (url === "/api/study/note") return json({ material: library.materials[0], library });
+		return json({ error: "not stubbed" }, 404);
+	};
+}
+
+function mount(tile: TileRef, library?: Library) {
+	host = document.createElement("div");
+	document.body.append(host);
+	root = createRoot(host);
+	act(() => {
+		root!.render(createElement(NoteTile, {
+			tile,
+			focused: false,
+			setState() {},
+			openTile() {},
+			library,
+		}));
+	});
+}
+
+/** Let the library + page promises and React's follow-up commit settle. */
+async function flush() {
+	await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+}
+
+const saves = () => calls.filter((call) => call.method === "POST" && /\/text$|\/api\/study\/note$/.test(call.url));
+
+afterEach(async () => {
+	if (root) await act(async () => root!.unmount());
+	root = undefined;
+	host?.remove();
+	globalThis.fetch = originalFetch;
+	calls = [];
+});
+
+const libraryMaterial = material("mat_lib", "File Systems: 18.pdf and 19 (1).pdf notes.md", 2);
+const libraryPages = {
+	mat_lib: { 1: "# Library heading\n\nAlpha body", 2: "Beta tail" },
+};
+
+describe("note tile sources", () => {
+	it("loads a library text material with the reader's pages-text loader", async () => {
+		stubFetch(libraryOf([libraryMaterial]), libraryPages);
+		mount({ id: "n1", kind: "note", subjectId: "s1", title: "Notes", fileId: "mat_lib", state: {} });
+		await flush();
+		assert.match(host.textContent ?? "", /Library heading/);
+		assert.match(host.textContent ?? "", /Alpha body/);
+		assert.match(host.textContent ?? "", /Beta tail/);
+		assert.ok(calls.some((call) => call.url === "/api/study/library"));
+		assert.ok(calls.some((call) => call.url === "/api/study/pages/mat_lib/2?format=text"));
+	});
+
+	it("resolves the material from the library prop without a library round trip", async () => {
+		stubFetch(libraryOf([libraryMaterial]), libraryPages);
+		mount({ id: "n1b", kind: "note", subjectId: "s1", title: "Notes", fileId: "mat_lib", state: {} }, libraryOf([libraryMaterial]));
+		await flush();
+		assert.match(host.textContent ?? "", /Library heading/);
+		assert.ok(!calls.some((call) => call.url === "/api/study/library"), "the supplied library is used directly");
+		assert.ok(calls.some((call) => call.url === "/api/study/pages/mat_lib/1?format=text"));
+	});
+
+	it("shows a load error with retry instead of an empty editor", async () => {
+		const library = libraryOf([libraryMaterial]);
+		let fail = true;
+		calls = [];
+		globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => {
+			const url = String(input);
+			calls.push({ url, method: init?.method ?? "GET", ...(typeof init?.body === "string" ? { body: init.body } : {}) });
+			if (url === "/api/study/library") return json({ library });
+			const page = /\/api\/study\/pages\/([^/]+)\/(\d+)\?format=text$/.exec(url);
+			if (page) {
+				if (fail) return json({ error: "boom" }, 500);
+				const pages = libraryPages.mat_lib as Record<number, string> | undefined;
+				return json({ text: pages?.[Number(page[2])] ?? "" });
+			}
+			return json({ error: "not stubbed" }, 404);
+		};
+		mount({ id: "n1c", kind: "note", subjectId: "s1", title: "Notes", fileId: "mat_lib", state: {} });
+		await flush();
+		assert.match(host.textContent ?? "", /Could not load note/);
+		assert.equal(saves().length, 0, "a failed load never schedules a save");
+		const retry = host.querySelector<HTMLElement>('[data-testid="note-retry"]');
+		assert.ok(retry, "a retry control is shown");
+		fail = false;
+		await act(async () => { retry!.dispatchEvent(new dom.window.Event("click", { bubbles: true })); });
+		await flush();
+		assert.match(host.textContent ?? "", /Library heading/);
+		assert.equal(host.querySelector('[data-testid="note-load-error"]'), null);
+	});
+
+	it("keeps a notes-folder note carried in tile state", async () => {
+		const notes = material("mat_notes", "2026-01-01 Study notes.md", 1, { source: "notes" });
+		stubFetch(libraryOf([notes]), {});
+		mount({
+			id: "n2", kind: "note", subjectId: "s1", title: "Study notes",
+			fileId: "mat_notes",
+			state: { fileId: "mat_notes", markdown: "## Notes folder heading\n\nSaved by hand" },
+		});
+		await flush();
+		assert.match(host.textContent ?? "", /Notes folder heading/);
+		assert.match(host.textContent ?? "", /Saved by hand/);
+	});
+
+	it("keeps a generated note carried in tile state", async () => {
+		stubFetch(libraryOf([]), {});
+		mount({
+			id: "n3", kind: "generated", subjectId: "s1", title: "Flashcards - Topic",
+			state: { markdown: "## Generated heading\n\nFrom the study agent" },
+		});
+		await flush();
+		assert.match(host.textContent ?? "", /Generated heading/);
+		assert.match(host.textContent ?? "", /From the study agent/);
+	});
+});
+
+describe("data-safety guard", () => {
+	it("refuses loading writes and unforced empty overwrites; keeps undo for an explicit clear", () => {
+		assert.deepEqual(noteSaveDecision({ loadState: "loading", saved: "old text", next: "new text" }), { save: false, reason: "loading" });
+		assert.deepEqual(noteSaveDecision({ loadState: "ready", saved: "old text", next: "" }), { save: false, reason: "empty-overwrite" });
+		assert.deepEqual(noteSaveDecision({ loadState: "ready", saved: "old text", next: "", explicitClear: true }), { save: true, undo: "old text" });
+		assert.deepEqual(noteSaveDecision({ loadState: "ready", saved: "old text", next: "new text" }), { save: true });
+	});
+
+	it("makes no save request while a library note is still loading", async () => {
+		stubFetch(libraryOf([libraryMaterial]), libraryPages);
+		mount({ id: "n4", kind: "note", subjectId: "s1", title: "Notes", fileId: "mat_lib", state: {} });
+		assert.equal(saves().length, 0, "nothing is saved on the loading render");
+		assert.equal(host.querySelector("textarea"), null, "no editor accepts keystrokes before the text arrives");
+		await flush();
+		assert.equal(saves().length, 0, "a completed load is not itself an edit");
+	});
+
+	it("refuses to overwrite a non-empty library note with empty content", async () => {
+		stubFetch(libraryOf([libraryMaterial]), { mat_lib: { 1: "Alpha body", 2: "Beta tail" } });
+		mount({ id: "n5", kind: "note", subjectId: "s1", title: "Notes", fileId: "mat_lib", state: {} });
+		await flush();
+		const block = host.querySelector<HTMLElement>('[data-focus-block="0"]');
+		assert.ok(block, "the loaded heading is rendered as an editable block");
+		await act(async () => { block!.dispatchEvent(new dom.window.Event("click", { bubbles: true })); });
+		const area = host.querySelector<HTMLTextAreaElement>('[data-editor-key="b0"]');
+		assert.ok(area, "the focused block shows a raw textarea");
+		if (!area!.value) area!.value = area!.defaultValue;
+		assert.match(area!.value, /Alpha body/);
+		// Invoke React's own onChange handler: linkedom's synthetic input event
+		// is not picked up by React 19's change plugin for controlled textareas.
+		const propsKey = Object.keys(area!).find((key) => key.startsWith("__reactProps"));
+		const props = (area as unknown as Record<string, Record<string, (...args: unknown[]) => void>>)[propsKey!];
+		const onChange = props?.onChange;
+		assert.equal(typeof onChange, "function", "the textarea has a React change handler");
+		await act(async () => { onChange!({ target: { value: "" } }); });
+		await act(async () => { await new Promise((resolve) => setTimeout(resolve, 700)); });
+		assert.equal(saves().length, 0, "a blank draft never reaches the save route");
+		assert.match(host.textContent ?? "", /Blank note was not saved/);
+	});
+
+	it("allows a deliberate clear but keeps the previous text recoverable via undo", async () => {
+		stubFetch(libraryOf([libraryMaterial]), { mat_lib: { 1: "Alpha body", 2: "Beta tail" } });
+		mount({ id: "n6", kind: "note", subjectId: "s1", title: "Notes", fileId: "mat_lib", state: {} });
+		await flush();
+		const block = host.querySelector<HTMLElement>('[data-focus-block="0"]');
+		assert.ok(block);
+		await act(async () => { block!.dispatchEvent(new dom.window.Event("click", { bubbles: true })); });
+		const area = host.querySelector<HTMLTextAreaElement>('[data-editor-key="b0"]');
+		assert.ok(area);
+		if (!area!.value) area!.value = area!.defaultValue;
+		const propsKey = Object.keys(area!).find((key) => key.startsWith("__reactProps"));
+		const props = (area as unknown as Record<string, Record<string, (...args: unknown[]) => void>>)[propsKey!];
+		Object.defineProperty(area, "selectionStart", { configurable: true, value: 0 });
+		Object.defineProperty(area, "selectionEnd", { configurable: true, value: area!.value.length });
+		await act(async () => { props!.onSelect!({ target: area, currentTarget: area }); });
+		await act(async () => { props!.onChange!({ target: { value: "" } }); });
+		await act(async () => { await new Promise((resolve) => setTimeout(resolve, 700)); });
+		const clearedSave = saves().find((call) => JSON.parse(call.body ?? "{}").text === "");
+		assert.ok(clearedSave, "an explicit clear is written through the material text route");
+		assert.match(clearedSave!.url, /\/api\/study\/materials\/mat_lib\/text$/);
+		const undo = host.querySelector<HTMLElement>('[data-testid="note-undo-clear"]');
+		assert.ok(undo, "the previous text is recoverable");
+		await act(async () => { undo!.dispatchEvent(new dom.window.Event("click", { bubbles: true })); });
+		await act(async () => { await new Promise((resolve) => setTimeout(resolve, 700)); });
+		assert.ok(saves().some((call) => JSON.parse(call.body ?? "{}").text === "Alpha body\nBeta tail"), "undo writes the previous text back");
+	});
+});
