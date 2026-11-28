@@ -1265,6 +1265,9 @@ export function MarkdownEditor({
 							data-block-index={index}
 							id={`note-block-${subjectId}-${index}`}
 						>
+							{(block.type === "h1" || block.type === "h2") && (
+								<span id={headingAnchor(noteId ?? subjectId, block.text ?? "")} aria-hidden="true" />
+							)}
 							{dropFrom !== null && dropTo === index && <div className={styles.insertionLine} aria-hidden="true" />}
 							<div className={styles.handleWrap}>
 								<button
