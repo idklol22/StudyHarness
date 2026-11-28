@@ -207,6 +207,14 @@ describe("NoteTile rendering", () => {
 		assert(!/#[0-9a-fA-F]{3,8}\b|rgba?\(/.test(css), "theme tokens only, no colour literals");
 	});
 
+	it("uses no native dialogs and hides the duplicated empty-note welcome text", () => {
+		const source = readFileSync(new URL("../components/study-space/tiles/note-tile.tsx", import.meta.url), "utf8");
+		assert.doesNotMatch(source, /window\.(prompt|confirm)\s*\(/, "no native prompt/confirm call in the note flow");
+		const css = readFileSync(new URL("../components/study-space/tiles/note-tile.module.css", import.meta.url), "utf8");
+		assert.match(css, /\.blocks:has\(\.placeholder:not\(\.placeholderHidden\)\) \.textarea::placeholder/,
+			"the overlay placeholder hides the focused textarea's identical copy");
+	});
+
 	it("registers itself for the note kind and resets malformed state", () => {
 		assert.equal(typeof NoteTile, "function");
 		assert.equal(typeof makeTileId, "function");
