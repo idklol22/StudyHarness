@@ -10,7 +10,7 @@
  * `visibleContextOf` reads it to describe what the learner can currently see.
  */
 
-import type { Subject } from "../study/model.ts";
+import type { Library, Subject } from "../study/model.ts";
 
 /** The closed set of kinds the workspace can open. */
 export type TileKind = "pdf" | "slides" | "note" | "chat" | "generated";
@@ -54,6 +54,8 @@ export interface TileComponentProps {
 	openTile(ref: TileRef, opts?: OpenTileOptions): void;
 	/** The library entry matching `tile.subjectId`, when the shell has it. */
 	subject?: Subject;
+	/** The full Library, when the shell has it. Note tiles use it for wiki links. */
+	library?: Library;
 }
 
 /** The value published by `StudySpaceProvider` (the shell builds it in T125). */

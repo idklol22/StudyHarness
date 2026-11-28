@@ -89,13 +89,14 @@ interface ResizeGesture { pointerId: number; startX: number; startY: number; fra
 /** One floating tile: fixed shell, pointer drag with a 5px threshold,
  * bottom-right resize grip, edge snap on drop, double-click to re-dock. */
 function FloatingWindow({
-	tile, entry, columns, focused, subject, onDispatch, onSetState, onOpenTile, stripRef,
+	tile, entry, columns, focused, subject, library, onDispatch, onSetState, onOpenTile, stripRef,
 }: {
 	tile: TileRef;
 	entry: FloatingTile;
 	columns: readonly Column[];
 	focused: boolean;
 	subject?: Subject;
+	library?: Library;
 	onDispatch: (action: StudySpaceAction) => void;
 	onSetState: (id: string, partial: Record<string, unknown>) => void;
 	onOpenTile: (ref: TileRef, opts?: OpenTileOptions) => void;
@@ -232,6 +233,7 @@ function FloatingWindow({
 				tile={tile}
 				focused={focused}
 				subject={subject}
+				library={library}
 				onFocus={() => onDispatch({ type: "focus", id: tile.id })}
 				onClose={() => onDispatch({ type: "close", id: tile.id })}
 				onCycleWidth={() => undefined}
@@ -524,6 +526,7 @@ export function TileStrip({
 											tile={tile}
 											focused={state.focusedTileId === tile.id}
 											subject={subjectOf(tile.subjectId)}
+											library={library}
 											onFocus={() => onDispatch({ type: "focus", id: tile.id })}
 											onClose={() => onDispatch({ type: "close", id: tile.id })}
 											onCycleWidth={() => onDispatch({ type: "cycleWidth", columnId: column.id })}
@@ -557,6 +560,7 @@ export function TileStrip({
 						columns={state.columns}
 						focused={state.focusedTileId === id}
 						subject={subjectOf(tile.subjectId)}
+						library={library}
 						onDispatch={onDispatch}
 						onSetState={onSetState}
 						onOpenTile={openFromRenderer}

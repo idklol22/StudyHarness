@@ -15,7 +15,7 @@ import {
 	PresentationIcon,
 	XIcon,
 } from "lucide-react";
-import type { OpenTileOptions, Subject, TileComponentProps, TileKind, TileRef } from "@/src/core";
+import type { Library, OpenTileOptions, Subject, TileComponentProps, TileKind, TileRef } from "@/src/core";
 import { tileComponent } from "./tile-registry.tsx";
 import styles from "./study-space.module.css";
 
@@ -31,6 +31,8 @@ export interface TileWindowProps {
 	tile: TileRef;
 	focused: boolean;
 	subject?: Subject;
+	/** The full study library, used by renderers that resolve cross-material links. */
+	library?: Library;
 	onFocus: () => void;
 	onClose: () => void;
 	onCycleWidth: () => void;
@@ -59,7 +61,7 @@ const MENU_ITEMS = [
 ] as const;
 
 export function TileWindow({
-	tile, focused, subject,
+	tile, focused, subject, library,
 	onFocus, onClose, onCycleWidth, onMoveNewColumn, onStackPrevious,
 	onSetState, onOpenTile,
 	onTitlePointerDown, onTitlePointerMove, onTitlePointerUp,

@@ -125,18 +125,6 @@
 	border-radius: 6px;
 }
 
-/* GFM callouts: an 8px accent strip plus the alert icon already rendered by
- * the host Markdown pipeline. */
-.rendered [data-testid="md-callout"] {
-	margin: 8px 0;
-	padding-left: 8px;
-	border-left: 8px solid var(--color-accent);
-}
-
-.rendered [data-alert-kind="warning"] {
-	border-left-color: var(--color-accent);
-}
-
 .wikiChip {
 	display: inline;
 	padding: 0 3px;
@@ -181,6 +169,60 @@
 	color: var(--color-muted-foreground);
 }
 
+/* A parseInline-rendered mirror sits behind the transparent textarea so the
+ * raw markers keep their styling while staying fully editable. */
+.textareaWrap {
+	position: relative;
+	width: 100%;
+	min-width: 0;
+}
+
+.textareaRaw {
+	position: relative;
+	z-index: 1;
+	color: transparent;
+	caret-color: var(--color-foreground);
+}
+
+.textareaRaw::selection {
+	background: color-mix(in srgb, var(--color-accent) 30%, transparent);
+}
+
+.inlineOverlay {
+	position: absolute;
+	top: 0;
+	right: 0;
+	left: 0;
+	min-height: 20px;
+	overflow-wrap: anywhere;
+	font: inherit;
+	line-height: inherit;
+	white-space: pre-wrap;
+	pointer-events: none;
+	color: var(--color-foreground);
+}
+
+.inlineBold {
+	font-weight: 700;
+}
+
+.inlineItalic {
+	font-style: italic;
+}
+
+.inlineCode {
+	background: color-mix(in srgb, var(--color-muted) 18%, transparent);
+	font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.inlineStrike {
+	text-decoration: line-through;
+}
+
+.inlineWiki {
+	color: var(--color-accent);
+}
+
 .h1 {
 	font-size: 24px;
 	font-weight: 600;
@@ -216,16 +258,57 @@
 	min-width: 0;
 }
 
-/* Notion-style quote/callout blocks: the accent strip is the tone indicator. */
+/* Notion-style quote/callout blocks: the accent strip is the tone indicator.
+ * Each tone gets its own token accent, matching the icon shown in the editor. */
 .quote {
 	padding-left: 12px;
 	border-left: 2px solid var(--color-border);
 	color: var(--color-muted-foreground);
 }
 
-.callout {
+.callout,
+.calloutRender {
 	padding-left: 8px;
 	border-left: 8px solid var(--color-accent);
+}
+
+.calloutRender[data-callout-tone="note"],
+.callout[data-callout-tone="note"] {
+	--callout-accent: var(--color-accent);
+}
+
+.calloutRender[data-callout-tone="tip"],
+.callout[data-callout-tone="tip"] {
+	--callout-accent: var(--color-success);
+}
+
+.calloutRender[data-callout-tone="warning"],
+.callout[data-callout-tone="warning"] {
+	--callout-accent: var(--color-warning);
+}
+
+.calloutRender[data-callout-tone],
+.callout[data-callout-tone] {
+	border-left-color: var(--callout-accent);
+}
+
+/* The host alert keeps its outline; the editor wrapper owns the 8px strip. */
+.rendered [data-testid="md-callout"] {
+	margin: 0;
+	border-left: 0;
+}
+
+/* Tone icon: a compact indicator rendered beside the HostMarkdown alert. */
+.calloutIcon {
+	display: inline-flex;
+	width: 14px;
+	height: 14px;
+	flex: 0 0 14px;
+	align-items: center;
+	justify-content: center;
+	margin-right: 6px;
+	vertical-align: -2px;
+	color: var(--callout-accent, var(--color-accent));
 }
 
 .tableBlock,
@@ -567,6 +650,12 @@
 	gap: 6px;
 }
 
+.count {
+	display: flex;
+	align-items: center;
+	white-space: nowrap;
+}
+
 .notice {
 	margin-right: auto;
 	color: var(--color-muted-foreground);
@@ -609,6 +698,10 @@
 	}
 
 	.outline {
+		display: none;
+	}
+
+	.blockCount {
 		display: none;
 	}
 

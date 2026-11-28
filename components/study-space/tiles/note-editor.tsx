@@ -29,6 +29,7 @@ import {
 	Heading1,
 	Heading2,
 	Image as ImageIcon,
+	Info,
 	Italic,
 	Lightbulb,
 	Link2,
@@ -40,6 +41,7 @@ import {
 	Sigma,
 	Strikethrough,
 	Table2,
+	TriangleAlert,
 	type LucideIcon,
 } from "lucide-react";
 import { HostMarkdown } from "@/components/host-markdown";
@@ -80,6 +82,8 @@ export interface MarkdownEditorProps {
 	compact?: boolean;
 	/** Ctrl/Cmd+S and the error Retry button call this when supplied. */
 	onSave?: () => void;
+	/** Optional quiet notice (e.g. a failed image upload) shown in the footer. */
+	notice?: string;
 }
 
 const PLACEHOLDER = "Start writing, or type / for blocks.";
@@ -153,28 +157,72 @@ function sameRect(a: MenuRect | null, b: MenuRect | null): boolean {
 
 const stopPointer = (event: ReactPointerEvent) => event.stopPropagation();
 
-/** Markdown text split around resolved wiki chips; unresolved links stay plain. */
-function renderedSegments(text: string, library: WikiCandidate[]): Array<{ text: string; link?: { name: string; heading?: string } }> {
-	const segments: Array<{ text: string; link?: { name: string; heading?: string } }> = [];
-	let last = 0;
-	const pattern = /\[\[([^\[\]]+)\]\]/g;
-	let match: RegExpExecArray | null;
-	while ((match = pattern.exec(text))) {
-		const name = match[1]!.split("#", 1)[0]!.trim();
-		const heading = match[1]!.includes("#") ? match[1]!.slice(match[1]!.indexOf("#") + 1).trim() : undefined;
-		const resolved = name ? resolveWikiLink(name, library) : null;
-		if (!resolved) continue; // keep `[[unknown]]` as ordinary text
-		if (match.index > last) segments.push({ text: text.slice(last, match.index) });
-		segments.push({ text: match[0], link: { name, ...(heading ? { heading } : {}) } });
-		last = match.index + match[0].length;
+/** Toolbar/menu buttons must not take focus away from the editing textarea. */
+export function keepFocusOnPointerDown(event: ReactPointerEvent): void {
+	event.preventDefault();
+	event.stopPropagation();
+}
+
+/**
+ * Re-read the raw source of a structural block after an edit. Tables and images
+ * are serialized from `rows` / `src`+`alt`, so typing into their textarea must
+ * update those fields or the edit would never reach the saved Markdown. Invalid
+ * input keeps its raw text for the next keystroke instead of crashing the doc.
+ */
+export function blockFromRawText(block: MarkdownBlock, raw: string): MarkdownBlock {
+	if (block.type !== "table" && block.type !== "image") return { ...block, text: raw };
+	if (block.type === "image") {
+		const match = /^\s*!\[([^\]]*)\]\(([^)]*)\)\s*$/.exec(raw);
+		return match
+			? { ...block, alt: match[1]!, src: match[2]!, text: raw }
+			: { ...block, text: raw };
 	}
-	if (last < text.length) segments.push({ text: text.slice(last) });
-	return segments.length ? segments : [{ text }];
+	const fromParser = markdownToBlocks(raw)[0];
+	if (fromParser?.type === "table") return { ...block, rows: fromParser.rows, text: raw };
+	// A half-typed table (no leading pipe / separator yet) still round-trips as
+	// rows so the user's cells are not lost between keystrokes.
+	const rows = raw.split("\n").map((line) => line.trim()).filter(Boolean)
+		.map((line) => line.replace(/^\|/, "").replace(/\|$/, "").split("|").map((cell) => cell.trim()))
+		.filter((cells) => !cells.every((cell) => /^:?-{3,}:?$/.test(cell)));
+	return rows.length ? { ...block, rows, text: raw } : { ...block, text: raw };
 }
 
 /** The block's own Markdown, used as the rendered source (shortcuts included). */
 function blockMarkdown(block: MarkdownBlock): string {
 	return blocksToMarkdown([block]);
+}
+
+/** The focused textarea's marker styling: raw bytes stay in the textarea. */
+function InlineOverlay({ text }: { text: string }) {
+	return createElement("div", {
+		className: styles.inlineOverlay,
+		"data-inline-overlay": "true",
+		"aria-hidden": "true",
+	}, parseInline(text).map((token, index) => createElement("span", {
+		key: index,
+		className: token.type === "text" ? undefined : styles[`inline${token.type[0]!.toUpperCase()}${token.type.slice(1)}`],
+	}, token.raw)));
+}
+
+/** The exact raw source shown in a focused textarea for any block type. */
+export function blockRawText(block: MarkdownBlock): string {
+	return block.type === "table" || block.type === "image" ? blockMarkdown(block) : blockText(block);
+}
+
+/** Markdown text split around resolved wiki chips; unresolved links stay plain. */
+function renderedSegments(text: string, library: WikiCandidate[]): Array<{ text: string; link?: { name: string; heading?: string } }> {
+	const segments: Array<{ text: string; link?: { name: string; heading?: string } }> = [];
+	let cursor = 0;
+	for (const link of parseWikiLinks(text)) {
+		if (!resolveWikiLink(link.name, library)) continue; // keep `[[unknown]]` as ordinary text
+		const at = text.indexOf(link.raw, cursor);
+		if (at < 0) continue;
+		if (at > cursor) segments.push({ text: text.slice(cursor, at) });
+		segments.push({ text: link.raw, link: { name: link.name, ...(link.heading ? { heading: link.heading } : {}) } });
+		cursor = at + link.raw.length;
+	}
+	if (cursor < text.length) segments.push({ text: text.slice(cursor) });
+	return segments.length ? segments : [{ text }];
 }
 
 export function MarkdownEditor({
@@ -187,6 +235,7 @@ export function MarkdownEditor({
 	status,
 	compact = false,
 	onSave,
+	notice,
 }: MarkdownEditorProps) {
 	const [blocks, setBlocks] = useState<MarkdownBlock[]>(() => markdownToBlocks(value));
 	const [focused, setFocused] = useState<number | null>(null);
@@ -342,7 +391,7 @@ export function MarkdownEditor({
 			items[at] = { ...(items[at] ?? { text: "", done: false }), text };
 			next[index] = { ...current, items };
 		} else {
-			next[index] = { ...current, text };
+			next[index] = blockFromRawText(current, text);
 		}
 		commit(next);
 
@@ -417,7 +466,7 @@ export function MarkdownEditor({
 			const at = Math.min(focusedItem, Math.max(0, items.length - 1));
 			items[at] = { ...(items[at] ?? { text: "", done: false }), text: nextText };
 			next[focused!] = { ...current, items };
-		} else next[focused!] = { ...current, text: nextText };
+		} else next[focused!] = blockFromRawText(current, nextText);
 		commit(next);
 		requestAnimationFrame(() => {
 			element.focus();
@@ -452,7 +501,7 @@ export function MarkdownEditor({
 			const at = Math.min(focusedItem, Math.max(0, items.length - 1));
 			items[at] = { ...(items[at] ?? { text: "", done: false }), text: wrapped };
 			next[index] = { ...current, items };
-		} else next[index] = { ...current, text: wrapped };
+		} else next[index] = blockFromRawText(current, wrapped);
 		commit(next);
 		requestAnimationFrame(() => {
 			element.focus();
@@ -645,18 +694,34 @@ export function MarkdownEditor({
 	};
 
 	const rendered = (block: MarkdownBlock) => {
-		const pieces = renderedSegments(blockMarkdown(block), library);
-		return pieces.map((piece, i) => piece.link
+		// Structural Markdown must stay whole: extracting a chip out of a fence,
+		// equation, table row or image would leave an unbalanced fragment.
+		const structural = block.type === "code" || block.type === "math"
+			|| block.type === "table" || block.type === "image";
+		const pieces = structural
+			? [{ text: blockMarkdown(block) }]
+			: renderedSegments(blockMarkdown(block), library);
+		const content = pieces.map((piece, i) => piece.link
 			? createElement("button", {
 				key: `wiki-${i}`,
 				type: "button",
 				className: styles.wikiChip,
 				"data-wiki-link": piece.link.name,
 				title: piece.link.heading ? `${piece.link.name}#${piece.link.heading}` : piece.link.name,
-				onPointerDown: stopPointer,
-				onClick: () => onWikiLink(piece.link!.name, piece.link!.heading),
+				onPointerDown: (event: ReactPointerEvent) => { keepFocusOnPointerDown(event); event.stopPropagation(); },
+				onClick: (event: React.MouseEvent) => { event.stopPropagation(); onWikiLink(piece.link!.name, piece.link!.heading); },
 			}, piece.link.name)
 			: createElement(HostMarkdown, { key: `md-${i}`, text: piece.text }));
+		if (block.type === "callout") {
+			const tone = block.tone ?? "note";
+			const Icon = tone === "warning" ? TriangleAlert : tone === "tip" ? Lightbulb : Info;
+			return createElement("div", {
+				className: styles.calloutRender,
+				"data-callout-tone": tone,
+				"data-testid": "editor-callout",
+			}, createElement(Icon, { key: "icon", size: 14, className: styles.calloutIcon, "aria-hidden": true }), ...content);
+		}
+		return content;
 	};
 
 	const headings = blocks
@@ -683,7 +748,7 @@ export function MarkdownEditor({
 								role="option"
 								aria-selected={i === slash.active}
 								className={`${styles.slashRow} ${i === slash.active ? styles.slashActive : ""}`}
-								onPointerDown={stopPointer}
+								onPointerDown={keepFocusOnPointerDown}
 								onClick={() => pickCommand(entry.command)}
 							>
 								<Icon size={16} className={styles.slashIcon} />
@@ -713,8 +778,8 @@ export function MarkdownEditor({
 						type="button"
 						role="option"
 						aria-selected={i === wiki.active}
-						className={`${styles.wikiRow} ${i === wiki.active ? styles.slashActive : ""}`}
-						onPointerDown={stopPointer}
+						className={`${styles.wikiRow} ${i === wiki.active ? styles.wikiActive : ""}`}
+						onPointerDown={keepFocusOnPointerDown}
 						onClick={() => pickWiki(entry)}
 					>
 						<NotebookPen size={14} className={styles.slashIcon} />
@@ -767,6 +832,20 @@ export function MarkdownEditor({
 			className={`${styles.editor} ${compact ? styles.compact : ""}`}
 			data-testid="note-editor"
 			onPointerDown={stopPointer}
+			onKeyDown={(event) => {
+				if (event.key !== "Escape") return;
+				// Close editor menus/toolbar state first, and never let the
+				// reader's window-level handler interpret this as "cancel edit".
+				const open = slash !== null || wiki !== null || handleOpen !== null || turnOpen !== null;
+				if (!open && focused === null && !selectionActive) return;
+				event.preventDefault();
+				event.stopPropagation();
+				setSlash(null);
+				setWiki(null);
+				setHandleOpen(null);
+				setTurnOpen(null);
+				setSelectionActive(false);
+			}}
 		>
 			<div
 				className={`${styles.toolbar} ${toolbarOpen ? "" : styles.toolbarClosed}`}
@@ -783,7 +862,7 @@ export function MarkdownEditor({
 							className={`${styles.toolButton} ${activeMarks.has(button.mark) ? styles.toolActive : ""}`}
 							aria-label={button.label}
 							title={button.label}
-							onPointerDown={stopPointer}
+							onPointerDown={keepFocusOnPointerDown}
 							onClick={() => { if (button.action) button.action(); else format(button.mark); }}
 						>
 							<Icon size={14} />
@@ -831,7 +910,7 @@ export function MarkdownEditor({
 											onClick={() => setTurnOpen(turnOpen === index ? null : index)}
 										>Turn into ▸</button>
 										{turnOpen === index && (
-											<div className={styles.turnMenu} role="menu" aria-label="Turn into">
+											<div className={`${styles.turnMenu} ${styles.submenu}`} role="menu" aria-label="Turn into">
 												{SLASH_COMMANDS.filter((entry) => entry.command !== "/divider").map((entry) => (
 													<button key={entry.command} type="button" role="menuitem" onPointerDown={stopPointer} onClick={() => turnInto(index, entry.block.type)}>{entry.label}</button>
 												))}
@@ -856,42 +935,66 @@ export function MarkdownEditor({
 												onChange={() => toggleItem(index, itemIndex)}
 											/>
 										)}
-										<textarea
-											data-editor-key={refKey(index, itemIndex)}
-											ref={(element) => { textareas.current.set(refKey(index, itemIndex), element); }}
-											className={`${styles.textarea} ${styles.itemText} ${item.done ? styles.done : ""}`}
-											value={item.text}
-											rows={1}
-											spellCheck
-											onPointerDown={stopPointer}
-											onFocus={() => { setFocused(index); setFocusedItem(itemIndex); }}
-											onChange={(event) => updateItem(index, itemIndex, event.target.value)}
-											onBlur={() => { setFocused(null); setWiki(null); setSelectionActive(false); }}
-											onKeyDown={(event) => onKeyDown(event, index, itemIndex)}
-											onSelect={onSelect}
-											onPaste={(event) => { void onPaste(event); }}
-										/>
+										<div className={styles.textareaWrap}>
+											<InlineOverlay text={item.text} />
+											<textarea
+												data-editor-key={refKey(index, itemIndex)}
+												ref={(element) => { textareas.current.set(refKey(index, itemIndex), element); }}
+												className={`${styles.textarea} ${styles.textareaRaw} ${styles.itemText} ${item.done ? styles.done : ""}`}
+												value={item.text}
+												rows={1}
+												spellCheck
+												onPointerDown={stopPointer}
+												onFocus={() => { setFocused(index); setFocusedItem(itemIndex); }}
+												onChange={(event) => updateItem(index, itemIndex, event.target.value)}
+												onBlur={() => { setFocused(null); setWiki(null); setSelectionActive(false); }}
+												onKeyDown={(event) => onKeyDown(event, index, itemIndex)}
+												onSelect={onSelect}
+												onPaste={(event) => { void onPaste(event); }}
+											/>
+										</div>
 									</div>
 								))
 							) : isFocused ? (
-								<textarea
-									data-editor-key={refKey(index)}
-									ref={(element) => { textareas.current.set(refKey(index), element); }}
-									className={`${styles.textarea} ${block.type === "code" ? styles.code : ""} ${block.type === "math" ? styles.code : ""}`}
-									value={block.text ?? (block.rows ? blockMarkdown(block) : block.src ? `![](${block.src})` : "")}
-									placeholder={index === 0 ? PLACEHOLDER : undefined}
-									rows={1}
-									spellCheck
-									onPointerDown={stopPointer}
-									onFocus={() => { setFocused(index); setFocusedItem(0); }}
-									onBlur={() => { setFocused(null); setSlash(null); setWiki(null); setSelectionActive(false); }}
-									onChange={(event) => updateBlock(index, event.target.value)}
-									onKeyDown={(event) => onKeyDown(event, index)}
-									onSelect={onSelect}
-									onPaste={(event) => { void onPaste(event); }}
-								/>
+								<div className={styles.textareaWrap}>
+									<InlineOverlay text={blockRawText(block)} />
+									<textarea
+										data-editor-key={refKey(index)}
+										ref={(element) => { textareas.current.set(refKey(index), element); }}
+										className={`${styles.textarea} ${styles.textareaRaw} ${block.type === "code" ? styles.code : ""} ${block.type === "math" ? styles.code : ""}`}
+										value={blockRawText(block)}
+										placeholder={index === 0 ? PLACEHOLDER : undefined}
+										rows={1}
+										spellCheck
+										onPointerDown={stopPointer}
+										onFocus={() => { setFocused(index); setFocusedItem(0); }}
+										onBlur={() => { setFocused(null); setSlash(null); setWiki(null); setSelectionActive(false); }}
+										onChange={(event) => updateBlock(index, event.target.value)}
+										onKeyDown={(event) => onKeyDown(event, index)}
+										onSelect={onSelect}
+										onPaste={(event) => { void onPaste(event); }}
+									/>
+								</div>
 							) : (
-								<div className={`${styles.rendered} ${block.type === "table" ? styles.tableBlock : ""} ${block.type === "image" ? styles.imageBlock : ""}`}>
+								<div
+									className={`${styles.rendered} ${block.type === "table" ? styles.tableBlock : ""} ${block.type === "image" ? styles.imageBlock : ""}`}
+									data-focus-block={index}
+									tabIndex={0}
+									aria-label={`Edit block ${index + 1}`}
+									onClick={() => {
+										if (isDivider) return;
+										setFocused(index);
+										focusKey(refKey(index, list ? 0 : undefined));
+									}}
+									onKeyDown={(event) => {
+										if (isDivider) return;
+										if (event.key === "Enter" || event.key === " ") {
+											event.preventDefault();
+											setFocused(index);
+											focusKey(refKey(index, list ? 0 : undefined));
+										}
+									}}
+								>
 									{rendered(block)}
 								</div>
 							)}
@@ -905,31 +1008,33 @@ export function MarkdownEditor({
 
 			<div className={styles.footer}>
 				<div className={styles.status} aria-live="polite">
+					{notice && <span className={styles.notice}>{notice}</span>}
 					{status === "saving" && <span>Saving…</span>}
 					{status === "saved" && <span>Saved</span>}
 					{status === "error" && (
 						<>
 							<span>Could not save — retry</span>
-							<button type="button" className={styles.retry} onPointerDown={stopPointer} onClick={() => onSave?.()}>Retry</button>
+							<button type="button" className={styles.retry} onPointerDown={keepFocusOnPointerDown} onClick={() => onSave?.()}>Retry</button>
 						</>
 					)}
 				</div>
-				<div className={styles.count}>{words} words{compact ? "" : ` · ${blocks.length} blocks`}</div>
-				{!compact && (
-					<div className={styles.outline} aria-label="Headings">
-						{headings.map(({ block, index }) => (
-							<button
-								key={index}
-								type="button"
-								className={`${styles.outlineItem} ${block.type === "h2" ? styles.outlineSub : ""}`}
-								onPointerDown={stopPointer}
-								onClick={() => document.getElementById(`note-block-${subjectId}-${index}`)?.scrollIntoView({ block: "start" })}
-							>
+				<div className={styles.count}>
+					<span>{words} words</span>
+					<span className={styles.blockCount}> · {blocks.length} blocks</span>
+				</div>
+				<div className={styles.outline} aria-label="Headings">
+					{headings.map(({ block, index }) => (
+						<button
+							key={index}
+							type="button"
+							className={`${styles.outlineItem} ${block.type === "h2" ? styles.outlineSub : ""}`}
+							onPointerDown={keepFocusOnPointerDown}
+							onClick={() => document.getElementById(`note-block-${subjectId}-${index}`)?.scrollIntoView({ block: "start" })}
+						>
 								{block.text || "Untitled"}
 							</button>
 						))}
-					</div>
-				)}
+				</div>
 			</div>
 		</div>
 	);

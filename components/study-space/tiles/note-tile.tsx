@@ -65,7 +65,7 @@ export function wikiTileRef(
 	};
 }
 
-export function NoteTile({ tile, setState, openTile, subject }: TileComponentProps) {
+export function NoteTile({ tile, setState, openTile, library }: TileComponentProps) {
 	const [markdown, setMarkdown] = useState<string>(() => readDraft(tile.state));
 	const [status, setStatus] = useState<SaveStatus>("idle");
 	const [notice, setNotice] = useState("");
@@ -78,8 +78,7 @@ export function NoteTile({ tile, setState, openTile, subject }: TileComponentPro
 	const timer = useRef<number | undefined>(undefined);
 	const noticeTimer = useRef<number | undefined>(undefined);
 
-	const library = subject as unknown as { library?: Library } | undefined;
-	const candidates = useMemo(() => noteWikiCandidates(library?.library, tile.subjectId), [library?.library, tile.subjectId]);
+	const candidates = useMemo(() => noteWikiCandidates(library, tile.subjectId), [library, tile.subjectId]);
 
 	const setNoticeFor = useCallback((message: string) => {
 		setNotice(message);
@@ -180,8 +179,7 @@ export function NoteTile({ tile, setState, openTile, subject }: TileComponentPro
 	}, [candidates, openTile]);
 
 	return (
-		<div className={styles.editor} data-testid="note-editor" onPointerDown={(event) => event.stopPropagation()}>
-			{notice && <span className={styles.srOnly} role="status">{notice}</span>}
+		<div className={styles.editor} onPointerDown={(event) => event.stopPropagation()}>
 			<MarkdownEditor
 				value={markdown}
 				onChange={commit}
@@ -190,6 +188,7 @@ export function NoteTile({ tile, setState, openTile, subject }: TileComponentPro
 				onImagePaste={onImagePaste}
 				library={candidates}
 				status={status}
+				notice={notice}
 				onSave={() => { void saveNow(); }}
 				compact
 			/>

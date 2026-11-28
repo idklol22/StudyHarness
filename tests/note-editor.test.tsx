@@ -1,12 +1,13 @@
-/** 01-T145 — the shared live-preview Markdown editor: pure seams + SSR. */
+/** 01-T145 — the shared live-preview Markdown editor: pure seams + SSR + interactions. */
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { registerHooks } from "node:module";
-import React from "react";
+import React, { act, createElement, type KeyboardEvent } from "react";
 (globalThis as Record<string, unknown>).React = React;
-import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { readFileSync } from "node:fs";
+import { parseHTML } from "linkedom";
+import type { Root } from "react-dom/client";
 import {
 	applySlashCommand,
 	blocksToMarkdown,
@@ -17,6 +18,7 @@ import {
 	reorderBlocks,
 	resolveWikiLink,
 	SLASH_COMMANDS,
+	type Library,
 	type MarkdownBlock,
 	type TileRef,
 	type WikiCandidate,
@@ -36,7 +38,8 @@ registerHooks({
 	},
 });
 
-const { MarkdownEditor } = await import("../components/study-space/tiles/note-editor.tsx");
+const editorModule = await import("../components/study-space/tiles/note-editor.tsx");
+const { MarkdownEditor, blockFromRawText, blockRawText, keepFocusOnPointerDown } = editorModule;
 const { NoteTile } = await import("../components/study-space/tiles/note-tile.tsx");
 const { MaterialReader } = await import("../components/study/material-reader.tsx");
 
@@ -60,6 +63,22 @@ const library: WikiCandidate[] = [
 	{ id: "m1", fileName: "Linear Algebra.md", title: "Vectors", subjectId: "s1" },
 	{ id: "m2", fileName: "lecture.pdf", subjectId: "s1" },
 ];
+
+const noteLibrary: Library = {
+	version: 1,
+	subjects: [], topics: [],
+	materials: [{
+		id: "m1",
+		sha256: "a".repeat(64),
+		fileName: "Linear Algebra.md",
+		pageCount: 1,
+		bytes: 100,
+		scope: { subjectId: "s1" },
+		addedAt: "2026-01-01T00:00:00Z",
+		kind: "text",
+		meta: { title: "Vectors" },
+	}],
+};
 
 describe("block round-trips (all 13 types)", () => {
 	it("serializes and parses every block type byte-for-byte", () => {
@@ -205,10 +224,228 @@ describe("wrappers still render", () => {
 		assert.match(html, /First heading/);
 	});
 
+	it("a tile with a library renders a resolved wiki chip", () => {
+		const tile: TileRef = {
+			id: "note-1", kind: "note", subjectId: "s1", title: "My note",
+			state: { markdown: "See [[Linear Algebra]] for details." },
+		};
+		const html = renderToStaticMarkup(createElement(NoteTile, {
+			tile, focused: false, setState() {}, openTile() {}, library: noteLibrary,
+		}));
+		assert.match(html, /data-wiki-link="Linear Algebra"/);
+	});
+
 	it("the material reader renders its loading state", () => {
 		const html = renderToStaticMarkup(createElement(MaterialReader, {
 			subjectId: "s1", materialId: "m1",
 		}));
 		assert.match(html, /Loading/);
+	});
+});
+
+describe("rendered blocks stay intact and callouts carry their tone", () => {
+	const noop = () => {};
+	const render = (value: string) => renderToStaticMarkup(createElement(MarkdownEditor, {
+		value, onChange: noop, subjectId: "s1", onWikiLink: noop,
+		onImagePaste: async () => null, library, status: "idle",
+	}));
+
+	it("does not chip wiki syntax inside code, math, tables or images", () => {
+		const html = render([
+			"```",
+			"[[Linear Algebra]]",
+			"```",
+			"",
+			"$$",
+			"[[Linear Algebra]]",
+			"$$",
+			"",
+			"| A | B |",
+			"| --- | --- |",
+			"| [[Linear Algebra]] | two |",
+			"",
+			"![Diagram](image.png)",
+		].join("\n"));
+		assert.doesNotMatch(html, /data-wiki-link=/, "structural Markdown stays whole");
+		assert.match(html, /\[\[Linear Algebra\]\]/);
+	});
+
+	it("renders a toned callout with an icon inside the editor", () => {
+		const html = render("> [!warning] Careful");
+		assert.match(html, /data-testid="editor-callout"/);
+		assert.match(html, /data-callout-tone="warning"/);
+	});
+
+	it("keeps the block count and heading outline in the tile markup", () => {
+		const tile: TileRef = {
+			id: "note-1", kind: "note", subjectId: "s1", title: "My note",
+			state: { markdown: "# First heading\n\nSome prose." },
+		};
+		const html = renderToStaticMarkup(createElement(NoteTile, {
+			tile, focused: false, setState() {}, openTile() {},
+		}));
+		assert.match(html, /2 blocks/);
+		assert.match(html, /aria-label="Headings"/);
+		assert.match(html, /First heading/);
+	});
+
+	it("resolves tile wiki chips from the library threaded through the slot", () => {
+		const tile: TileRef = {
+			id: "note-1", kind: "note", subjectId: "s1", title: "My note",
+			state: { markdown: "[[Vectors]]" },
+		};
+		const html = renderToStaticMarkup(createElement(NoteTile, {
+			tile, focused: false, setState() {}, openTile() {}, library: noteLibrary,
+		}));
+		assert.match(html, /data-wiki-link="Vectors"/);
+	});
+});
+
+describe("structural block edits reach the saved Markdown", () => {
+	it("re-parses raw table text before serializing", () => {
+		const table = allBlocks.find((block) => block.type === "table")!;
+		const edited = blockFromRawText(table, "| A | B |\n| --- | --- |\n| x | y |");
+		assert.deepEqual(edited.rows, [["A", "B"], ["x", "y"]]);
+		const markdown = blocksToMarkdown([edited]);
+		assert.match(markdown, /\| x \| y \|/);
+		assert.deepEqual(markdownToBlocks(markdown)[0], { type: "table", rows: [["A", "B"], ["x", "y"]] });
+	});
+
+	it("re-parses raw image text before serializing", () => {
+		const image = allBlocks.find((block) => block.type === "image")!;
+		const edited = blockFromRawText(image, "![New alt](/uploads/pasted.png)");
+		assert.equal(edited.alt, "New alt");
+		assert.equal(edited.src, "/uploads/pasted.png");
+		assert.equal(blocksToMarkdown([edited]), "![New alt](/uploads/pasted.png)");
+	});
+
+	it("shows the canonical raw source when a structural block is focused", () => {
+		const table = allBlocks.find((block) => block.type === "table")!;
+		assert.equal(blockRawText(table), "| A | B |\n| --- | --- |\n| one | two |");
+		const image = allBlocks.find((block) => block.type === "image")!;
+		assert.equal(blockRawText(image), "![Diagram](/api/study/note-image/abc)");
+	});
+
+	it("toolbar pointerdown keeps focus on the textarea", () => {
+		let prevented = 0;
+		let stopped = 0;
+		const event = {
+			preventDefault: () => { prevented++; },
+			stopPropagation: () => { stopped++; },
+		} as unknown as Parameters<typeof keepFocusOnPointerDown>[0];
+		keepFocusOnPointerDown(event);
+		assert.equal(prevented, 1);
+		assert.equal(stopped, 1);
+	});
+});
+
+/** Mounted events: linkedom + React's `act` cover click-to-focus and toolbar
+ *  focus preservation, which SSR markup alone cannot verify. */
+describe("mounted editor interactions", () => {
+	const dom = parseHTML("<html><body></body></html>");
+	const globals = globalThis as Record<string, unknown>;
+	const previous = new Map<string, PropertyDescriptor | undefined>();
+	let createRoot: typeof import("react-dom/client").createRoot;
+	let root: Root;
+	let host: HTMLElement;
+	let latest: string;
+	let escaped: number;
+
+	before(async () => {
+		for (const [key, value] of Object.entries({
+			window: dom.window,
+			document: dom.document,
+			navigator: globals.navigator ?? { userAgent: "", platform: "" },
+			HTMLElement: dom.window.HTMLElement,
+			IS_REACT_ACT_ENVIRONMENT: true,
+			requestAnimationFrame: (callback: FrameRequestCallback) => { callback(0); return 0; },
+		})) {
+			previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+			Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+		}
+		({ createRoot } = await import("react-dom/client"));
+	});
+
+	after(() => {
+		for (const [key, descriptor] of previous) {
+			if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+			else delete globals[key];
+		}
+	});
+
+	function mount(markdown: string) {
+		latest = markdown;
+		escaped = 0;
+		host = document.createElement("div");
+		document.body.append(host);
+		root = createRoot(host);
+		const element = createElement("div", {
+			onKeyDown: (_event: KeyboardEvent) => { escaped++; },
+		}, createElement(MarkdownEditor, {
+			value: markdown,
+			onChange: (next: string) => { latest = next; },
+			subjectId: "s1",
+			onWikiLink: () => {},
+			onImagePaste: async () => null,
+			library,
+			status: "idle" as const,
+		}));
+		act(() => { root.render(element); });
+	}
+
+	function find(selector: string): HTMLElement {
+		const element = document.querySelector<HTMLElement>(selector);
+		assert.ok(element, selector);
+		return element;
+	}
+
+	function fire(target: HTMLElement, type: string) {
+		const event = new dom.window.Event(type, { bubbles: true, cancelable: true });
+		act(() => { target.dispatchEvent(event); });
+		return event;
+	}
+
+	/** linkedom keeps React's value in `defaultValue`, so mirror it to `value`. */
+	function focusedTextarea(): HTMLTextAreaElement {
+		const textarea = find('[data-editor-key="b0"]') as HTMLTextAreaElement;
+		if (!textarea.value) textarea.value = textarea.defaultValue;
+		return textarea;
+	}
+
+	afterEach(() => {
+		act(() => { root.unmount(); });
+		host.remove();
+	});
+
+	it("clicking a rendered block opens its raw textarea", () => {
+		mount("Hello world");
+		assert.equal(document.querySelector('[data-editor-key="b0"]'), null);
+		fire(find('[data-focus-block="0"]'), "click");
+		assert.equal(focusedTextarea().value, "Hello world");
+		assert.ok(document.querySelector('[data-inline-overlay="true"]'), "marker overlay is rendered");
+	});
+
+	it("toolbar buttons keep the selection and wrap it", () => {
+		mount("Hello world");
+		fire(find('[data-focus-block="0"]'), "click");
+		const textarea = focusedTextarea();
+		Object.defineProperty(textarea, "selectionStart", { value: 0, configurable: true });
+		Object.defineProperty(textarea, "selectionEnd", { value: 5, configurable: true });
+		Object.defineProperty(textarea, "setSelectionRange", { value: () => {}, configurable: true });
+		const bold = find('[aria-label="Bold"]');
+		const pointerDown = fire(bold, "pointerdown");
+		assert.equal(pointerDown.defaultPrevented, true, "the button does not take focus from the textarea");
+		fire(bold, "click");
+		assert.equal(latest, "**Hello** world");
+	});
+
+	it("Escape closes editor state without cancelling the reader's edit mode", () => {
+		mount("Hello world");
+		fire(find('[data-focus-block="0"]'), "click");
+		const escape = new dom.window.Event("keydown", { bubbles: true, cancelable: true });
+		Object.assign(escape, { key: "Escape" });
+		act(() => { find('[aria-label="Bold"]').dispatchEvent(escape); });
+		assert.equal(escape.defaultPrevented, true);
+		assert.equal(escaped, 0, "the parent handler never sees the Escape");
 	});
 });
