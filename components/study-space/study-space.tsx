@@ -26,7 +26,8 @@ import {
 	readStudySpace,
 	readingOrder,
 	rowPageScroll,
-	scrollDeltaFor,
+	rowPagingIndex,
+	rowsOf,
 	STUDY_SPACE_STORAGE_KEY,
 	studySpaceActionForWorkspace,
 	studySpaceReducer,
@@ -44,6 +45,7 @@ import {
 	writeWorkflowState,
 	zoomStepFromPinch,
 	columnTileIds,
+	rowForTile,
 	eventBinding,
 	type AskAboutDetail,
 	type Column,
@@ -996,16 +998,17 @@ export function StudySpace() {
 		const focused = current.focusedTileId;
 		const column = focused ? current.columns.find((c) => columnTileIds(c).includes(focused)) : undefined;
 		if (action === "ws-scroll-prev" || action === "ws-scroll-next") {
-			const area = document.querySelector<HTMLElement>('[data-testid="study-strip"]');
+			const direction = action === "ws-scroll-next" ? 1 : -1;
+			// Page the strip of the focused tile's OWN row. The old base-row-only
+			// query paged row 1 while the keyboard focus sat in row 2.
+			const rowId = focused ? rowForTile(current, focused) : rowsOf(current)[0]!.id;
+			const area = document.querySelector<HTMLElement>(`[data-dnd-strip][data-row-id="${rowId}"]`);
 			if (!area) return;
-			const slot = area.querySelector<HTMLElement>("[data-column-id]");
+			const index = rowPagingIndex(current, rowId, direction);
+			const slot = index >= 0
+				? area.querySelectorAll<HTMLElement>("[data-column-id]")[index] ?? null : null;
 			const width = slot?.getBoundingClientRect().width ?? area.clientWidth;
-			const index = scrollDeltaFor(current, action === "ws-scroll-next" ? 1 : -1);
-			// `index` is the target column the pure rule computed; the DOM
-			// scroller itself advances one measured column width.
-			void index;
-			area.scrollLeft = rowPageScroll(area.scrollLeft, area.scrollWidth, area.clientWidth, width,
-				action === "ws-scroll-next" ? 1 : -1);
+			area.scrollLeft = rowPageScroll(area.scrollLeft, area.scrollWidth, area.clientWidth, width, direction);
 			return;
 		}
 		if (action === "ws-new-chat") {

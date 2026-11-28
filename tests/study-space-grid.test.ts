@@ -21,6 +21,7 @@ import {
 	nextRowId,
 	pruneEmptyRows,
 	rowForTile,
+	rowPagingIndex,
 	rowsOf,
 } from "../src/core/study-space/grid.ts";
 import { overviewBoxes, overviewTarget, type OverviewColumnBox } from "../src/core/study-space/overview.ts";
@@ -347,5 +348,24 @@ describe("overview row drops and persistence", () => {
 		const errors = assertLayoutInvariant(s);
 		assert.ok(errors.some((error) => error.includes("duplicate row id")));
 		assert.ok(errors.some((error) => error.includes("unknown rowId")));
+	});
+});
+
+describe("row-aware horizontal paging", () => {
+	it("pages among the focused row's own columns", () => {
+		const s = stateOf(
+			[{ id: "row-1" }, { id: "row-2" }],
+			[
+				col("col-1", ["a"], "row-1"), col("col-2", ["b"], "row-1"), col("col-3", ["c"], "row-1"),
+				col("col-4", ["d"], "row-2"), col("col-5", ["e"], "row-2"),
+			],
+			["a", "b", "c", "d", "e"],
+			"e", // focused in the SECOND row
+		);
+		assert.equal(rowForTile(s, "e"), "row-2");
+		assert.equal(rowPagingIndex(s, "row-2", 1), 1, "row 2 advances within its two columns");
+		assert.equal(rowPagingIndex(s, "row-2", -1), 0);
+		assert.equal(rowPagingIndex(s, "row-1", 1), 0, "row 1 starts from its own focus, not row 2's");
+		assert.equal(rowPagingIndex(s, "row-3", 1), -1, "unknown rows have no slot");
 	});
 });

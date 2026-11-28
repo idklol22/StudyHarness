@@ -97,6 +97,20 @@ export function columnsInRow(state: StudySpaceState, rowId: string): Column[] {
 	return state.columns.filter((column) => rowIdOfColumn(column) === id);
 }
 
+/**
+ * Which column of ONE ROW a paging chord targets. Unlike the legacy global
+ * `scrollDeltaFor`, the focus is matched against this row's columns only, so a
+ * second row pages among its own windows instead of the base row's.
+ */
+export function rowPagingIndex(state: StudySpaceState, rowId: string, direction: -1 | 1): number {
+	const columns = columnsInRow(state, rowId);
+	if (!columns.length) return -1;
+	const focused = state?.focusedTileId;
+	const at = focused ? columns.findIndex((column) => tilesOfColumn(column).includes(focused)) : -1;
+	const base = at < 0 ? (direction === 1 ? -1 : columns.length) : at;
+	return Math.max(0, Math.min(columns.length - 1, base + direction));
+}
+
 /** Row of the tile, or of the float's origin column; base row when unknown. */
 export function rowForTile(state: StudySpaceState, id: string): string {
 	if (!state || !id) return BASE_ROW_ID;
