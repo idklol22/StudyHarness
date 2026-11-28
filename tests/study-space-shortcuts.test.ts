@@ -2,8 +2,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-	COLUMN_CYCLE,
+	columnTileIds, COLUMN_MIN_WIDTH,
 	emptyStudySpace,
+	FLOATING_MIN_HEIGHT,
+	FLOATING_MIN_WIDTH,
 	SPLIT_MAX,
 	SPLIT_MIN,
 	studySpaceReducer,
@@ -30,9 +32,12 @@ const tile = (id: string, extra: Partial<TileRef> = {}): TileRef => ({
 	...extra,
 });
 
-const col = (id: string, tileIds: string[], width: Column["width"] = "full", split = 0.5): Column => ({
-	id, width, tileIds, split,
-});
+const col = (id: string, tileIds: string[], width: Column["width"] = "full", split = 0.5): Column => {
+	const groups = tileIds.length
+		? [{ id: `g-${id}`, tabIds: [...tileIds], activeTabId: tileIds[0]! }]
+		: [];
+	return { id, width, groups, split };
+};
 
 const state = (columns: Column[], tiles: TileRef[], focusedTileId: string | null = null): StudySpaceState => ({
 	columns,
@@ -128,29 +133,51 @@ describe("studySpaceActionForWorkspace — float / dock", () => {
 });
 
 describe("studySpaceActionForWorkspace — sizing", () => {
-	it("grow/shrink width cycles the focused column one step in COLUMN_CYCLE", () => {
-		const s = base(); // col-2 is "half"
+	it("grow/shrink width nudges the focused column by 40 exact pixels", () => {
+		const s = base(); // col-2 is "half" → measured 594px on the 1200px nominal strip
 		assert.deepEqual(studySpaceActionForWorkspace("ws-grow-width", s), {
-			type: "resizeColumn", columnId: "col-2", width: COLUMN_CYCLE[COLUMN_CYCLE.indexOf("half") + 1],
+			type: "setColumnPxWidth", columnId: "col-2", width: 634,
 		});
 		assert.deepEqual(studySpaceActionForWorkspace("ws-shrink-width", s), {
-			type: "resizeColumn", columnId: "col-2", width: COLUMN_CYCLE[COLUMN_CYCLE.indexOf("half") - 1],
+			type: "setColumnPxWidth", columnId: "col-2", width: 554,
 		});
+		assert.deepEqual(studySpaceActionForWorkspace("ws-grow-width", {
+			...s,
+			columns: s.columns.map((column, index) => index === 1 ? { ...column, pxWidth: 500 } : column),
+		}), { type: "setColumnPxWidth", columnId: "col-2", width: 540 });
+		assert.deepEqual(studySpaceActionForWorkspace("ws-grow-width", {
+			...s,
+			floating: {
+				f: {
+					x: 40, y: 40, width: 400, height: 300, z: 1,
+					originColumnId: "col-2", index: 0,
+				},
+			},
+			tiles: { ...s.tiles, f: { id: "f", kind: "pdf", subjectId: "s1", title: "F" } },
+			focusedTileId: "f",
+		}), { type: "resizeFloat", id: "f", edge: "e", dx: 40, dy: 0 });
 	});
 
-	it("grow/shrink height changes the split only for a two-tile column, clamped", () => {
-		const two = state([col("col-1", ["a", "b"], "full", 0.5)], [tile("a"), tile("b")], "a");
+	it("grow/shrink height changes the split only for a two-group column, clamped", () => {
+		const twoGroups = (split: number): Column => ({
+			id: "col-1", width: "full", split,
+			groups: [
+				{ id: "g-a", tabIds: ["a"], activeTabId: "a" },
+				{ id: "g-b", tabIds: ["b"], activeTabId: "b" },
+			],
+		});
+		const two = state([twoGroups(0.5)], [tile("a"), tile("b")], "a");
 		assert.deepEqual(studySpaceActionForWorkspace("ws-grow-height", two), {
 			type: "setSplit", columnId: "col-1", split: 0.55,
 		});
 		assert.deepEqual(studySpaceActionForWorkspace("ws-shrink-height", two), {
 			type: "setSplit", columnId: "col-1", split: 0.45,
 		});
-		const nearMax = { ...two, columns: [col("col-1", ["a", "b"], "full", SPLIT_MAX)] };
+		const nearMax = { ...two, columns: [twoGroups(SPLIT_MAX)] };
 		assert.deepEqual(studySpaceActionForWorkspace("ws-grow-height", nearMax), {
 			type: "setSplit", columnId: "col-1", split: SPLIT_MAX,
 		});
-		const nearMin = { ...two, columns: [col("col-1", ["a", "b"], "full", SPLIT_MIN)] };
+		const nearMin = { ...two, columns: [twoGroups(SPLIT_MIN)] };
 		assert.deepEqual(studySpaceActionForWorkspace("ws-shrink-height", nearMin), {
 			type: "setSplit", columnId: "col-1", split: SPLIT_MIN,
 		});
@@ -165,14 +192,14 @@ describe("studySpaceActionForWorkspace — sizing", () => {
 });
 
 describe("studySpaceActionForWorkspace — tabs, stack, split, shell actions", () => {
-	it("prev/next tab focuses the other tile of a two-tile stack, no-op otherwise", () => {
+	it("prev/next tab cycles the tabs of a two-tile group, no-op otherwise", () => {
 		const two = state([col("col-1", ["a", "b"])], [tile("a"), tile("b")], "a");
-		assert.deepEqual(studySpaceActionForWorkspace("ws-prev-tab", two), { type: "focus", id: "b" });
-		assert.deepEqual(studySpaceActionForWorkspace("ws-next-tab", two), { type: "focus", id: "b" });
+		assert.deepEqual(studySpaceActionForWorkspace("ws-prev-tab", two), { type: "setActiveTab", groupId: "g-col-1", tabId: "b" });
+		assert.deepEqual(studySpaceActionForWorkspace("ws-next-tab", two), { type: "setActiveTab", groupId: "g-col-1", tabId: "b" });
 		assert.deepEqual(studySpaceActionForWorkspace("ws-next-tab", { ...two, focusedTileId: "b" }), {
-			type: "focus", id: "a",
+			type: "setActiveTab", groupId: "g-col-1", tabId: "a",
 		});
-		assert.equal(studySpaceActionForWorkspace("ws-prev-tab", base()), null, "single-tile column is a no-op");
+		assert.equal(studySpaceActionForWorkspace("ws-prev-tab", base()), null, "single-tile group is a no-op");
 	});
 
 	it("stack onto the previous tile in reading order; split the focused tile", () => {
@@ -215,10 +242,10 @@ describe("follow-up helpers", () => {
 		assert.equal(next.tiles.c, s.tiles.c, "parent stays open and unchanged");
 		assert.equal(next.tiles.child?.state?.parentTileId, "c");
 		assert.equal(next.tiles.child?.state?.selection, "hello");
-		assert.equal(next.columns[1]!.tileIds.includes("c"), true);
-		assert.equal(next.columns[2]!.tileIds.includes("child"), true, "new column directly right of the parent");
-		const columnIndex = next.columns.findIndex((column) => column.tileIds.includes("child"));
-		assert.equal(next.columns[columnIndex - 1]!.tileIds.includes("c"), true);
+		assert.equal(columnTileIds(next.columns[1]!).includes("c"), true);
+		assert.equal(columnTileIds(next.columns[2]!).includes("child"), true, "new column directly right of the parent");
+		const columnIndex = next.columns.findIndex((column) => columnTileIds(column).includes("child"));
+		assert.equal(columnTileIds(next.columns[columnIndex - 1]!).includes("c"), true);
 	});
 
 	it("caps depth at 3, ignores self-parents and walks the chain for cycles", () => {
@@ -250,21 +277,27 @@ describe("float constants", () => {
 		assert.equal(frame.originColumnId, "col-2");
 		assert.equal(frame.index, 0);
 		assert.ok(Number.isFinite(frame.x) && Number.isFinite(frame.y));
-		assert.ok(frame.width >= 200 && frame.height >= 120);
+		assert.ok(frame.width >= FLOATING_MIN_WIDTH && frame.height >= FLOATING_MIN_HEIGHT);
 	});
 });
 
 describe("registry parity", () => {
 	it("every workspace action has a pure mapping entry (new-chat/note deliberately null)", () => {
-		// A two-tile focused column keeps every sizing/stack chord live.
-		const s = state([col("col-1", ["a", "b"], "half")], [tile("a"), tile("b"), tile("c")], "b");
+		// Two groups (the first holding two tabs) keep every sizing/stack/tab chord live.
+		const s = state([{
+			id: "col-1", width: "half", split: 0.5,
+			groups: [
+				{ id: "g-1", tabIds: ["a", "b"], activeTabId: "a" },
+				{ id: "g-2", tabIds: ["c"], activeTabId: "c" },
+			],
+		}], [tile("a"), tile("b"), tile("c")], "b");
 		for (const def of KEYBOARD_ACTIONS) {
 			if (def.scope !== "workspace" || def.displayOnly) continue;
 			const result = studySpaceActionForWorkspace(def.id, s);
 			if (def.id === "ws-new-chat" || def.id === "ws-new-note" || def.id.startsWith("ws-scroll-")) {
 				assert.equal(result, null, def.id);
-			} else if (/^ws-focus-[3-9]$/.test(def.id)) {
-				assert.equal(result, null, `${def.id} is out of range for four tiles`);
+			} else if (/^ws-focus-[4-9]$/.test(def.id)) {
+				assert.equal(result, null, `${def.id} is out of range for three tiles`);
 			} else {
 				assert.notEqual(result, null, `${def.id} must map to an action`);
 			}

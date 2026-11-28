@@ -11,12 +11,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, CSSProperties } from "react";
 import {
-	COLUMN_FRACTIONS,
+	fillStripWidths,
+	FALLBACK_STRIP_WIDTH,
+	OVERVIEW_CARD_HEIGHT,
 	overviewBoxes,
 	overviewScale,
 	overviewTarget,
 	studySpaceOverviewDropAction,
-	type Column,
 	type OverviewColumnBox,
 	type OverviewDrop,
 	type StudySpaceAction,
@@ -30,6 +31,8 @@ export interface OverviewProps {
 	onDispatch: (action: StudySpaceAction) => void;
 	/** The strip pane; the strip itself is queried from it for scroll-into-view. */
 	stripPaneRef: React.RefObject<HTMLElement | null>;
+	/** Authoritative visible strip width (test seam / shared shell measurement). */
+	stripWidth?: number;
 }
 
 interface CardGesture {
@@ -52,7 +55,6 @@ interface Marker {
 
 const DRAG_THRESHOLD = 5;
 const GAP = 12;
-const MIN_CARD_WIDTH = 120;
 const FALLBACK_TILE_WIDTH = 480;
 const FALLBACK_TILE_HEIGHT = 400;
 
@@ -64,20 +66,13 @@ function resolveStrip(pane: HTMLElement | null): HTMLElement | null {
 	return pane?.querySelector<HTMLElement>('[data-testid="study-strip"]') ?? null;
 }
 
-/** Effective unscaled card width, identical to `overviewBoxes`. */
-function cardWidth(column: Column | undefined, tileWidth: number): number {
-	const fraction = column ? COLUMN_FRACTIONS[column.width] : 1;
-	return Math.max(MIN_CARD_WIDTH, tileWidth * fraction);
-}
-
 /**
  * Marker coordinates live in the SAME unscaled content plane as the cards:
  * the marker is a sibling inside the scaled `overviewContent` element.
  */
-/** Bottom of a column card, from the last tile (empty columns still have a stub). */
-function boxHeight(box: OverviewColumnBox): number {
-	const last = box.tiles[box.tiles.length - 1];
-	return last ? last.y + last.h : 90;
+/** Every group card is the same fixed height: label + tab row + padding. */
+function boxHeight(_box: OverviewColumnBox): number {
+	return OVERVIEW_CARD_HEIGHT;
 }
 
 function markerFor(drop: OverviewDrop, boxes: readonly OverviewColumnBox[]): Marker | null {
@@ -91,14 +86,15 @@ function markerFor(drop: OverviewDrop, boxes: readonly OverviewColumnBox[]): Mar
 	}
 	if (drop.type === "tile") {
 		const box = boxes.find((candidate) => candidate.columnId === drop.columnId);
-		const tile = box?.tiles.find((candidate) => candidate.tileId === drop.tileId);
-		if (!box || !tile) return null;
+		const tab = box?.tiles.find((candidate) => candidate.tileId === drop.tileId);
+		if (!box || !tab) return null;
 		return {
 			kind: "tile",
-			x: box.x,
-			y: drop.edge === "before" ? tile.y : tile.y + tile.h,
-			w: box.w,
-			h: 1,
+			// A thin vertical line on the tab's leading/trailing edge.
+			x: box.x + tab.x + (drop.edge === "after" ? tab.w : 0),
+			y: tab.y,
+			w: 2,
+			h: tab.h,
 		};
 	}
 	return null;
@@ -120,16 +116,28 @@ function scrollFocusedIntoView(strip: HTMLElement | null, id: string): void {
 	}
 }
 
-export function Overview({ state, onDispatch, stripPaneRef }: OverviewProps) {
+export function Overview({ state, onDispatch, stripPaneRef, stripWidth: measuredWidth }: OverviewProps) {
 	const surfaceRef = useRef<HTMLDivElement | null>(null);
 	const gesture = useRef<CardGesture | null>(null);
 	const [drag, setDrag] = useState<{ id: string; title: string; x: number; y: number } | null>(null);
 	const [drop, setDrop] = useState<OverviewDrop>({ type: "empty" });
-	const [viewportWidth, setViewportWidth] = useState(0);
+	const [internalWidth, setInternalWidth] = useState(FALLBACK_STRIP_WIDTH);
+	// The shell measures once and shares it; standalone use measures here.
+	const stripWidth = typeof measuredWidth === "number" && Number.isFinite(measuredWidth)
+		? measuredWidth
+		: internalWidth;
 
 	const measure = useCallback(() => {
 		const strip = resolveStrip(stripPaneRef.current);
-		if (strip) setViewportWidth(strip.clientWidth || 0);
+		if (!strip) return;
+		// Match TileStrip's own measurement: subtract horizontal padding so the
+		// overview cards and the live strip use the same visible width.
+		let pad = 0;
+		if (typeof getComputedStyle === "function") {
+			const cs = getComputedStyle(strip);
+			pad = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+		}
+		setInternalWidth(strip.clientWidth ? strip.clientWidth - pad : FALLBACK_STRIP_WIDTH);
 	}, [stripPaneRef]);
 
 	useEffect(() => {
@@ -144,8 +152,15 @@ export function Overview({ state, onDispatch, stripPaneRef }: OverviewProps) {
 
 	const tileWidth = FALLBACK_TILE_WIDTH;
 	const tileHeight = finite(resolveStrip(stripPaneRef.current)?.clientHeight ?? 0, FALLBACK_TILE_HEIGHT);
-	const boxes = useMemo(() => overviewBoxes(state, tileWidth, tileHeight, GAP), [state, tileHeight]);
-	const scale = overviewScale(tileWidth, viewportWidth || tileWidth);
+	// 02-T141 — the strip's authoritative fill widths drive the overview cards,
+	// so zoomed-out cards match the live strip pixel-for-pixel. Empty columns
+	// are pruned by the store; filter any straggler so no empty card is drawn.
+	const boxes = useMemo(() => {
+		const widths = fillStripWidths(state.columns, stripWidth, GAP);
+		return overviewBoxes(state, tileWidth, tileHeight, GAP, widths)
+			.filter((box) => box.tiles.length > 0);
+	}, [state, tileWidth, tileHeight, stripWidth]);
+	const scale = overviewScale(tileWidth, stripWidth || tileWidth);
 	const marker = drag ? markerFor(drop, boxes) : null;
 
 	/** Convert a viewport point to unscaled overview content coordinates. */
@@ -242,14 +257,14 @@ export function Overview({ state, onDispatch, stripPaneRef }: OverviewProps) {
 			<div ref={surfaceRef} className={styles.overviewSurface}>
 				<div className={styles.overviewContent} style={contentStyle}>
 					{boxes.map((box, index) => {
-						const column = state.columns[index];
-						if (!column) return null;
+						if (box.tiles.length === 0) return null; // never render an empty column card
 						const height = boxHeight(box);
 						return (
 							<div
-								key={box.columnId}
+								key={box.groupId}
 								className={styles.overviewColumn}
 								data-overview-column-id={box.columnId}
+								data-overview-group-id={box.groupId}
 								style={{ width: box.w, height }}
 								onPointerDown={(event) => onCardPointerDown(event, {
 									id: box.columnId, kind: "column", title: `Column ${index + 1}`,
@@ -259,36 +274,38 @@ export function Overview({ state, onDispatch, stripPaneRef }: OverviewProps) {
 								onPointerCancel={onCardPointerUp}
 							>
 								<span className={styles.overviewColumnLabel}>Column {index + 1}</span>
-								{box.tiles.map((tileBox) => {
-									const tile: TileRef | undefined = state.tiles[tileBox.tileId];
-									if (!tile) return null;
-									return (
-										<div
-											key={tile.id}
-											className={`${styles.overviewTile} ${focused === tile.id ? styles.overviewTileFocused : ""}`}
-											data-overview-tile-id={tile.id}
-											style={{ top: tileBox.y, height: tileBox.h, left: 0, width: cardWidth(column, tileWidth) }}
-											onPointerDown={(event) => onCardPointerDown(event, {
-												id: tile.id, kind: "tile", title: tile.title,
-											})}
-											onPointerMove={onCardPointerMove}
-											onPointerUp={onCardPointerUp}
-											onPointerCancel={onCardPointerUp}
-										>
-											<span className={styles.overviewTileTitle} title={tile.title}>{tile.title}</span>
-											<button
-												type="button"
-												className={styles.overviewClose}
-												data-overview-close={tile.id}
-												aria-label={`Close ${tile.title}`}
-												onPointerDown={(event) => event.stopPropagation()}
-												onClick={(event) => { event.stopPropagation(); closeTile(tile.id); }}
+								<div className={styles.overviewTabRow}>
+									{box.tiles.map((tileBox) => {
+										const tile: TileRef | undefined = state.tiles[tileBox.tileId];
+										if (!tile) return null;
+										return (
+											<div
+												key={tile.id}
+												className={`${styles.overviewTile} ${focused === tile.id ? styles.overviewTileFocused : ""}`}
+												data-overview-tile-id={tile.id}
+												style={{ width: tileBox.w, height: tileBox.h }}
+												onPointerDown={(event) => onCardPointerDown(event, {
+													id: tile.id, kind: "tile", title: tile.title,
+												})}
+												onPointerMove={onCardPointerMove}
+												onPointerUp={onCardPointerUp}
+												onPointerCancel={onCardPointerUp}
 											>
-												×
-											</button>
-										</div>
-									);
-								})}
+												<span className={styles.overviewTileTitle} title={tile.title}>{tile.title}</span>
+												<button
+													type="button"
+													className={styles.overviewClose}
+													data-overview-close={tile.id}
+													aria-label={`Close ${tile.title}`}
+													onPointerDown={(event) => event.stopPropagation()}
+													onClick={(event) => { event.stopPropagation(); closeTile(tile.id); }}
+												>
+													×
+												</button>
+											</div>
+										);
+									})}
+								</div>
 							</div>
 						);
 					})}

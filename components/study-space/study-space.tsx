@@ -17,7 +17,9 @@ import {
 	kbdEventForAction,
 	KEYBOARD_ACTIONS,
 	makeTileId,
+	FALLBACK_STRIP_WIDTH,
 	nearestChatTile,
+	newColumnPlacement,
 	openFileOptions,
 	parseAskAboutDetail,
 	readStudySpace,
@@ -30,6 +32,7 @@ import {
 	visibleContext,
 	workspaceActionForBinding,
 	writeStudySpace,
+	columnTileIds,
 	type AskAboutDetail,
 	type Column,
 	type FileEntry,
@@ -137,7 +140,7 @@ export function handleStudySpaceKeyDown(
 		event.preventDefault();
 		event.stopPropagation();
 		const focused = current.focusedTileId;
-		const column = focused ? current.columns.find((candidate) => candidate.tileIds.includes(focused)) : undefined;
+		const column = focused ? current.columns.find((candidate) => columnTileIds(candidate).includes(focused)) : undefined;
 		if (column) dispatch({ type: "cycleWidth", columnId: column.id });
 		return;
 	}
@@ -221,6 +224,25 @@ export function StudySpaceView({
 		followUp: onFollowUp,
 	};
 	const stripPaneRef = useRef<HTMLDivElement | null>(null);
+	// 02-T141 — one authoritative visible-strip width, shared by the strip and
+	// the overview so their column widths (fillStripWidths) always agree.
+	const [stripWidth, setStripWidth] = useState(FALLBACK_STRIP_WIDTH);
+	useEffect(() => {
+		const measure = () => {
+			const strip = stripPaneRef.current?.querySelector<HTMLElement>('[data-testid="study-strip"]');
+			if (!strip) return;
+			const cs = getComputedStyle(strip);
+			const pad = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+			setStripWidth(strip.clientWidth ? strip.clientWidth - pad : FALLBACK_STRIP_WIDTH);
+		};
+		measure();
+		if (typeof ResizeObserver === "undefined") return;
+		const pane = stripPaneRef.current;
+		if (!pane) return;
+		const observer = new ResizeObserver(measure);
+		observer.observe(pane);
+		return () => observer.disconnect();
+	}, []);
 	// T134 — keep the focused tile (notably a freshly opened chat column) in
 	// view. The strip is the horizontal scroller; scrollLeft is the only thing
 	// we touch, so vertical scrolling and the Files rail stay untouched.
@@ -294,6 +316,7 @@ export function StudySpaceView({
 							library={library}
 							pendingColumnId={pendingColumnId}
 							dragging={dragging}
+							stripWidth={stripWidth}
 							onDispatch={onDispatch}
 							onSetState={onSetState}
 							onFocusColumn={onFocusColumn}
@@ -301,7 +324,7 @@ export function StudySpaceView({
 						/>
 					</StudySpaceProvider>
 					{state.overviewOpen && (
-						<Overview state={state} onDispatch={onDispatch} stripPaneRef={stripPaneRef} />
+						<Overview state={state} onDispatch={onDispatch} stripPaneRef={stripPaneRef} stripWidth={stripWidth} />
 					)}
 				</div>
 			</div>
@@ -372,6 +395,28 @@ export function StudySpace() {
 		setState((current) => studySpaceReducer(current, action));
 	}, []);
 
+	/**
+	 * 03-T142 — compute an on-screen insertion slot for a new column from the
+	 * live strip viewport, then reveal it after the store commits. Returns the
+	 * anchor column id (`open` inserts immediately to its right; `undefined`
+	 * means insert at the strip start).
+	 */
+	const measureNewColumn = useCallback((current: StudySpaceState, requestedColumnId?: string) => {
+		const strip = typeof document !== "undefined"
+			? document.querySelector<HTMLElement>('[data-testid="study-strip"]')
+			: null;
+		const view = strip
+			? { scrollLeft: strip.scrollLeft, width: strip.clientWidth, gap: 12 }
+			: { scrollLeft: 0, width: FALLBACK_STRIP_WIDTH, gap: 12 };
+		const placement = newColumnPlacement(current, view, requestedColumnId);
+		return {
+			anchorColumnId: placement.index > 0 ? current.columns[placement.index - 1]?.id : undefined,
+			reveal: () => {
+				if (strip) requestAnimationFrame(() => { strip.scrollLeft = placement.scrollLeft; });
+			},
+		};
+	}, []);
+
 	// Debounced persistence: a change cancels the previous pending write, and
 	// unmount clears the last one.
 	useEffect(() => {
@@ -419,14 +464,22 @@ export function StudySpace() {
 			fileId: entry.id,
 			title: entry.title,
 		};
+		// Ctrl/Cmd+click (new column) uses the pure placement rule so the fresh
+		// column lands fully on-screen next to the visible centre.
+		const options = openFileOptions(Boolean(existing), opts);
+		let columnId = pendingColumnId ?? undefined;
+		let reveal: (() => void) | null = null;
+		if (options.newColumn && !existing) {
+			const placement = measureNewColumn(current, columnId);
+			columnId = placement.anchorColumnId ?? columnId;
+			reveal = placement.reveal;
+		}
 		dispatch({
 			type: "open",
 			tile: ref,
-			opts: {
-				columnId: pendingColumnId ?? undefined,
-				...openFileOptions(Boolean(existing), opts),
-			},
+			opts: { ...options, columnId },
 		});
+		reveal?.();
 		setPendingColumnId(null);
 		if (narrow && !current.filesCollapsed) dispatch({ type: "toggleFilesCollapsed" });
 	}, [dispatch, narrow, pendingColumnId]);
@@ -461,15 +514,21 @@ export function StudySpace() {
 		setChatError(null);
 		// A chat id is a stable tile id: opening the same chat twice focuses it.
 		const ref: TileRef = { kind: "chat", id: `chat_${chatId}`, subjectId: subjectId ?? "", chatId, title: "New chat" };
-		const isNew = !current.tiles[ref.id] && Boolean(opts?.newColumn);
-		// A pending Files-rail target must not steal the column an explicit
-		// "Add chat" action computed from the focused tile.
-		const columnId = opts?.ignorePendingColumn ? opts?.columnId : (pendingColumnId ?? opts?.columnId);
+		const isNew = !current.tiles[ref.id];
+		// A NEW chat always gets its own column; use the pure placement rule so
+		// it lands fully on-screen next to the visible centre.
+		let columnId = opts?.ignorePendingColumn ? opts?.columnId : (pendingColumnId ?? opts?.columnId);
+		let placement: ReturnType<typeof measureNewColumn> | null = null;
+		if (isNew && opts?.newColumn) {
+			placement = measureNewColumn(current, columnId);
+			columnId = placement.anchorColumnId ?? columnId;
+		}
 		dispatch({
 			type: "open",
 			tile: ref,
-			opts: { columnId, newColumn: isNew, focus: opts?.focus },
+			opts: { columnId, newColumn: isNew && Boolean(opts?.newColumn), focus: opts?.focus },
 		});
+		placement?.reveal();
 		// The protected `open` reducer appends a column when no `columnId` is
 		// given, so "nothing focused" needs a follow-up move to the strip start.
 		if (isNew && opts?.atStart && !columnId) {
@@ -491,7 +550,7 @@ export function StudySpace() {
 		// Empty library: the button stays enabled and the chat is created unplaced.
 		const subjectId = focused?.subjectId ?? library.subjects[0]?.id;
 		const column = focused
-			? current.columns.find((candidate) => candidate.tileIds.includes(focused.id))
+			? current.columns.find((candidate) => columnTileIds(candidate).includes(focused.id))
 			: undefined;
 		void onOpenChat(subjectId, {
 			newColumn: true,
@@ -562,7 +621,7 @@ export function StudySpace() {
 		const current = stateRef.current;
 		const parent = current.tiles[parentId];
 		if (!parent) return;
-		const column = current.columns.find((candidate) => candidate.tileIds.includes(parentId));
+		const column = current.columns.find((candidate) => columnTileIds(candidate).includes(parentId));
 		const depth = followUpDepth(current, parentId);
 		if (depth >= FOLLOW_UP_MAX_DEPTH) {
 			// Too deep: focus the nearest ancestor instead of opening another.
@@ -624,7 +683,7 @@ export function StudySpace() {
 	workspaceKeyRef.current = (action: KeyAction) => {
 		const current = stateRef.current;
 		const focused = current.focusedTileId;
-		const column = focused ? current.columns.find((c) => c.tileIds.includes(focused)) : undefined;
+		const column = focused ? current.columns.find((c) => columnTileIds(c).includes(focused)) : undefined;
 		if (action === "ws-scroll-prev" || action === "ws-scroll-next") {
 			const area = document.querySelector<HTMLElement>('[data-testid="study-strip"]');
 			if (!area) return;

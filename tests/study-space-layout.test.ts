@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-	COLUMN_CYCLE,
+	columnTileIds,COLUMN_CYCLE,
 	COLUMN_FRACTIONS,
 	emptyStudySpace,
 	readStudySpace,
@@ -28,7 +28,7 @@ const tile = (id: string, extra: Partial<TileRef> = {}): TileRef => ({
 const col = (id: string, tileIds: string[], width: Column["width"] = "full", split = 0.5): Column => ({
 	id,
 	width,
-	tileIds,
+	groups: tileIds.length ? [{ id: `g-${id}`, tabIds: [...tileIds], activeTabId: tileIds[0]! }] : [],
 	split,
 });
 
@@ -64,7 +64,7 @@ describe("open", () => {
 		const t = tile("a");
 		const s0 = emptyStudySpace();
 		const s1 = studySpaceReducer(s0, { type: "open", tile: t });
-		assert.deepEqual(s1.columns, [col("col-1", ["a"])]);
+		assert.deepEqual(s1.columns, [{ id: "col-1", width: "full", groups: [{ id: "g-1", tabIds: ["a"], activeTabId: "a" }], split: 0.5 }]);
 		assert.deepEqual(s1.tiles, { a: t });
 		assert.equal(s1.focusedTileId, "a");
 		assert.notEqual(s1, s0);
@@ -89,7 +89,7 @@ describe("open", () => {
 		const t = tile("b");
 		const s1 = studySpaceReducer(s0, { type: "open", tile: t, opts: { columnId: "col-1", newColumn: true, focus: false } });
 		assert.deepEqual(s1.columns.map((c) => c.id), ["col-1", "col-4", "col-3"]);
-		assert.deepEqual(s1.columns[1]!.tileIds, ["b"]);
+		assert.deepEqual(columnTileIds(s1.columns[1]!), ["b"]);
 		assert.equal(s1.focusedTileId, "a", "focus:false keeps the old focus");
 	});
 
@@ -97,13 +97,15 @@ describe("open", () => {
 		const s0 = state([col("col-1", ["a"])], [tile("a")], "a");
 		const s1 = studySpaceReducer(s0, { type: "open", tile: tile("b"), opts: { newColumn: true } });
 		assert.deepEqual(s1.columns.map((c) => c.id), ["col-1", "col-2"]);
-		assert.deepEqual(s1.columns[1]!.tileIds, ["b"]);
+		assert.deepEqual(columnTileIds(s1.columns[1]!), ["b"]);
 	});
 
-	it("opens into the focused tile's column, or a new column when that column is full", () => {
+	it("opens into the focused tile's group as a new active tab", () => {
 		const s0 = state([col("col-1", ["a", "b"]), col("col-2", [])], [tile("a"), tile("b")], "a");
 		const s1 = studySpaceReducer(s0, { type: "open", tile: tile("c") });
-		assert.deepEqual(s1.columns.map((c) => c.tileIds), [["a", "b"], ["c"], []]);
+		assert.deepEqual(s1.columns.map((c) => columnTileIds(c)), [["a", "b", "c"], []]);
+		assert.equal(s1.columns[0]!.groups[0]!.activeTabId, "c", "the new tab becomes active");
+		assert.equal(s1.activeGroupId, "g-col-1");
 	});
 
 	it("a duplicate open with newColumn does not create a column", () => {
@@ -123,7 +125,7 @@ describe("close", () => {
 		const tiles = [tile("a"), tile("b"), tile("c")];
 		const s0 = state([col("col-1", ["a", "b"]), col("col-2", ["c"])], tiles, "b");
 		const s1 = studySpaceReducer(s0, { type: "close", id: "b" });
-		assert.deepEqual(s1.columns.map((c) => c.tileIds), [["a"], ["c"]]);
+		assert.deepEqual(s1.columns.map((c) => columnTileIds(c)), [["a"], ["c"]]);
 		assert.equal(s1.focusedTileId, "a");
 		assert.equal("b" in s1.tiles, false);
 
@@ -147,7 +149,7 @@ describe("close", () => {
 	it("removes an id that somehow appears in two columns", () => {
 		const s0 = state([col("col-1", ["a"]), col("col-2", ["a", "b"])], [tile("a"), tile("b")], "b");
 		const s1 = studySpaceReducer(s0, { type: "close", id: "a" });
-		assert.deepEqual(s1.columns.map((c) => c.tileIds), [["b"]], "the emptied column is dropped");
+		assert.deepEqual(s1.columns.map((c) => columnTileIds(c)), [["b"]], "the emptied column is dropped");
 	});
 
 	it("ignores unknown ids", () => {
@@ -211,22 +213,22 @@ describe("moveTile / stackTile / splitTile", () => {
 			"x",
 		);
 		const s1 = studySpaceReducer(s0, { type: "moveTile", id: "x", toColumnId: "col-2" });
-		assert.deepEqual(s1.columns.map((c) => c.tileIds), [["a"], ["b", "x"]], "no second x remains");
+		assert.deepEqual(s1.columns.map((c) => columnTileIds(c)), [["a"], ["b", "x"]], "no second x remains");
 		const s2 = studySpaceReducer(s0, { type: "moveTile", id: "x", toColumnId: "col-1", index: 0 });
-		assert.deepEqual(s2.columns.map((c) => c.tileIds), [["x", "a"], ["b"]]);
+		assert.deepEqual(s2.columns.map((c) => columnTileIds(c)), [["x", "a"], ["b"]]);
 	});
 
-	it("newColumn creates a column next to the target", () => {
+	it("newColumn creates a column next to the target and prunes the emptied source", () => {
 		const s0 = state([col("col-1", ["a"]), col("col-2", ["b"])], [tile("a"), tile("b")], "a");
 		const s1 = studySpaceReducer(s0, { type: "moveTile", id: "b", toColumnId: "col-1", newColumn: true });
-		assert.deepEqual(s1.columns.map((c) => c.id), ["col-1", "col-3", "col-2"]);
-		assert.deepEqual(s1.columns[1]!.tileIds, ["b"]);
+		assert.deepEqual(s1.columns.map((c) => c.id), ["col-1", "col-3"]);
+		assert.deepEqual(columnTileIds(s1.columns[1]!), ["b"]);
 	});
 
-	it("a third tile moved into a full column opens a new column", () => {
+	it("a tile moved into a full column joins a new group there and prunes the source", () => {
 		const s0 = state([col("col-1", ["a", "b"]), col("col-2", ["x"])], [tile("a"), tile("b"), tile("x")], "x");
 		const s1 = studySpaceReducer(s0, { type: "moveTile", id: "x", toColumnId: "col-1" });
-		assert.deepEqual(s1.columns.map((c) => c.tileIds), [["a", "b"], ["x"], []]);
+		assert.deepEqual(s1.columns.map((c) => columnTileIds(c)), [["a", "b", "x"]]);
 	});
 
 	it("invalid tiles and targets are no-ops", () => {
@@ -241,22 +243,22 @@ describe("moveTile / stackTile / splitTile", () => {
 	it("stackTile inserts directly after ontoId, including from the same column", () => {
 		const s0 = state([col("col-1", ["a", "b"])], [tile("a"), tile("b")]);
 		const s1 = studySpaceReducer(s0, { type: "stackTile", id: "a", ontoId: "b" });
-		assert.deepEqual(s1.columns[0]!.tileIds, ["b", "a"], "index adjusted after atomic removal");
+		assert.deepEqual(columnTileIds(s1.columns[0]!), ["b", "a"], "index adjusted after atomic removal");
 		const s2 = studySpaceReducer(s0, { type: "stackTile", id: "b", ontoId: "a" });
-		assert.deepEqual(s2.columns[0]!.tileIds, ["a", "b"]);
+		assert.deepEqual(columnTileIds(s2.columns[0]!), ["a", "b"]);
 	});
 
 	it("stackTile into a full target creates a new column", () => {
 		const s0 = state([col("col-1", ["a"]), col("col-2", ["x", "y"])], [tile("a"), tile("x"), tile("y")]);
 		const s1 = studySpaceReducer(s0, { type: "stackTile", id: "a", ontoId: "x" });
-		assert.equal(s1.columns.reduce((n, c) => n + c.tileIds.length, 0), 3);
+		assert.equal(s1.columns.reduce((n, c) => n + columnTileIds(c).length, 0), 3);
 	});
 
 	it("splitTile moves a tile into its own new column right of the current one", () => {
 		const s0 = state([col("col-1", ["a", "b"]), col("col-2", ["c"])], [tile("a"), tile("b"), tile("c")]);
 		const s1 = studySpaceReducer(s0, { type: "splitTile", id: "a" });
 		assert.deepEqual(s1.columns.map((c) => c.id), ["col-1", "col-3", "col-2"]);
-		assert.deepEqual(s1.columns.map((c) => c.tileIds), [["b"], ["a"], ["c"]]);
+		assert.deepEqual(s1.columns.map((c) => columnTileIds(c)), [["b"], ["a"], ["c"]]);
 	});
 });
 
@@ -345,8 +347,8 @@ describe("serialization and repair", () => {
 		assert.equal(s.columns[0]!.split, 0.8, "split clamped");
 		assert.equal(s.columns[1]!.split, 0.5, "non-finite split repaired");
 		assert.deepEqual(Object.keys(s.tiles).sort(), ["a", "c"], "unknown kind and missing title dropped, duplicate id kept first");
-		assert.deepEqual(s.columns[0]!.tileIds, ["a"], "ghost reference dropped, b kept only in first column");
-		assert.deepEqual(s.columns[1]!.tileIds, ["c"], "orphan moved into the last column");
+		assert.deepEqual(columnTileIds(s.columns[0]!), ["a"], "ghost reference dropped, b kept only in first column");
+		assert.deepEqual(columnTileIds(s.columns[1]!), ["c"], "orphan moved into the last column");
 		assert.equal(s.focusedTileId, null);
 		assert.equal(s.filesWidth, 360);
 		assert.equal(s.filesCollapsed, false);
@@ -414,7 +416,7 @@ describe("floating tiles (T139)", () => {
 			id: "b",
 			rect: { x: 120, y: 80, width: 320, height: 240 },
 		});
-		assert.deepEqual(floated.columns.map((c) => c.tileIds), [["a"]]);
+		assert.deepEqual(floated.columns.map((c) => columnTileIds(c)), [["a"]]);
 		assert.equal("b" in floated.tiles, true, "the tile is kept");
 		assert.deepEqual(
 			{ x: floated.floating.b!.x, y: floated.floating.b!.y, width: floated.floating.b!.width, height: floated.floating.b!.height },
@@ -422,7 +424,7 @@ describe("floating tiles (T139)", () => {
 		);
 		assert.equal(floated.floating.b!.originColumnId, "col-1");
 		const docked = studySpaceReducer(floated, { type: "dockTile", id: "b", columnId: "col-1", index: 0 });
-		assert.deepEqual(docked.columns.map((c) => c.tileIds), [["b", "a"]]);
+		assert.deepEqual(docked.columns.map((c) => columnTileIds(c)), [["b", "a"]]);
 		assert.equal(Object.keys(docked.floating).length, 0);
 		assert.equal("b" in docked.tiles, true);
 		assert.equal(studySpaceReducer(s0, { type: "dockTile", id: "a", columnId: "col-1" }), s0, "dock of a docked tile is a no-op");
@@ -444,7 +446,7 @@ describe("floating tiles (T139)", () => {
 		assert.deepEqual(readStudySpace(serializeStudySpace(floated)), floated);
 
 		const raw = JSON.stringify({
-			columns: [{ id: "col-1", width: "full", tileIds: ["a", "b"], split: 0.5 }],
+			columns: [{ id: "col-1", width: "full", groups: ["a", "b"].length ? [{ id: `g-${"col-1"}`, tabIds: [...["a", "b"]], activeTabId: ["a", "b"][0]! }] : [], split: 0.5 }],
 			tiles: {
 				a: { id: "a", kind: "pdf", subjectId: "s1", title: "A" },
 				b: { id: "b", kind: "pdf", subjectId: "s1", title: "B" },
@@ -461,7 +463,7 @@ describe("floating tiles (T139)", () => {
 		});
 		const s = readStudySpace(raw);
 		assert.deepEqual(Object.keys(s.floating), ["a"], "orphan and invalid frames dropped");
-		assert.deepEqual(s.columns[0]!.tileIds, ["b"], "floating id removed from its column");
+		assert.deepEqual(columnTileIds(s.columns[0]!), ["b"], "floating id removed from its column");
 		assert.equal(s.floating.a!.z, 4);
 	});
 
@@ -471,7 +473,7 @@ describe("floating tiles (T139)", () => {
 		const closed = studySpaceReducer(floated, { type: "close", id: "b" });
 		assert.equal("b" in closed.tiles, false);
 		assert.equal("b" in closed.floating, false);
-		assert.deepEqual(closed.columns.map((c) => c.tileIds), [["a"]]);
+		assert.deepEqual(closed.columns.map((c) => columnTileIds(c)), [["a"]]);
 	});
 
 	it("visibleContext still includes a floating tile", () => {
@@ -493,8 +495,8 @@ describe("follow-up placement (T139)", () => {
 		assert.equal(next.tiles.child!.state?.parentTileId, "parent");
 		assert.equal(next.tiles.child!.state?.selection, "some text");
 		assert.equal(next.focusedTileId, "parent", "focus stays on the parent");
-		const at = next.columns.findIndex((candidate) => candidate.tileIds.includes("child"));
+		const at = next.columns.findIndex((candidate) => columnTileIds(candidate).includes("child"));
 		assert.ok(at > 0, "child is right of the parent");
-		assert.equal(next.columns[at - 1]!.tileIds.includes("parent"), true);
+		assert.equal(columnTileIds(next.columns[at - 1]!).includes("parent"), true);
 	});
 });

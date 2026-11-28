@@ -4,6 +4,8 @@ export * from "./files.ts";
 export * from "./kinds.ts";
 /** T125 — layout reducer + persistence for the scrolling tile strip. */
 export * from "./layout.ts";
+/** 02-T141 — pure empty-column pruning + strip-fill maths (no DOM, no React). */
+export * from "./fill.ts";
 /** T139 — pure ws-* shortcut mapping + follow-up/float helpers. */
 export * from "./shortcuts.ts";
 /** T145 — pure wiki-link parsing/resolution for the live-preview note editor. */
@@ -27,6 +29,7 @@ export * from "./subject-scope.ts";
  *  study-space one is re-exported under a distinct barrel name. The exact
  *  spec name remains exported by `overview.ts` itself (and its tests). */
 export {
+	OVERVIEW_CARD_HEIGHT,
 	overviewBoxes,
 	overviewScale,
 	overviewTarget,
