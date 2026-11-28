@@ -408,7 +408,7 @@ describe("visibleContext", () => {
 });
 
 /** A persisted pre-T155 layout: one docked tile and floating ones. */
-const rawWithFloats = (floating: Record<string, unknown>, dockedIds = ["a"]): string => JSON.stringify({
+const rawWithFloats = (floating: Record<string, unknown>, dockedIds = ["a"], focusedTileId = "a"): string => JSON.stringify({
 	columns: [{
 		id: "col-1", width: "full",
 		groups: dockedIds.length
@@ -422,7 +422,7 @@ const rawWithFloats = (floating: Record<string, unknown>, dockedIds = ["a"]): st
 		c: { id: "c", kind: "chat", subjectId: "s1", title: "C" },
 	},
 	floating,
-	focusedTileId: "a",
+	focusedTileId,
 	filesWidth: 280,
 	filesCollapsed: false,
 	overviewOpen: false,
@@ -449,6 +449,13 @@ describe("floating tile migration (T155)", () => {
 		}));
 		assert.deepEqual(s.columns.map((c) => columnTileIds(c)), [["a"], ["b", "c"]]);
 		assert.deepEqual(Object.keys(s.tiles).sort(), ["a", "b", "c"]);
+		assert.equal(s.columns[1]!.groups[0]!.activeTabId, "c", "the float's active tab survives the migration");
+		// The rendered window must agree with focus, not hide it behind b.
+		const focused = readStudySpace(rawWithFloats({
+			b: { x: 40, y: 60, width: 400, height: 300, z: 1, tabIds: ["b", "c"], activeTabId: "c" },
+		}, ["a"], "c"));
+		assert.equal(focused.focusedTileId, "c");
+		assert.equal(focused.columns[1]!.groups[0]!.activeTabId, "c");
 	});
 
 	it("never duplicates a tile that is both docked and floating", () => {

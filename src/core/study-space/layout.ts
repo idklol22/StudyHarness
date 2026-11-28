@@ -1244,6 +1244,9 @@ export function parseStudySpace(raw: string | null | undefined): StudySpaceState
 	// Frames are gone, but no tile may be lost: they are appended as one new
 	// column at the strip end below. Frames/z/origin need not be valid.
 	const carriedIds: string[] = [];
+	// A multi-tab float remembers which of its tabs was showing. Keep it so the
+	// migrated group renders the same window the user had focused.
+	const floatActiveTabIds: string[] = [];
 	const rawFloating = asRecord(root.floating);
 	if (rawFloating) {
 		const seen = new Set<string>();
@@ -1255,6 +1258,7 @@ export function parseStudySpace(raw: string | null | undefined): StudySpaceState
 				seen.add(candidate);
 				carriedIds.push(candidate);
 			}
+			if (record && typeof record.activeTabId === "string") floatActiveTabIds.push(record.activeTabId);
 		}
 	}
 	const carried = new Set(carriedIds);
@@ -1287,7 +1291,18 @@ export function parseStudySpace(raw: string | null | undefined): StudySpaceState
 	// Every tile that was floating lands in ONE new column at the end. An id
 	// already docked (a corrupt record) stays where it is rather than doubling.
 	const migrated = carriedIds.filter((id) => !placed.has(id));
-	if (migrated.length) columns.push(makeColumn(nextColumnId(columns), columns, migrated));
+	if (migrated.length) {
+		const column = makeColumn(nextColumnId(columns), columns, migrated);
+		// The strip renders group.activeTabId, so the window the float showed
+		// must stay active — in a pre-T155 record it matches focusedTileId.
+		// An invalid activeTabId falls back to the first carried id in makeGroup.
+		const focusedId = typeof root.focusedTileId === "string" ? root.focusedTileId : null;
+		const active = focusedId && floatActiveTabIds.includes(focusedId) && migrated.includes(focusedId)
+			? focusedId
+			: floatActiveTabIds.find((id) => migrated.includes(id));
+		if (active) column.groups[0]!.activeTabId = active;
+		columns.push(column);
+	}
 
 	const focused = typeof root.focusedTileId === "string" && tiles[root.focusedTileId]
 		? root.focusedTileId
