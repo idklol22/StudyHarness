@@ -5,6 +5,7 @@ import {
 	absorbEmptyColumns,
 	FALLBACK_STRIP_WIDTH,
 	fillStripWidths,
+	widthFromLeftPointer,
 	widthFromPointer,
 } from "../src/core/study-space/fill.ts";
 import { columnTileIds, type Column } from "../src/core/study-space/layout.ts";
@@ -102,23 +103,53 @@ describe("fillStripWidths", () => {
 		assert.ok(Math.abs(widths[1]! - 792) < 1e-6);
 	});
 
-	it("clamps every column to 240px when the strip is too narrow", () => {
+	it("five half-width columns on a 1200px strip keep their natural widths and scroll", () => {
+		// available = 1200 - 4*12 = 1152; each half takes 576, totalling
+		// 2880 + 48 > 1200. Nothing is squeezed to make them all fit.
+		const columns = Array.from({ length: 5 }, (_, i) => col(`c${i}`, [`t${i}`], { width: "half" }));
+		const widths = fillStripWidths(columns, 1200);
+		assert.deepEqual(widths, [576, 576, 576, 576, 576]);
+		assert.ok(widths.reduce((s, w) => s + w, 0) + 12 * 4 > 1200);
+	});
+
+	it("grows two third-width columns to fill the strip", () => {
+		const widths = fillStripWidths([
+			col("a", ["1"], { width: "third" }),
+			col("b", ["2"], { width: "third" }),
+		], 1200);
+		assert.deepEqual(widths, [594, 594]);
+		assert.equal(widths.reduce((s, w) => s + w, 0) + 12, 1200);
+	});
+
+	it("keeps full-width naturals on a too-narrow strip and scrolls", () => {
+		// available = 700 - 2*12 = 676. Each full column's natural width is
+		// 676, so the strip scrolls rather than shrinking them.
 		const widths = fillStripWidths([
 			col("a", ["1"]), col("b", ["2"]), col("c", ["3"]),
+		], 700);
+		assert.deepEqual(widths, [676, 676, 676]);
+		assert.ok(widths.reduce((s, w) => s + w, 0) + 12 * 2 > 700);
+	});
+
+	it("floors fraction-derived naturals at 240px before scrolling", () => {
+		const widths = fillStripWidths([
+			col("a", ["1"], { width: "third" }),
+			col("b", ["2"], { width: "third" }),
+			col("c", ["3"], { width: "third" }),
 		], 700);
 		assert.deepEqual(widths, [240, 240, 240]);
 	});
 
-	it("keeps exact pxWidth for resized columns on overflow and splits the remainder by fraction", () => {
-		// strip 1000, gap 12 -> available 988. exact a=700, b free(third).
-		// a keeps 700; b gets the remainder 288 (>=240), no blank space.
+	it("keeps every natural width on overflow, including fraction-derived columns", () => {
+		// strip 1000, gap 12 -> available 988. exact a=700, b(third) natural
+		// 988/3. Together they overflow, so b is NOT squeezed to 288.
 		const widths = fillStripWidths([
 			col("a", ["1"], { pxWidth: 700 }),
 			col("b", ["2"], { width: "third" }),
 		], 1000);
 		assert.equal(widths[0], 700);
-		assert.equal(widths[1], 288);
-		assert.equal(widths.reduce((s, w) => s + w, 0) + 12, 1000);
+		assert.ok(Math.abs(widths[1]! - 988 / 3) < 1e-6);
+		assert.ok(widths.reduce((s, w) => s + w, 0) + 12 > 1000);
 	});
 
 	it("falls back to FALLBACK_STRIP_WIDTH for a non-finite strip width", () => {
@@ -150,5 +181,27 @@ describe("widthFromPointer", () => {
 		const result = widthFromPointer(Number.NaN, Number.NaN, Number.NaN, Number.NaN);
 		assert.ok(Number.isFinite(result.width) && result.width >= 240);
 		assert.ok(Number.isFinite(result.neighbourWidth) && result.neighbourWidth >= 240);
+	});
+});
+
+describe("widthFromLeftPointer", () => {
+	it("trades pixels with the left neighbour: dragging right narrows this column", () => {
+		assert.deepEqual(widthFromLeftPointer(500, 100, 160, 500), { width: 440, leftNeighbourWidth: 560 });
+		assert.deepEqual(widthFromLeftPointer(500, 100, 40, 500), { width: 560, leftNeighbourWidth: 440 });
+	});
+
+	it("clamps both this column and its left neighbour to >=240", () => {
+		const right = widthFromLeftPointer(500, 100, 1000, 500);
+		assert.equal(right.width, 240);
+		assert.equal(right.leftNeighbourWidth, 760);
+		const left = widthFromLeftPointer(500, 100, -1000, 500);
+		assert.equal(left.width, 760);
+		assert.equal(left.leftNeighbourWidth, 240);
+	});
+
+	it("tolerates non-finite input without producing NaN", () => {
+		const result = widthFromLeftPointer(Number.NaN, Number.NaN, Number.NaN, Number.NaN);
+		assert.ok(Number.isFinite(result.width) && result.width >= 240);
+		assert.ok(Number.isFinite(result.leftNeighbourWidth) && result.leftNeighbourWidth >= 240);
 	});
 });

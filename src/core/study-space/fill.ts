@@ -5,7 +5,9 @@
  * Empty columns never occupy screen space: they are pruned and their exact
  * pixel width is handed to a surviving neighbour. The remaining columns are
  * then sized so their widths plus the gaps exactly fill the visible strip —
- * an under-filled strip is grown proportionally, an overflowing one scrolls.
+ * an under-filled strip is grown proportionally, an overflowing one keeps
+ * every column at its natural width and scrolls horizontally. Resizing never
+ * shrinks a column just to make the strip fit.
  */
 import { COLUMN_FRACTIONS, COLUMN_MIN_WIDTH, columnTileIds, type Column } from "./layout.ts";
 
@@ -109,15 +111,15 @@ function distribute(total: number, weights: readonly number[]): number[] {
 }
 
 /**
- * One pixel width per column, in order. `sum(widths) + gap * (n - 1)` equals
- * `stripWidth` whenever the strip is wide enough; otherwise every column sits
- * at the 240px floor and the strip scrolls horizontally.
+ * One pixel width per column, in order. A column's NATURAL width is its
+ * persisted `pxWidth` (floored at 240px) when set, else
+ * `COLUMN_FRACTIONS[width] * available` — where `available` is the visible
+ * strip width minus the gaps between the columns, never the strip divided
+ * by the column count.
  *
- * `pxWidth` is the persisted target. Targets that under-fill the strip are
- * grown proportionally (weight = pxWidth if set, else COLUMN_FRACTIONS) so no
- * blank region remains. When targets overflow, resized columns keep their
- * exact pxWidth and the remainder is distributed by fraction. A single column
- * always takes the whole strip.
+ * Under-filled naturals are grown proportionally so no blank region remains.
+ * Overflowing naturals are kept exactly as they are (never shrunk): the strip
+ * scrolls horizontally instead. A single column always takes the whole strip.
  */
 export function fillStripWidths(
 	columns: readonly Column[],
@@ -133,8 +135,6 @@ export function fillStripWidths(
 	if (n === 1) return [Math.max(COLUMN_MIN_WIDTH, width)];
 
 	const available = width - spacing * (n - 1);
-	if (available < n * COLUMN_MIN_WIDTH) return columns.map(() => COLUMN_MIN_WIDTH);
-
 	const fractions = columns.map((column) => {
 		const fraction = COLUMN_FRACTIONS[column.width] ?? 1;
 		return isFiniteNumber(fraction) && fraction > 0 ? fraction : 1;
@@ -142,26 +142,20 @@ export function fillStripWidths(
 	const exact = columns.map((column) =>
 		isFiniteNumber(column.pxWidth) ? Math.max(COLUMN_MIN_WIDTH, column.pxWidth) : null,
 	);
-	const targets = columns.map((_, index) => exact[index] ?? available * fractions[index]!);
-	const totalTargets = targets.reduce((sum: number, target) => sum + target, 0);
+	const natural = columns.map((_, index) =>
+		Math.max(COLUMN_MIN_WIDTH, exact[index] ?? available * fractions[index]!),
+	);
+	const total = natural.reduce((sum: number, value) => sum + value, 0);
 
-	if (totalTargets <= available + 1e-9) {
+	if (total <= available + 1e-9) {
 		// Under-filled: grow every column proportionally to its persisted exact
 		// width (when set) or its preset fraction.
 		return distribute(available, columns.map((_, index) => exact[index] ?? fractions[index]!));
 	}
 
-	// Overflow: resized columns keep their exact target; the rest split what
-	// remains by preset fraction.
-	const result = columns.map((_, index) => exact[index] ?? 0);
-	const free = columns.map((_, index) => index).filter((index) => exact[index] === null);
-	if (free.length > 0) {
-		const exactTotal = exact.reduce((sum: number, value) => sum + (value ?? 0), 0);
-		const remainder = Math.max(free.length * COLUMN_MIN_WIDTH, available - exactTotal);
-		const shares = distribute(remainder, free.map((index) => fractions[index]!));
-		free.forEach((index, at) => { result[index] = shares[at]!; });
-	}
-	return result;
+	// Overflow: nobody gives up a pixel. Every column keeps its natural width
+	// (already floored at 240px) and the strip scrolls horizontally.
+	return natural;
 }
 
 /**
@@ -183,4 +177,22 @@ export function widthFromPointer(
 	const ceiling = Math.max(COLUMN_MIN_WIDTH, total - COLUMN_MIN_WIDTH);
 	const width = Math.max(COLUMN_MIN_WIDTH, Math.min(ceiling, from + (pointer - origin)));
 	return { width, neighbourWidth: Math.max(COLUMN_MIN_WIDTH, total - width) };
+}
+
+/**
+ * Left-edge divider drag: the dragged column and its LEFT neighbour trade
+ * pixels. Moving the handle right narrows this column and widens the neighbour;
+ * moving it left does the reverse. Neither side drops below the 240px floor.
+ * Absolute widths are returned so render and store share one resolved result.
+ */
+export function widthFromLeftPointer(
+	startWidth: number,
+	startX: number,
+	clientX: number,
+	leftNeighbourWidth: number,
+): { width: number; leftNeighbourWidth: number } {
+	// The neighbour sits on the RIGHT of the shared divider in `widthFromPointer`
+	// terms: its width grows with +dx, so this column's width shrinks by it.
+	const { width: neighbour, neighbourWidth } = widthFromPointer(leftNeighbourWidth, startX, clientX, startWidth);
+	return { width: neighbourWidth, leftNeighbourWidth: neighbour };
 }

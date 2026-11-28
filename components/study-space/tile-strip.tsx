@@ -22,6 +22,7 @@ import {
 	groupForTile,
 	resizeFloatFrame,
 	stackInsertIndex,
+	widthFromLeftPointer,
 	widthFromPointer,
 	type Column,
 	type DropTarget,
@@ -74,7 +75,10 @@ interface ColumnResizeGesture {
 	pointerId: number;
 	startX: number;
 	startPx: number;
-	/** The column to the right of the handle, or null on the last column. */
+	/** Which edge was grabbed; the neighbour is to the right for a right-edge
+	 *  drag and to the left for a left-edge drag. */
+	side: "left" | "right";
+	/** The column on the dragged side of the handle, or null at the strip end. */
 	neighbourId: string | null;
 	neighbourStartPx: number;
 }
@@ -591,7 +595,7 @@ export function TileStrip({
 		if (hasPointerCapture(event.currentTarget, event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
 	};
 
-	/* ---- Column exact-pixel resize handle ---- */
+	/* ---- Column exact-pixel resize handles (left and right edges) ---- */
 	/** Current pixel width of a column: persisted px, else its rendered box. */
 	const columnStartPx = (column: Column, section: HTMLElement | null): number => {
 		if (typeof column.pxWidth === "number" && Number.isFinite(column.pxWidth)) return column.pxWidth;
@@ -601,19 +605,20 @@ export function TileStrip({
 	};
 
 	const onColumnResizeDown = (
-		event: ReactPointerEvent<HTMLDivElement>, column: Column, index: number,
+		event: ReactPointerEvent<HTMLDivElement>, column: Column, index: number, side: "left" | "right",
 	) => {
 		if (event.button !== 0) return;
 		event.preventDefault();
 		event.stopPropagation();
 		event.currentTarget.setPointerCapture(event.pointerId);
 		const section = event.currentTarget.closest<HTMLElement>("[data-column-id]");
-		const neighbour = state.columns[index + 1];
+		const neighbourIndex = side === "left" ? index - 1 : index + 1;
+		const neighbour = state.columns[neighbourIndex];
 		const neighbourSection = neighbour
 			? section?.parentElement?.querySelector<HTMLElement>(`[data-column-id="${neighbour.id}"]`)
 			: null;
 		columnResize.current = {
-			columnId: column.id, pointerId: event.pointerId,
+			columnId: column.id, pointerId: event.pointerId, side,
 			startX: event.clientX, startPx: columnStartPx(column, section),
 			neighbourId: neighbour?.id ?? null,
 			neighbourStartPx: neighbour ? columnStartPx(neighbour, neighbourSection ?? null) : 0,
@@ -624,12 +629,33 @@ export function TileStrip({
 		const gesture = columnResize.current;
 		if (!gesture || gesture.pointerId !== event.pointerId || !(event.buttons & 1)) return;
 		event.stopPropagation();
-		const { width, neighbourWidth } = widthFromPointer(
-			gesture.startPx, gesture.startX, event.clientX, gesture.neighbourStartPx,
-		);
-		onDispatch({ type: "setColumnPxWidth", columnId: gesture.columnId, width });
+		if (gesture.side === "right") {
+			const { width, neighbourWidth } = widthFromPointer(
+				gesture.startPx, gesture.startX, event.clientX, gesture.neighbourStartPx,
+			);
+			onDispatch({ type: "setColumnPxWidth", columnId: gesture.columnId, width });
+			if (gesture.neighbourId) {
+				onDispatch({ type: "setColumnPxWidth", columnId: gesture.neighbourId, width: neighbourWidth });
+			}
+			return;
+		}
 		if (gesture.neighbourId) {
-			onDispatch({ type: "setColumnPxWidth", columnId: gesture.neighbourId, width: neighbourWidth });
+			// The left neighbour gives or takes the pixels, both floored at 240.
+			const { width, leftNeighbourWidth } = widthFromLeftPointer(
+				gesture.startPx, gesture.startX, event.clientX, gesture.neighbourStartPx,
+			);
+			onDispatch({ type: "setColumnPxWidth", columnId: gesture.columnId, width });
+			onDispatch({ type: "setColumnPxWidth", columnId: gesture.neighbourId, width: leftNeighbourWidth });
+		} else {
+			// The first column has no neighbour to trade with: only the floor
+			// applies, so dragging left widens it and lets the strip scroll.
+			const origin = Number.isFinite(gesture.startX) ? gesture.startX : 0;
+			const pointer = Number.isFinite(event.clientX) ? event.clientX : origin;
+			const start = Number.isFinite(gesture.startPx) ? gesture.startPx : COLUMN_MIN_WIDTH;
+			onDispatch({
+				type: "setColumnPxWidth", columnId: gesture.columnId,
+				width: Math.max(COLUMN_MIN_WIDTH, start - (pointer - origin)),
+			});
 		}
 	};
 
@@ -726,12 +752,25 @@ export function TileStrip({
 								);
 							})}
 							<div
+								className={`${styles.columnResizeHandle} ${styles.columnResizeHandleLeft}`}
+								data-testid={`column-resize-left-${column.id}`}
+								data-resize-side="left"
+								role="separator"
+								aria-orientation="vertical"
+								aria-label={`Resize column ${column.id} from its left edge`}
+								onPointerDown={(event) => onColumnResizeDown(event, column, index, "left")}
+								onPointerMove={onColumnResizeMove}
+								onPointerUp={onColumnResizeUp}
+								onPointerCancel={onColumnResizeUp}
+							/>
+							<div
 								className={styles.columnResizeHandle}
 								data-testid={`column-resize-${column.id}`}
+								data-resize-side="right"
 								role="separator"
 								aria-orientation="vertical"
 								aria-label={`Resize column ${column.id}`}
-								onPointerDown={(event) => onColumnResizeDown(event, column, index)}
+								onPointerDown={(event) => onColumnResizeDown(event, column, index, "right")}
 								onPointerMove={onColumnResizeMove}
 								onPointerUp={onColumnResizeUp}
 								onPointerCancel={onColumnResizeUp}
