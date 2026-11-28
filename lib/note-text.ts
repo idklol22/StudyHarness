@@ -25,7 +25,12 @@ export async function loadNoteText(material: Pick<Material, "id" | "pageCount">,
 	return parts.join("\n");
 }
 
-/** Resolve a tile's file id to a loadable Markdown material in the library. */
+/** Resolve a file id against a library the caller already has in hand. */
+export function markdownMaterialIn(library: Library | undefined, id: string): Material | undefined {
+	return (library?.materials ?? []).find((m) => m.id === id && isMarkdownMaterial(m));
+}
+
+/** Fallback resolver for callers without a library prop: fetch it from the network. */
 export async function findMarkdownMaterial(id: string, fetcher: NoteFetch = fetch): Promise<Material | undefined> {
 	const response = await fetcher("/api/study/library", { cache: "no-store" });
 	if (!response.ok) return undefined;

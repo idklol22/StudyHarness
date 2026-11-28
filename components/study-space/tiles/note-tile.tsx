@@ -25,6 +25,7 @@ import {
 import {
 	findMarkdownMaterial,
 	loadNoteText,
+	markdownMaterialIn,
 	noteTextSaveUrl,
 } from "@/lib/note-text";
 import {
@@ -86,6 +87,8 @@ export function NoteTile({ tile, setState, openTile, library }: TileComponentPro
 	// A tile with a file reference starts in `loading`: no autosave may go out
 	// until the library pages (or the state-carried note) have been resolved.
 	const [loadState, setLoadState] = useState<NoteLoadState>(() => tileFileId || stateFileId ? "loading" : "ready");
+	const [loadError, setLoadError] = useState<string | null>(null);
+	const [loadAttempt, setLoadAttempt] = useState(0);
 	const [sourceMaterialId, setSourceMaterialId] = useState<string | undefined>();
 
 	const markdownRef = useRef(markdown);
@@ -96,7 +99,6 @@ export function NoteTile({ tile, setState, openTile, library }: TileComponentPro
 	sourceRef.current = sourceMaterialId;
 	/** Last text we believe is on disk — the baseline the guard protects. */
 	const savedRef = useRef("");
-	const dirtyRef = useRef(false);
 	const clearedRef = useRef(false);
 	const createdHere = useRef(false);
 	const fileIdRef = useRef(tileFileId ?? stateFileId);
@@ -104,7 +106,6 @@ export function NoteTile({ tile, setState, openTile, library }: TileComponentPro
 	const creating = useRef(false);
 	const timer = useRef<number | undefined>(undefined);
 	const noticeTimer = useRef<number | undefined>(undefined);
-	const saveNowRef = useRef<() => void>(() => {});
 	const commitRef = useRef<(next: string) => void>(() => {});
 
 	const candidates = useMemo(() => noteWikiCandidates(library, tile.subjectId), [library, tile.subjectId]);
@@ -183,7 +184,6 @@ export function NoteTile({ tile, setState, openTile, library }: TileComponentPro
 				});
 			if (!response.ok) throw new Error("save failed");
 			savedRef.current = next;
-			dirtyRef.current = false;
 			const previous = decision.undo;
 			setUndo(previous === undefined ? undefined : {
 				label: "Undo clear",
@@ -194,14 +194,12 @@ export function NoteTile({ tile, setState, openTile, library }: TileComponentPro
 			setStatus("error");
 		}
 	}, [ensureFile, setNoticeFor]);
-	saveNowRef.current = () => { void saveNow(); };
 
 	const commit = useCallback((next: string, meta?: { cleared?: boolean }) => {
 		markdownRef.current = next;
 		setMarkdown(next);
 		setState({ markdown: next });
 		clearedRef.current = meta?.cleared ?? false;
-		dirtyRef.current = true;
 		setStatus("idle");
 		setUndo(undefined);
 		if (timer.current !== undefined) window.clearTimeout(timer.current);
@@ -210,19 +208,29 @@ export function NoteTile({ tile, setState, openTile, library }: TileComponentPro
 	}, [saveNow, setState]);
 	commitRef.current = commit;
 
-	/** Load a library-backed note with the reader's loader; otherwise adopt the state draft. */
+	/**
+	 * Load a library-backed note with the reader's loader; otherwise adopt the
+	 * state draft. The shell already hands us the library for wiki links, so a
+	 * tile with that prop resolves in memory and only falls back to a network
+	 * fetch when the prop is absent. A failed load stays in error/loading — it
+	 * never turns into an empty editor with an empty autosave baseline.
+	 */
 	useEffect(() => {
 		const id = tileFileId ?? stateFileId;
 		if (!id || createdHere.current) {
 			savedRef.current = markdownRef.current;
+			setLoadError(null);
 			setLoadState("ready");
 			return;
 		}
 		let cancelled = false;
+		setLoadError(null);
 		setLoadState("loading");
 		void (async () => {
 			try {
-				const material = await findMarkdownMaterial(id);
+				const material = library
+					? markdownMaterialIn(library, id)
+					: await findMarkdownMaterial(id);
 				if (cancelled) return;
 				if (material) {
 					const text = await loadNoteText(material);
@@ -234,25 +242,24 @@ export function NoteTile({ tile, setState, openTile, library }: TileComponentPro
 					const stateDraft = markdownRef.current;
 					const usable = text.trim() === "" && stateDraft.trim() !== "" ? stateDraft : text;
 					savedRef.current = usable;
-					if (!dirtyRef.current) {
-						markdownRef.current = usable;
-						setMarkdown(usable);
-					}
-				} else {
-					// Notes-folder and generated notes whose text is carried in state.
-					savedRef.current = markdownRef.current;
-				}
-			} catch {
-				if (!cancelled) savedRef.current = markdownRef.current;
-			} finally {
-				if (!cancelled) {
+					markdownRef.current = usable;
+					setMarkdown(usable);
 					setLoadState("ready");
-					if (dirtyRef.current) timer.current = window.setTimeout(() => { saveNowRef.current(); }, AUTOSAVE_MS);
+					return;
 				}
+				// Notes-folder and generated notes carry their text in tile state.
+				if (markdownRef.current.trim() !== "") {
+					savedRef.current = markdownRef.current;
+					setLoadState("ready");
+					return;
+				}
+				if (!cancelled) setLoadError("Could not load note");
+			} catch {
+				if (!cancelled) setLoadError("Could not load note");
 			}
 		})();
 		return () => { cancelled = true; };
-	}, [tileFileId, stateFileId]);
+	}, [tileFileId, stateFileId, library, loadAttempt]);
 
 	useEffect(() => () => {
 		if (timer.current !== undefined) window.clearTimeout(timer.current);
@@ -290,6 +297,23 @@ export function NoteTile({ tile, setState, openTile, library }: TileComponentPro
 		openTile(wikiTileRef(candidate, { materialId: candidate.id, subjectId: candidate.subjectId, kind }), { focus: true });
 	}, [candidates, openTile]);
 
+	const retryLoad = useCallback(() => { setLoadAttempt((attempt) => attempt + 1); }, []);
+
+	// No editor is mounted until the text is resolved, so nothing typed during
+	// a pending load can become a draft that overwrites the real note. A failed
+	// load stays visible with a retry instead of looking like an empty note.
+	if (loadError) return (
+		<div className={styles.editor} role="alert" data-testid="note-load-error" onPointerDown={(event) => event.stopPropagation()}>
+			<div className={styles.status}>{loadError}</div>
+			<button type="button" data-testid="note-retry" className={styles.retry} onClick={retryLoad}>Retry</button>
+		</div>
+	);
+	if (loadState === "loading") return (
+		<div className={styles.editor} data-testid="note-loading" onPointerDown={(event) => event.stopPropagation()}>
+			<div className={styles.status}>Loading…</div>
+		</div>
+	);
+
 	return (
 		<div className={styles.editor} onPointerDown={(event) => event.stopPropagation()}>
 			<MarkdownEditor
@@ -300,7 +324,7 @@ export function NoteTile({ tile, setState, openTile, library }: TileComponentPro
 				onImagePaste={onImagePaste}
 				library={candidates}
 				status={status}
-				notice={notice || (loadState === "loading" ? "Loading…" : undefined)}
+				notice={notice}
 				undo={undo}
 				onSave={() => { void saveNow(); }}
 				compact

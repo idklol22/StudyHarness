@@ -153,6 +153,44 @@ describe("note tile sources", () => {
 		assert.ok(calls.some((call) => call.url === "/api/study/pages/mat_lib/2?format=text"));
 	});
 
+	it("resolves the material from the library prop without a library round trip", async () => {
+		stubFetch(libraryOf([libraryMaterial]), libraryPages);
+		mount({ id: "n1b", kind: "note", subjectId: "s1", title: "Notes", fileId: "mat_lib", state: {} }, libraryOf([libraryMaterial]));
+		await flush();
+		assert.match(host.textContent ?? "", /Library heading/);
+		assert.ok(!calls.some((call) => call.url === "/api/study/library"), "the supplied library is used directly");
+		assert.ok(calls.some((call) => call.url === "/api/study/pages/mat_lib/1?format=text"));
+	});
+
+	it("shows a load error with retry instead of an empty editor", async () => {
+		const library = libraryOf([libraryMaterial]);
+		let fail = true;
+		calls = [];
+		globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => {
+			const url = String(input);
+			calls.push({ url, method: init?.method ?? "GET", ...(typeof init?.body === "string" ? { body: init.body } : {}) });
+			if (url === "/api/study/library") return json({ library });
+			const page = /\/api\/study\/pages\/([^/]+)\/(\d+)\?format=text$/.exec(url);
+			if (page) {
+				if (fail) return json({ error: "boom" }, 500);
+				const pages = libraryPages.mat_lib as Record<number, string> | undefined;
+				return json({ text: pages?.[Number(page[2])] ?? "" });
+			}
+			return json({ error: "not stubbed" }, 404);
+		};
+		mount({ id: "n1c", kind: "note", subjectId: "s1", title: "Notes", fileId: "mat_lib", state: {} });
+		await flush();
+		assert.match(host.textContent ?? "", /Could not load note/);
+		assert.equal(saves().length, 0, "a failed load never schedules a save");
+		const retry = host.querySelector<HTMLElement>('[data-testid="note-retry"]');
+		assert.ok(retry, "a retry control is shown");
+		fail = false;
+		await act(async () => { retry!.dispatchEvent(new dom.window.Event("click", { bubbles: true })); });
+		await flush();
+		assert.match(host.textContent ?? "", /Library heading/);
+		assert.equal(host.querySelector('[data-testid="note-load-error"]'), null);
+	});
+
 	it("keeps a notes-folder note carried in tile state", async () => {
 		const notes = material("mat_notes", "2026-01-01 Study notes.md", 1, { source: "notes" });
 		stubFetch(libraryOf([notes]), {});
@@ -190,6 +228,7 @@ describe("data-safety guard", () => {
 		stubFetch(libraryOf([libraryMaterial]), libraryPages);
 		mount({ id: "n4", kind: "note", subjectId: "s1", title: "Notes", fileId: "mat_lib", state: {} });
 		assert.equal(saves().length, 0, "nothing is saved on the loading render");
+		assert.equal(host.querySelector("textarea"), null, "no editor accepts keystrokes before the text arrives");
 		await flush();
 		assert.equal(saves().length, 0, "a completed load is not itself an edit");
 	});

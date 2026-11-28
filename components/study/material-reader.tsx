@@ -59,6 +59,8 @@ function NoteView({ subjectId, material, text, library, lookup, onText }: {
 	const [notice, setNotice] = useState("");
 	const [undo, setUndo] = useState<{ label?: string; onClick(): void } | undefined>();
 	const [loadState, setLoadState] = useState<"loading" | "ready">("loading");
+	const loadStateRef = useRef(loadState);
+	loadStateRef.current = loadState;
 	const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const saveRef = useRef<() => void>(() => {});
 	const saveValueRef = useRef<(value: string) => void>(() => {});
@@ -66,6 +68,8 @@ function NoteView({ subjectId, material, text, library, lookup, onText }: {
 	const savedRef = useRef(text);
 	const baselineRef = useRef(text);
 	const clearedRef = useRef(false);
+	/** Non-empty text to restore after a deliberate clear — survives the empty write. */
+	const recoverableRef = useRef(text);
 	const candidates = useMemo<WikiCandidate[]>(
 		() => library.materials
 			.filter((item) => item.scope.subjectId === subjectId)
@@ -81,7 +85,12 @@ function NoteView({ subjectId, material, text, library, lookup, onText }: {
 
 	useEffect(() => {
 		if (editing) setLoadState("ready");
-		else { setLoadState("loading"); setDraft(text); savedRef.current = text; }
+		else {
+			setLoadState("loading");
+			setDraft(text);
+			savedRef.current = text;
+			if (text.trim() !== "") recoverableRef.current = text;
+		}
 	}, [editing, text]);
 	useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
 	useEffect(() => {
@@ -93,10 +102,22 @@ function NoteView({ subjectId, material, text, library, lookup, onText }: {
 		return () => window.removeEventListener("keydown", onKey);
 	}, [editing]);
 
+	/** Restore the last non-empty text after a clear, from either edit or read view. */
+	const undoClear = useCallback(() => {
+		const previous = recoverableRef.current;
+		if (previous.trim() === "") return;
+		setUndo(undefined);
+		setNotice("");
+		setDraft(previous);
+		// An explicit recovery is a user action, not an autosave of stale text.
+		loadStateRef.current = "ready";
+		saveValueRef.current(previous);
+	}, []);
+
 	const save = useCallback(async (value: string, finish: boolean) => {
 		if (timer.current) { clearTimeout(timer.current); timer.current = null; }
 		const decision = noteSaveDecision({
-			loadState,
+			loadState: loadStateRef.current,
 			saved: savedRef.current,
 			next: value,
 			explicitClear: clearedRef.current,
@@ -117,18 +138,18 @@ function NoteView({ subjectId, material, text, library, lookup, onText }: {
 			});
 			if (!response.ok) throw new Error("Could not save this note.");
 			savedRef.current = value;
+			if (value.trim() !== "") recoverableRef.current = value;
 			onText(value);
 			setStatus("saved");
-			const previous = decision.undo;
-			setUndo(previous === undefined ? undefined : {
-				label: "Undo clear",
-				onClick: () => { if (previous !== undefined) { setDraft(previous); saveValueRef.current(previous); } },
-			});
+			if (decision.undo !== undefined) {
+				recoverableRef.current = decision.undo;
+				setUndo({ label: "Undo clear", onClick: undoClear });
+			} else setUndo(undefined);
 			if (finish) setEditing(false);
 		} catch {
 			setStatus("error");
 		}
-	}, [loadState, material.id, onText]);
+	}, [material.id, onText, undoClear]);
 
 	// Autosave 600 ms after typing stops. The status line keeps its height so
 	// saving never shifts the rendered column.
@@ -186,12 +207,23 @@ function NoteView({ subjectId, material, text, library, lookup, onText }: {
 					<button type="button" data-testid="note-cancel" onClick={cancel} className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">Cancel</button>
 				</>
 			) : (
-				<button
-					type="button"
-					data-testid="note-edit"
-					onClick={() => { baselineRef.current = text; setDraft(text); setUndo(undefined); setNotice(""); setEditing(true); }}
-					className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-				>Edit</button>
+				<>
+					{notice && <span data-testid="note-notice" className="min-w-0 truncate text-xs text-muted-foreground">{notice}</span>}
+					{undo && (
+						<button
+							type="button"
+							data-testid="note-undo-clear"
+							onClick={undo.onClick}
+							className="shrink-0 rounded-md px-2 py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+						>{undo.label ?? "Undo clear"}</button>
+					)}
+					<button
+						type="button"
+						data-testid="note-edit"
+						onClick={() => { baselineRef.current = text; setDraft(text); setEditing(true); }}
+						className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+					>Edit</button>
+				</>
 			)}
 		</>
 	);
