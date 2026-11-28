@@ -27,9 +27,11 @@ export * from "./context-set.ts";
  *  spec name remains exported by `overview.ts` itself (and its tests). */
 export {
 	overviewBoxes,
+	overviewFloatBoxes,
 	overviewScale,
 	overviewTarget,
 	overviewDropAction as studySpaceOverviewDropAction,
 	type OverviewColumnBox,
 	type OverviewDrop,
+	type OverviewFloatBox,
 } from "./overview.ts";

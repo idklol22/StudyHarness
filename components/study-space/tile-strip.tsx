@@ -96,17 +96,8 @@ interface ColumnResizeGesture {
 }
 
 const DRAG_THRESHOLD = 5;
-const FLOAT_SNAP_MARGIN = 24;
 
-export type FloatEdge = "left" | "right" | "top" | null;
-
-/** 04-T143 — TOP is the only snap edge. Left/right/bottom drags always stay
- * free, and Shift disables even the top band. */
-export function floatSnapEdge(point: { x: number; y: number }, strip: Rect, shift: boolean): FloatEdge {
-	if (shift) return null;
-	return Math.abs(point.y - strip.top) <= FLOAT_SNAP_MARGIN ? "top" : null;
-}
-
+export type FloatEdge = "top" | null;
 const hasPointerCapture = (target: EventTarget | null, pointerId: number): boolean =>
 	Boolean(target && typeof (target as Element).hasPointerCapture === "function"
 		&& (target as Element).hasPointerCapture(pointerId));
@@ -182,10 +173,17 @@ function FloatingWindow({
 	const clampFrame = (next: FloatRect): FloatRect => {
 		if (typeof window === "undefined" || typeof window.matchMedia !== "function"
 			|| !window.matchMedia("(max-width: 719px)").matches) return next;
+		// A frame larger than the viewport must shrink first; clamping only the
+		// origin would leave its right/bottom edge off-screen. Keep the 240px
+		// floor, then pin the (now smaller) frame inside the viewport.
+		const width = Math.max(FLOATING_MIN_WIDTH, Math.min(next.width, window.innerWidth));
+		const height = Math.max(FLOATING_MIN_HEIGHT, Math.min(next.height, window.innerHeight));
 		return {
 			...next,
-			x: Math.max(0, Math.min(next.x, Math.max(0, window.innerWidth - next.width))),
-			y: Math.max(0, Math.min(next.y, Math.max(0, window.innerHeight - next.height))),
+			width,
+			height,
+			x: Math.max(0, Math.min(next.x, Math.max(0, window.innerWidth - width))),
+			y: Math.max(0, Math.min(next.y, Math.max(0, window.innerHeight - height))),
 		};
 	};
 
@@ -466,7 +464,7 @@ export function TileStrip({
 		// A tab carried by a multi-tab float docks with the float's map key.
 		const floatKey = Object.entries(state.floating)
 			.find(([key, entry]) => key === draggedId || floatingTabIds(key, entry).includes(draggedId))?.[0];
-		if (floatKey) onDispatch({ type: "dockTile", id: floatKey, ontoId });
+		if (floatKey) onDispatch({ type: "dockTile", id: floatKey, ontoId, activeTabId: draggedId });
 		else onDispatch({ type: "joinTab", id: draggedId, ontoId });
 	}, [onDispatch, state.floating]);
 

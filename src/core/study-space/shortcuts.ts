@@ -161,24 +161,31 @@ export function floatingDecision(
 		return { kind: "none" };
 	}
 	const margin = Number.isFinite(opts?.snapMargin) ? Math.max(0, opts!.snapMargin!) : DECISION_SNAP_MARGIN;
-	if (!gesture.shiftKey && Math.abs(gesture.point.y - view.top) <= margin) {
+	const outside = gesture.point.x < view.left || gesture.point.x > view.left + view.width
+		|| gesture.point.y < view.top || gesture.point.y > view.top + view.height;
+	// A docked tile pulled outside the strip always becomes a float, even when
+	// the pointer is still within the top snap band horizontally.
+	if (opts?.wasDocked && outside) {
+		// The grab offset is measured from the strip rect (the docked frame's
+		// stand-in): pointer - (start - view.origin), clamped into the viewport.
+		return {
+			kind: "float",
+			x: Math.max(0, gesture.point.x - (gesture.start.x - view.left)),
+			y: Math.max(0, gesture.point.y - (gesture.start.y - view.top)),
+			width: Math.max(FLOATING_MIN_WIDTH, view.width),
+			height: Math.max(FLOATING_MIN_HEIGHT, view.height),
+		};
+	}
+	// TOP is the only snap edge, and only while the pointer is over the strip's
+	// horizontal span. Shift keeps the drop completely free.
+	if (!gesture.shiftKey && gesture.point.x >= view.left && gesture.point.x <= view.left + view.width
+		&& Math.abs(gesture.point.y - view.top) <= margin) {
 		return { kind: "dock", edge: "top" };
 	}
 	if (!opts?.wasDocked) {
 		return { kind: "move", x: gesture.point.x, y: gesture.point.y };
 	}
-	const outside = gesture.point.x < view.left || gesture.point.x > view.left + view.width
-		|| gesture.point.y < view.top || gesture.point.y > view.top + view.height;
-	if (!outside) return { kind: "none" };
-	// The grab offset is measured from the strip rect (the docked frame's
-	// stand-in): pointer - (start - view.origin), clamped into the viewport.
-	return {
-		kind: "float",
-		x: Math.max(0, gesture.point.x - (gesture.start.x - view.left)),
-		y: Math.max(0, gesture.point.y - (gesture.start.y - view.top)),
-		width: Math.max(FLOATING_MIN_WIDTH, view.width),
-		height: Math.max(FLOATING_MIN_HEIGHT, view.height),
-	};
+	return { kind: "none" };
 }
 
 /** Column holding a tile, or the remembered origin when it is floating. */

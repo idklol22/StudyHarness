@@ -104,12 +104,13 @@ const MENU_ITEMS = [
 
 /** One Chrome-style tab: icon + truncated title + close ×, with middle-click close. */
 function TabButton({
-	info, active, onSelect, onClose, onTabPointerDown, onTabPointerMove, onTabPointerUp,
+	info, active, onSelect, onClose, onDragBegin, onTabPointerDown, onTabPointerMove, onTabPointerUp,
 }: {
 	info: TileRef;
 	active: boolean;
 	onSelect: (id: string) => void;
 	onClose: (id: string) => void;
+	onDragBegin: () => void;
 	onTabPointerDown: (event: ReactPointerEvent<HTMLDivElement>, id: string) => void;
 	onTabPointerMove: (event: ReactPointerEvent<HTMLDivElement>) => void;
 	onTabPointerUp: (event: ReactPointerEvent<HTMLDivElement>) => void;
@@ -126,6 +127,7 @@ function TabButton({
 			title={info.title}
 			draggable
 			onDragStart={(event) => {
+				onDragBegin();
 				event.dataTransfer?.setData("text/tab-id", id);
 				event.dataTransfer?.setData("text/plain", id);
 			}}
@@ -168,9 +170,12 @@ export function TileWindow({
 	const [menuOpen, setMenuOpen] = useState(false);
 	const menuRoot = useRef<HTMLDivElement | null>(null);
 	const tabGesture = useRef<{ id: string; pointerId: number; x: number; y: number; started: boolean } | null>(null);
+	/** Set by the native dragstart/drop path so the pointerup cannot ALSO float. */
+	const tabDragHandled = useRef(false);
 
 	const onTabDown = (event: ReactPointerEvent<HTMLDivElement>, id: string) => {
 		if (event.button !== 0) return;
+		tabDragHandled.current = false;
 		tabGesture.current = { id, pointerId: event.pointerId, x: event.clientX, y: event.clientY, started: false };
 	};
 	const onTabMove = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -178,10 +183,17 @@ export function TileWindow({
 		if (!gesture || gesture.pointerId !== event.pointerId || !(event.buttons & 1)) return;
 		if (Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) > DRAG_THRESHOLD) gesture.started = true;
 	};
+	const markNativeDrag = () => {
+		// Native drag owns the gesture: cancel any pointer float in flight.
+		tabDragHandled.current = true;
+		tabGesture.current = null;
+	};
 	const onTabUp = (event: ReactPointerEvent<HTMLDivElement>) => {
 		const gesture = tabGesture.current;
 		tabGesture.current = null;
-		if (gesture?.started) onTabFloat?.(gesture.id, { x: event.clientX, y: event.clientY }, { x: gesture.x, y: gesture.y });
+		if (gesture?.started && !tabDragHandled.current) {
+			onTabFloat?.(gesture.id, { x: event.clientX, y: event.clientY }, { x: gesture.x, y: gesture.y });
+		}
 	};
 
 	useEffect(() => {
@@ -253,6 +265,10 @@ export function TileWindow({
 					onDrop={(event) => {
 						if (!onTabDockOn) return;
 						event.preventDefault();
+						// The native drop owns this gesture: a pointerup that
+						// arrives afterwards must not also float the tab.
+						tabDragHandled.current = true;
+						tabGesture.current = null;
 						const dragged = event.dataTransfer?.getData("text/tab-id")
 							|| event.dataTransfer?.getData("text/plain");
 						if (dragged && dragged !== activeTabId) onTabDockOn(dragged, activeTabId ?? tile.id);
@@ -265,6 +281,7 @@ export function TileWindow({
 							active={activeTabId === info.id}
 							onSelect={(id) => onSetActiveTab?.(id)}
 							onClose={(id) => onCloseTab?.(id)}
+							onDragBegin={markNativeDrag}
 							onTabPointerDown={onTabDown}
 							onTabPointerMove={onTabMove}
 							onTabPointerUp={onTabUp}

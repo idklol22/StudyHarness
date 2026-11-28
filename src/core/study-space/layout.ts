@@ -150,7 +150,7 @@ export type StudySpaceAction =
 	| { type: "setActiveTab"; groupId: string; tabId: string }
 	| { type: "floatTile"; id: string; rect?: FloatRect }
 	| { type: "floatTab"; id: string; rect?: FloatRect }
-	| { type: "dockTile"; id: string; columnId?: string; index?: number; ontoId?: string; newGroup?: boolean }
+	| { type: "dockTile"; id: string; columnId?: string; index?: number; ontoId?: string; newGroup?: boolean; activeTabId?: string }
 	| { type: "setFloatFrame"; id: string; x: number; y: number; width?: number; height?: number }
 	| { type: "raiseFloat"; id: string }
 	| { type: "resetSizes" }
@@ -740,11 +740,14 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 			return { ...state, floating: { ...state.floating, [action.id]: { ...entry, ...next } } };
 		}
 		case "dockTile": {
-			const { id, columnId, index, ontoId, newGroup } = action;
+			const { id, columnId, index, ontoId, newGroup, activeTabId } = action;
 			const entry = state.floating[id];
 			if (!id || !entry || !state.tiles[id]) return state;
 			const ids = floatingTabIds(id, entry).filter((tabId) => Boolean(state.tiles[tabId]));
 			if (!ids.length) return state;
+			// Which of the dragged float's tabs the user actually dropped. When
+			// omitted it is the map key, preserving the older callers.
+			const activate = activeTabId && ids.includes(activeTabId) ? activeTabId : id;
 			// Resolve the drop target BEFORE removing anything: a group that
 			// holds the dragged tile itself is not a valid destination.
 			const onto = ontoId && !ids.includes(ontoId) && ontoId !== id ? ontoId : undefined;
@@ -761,8 +764,8 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 				const targetIds = floatingTabIds(onto!, ontoFloat);
 				const joined = [...new Set([...targetIds, ...ids])];
 				const z = 1 + Object.values(floating).reduce((max, other) => Math.max(max, other.z), 0);
-				floating[onto!] = { ...ontoFloat, tabIds: joined, activeTabId: id, z };
-				return { ...state, columns: pruneEmptyGroups(columns), floating, focusedTileId: id };
+				floating[onto!] = { ...ontoFloat, tabIds: joined, activeTabId: activate, z };
+				return { ...state, columns: pruneEmptyGroups(columns), floating, focusedTileId: activate };
 			}
 			const preferred = columnId ?? ontoHome?.column.id ?? entry.originColumnId ?? columns[0]?.id;
 			let target = columns.findIndex((column) => column.id === preferred);
@@ -777,12 +780,12 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 				const group: TabGroup = {
 					...home,
 					tabIds: [...home.tabIds.filter((tabId) => !ids.includes(tabId)), ...ids],
-					activeTabId: id,
+					activeTabId: activate,
 				};
 				columns = columns.map((column) => column.id === ontoHome!.column.id
 					? { ...column, groups: column.groups.map((candidate) => candidate.id === group.id ? group : candidate) }
 					: column);
-				return { ...state, columns: pruneEmptyGroups(columns), floating, focusedTileId: id, activeGroupId: group.id };
+				return { ...state, columns: pruneEmptyGroups(columns), floating, focusedTileId: activate, activeGroupId: group.id };
 			}
 			const slot = isFiniteNumber(index) ? index : (isFiniteNumber(entry.tabIndex) ? entry.tabIndex : entry.index);
 			const at = isFiniteNumber(slot) ? clamp(Math.trunc(slot), 0, bucket.groups.length) : bucket.groups.length;
@@ -792,7 +795,7 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 				...state,
 				columns: pruneEmptyGroups(columns),
 				floating,
-				focusedTileId: id,
+				focusedTileId: activate,
 				activeGroupId: group.id,
 			};
 		}
@@ -853,6 +856,23 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 		case "joinTab": {
 			const { id, ontoId } = action;
 			if (!id || !ontoId || id === ontoId || !state.tiles[id] || !state.tiles[ontoId]) return state;
+			// 04-T143 review: a tab bar can belong to a floating group too. A
+			// docked source joining one must land in that float atomically.
+			if (!groupFor(state, ontoId)) {
+				const match = Object.entries(state.floating).find(([key, entry]) =>
+					(key === ontoId || floatingTabIds(key, entry).includes(ontoId))
+					&& !floatingTabIds(key, entry).includes(id));
+				if (!match) return state;
+				const [floatKey, entry] = match;
+				const tabIds = [...floatingTabIds(floatKey, entry), id];
+				const z = 1 + Object.values(state.floating).reduce((max, other) => Math.max(max, other.z), 0);
+				return {
+					...state,
+					columns: pruneEmptyGroups(removeFromLayout(state, id)),
+					floating: { ...state.floating, [floatKey]: { ...entry, tabIds, activeTabId: id, z } },
+					focusedTileId: id,
+				};
+			}
 			const target = groupFor(state, ontoId);
 			if (!target) return state;
 			const columns = removeFromLayout(state, id);
