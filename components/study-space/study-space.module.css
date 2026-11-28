@@ -420,6 +420,23 @@
 	background: var(--color-accent);
 }
 
+/* Left-edge mirror of the handle above: same 5px hit strip and accent
+   hairline, sitting in the gap immediately before the column. */
+.columnResizeHandleLeft {
+	right: auto;
+	left: -6px;
+}
+
+.columnResizeHandleLeft::after {
+	right: auto;
+	left: 1px;
+}
+
+.columnResizeHandleLeft:hover::after,
+.columnResizeHandleLeft:active::after {
+	background: var(--color-accent);
+}
+
 .splitDivider {
 	position: relative;
 	z-index: 2;

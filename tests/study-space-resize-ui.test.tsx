@@ -143,6 +143,58 @@ it("dragging a column's right-edge handle dispatches an exact, clamped px width"
 	}
 });
 
+it("dragging a column's left-edge handle trades pixels with its left neighbour, floored at 240", async () => {
+	const base = emptyStudySpace();
+	const state: StudySpaceState = {
+		...base,
+		columns: [
+			{ id: "col-1", width: "half", groups: [{ id: "g-1", tabIds: ["a"], activeTabId: "a" }], split: 0.5, pxWidth: 500 },
+			{ id: "col-2", width: "half", groups: [{ id: "g-2", tabIds: ["b"], activeTabId: "b" }], split: 0.5, pxWidth: 500 },
+		],
+		tiles: { a: tile("a"), b: tile("b") },
+		focusedTileId: "b",
+	};
+	const { actions, unmount } = await renderStrip(state);
+	try {
+		// Every column has both edges; the first column's left edge too.
+		for (const id of ["col-1", "col-2"]) {
+			assert.ok(dom.document.querySelector(`[data-testid="column-resize-${id}"]`), `${id} right handle`);
+			assert.ok(dom.document.querySelector(`[data-testid="column-resize-left-${id}"]`), `${id} left handle`);
+		}
+		const handle = dom.document.querySelector<HTMLElement>('[data-testid="column-resize-left-col-2"]');
+		assert.ok(handle, "the left-edge handle is rendered");
+
+		await act(async () => {
+			handle!.dispatchEvent(pointer("pointerdown", { clientX: 400 }));
+			handle!.dispatchEvent(pointer("pointermove", { clientX: 460, buttons: 1 }));
+			handle!.dispatchEvent(pointer("pointerup", { clientX: 460 }));
+		});
+		await flush();
+
+		const widthsOf = () => actions.filter((a): a is Extract<StudySpaceAction, { type: "setColumnPxWidth" }> =>
+			a.type === "setColumnPxWidth");
+		assert.deepEqual(widthsOf().map((a) => [a.columnId, a.width]), [
+			["col-2", 440], ["col-1", 560],
+		]);
+
+		// A far drag clamps the dragged column at the 240px floor; the left
+		// neighbour takes all the remaining pixels.
+		await act(async () => {
+			handle!.dispatchEvent(pointer("pointerdown", { clientX: 400 }));
+			handle!.dispatchEvent(pointer("pointermove", { clientX: 1400, buttons: 1 }));
+			handle!.dispatchEvent(pointer("pointerup", { clientX: 1400 }));
+		});
+		await flush();
+		const later = widthsOf();
+		assert.equal(later.filter((a) => a.columnId === "col-2").at(-1)?.width, 240,
+			"the dragged column floors at 240px");
+		assert.ok(later.filter((a) => a.columnId === "col-1").every((a) => a.width >= 240),
+			"the left neighbour never drops below 240px");
+	} finally {
+		await unmount();
+	}
+});
+
 it("a floating window exposes eight grips and dragging e dispatches resizeFloat edge e", async () => {
 	const base = emptyStudySpace();
 	const withTile: StudySpaceState = {
