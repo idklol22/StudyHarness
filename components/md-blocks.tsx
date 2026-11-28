@@ -101,22 +101,33 @@ export function CopyCorner({
 	className?: string;
 }) {
 	const [copied, setCopied] = useState(false);
+	const [failed, setFailed] = useState(false);
 	const timerRef = useRef<number | undefined>(undefined);
 	useEffect(() => () => window.clearTimeout(timerRef.current), []);
 	return (
 		<span className={cn("relative inline-flex", className)}>
 			<button
 				type="button"
-				aria-label={label}
+				aria-label={failed ? "Copy failed" : label}
+				data-copy-state={failed ? "failed" : copied ? "copied" : "idle"}
 				data-testid="md-copy"
 				className="flex size-6 items-center justify-center rounded-md text-muted-foreground/70 opacity-0 transition-opacity hover:bg-accent hover:text-foreground focus-visible:opacity-100 group-hover/md:opacity-100"
 				onClick={(e) => {
 					blurAfterPointerClick(e);
 					void copyText(getText()).then((ok) => {
-						if (!ok) return;
-						setCopied(true);
 						window.clearTimeout(timerRef.current);
-						timerRef.current = window.setTimeout(() => setCopied(false), 1500);
+						if (ok) {
+							setFailed(false);
+							setCopied(true);
+							timerRef.current = window.setTimeout(() => setCopied(false), 1500);
+						} else {
+							// FIX A: a failed write used to be indistinguishable from
+							// an idle button (or, in other copy affordances, optimistically
+							// showed "Copied"). Give the user real failure feedback.
+							setCopied(false);
+							setFailed(true);
+							timerRef.current = window.setTimeout(() => setFailed(false), 1500);
+						}
 					});
 				}}
 			>
@@ -128,16 +139,21 @@ export function CopyCorner({
 
 // ─── Code + mermaid fences (the Streamdown `code` override) ──────────────────
 
-/** The fence source from a code element's children — a bare string in the
- *  common case; an element wrapping a string when rehype nests it. Pure. */
-export function codeSource(children: ReactNode): string {
-	if (typeof children === "string") return children;
-	if (typeof children === "number") return String(children);
-	if (isValidElement(children)) {
-		const inner = (children.props as { children?: ReactNode }).children;
-		if (typeof inner === "string") return inner;
-	}
+/** The fence source from a code element's children. Rehype may nest the text
+ *  in several wrappers (a span for syntax highlighting, a fragment, an array
+ *  of text/element runs); a shallow one-level read returned "" for those, so
+ *  copy-code and Mermaid copy silently copied nothing (FIX A). Walk the whole
+ *  ReactNode tree and concatenate its text, ignoring booleans/null. Pure. */
+function nodeText(node: ReactNode): string {
+	if (node === null || node === undefined || typeof node === "boolean") return "";
+	if (typeof node === "string" || typeof node === "number") return String(node);
+	if (Array.isArray(node)) return node.map(nodeText).join("");
+	if (isValidElement(node)) return nodeText((node.props as { children?: ReactNode }).children);
 	return "";
+}
+
+export function codeSource(children: ReactNode): string {
+	return nodeText(children);
 }
 
 /** Mermaid, in the message flow: the bare chart (the rendered mode's theme, via
