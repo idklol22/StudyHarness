@@ -437,6 +437,7 @@ function RowStrip({
 			className={`${styles.strip} ${panning ? styles.stripPanning : ""}`}
 			data-testid={first ? "study-strip" : `study-strip-${row.id}`}
 			data-row-id={row.id}
+			data-strip-width={stripWidth}
 			data-vertical-scroll={verticalScroll ? "true" : undefined}
 			data-dnd-strip
 			style={{ "--strip-width": `${stripWidth}px` } as React.CSSProperties}
@@ -616,6 +617,10 @@ export function TileStrip(props: TileStripProps) {
 							first={index === 0}
 							dnd={dnd}
 							stripRef={index === 0 ? firstStripRef : undefined}
+							// Only the first row shares the shell's measured width
+							// (used by the Overview). Every other row measures its
+							// OWN strip instead of inheriting row 0's 280px squeeze.
+							stripWidth={index === 0 ? props.stripWidth : undefined}
 						/>
 						<button
 							type="button"

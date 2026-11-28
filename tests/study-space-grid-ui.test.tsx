@@ -201,3 +201,42 @@ describe("01-T156 UI: 2D grid of row strips", () => {
 		} finally { await act(async () => { root.unmount(); }); host.remove(); }
 	});
 });
+
+describe("per-row strip width measurement", () => {
+	it("only row 0 inherits the shell width; later rows measure themselves", async () => {
+		const previous = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
+		const callbacks: Array<() => void> = [];
+		Object.defineProperty(globalThis, "ResizeObserver", {
+			configurable: true, writable: true,
+			value: class {
+				observe() {}
+				unobserve() {}
+				disconnect() {}
+				constructor(callback: () => void) { callbacks.push(callback); }
+			},
+		});
+		const host = dom.document.createElement("div");
+		dom.document.body.appendChild(host);
+		const root = createRoot(host);
+		try {
+			await act(async () => {
+				root.render(<TileStrip state={twoRows()} onDispatch={noop} library={emptyLibrary}
+					pendingColumnId={null} dragging={null} onDraggingChange={noop}
+					onFocusColumn={noop} onSetState={noop} stripWidth={800} />);
+			});
+			const strips = [...dom.document.querySelectorAll<HTMLElement>("main[data-row-id]")];
+			assert.equal(strips[0]!.dataset.stripWidth, "800", "row 0 uses the shell's measured width");
+			assert.equal(strips[1]!.dataset.stripWidth, "1200", "row 2 starts from its own fallback");
+			// A real resize of row 2 updates only that row.
+			Object.assign(strips[1]!, { clientWidth: 500 });
+			await act(async () => { for (const callback of callbacks) callback([]); });
+			assert.equal(strips[1]!.dataset.stripWidth, "500");
+			assert.equal(strips[0]!.dataset.stripWidth, "800", "row 0 keeps the shell width");
+		} finally {
+			await act(async () => { root.unmount(); });
+			host.remove();
+			if (previous) Object.defineProperty(globalThis, "ResizeObserver", previous);
+			else Reflect.deleteProperty(globalThis, "ResizeObserver");
+		}
+	});
+});
