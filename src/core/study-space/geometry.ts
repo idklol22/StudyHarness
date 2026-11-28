@@ -11,6 +11,9 @@ import {
 	COLUMN_MIN_WIDTH,
 	columnTileIds,
 	type Column,
+	type PaneAnchor,
+	type PaneRect,
+	type PaneScale,
 	type StudySpaceState,
 } from "./layout.ts";
 import { FALLBACK_STRIP_WIDTH, fillStripWidths } from "./fill.ts";
@@ -31,6 +34,34 @@ export interface Rect {
 	bottom: number;
 	width: number;
 	height: number;
+}
+
+/**
+ * FIX C — the ONE pure geometry rule for the non-destructive pane modes.
+ * `rect` is the workspace box in ANY consistent unit (viewport pixels from
+ * `getBoundingClientRect`, or 0–100 percentages); the result uses the same
+ * unit. `tabbed` and `full` keep the whole box, `quarter` takes half its width
+ * AND height at one of four corners, `half` takes half at one of four edges.
+ */
+export function paneGeometry(scale: PaneScale, anchor: PaneAnchor, rect: PaneRect): PaneRect {
+	const width = Number.isFinite(rect.width) ? Math.max(0, rect.width) : 0;
+	const height = Number.isFinite(rect.height) ? Math.max(0, rect.height) : 0;
+	const left = Number.isFinite(rect.left) ? rect.left : 0;
+	const top = Number.isFinite(rect.top) ? rect.top : 0;
+	if (scale === "tabbed" || scale === "full") return { left, top, width, height };
+
+	const isQuarter = scale === "quarter";
+	const isHorizontalEdge = anchor === "top" || anchor === "bottom";
+	const paneWidth = !isQuarter && isHorizontalEdge ? width : width / 2;
+	const paneHeight = !isQuarter && !isHorizontalEdge ? height : height / 2;
+	const atRight = anchor === "top-right" || anchor === "bottom-right" || anchor === "right";
+	const atBottom = anchor === "bottom-left" || anchor === "bottom-right" || anchor === "bottom";
+	return {
+		left: atRight ? left + width - paneWidth : left,
+		top: atBottom ? top + height - paneHeight : top,
+		width: paneWidth,
+		height: paneHeight,
+	};
 }
 
 /** Measured column: its store id and rect. Tile geometry is measured separately;

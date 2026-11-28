@@ -47,12 +47,15 @@ import {
 	columnTileIds,
 	rowForTile,
 	eventBinding,
+	paneGeometry,
 	type AskAboutDetail,
 	type Column,
 	type FileEntry,
 	type KeyAction,
 	type Library,
 	type OpenTileOptions,
+	type PaneRect,
+	type PaneState,
 	type ShortcutId,
 	type StudySpaceAction,
 	type StudySpaceApi,
@@ -468,6 +471,27 @@ export function StudySpaceView({
 		mutations?.observe(pane, { childList: true, subtree: true });
 		return () => { observer.disconnect(); mutations?.disconnect(); };
 	}, []);
+	// FIX C — the pane overlay is positioned against the live workspace box,
+	// using the same plain rect the pure `paneGeometry` rule takes.
+	const [paneBox, setPaneBox] = useState<PaneRect>({ left: 0, top: 0, width: 0, height: 0 });
+	useEffect(() => {
+		const element = stripPaneRef.current;
+		if (!element) return;
+		const measure = () => {
+			const rect = element.getBoundingClientRect();
+			setPaneBox({ left: rect.left, top: rect.top, width: rect.width, height: rect.height });
+		};
+		measure();
+		if (typeof ResizeObserver !== "undefined") {
+			const observer = new ResizeObserver(measure);
+			observer.observe(element);
+			return () => observer.disconnect();
+		}
+		if (typeof window !== "undefined") {
+			window.addEventListener("resize", measure);
+			return () => window.removeEventListener("resize", measure);
+		}
+	}, []);
 	// Trackpad pinch is a ctrl+wheel on the strip pane; one zoom step per 80
 	// accumulated pixels. A fired step is consumed so the browser does not zoom.
 	const pinchAccumulator = useRef(0);
@@ -516,6 +540,12 @@ export function StudySpaceView({
 	// original layout (widths, heights, tabs, scroll position) is restored.
 	const fullscreenId = grid.fullscreenTileId && grid.tiles[grid.fullscreenTileId]
 		&& !grid.floating?.[grid.fullscreenTileId] ? grid.fullscreenTileId : null;
+	// FIX C — a pane scale is a VIEW of the focused window. The store keeps
+	// every tab/column untouched, so cycling back to `tabbed` is a true undo.
+	const paneState: PaneState | null = !fullscreenId && grid.pane && grid.tiles[grid.pane.tileId]
+		? grid.pane : null;
+	const paneRect = paneState
+		? paneGeometry(paneState.scale, paneState.anchor, paneBox) : null;
 	const visibleState: StudySpaceState = fullscreenId
 		? {
 			...grid,
@@ -616,6 +646,7 @@ export function StudySpaceView({
 							onFocusColumn={onFocusColumn}
 							onDraggingChange={onDraggingChange}
 							onRunShortcut={onRunShortcut}
+							pane={paneState && paneRect ? { ...paneState, rect: paneRect } : null}
 						/>
 					</StudySpaceProvider>
 					{zoom === "overview" && !fullscreenId && (

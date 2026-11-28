@@ -1470,6 +1470,14 @@
 }
 
 /* ---- Slot chrome details shared by the strip and the tile window ---- */
+/* FIX C — a focused pane lifted into its quarter/half/full box. Only the
+   view moves; the underlying slot keeps its place in the store layout. */
+.paneSlot {
+	box-shadow: inset 0 0 0 1.5px var(--color-ring), 0 18px 48px rgb(0 0 0 / 28%);
+	border-radius: 10px;
+	background: var(--color-card);
+}
+
 .tileSlot {
 	display: flex;
 	min-height: 0;

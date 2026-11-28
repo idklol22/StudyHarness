@@ -55,6 +55,46 @@ export interface QuarterSnapshot {
 	activeGroupId?: string;
 }
 
+/* ---- FIX C — non-destructive pane scale / position modes ---- */
+
+/** Exact cycling order. `tabbed` is the ordinary multi-tab tiling. */
+export type PaneScale = "tabbed" | "quarter" | "half" | "full";
+export const PANE_SCALE_CYCLE: readonly PaneScale[] = ["tabbed", "quarter", "half", "full"];
+
+/** Corners are clockwise from top-left; edges are clockwise from left. */
+export type PaneAnchor =
+	| "top-left" | "top-right" | "bottom-right" | "bottom-left"
+	| "left" | "top" | "right" | "bottom";
+export const PANE_CORNER_ANCHORS: readonly PaneAnchor[] = ["top-left", "top-right", "bottom-right", "bottom-left"];
+export const PANE_EDGE_ANCHORS: readonly PaneAnchor[] = ["left", "top", "right", "bottom"];
+
+/** The input/output shape of `paneGeometry` (a plain workspace rectangle). */
+export interface PaneRect {
+	left: number;
+	top: number;
+	width: number;
+	height: number;
+}
+
+export function paneAnchorsForScale(scale: PaneScale): readonly PaneAnchor[] {
+	if (scale === "quarter") return PANE_CORNER_ANCHORS;
+	if (scale === "half") return PANE_EDGE_ANCHORS;
+	return [];
+}
+
+/** Anchor a newly scaled pane at the first corner/edge for that scale. */
+export function defaultPaneAnchor(scale: PaneScale): PaneAnchor {
+	return paneAnchorsForScale(scale)[0] ?? "top-left";
+}
+
+/** A view-only marker: the focused pane is rendered at this scale/anchor while
+ *  every tab, column and group stays exactly where it is in the store. */
+export interface PaneState {
+	tileId: string;
+	scale: Exclude<PaneScale, "tabbed">;
+	anchor: PaneAnchor;
+}
+
 /** Width as a fraction of the strip's VISIBLE width. `full` may overflow and scroll. */
 export const COLUMN_FRACTIONS: Readonly<Record<ColumnWidth, number>> = {
 	third: 1 / 3,
@@ -171,6 +211,9 @@ export interface StudySpaceState {
 	quarter?: { tileId: string; quadrant: Quarter } | null;
 	/** FIX C — the untouched layout saved before quarter mode, for restore. */
 	quarterSnapshot?: QuarterSnapshot | null;
+	/** FIX C — transient scale/anchor of the focused pane. View state only;
+	 *  never changes columns, groups, tabs or their content. */
+	pane?: PaneState | null;
 	/** Vestigial float marker: floating windows were removed from the UI, but
 	 *  T158's pure guards still treat a marked tile as un-tileable. */
 	floating?: Record<string, FloatingTile>;
@@ -238,6 +281,12 @@ export type StudySpaceAction =
 	| { type: "setQuarter"; id: string; quadrant: Quarter }
 	/** FIX C — put the saved pre-quarter layout back (no-op without a snapshot). */
 	| { type: "restoreQuarter" }
+	/** Set the focused pane's scale exactly (`tabbed` clears the pane view). */
+	| { type: "setPaneScale"; mode: PaneScale }
+	/** Cycle tabbed → quarter → half → full → tabbed (delta -1 walks back). */
+	| { type: "cyclePaneScale"; delta: -1 | 1 }
+	/** Cycle the pane's anchor clockwise (direction -1 counter-clockwise). */
+	| { type: "movePane"; direction: -1 | 1 }
 	/** Cycle the focused column's width one preset step (1/3 → 1/2 → 2/3 → full). */
 	| { type: "stepColumnWidth"; id: string; direction: -1 | 1 }
 	/** Fullscreen one window (null restores the untouched layout). */
@@ -1365,6 +1414,42 @@ function reduce(state: StudySpaceState, action: StudySpaceAction): StudySpaceSta
 			else delete next.activeGroupId;
 			return next;
 		}
+		case "setPaneScale": {
+			if (!PANE_SCALE_CYCLE.includes(action.mode)) return state;
+			const next = paneForScale(state, action.mode);
+			if (next === null) {
+				if (!state.pane) return state;
+				return { ...state, pane: null };
+			}
+			if (state.pane && state.pane.tileId === next.tileId
+				&& state.pane.scale === next.scale && state.pane.anchor === next.anchor) return state;
+			return { ...state, pane: next };
+		}
+		case "cyclePaneScale": {
+			if (action.delta !== -1 && action.delta !== 1) return state;
+			const current: PaneScale = state.pane?.scale ?? "tabbed";
+			const at = PANE_SCALE_CYCLE.indexOf(current);
+			if (at < 0) return state;
+			const mode = PANE_SCALE_CYCLE[(at + action.delta + PANE_SCALE_CYCLE.length) % PANE_SCALE_CYCLE.length]!;
+			const next = paneForScale(state, mode);
+			if (next === null) {
+				if (!state.pane) return state;
+				return { ...state, pane: null };
+			}
+			if (state.pane && state.pane.tileId === next.tileId
+				&& state.pane.scale === next.scale && state.pane.anchor === next.anchor) return state;
+			return { ...state, pane: next };
+		}
+		case "movePane": {
+			if (action.direction !== -1 && action.direction !== 1) return state;
+			const pane = state.pane;
+			if (!pane || !state.tiles[pane.tileId]) return state;
+			const anchors = paneAnchorsForScale(pane.scale);
+			if (!anchors.length) return state;
+			const anchor = cyclePaneAnchor(pane.anchor, action.direction);
+			if (anchor === pane.anchor) return state;
+			return { ...state, pane: { ...pane, anchor } };
+		}
 		case "stepColumnWidth": {
 			const { id, direction } = action;
 			if (!id || !state.tiles[id] || (direction !== -1 && direction !== 1)) return state;
@@ -1562,6 +1647,35 @@ function captureQuarterSnapshot(state: StudySpaceState): QuarterSnapshot {
 		focusedTileId: state.focusedTileId,
 		...(state.activeGroupId ? { activeGroupId: state.activeGroupId } : {}),
 	};
+}
+
+/** Keep a compatible anchor when a pane grows/shrinks, otherwise seed the
+ *  first corner/edge of the new scale. */
+function paneAnchorFor(scale: PaneScale, previous?: PaneAnchor): PaneAnchor {
+	const anchors = paneAnchorsForScale(scale);
+	return previous && anchors.includes(previous) ? previous : defaultPaneAnchor(scale);
+}
+
+/** Build the next pane marker without touching any layout field. */
+function paneForScale(state: StudySpaceState, scale: PaneScale): PaneState | null {
+	if (scale === "tabbed") return null;
+	const id = state.focusedTileId;
+	if (!id || !state.tiles[id]) return null;
+	return {
+		tileId: id,
+		scale,
+		anchor: paneAnchorFor(scale, state.pane?.anchor),
+	};
+}
+
+function cyclePaneAnchor(anchor: PaneAnchor, direction: -1 | 1): PaneAnchor {
+	for (const anchors of [PANE_CORNER_ANCHORS, PANE_EDGE_ANCHORS]) {
+		const at = anchors.findIndex((candidate) => candidate === anchor);
+		if (at < 0) continue;
+		const next = (at + direction + anchors.length) % anchors.length;
+		return anchors[next]!;
+	}
+	return anchor;
 }
 
 /** T158 — place a whole WINDOW in a screen quarter: a half-width column at

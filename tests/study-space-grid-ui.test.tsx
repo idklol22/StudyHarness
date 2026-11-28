@@ -205,7 +205,7 @@ describe("01-T156 UI: 2D grid of row strips", () => {
 describe("per-row strip width measurement", () => {
 	it("only row 0 inherits the shell width; later rows measure themselves", async () => {
 		const previous = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
-		const callbacks: Array<() => void> = [];
+		const callbacks: Array<(entries: unknown[]) => void> = [];
 		Object.defineProperty(globalThis, "ResizeObserver", {
 			configurable: true, writable: true,
 			value: class {
