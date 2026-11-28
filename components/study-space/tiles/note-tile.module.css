@@ -168,6 +168,18 @@
 	outline-offset: 1px;
 }
 
+/*
+ * FIX B1 — the editor renders the SAME welcome text twice when an empty note's
+ * first block is focused: the pointer-transparent overlay above the blocks and
+ * the focused textarea's own placeholder. Keep only the overlay (it owns the
+ * click-to-focus affordance); the textarea copy sits directly underneath it.
+ * B2 may remove the redundant `placeholder` prop in note-editor.tsx instead;
+ * this guard is harmless once that copy is gone.
+ */
+.blocks:has(.placeholder:not(.placeholderHidden)) .textarea::placeholder {
+	color: transparent;
+}
+
 .textarea::placeholder {
 	color: var(--color-muted-foreground);
 }
@@ -688,6 +700,92 @@
 
 .placeholderHidden {
 	display: none;
+}
+
+/* FIX B1 — in-app save dialog (no native prompt/confirm). */
+.saveBackdrop {
+	position: absolute;
+	inset: 0;
+	z-index: 3;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: color-mix(in srgb, var(--color-background) 78%, transparent);
+}
+
+.saveDialog {
+	width: min(360px, 92%);
+	padding: 16px;
+	border: 1px solid var(--color-border);
+	border-radius: 10px;
+	background: var(--color-background);
+	box-shadow: 0 12px 40px color-mix(in srgb, var(--color-foreground) 16%, transparent);
+	font-size: 13px;
+}
+
+.saveTitle {
+	margin-bottom: 12px;
+	font-weight: 600;
+}
+
+.saveRow {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	margin-bottom: 10px;
+}
+
+.saveRow > span {
+	flex: 0 0 62px;
+	color: var(--color-muted-foreground);
+}
+
+.saveInput {
+	flex: 1;
+	min-width: 0;
+	padding: 6px 8px;
+	border: 1px solid var(--color-border);
+	border-radius: 6px;
+	background: var(--color-background);
+	color: var(--color-foreground);
+	font: inherit;
+}
+
+.saveFile {
+	padding: 6px 0;
+	color: var(--color-foreground);
+	font-family: var(--font-mono, monospace);
+	word-break: break-all;
+}
+
+.saveWarning {
+	color: var(--color-warning, var(--color-muted-foreground));
+}
+
+.saveFolder {
+	color: var(--color-muted-foreground);
+	font-size: 11px;
+	word-break: break-all;
+}
+
+.saveError {
+	color: var(--color-destructive, var(--color-foreground));
+}
+
+.saveActions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 10px;
+	margin-top: 14px;
+}
+
+.saveConfirm {
+	padding: 6px 12px;
+	border: 1px solid var(--color-border);
+	border-radius: 6px;
+	background: var(--color-primary, var(--color-foreground));
+	color: var(--color-background);
+	cursor: pointer;
 }
 
 .stopPointer {

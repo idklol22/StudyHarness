@@ -1,6 +1,8 @@
 /**
  * POST /api/study/note-image — store an image pasted into a Markdown note.
- * Multipart fields: `subjectId`, `materialId`, `image` (PNG/JPEG/WebP/GIF, ≤ 10 MB).
+ * Multipart fields: `subjectId`, optional `materialId`, `image` (PNG/JPEG/WebP/GIF, ≤ 10 MB).
+ * `materialId` is optional so an image can be pasted into a note whose draft is
+ * still in localStorage (before the save dialog creates the material).
  * The bytes are keyed by their SHA-256 and served from `/api/study/note-image/<hash>`.
  */
 import { StudyInputError, study } from "@/src/server";
@@ -22,10 +24,10 @@ export async function POST(request: Request) {
 	}
 	const subjectId = form.get("subjectId");
 	const materialId = form.get("materialId");
-	if (typeof subjectId !== "string" || !subjectId || typeof materialId !== "string" || !materialId) {
-		return Response.json({ error: "subjectId and materialId are required." }, { status: 400 });
+	if (typeof subjectId !== "string" || !subjectId) {
+		return Response.json({ error: "subjectId is required." }, { status: 400 });
 	}
-	if (!study.library().materials.some((m) => m.id === materialId)) {
+	if (materialId !== null && (typeof materialId !== "string" || !study.library().materials.some((m) => m.id === materialId))) {
 		return Response.json({ error: "That file no longer exists." }, { status: 404 });
 	}
 	const image = form.get("image");

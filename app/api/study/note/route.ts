@@ -1,9 +1,12 @@
 /**
- * POST /api/study/note — save the plain Markdown text of a note material.
+ * /api/study/note — note creation and persistence (FIX B1).
  *
- * JSON `{ materialId, text }`, at most 1 MB. The material keeps its id (the
- * tile points at it); only its stored bytes, hash, page count and memory
- * change. Returns `{ material, library }` so the caller can refresh at once.
+ * GET  → `{ path, files }`: the resolved one-notes-folder path and its `.md`
+ *        names, used by the in-app save dialog to warn about duplicates.
+ * POST `{ action:"create", subjectId, topicId?, name, subject, text }` → one
+ *       atomic create (material + `.md` frontmatter file), returning
+ *       `{ material, library, fileName, folder, duplicate }`.
+ * POST `{ materialId, text }` → legacy in-place text save for an existing note.
  */
 import { StudyInputError, study } from "@/src/server";
 
@@ -13,6 +16,10 @@ const MAX_NOTE_BYTES = 1024 * 1024;
 
 const json = (body: unknown, status = 200) => Response.json(body, { status });
 
+export function GET() {
+	return json(study.noteFolder());
+}
+
 export async function POST(request: Request) {
 	const raw = await request.text();
 	if (raw.length > MAX_NOTE_BYTES) return json({ error: "That note is too large (1 MB max)." }, 413);
@@ -21,12 +28,23 @@ export async function POST(request: Request) {
 	catch { return json({ error: "Bad request." }, 400); }
 	if (!body || typeof body !== "object" || Array.isArray(body)) return json({ error: "Bad request." }, 400);
 	const input = body as Record<string, unknown>;
-	if (typeof input.materialId !== "string" || !input.materialId) return json({ error: "A materialId is required." }, 400);
-	if (typeof input.text !== "string") return json({ error: "The note text must be text." }, 400);
-	if (!study.library().materials.some((m) => m.id === input.materialId)) return json({ error: "That file no longer exists." }, 404);
 	try {
-		const result = study.saveNoteText(input.materialId, input.text);
-		return json(result);
+		if (input.action === "create") {
+			if (typeof input.subjectId !== "string" || !input.subjectId) return json({ error: "A subjectId is required." }, 400);
+			if (typeof input.text !== "string") return json({ error: "The note text must be text." }, 400);
+			const result = study.createNote({
+				subjectId: input.subjectId,
+				...(typeof input.topicId === "string" && input.topicId ? { topicId: input.topicId } : {}),
+				name: input.name,
+				subject: input.subject,
+				text: input.text,
+			});
+			return json(result);
+		}
+		if (typeof input.materialId !== "string" || !input.materialId) return json({ error: "A materialId is required." }, 400);
+		if (typeof input.text !== "string") return json({ error: "The note text must be text." }, 400);
+		if (!study.library().materials.some((m) => m.id === input.materialId)) return json({ error: "That file no longer exists." }, 404);
+		return json(study.saveNoteText(input.materialId, input.text));
 	} catch (error) {
 		if (error instanceof StudyInputError) return json({ error: error.message }, 400);
 		console.error("[study] note save failed:", error);

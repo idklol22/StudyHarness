@@ -258,7 +258,13 @@ export function addMaterial(lib: Library, input: NewMaterial, make?: () => Fresh
 	const scope = checkScope(lib, input.scope);
 	const fileName = cleanName(input.fileName.replace(/^.*[\\/]/, ""), "File name");
 	if (!Number.isInteger(input.pageCount) || input.pageCount < 1) fail("The PDF has no pages.");
-	const existing = lib.materials.find((m) => m.sha256 === input.sha256 && m.scope.subjectId === scope.subjectId && (m.scope.topicId ?? null) === (scope.topicId ?? null));
+	// Notes are identified by name + scope, NEVER by content hash. Hashing a
+	// note would make a different name with the same text silently re-point a
+	// tile to (and later rename) an unrelated existing note; a hash is only a
+	// storage identity for uploaded files. The service generates a unique name
+	// for a name+scope collision (warn/suffix), so every note here is new.
+	const isNote = input.kind === "text" && /\.md$/i.test(fileName);
+	const existing = isNote ? undefined : lib.materials.find((m) => m.sha256 === input.sha256 && m.scope.subjectId === scope.subjectId && (m.scope.topicId ?? null) === (scope.topicId ?? null));
 	if (existing) return { library: lib, material: existing, created: false, shared: true };
 	const shared = lib.materials.some((m) => m.sha256 === input.sha256);
 	const f = fresh("mat", make);
@@ -286,7 +292,8 @@ export function removeMaterial(lib: Library, id: string): Removal {
 export function moveMaterial(lib: Library, id: string, scope: StudyScope): Library {
 	const target = checkScope(lib, scope);
 	const material = lib.materials.find((m) => m.id === id) ?? fail("That file no longer exists.");
-	if (lib.materials.some((m) => m.id !== id && m.sha256 === material.sha256 && m.scope.subjectId === target.subjectId && (m.scope.topicId ?? null) === (target.topicId ?? null))) {
+	const isNote = material.kind === "text" && /\.md$/i.test(material.fileName);
+	if (!isNote && lib.materials.some((m) => m.id !== id && m.sha256 === material.sha256 && m.scope.subjectId === target.subjectId && (m.scope.topicId ?? null) === (target.topicId ?? null))) {
 		// The same file is already in the target: drop this duplicate reference.
 		return { ...lib, materials: lib.materials.filter((m) => m.id !== id) };
 	}

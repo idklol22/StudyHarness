@@ -19,6 +19,7 @@ import { PATHS } from "../../config.ts";
 import { emptyLibrary, SHA256, type Library } from "../core/study/model.ts";
 import { MEDIA_EXTENSIONS, type MediaExtension } from "../core/study/media.ts";
 import { emptyMemory, type MaterialMemory } from "../core/study/material-memory.ts";
+import { parseNoteFile, serializeNoteFile, type NoteFileMeta } from "../core/study-space/note-save.ts";
 import { removeLeftoverTemps, writeFileAtomicSync } from "./atomic-write.ts";
 import { emit } from "../core/events.ts";
 
@@ -45,7 +46,8 @@ export const sha256Of = (bytes: Uint8Array): string => createHash("sha256").upda
 
 export interface PageImage { bytes: Buffer; mimeType: "image/jpeg" | "image/png"; width: number; height: number }
 
-export function createStudyStore(root: string, announce: () => void = () => {}) {
+/** `notesDir` is injectable so tests can keep the user-visible folder in a temp dir. */
+export function createStudyStore(root: string, announce: () => void = () => {}, notesDir: string = PATHS.notes) {
 	const dir = (...parts: string[]) => path.join(root, ...parts);
 	const libraryFile = dir("library.json");
 	const indexJsonFile = dir("index.json");
@@ -114,6 +116,56 @@ export function createStudyStore(root: string, announce: () => void = () => {}) 
 			if (sha256Of(bytes) !== hash) throw new Error("File contents do not match their hash.");
 			writeBytesAtomic(file, bytes);
 			return true;
+		},
+
+		// ── User-visible notes: ONE Markdown folder (FIX B1) ─────────────────────
+		/** The resolved notes folder (`<data dir>/notes`) — expose in Settings/UI. */
+		notesDir: (): string => notesDir,
+		/** A validated file name never escapes the notes folder. */
+		notePath: (fileName: string): string => {
+			if (typeof fileName !== "string" || !/^[^\\/:*?"<>|\u0000-\u001f]{1,130}\.md$/i.test(fileName)
+				|| fileName.includes("..") || fileName.startsWith(".")) throw new Error("Invalid note file name.");
+			return path.join(notesDir, fileName);
+		},
+		writeNote(fileName: string, text: string): void {
+			const file = this.notePath(fileName);
+			fs.mkdirSync(path.dirname(file), { recursive: true });
+			writeFileAtomicSync(file, text);
+		},
+		readNote(fileName: string): string {
+			try { return fs.readFileSync(this.notePath(fileName), "utf8"); }
+			catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return ""; throw error; }
+		},
+		noteNames(): string[] {
+			try { return fs.readdirSync(notesDir).filter((name) => /\.md$/i.test(name)).sort(); }
+			catch { return []; }
+		},
+		deleteNote(fileName: string): void { fs.rmSync(this.notePath(fileName), { force: true }); },
+		/**
+		 * Compat/migration: every note material already in the library gets a real
+		 * `.md` file in the one notes folder. Idempotent — an existing file is never
+		 * overwritten (it may carry hand edits the library does not know about).
+		 */
+		ensureNoteFiles(library: Library): string[] {
+			const created: string[] = [];
+			const subjectName = (id: string) => library.subjects.find((s) => s.id === id)?.name ?? "";
+			for (const material of library.materials) {
+				if (material.kind !== "text" || !/\.md$/i.test(material.fileName)) continue;
+				if (!material.meta?.source || material.meta.source !== "notes") continue;
+				const fileName = path.basename(material.fileName);
+				if (fs.existsSync(this.notePath(fileName))) continue;
+				let body = "";
+				try { body = this.readText(material.sha256); } catch { /* hash blob missing: still write the file */ }
+				const parsed = parseNoteFile(body);
+				const meta: NoteFileMeta = {
+					subject: parsed.meta.subject ?? subjectName(material.scope.subjectId),
+					title: parsed.meta.title ?? material.meta.title ?? fileName.replace(/\.md$/i, ""),
+					date: parsed.meta.date ?? material.meta.date ?? material.addedAt.slice(0, 10),
+				};
+				this.writeNote(fileName, serializeNoteFile(meta, parsed.body));
+				created.push(fileName);
+			}
+			return created;
 		},
 
 		// ── Note images (binary blobs shared by Markdown notes) ──────────────────
