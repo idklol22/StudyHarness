@@ -18,6 +18,7 @@ import React, {
 	createElement,
 	type ChangeEvent,
 	type ClipboardEvent,
+	type DragEvent as ReactDragEvent,
 	type KeyboardEvent as ReactKeyboardEvent,
 	type PointerEvent as ReactPointerEvent,
 	type ReactNode,
@@ -25,10 +26,14 @@ import React, {
 import { createPortal } from "react-dom";
 import {
 	Bold,
+	ChevronDown,
 	Code,
+	FileText,
 	Heading1,
 	Heading2,
+	History,
 	Image as ImageIcon,
+	ImagePlus,
 	Info,
 	Italic,
 	Lightbulb,
@@ -38,9 +43,11 @@ import {
 	Minus,
 	NotebookPen,
 	Quote,
+	RotateCcw,
 	Sigma,
 	Strikethrough,
 	Table2,
+	Tag,
 	TriangleAlert,
 	type LucideIcon,
 } from "lucide-react";
@@ -54,21 +61,33 @@ import {
 	parseWikiLinks,
 	reorderBlocks,
 	resolveWikiLink,
+	resolveWikiLinks,
+	findBacklinks,
+	findHeadingMatch,
+	headingAnchor,
 	SLASH_COMMANDS,
 	normalizeSlash,
 	type BlockType,
 	type MarkdownBlock,
+	type BacklinkEntry,
+	type NoteDocument,
+	type ResolvedWikiLink,
+	type WikiCandidate,
 } from "@/src/core";
+import { overlayTokens } from "@/src/core/study-space/editor-overlay.ts";
+import { parseFrontmatter, setRawFrontmatter, withFrontmatter, type NoteFrontmatter } from "@/src/core/study-space/frontmatter.ts";
+import { addVersion, historyKey, normalizeHistory, type NoteVersion } from "@/src/core/study-space/note-history.ts";
 import styles from "./note-tile.module.css";
 
 export type SaveStatus = "idle" | "saving" | "saved" | "error";
 
-/** Library file a `[[wiki link]]` may resolve to. */
-export interface WikiCandidate {
-	id: string;
-	fileName: string;
-	title?: string;
-	subjectId: string;
+/** Library file a `[[wiki link]]` may resolve to (re-exported for wrappers). */
+export type { WikiCandidate } from "@/src/core";
+
+/** An image the note can embed, from the session's uploads or a caller's folder. */
+export interface NoteAttachment {
+	name: string;
+	url: string;
 }
 
 export interface MarkdownEditorProps {
@@ -87,6 +106,22 @@ export interface MarkdownEditorProps {
 	notice?: string;
 	/** Recovery affordance after an intentional clear was saved. */
 	undo?: { label?: string; onClick(): void };
+	/** Stable id used for heading anchors, history storage and backlinks. */
+	noteId?: string;
+	/** Cross-subject candidates used for disambiguation; defaults to `library`. */
+	wikiCandidates?: WikiCandidate[];
+	/** Called with a concrete target when a link is disambiguated or heading-verified. */
+	onWikiLinkResolved?: (target: ResolvedWikiLink, heading?: string) => void;
+	/** Called when the learner clicks an unresolved `[[Name]]` and confirms creation. */
+	onCreateNote?: (name: string) => void;
+	/** Heading text by material id, used to verify `[[Note#Heading]]` before scrolling. */
+	noteHeadings?: Record<string, string[]>;
+	/** Precomputed backlinks; otherwise derived from `noteDocs`. */
+	backlinks?: BacklinkEntry[];
+	/** Loaded notes used to derive backlinks when `backlinks` is not supplied. */
+	noteDocs?: NoteDocument[];
+	/** Images to offer in the attachment picker (session uploads are added automatically). */
+	attachments?: NoteAttachment[];
 }
 
 const PLACEHOLDER = "Start writing, or type / for blocks.";
@@ -201,7 +236,7 @@ function InlineOverlay({ text }: { text: string }) {
 		className: styles.inlineOverlay,
 		"data-inline-overlay": "true",
 		"aria-hidden": "true",
-	}, parseInline(text).map((token, index) => createElement("span", {
+	}, overlayTokens(text).map((token, index) => createElement("span", {
 		key: index,
 		className: token.type === "text" ? undefined : styles[`inline${token.type[0]!.toUpperCase()}${token.type.slice(1)}`],
 	}, token.raw)));
@@ -212,16 +247,30 @@ export function blockRawText(block: MarkdownBlock): string {
 	return block.type === "table" || block.type === "image" ? blockMarkdown(block) : blockText(block);
 }
 
-/** Markdown text split around resolved wiki chips; unresolved links stay plain. */
-function renderedSegments(text: string, library: WikiCandidate[]): Array<{ text: string; link?: { name: string; heading?: string } }> {
-	const segments: Array<{ text: string; link?: { name: string; heading?: string } }> = [];
+/** Markdown text split around wiki chips. Unresolved links stay clickable so
+ *  the learner can create the note, but keep their literal `[[…]]` source. */
+interface RenderSegment {
+	text: string;
+	link?: { name: string; heading?: string; display: string; unresolved: boolean };
+}
+
+function renderedSegments(text: string, library: WikiCandidate[]): RenderSegment[] {
+	const segments: RenderSegment[] = [];
 	let cursor = 0;
 	for (const link of parseWikiLinks(text)) {
-		if (!resolveWikiLink(link.name, library)) continue; // keep `[[unknown]]` as ordinary text
 		const at = text.indexOf(link.raw, cursor);
 		if (at < 0) continue;
 		if (at > cursor) segments.push({ text: text.slice(cursor, at) });
-		segments.push({ text: link.raw, link: { name: link.name, ...(link.heading ? { heading: link.heading } : {}) } });
+		const unresolved = !resolveWikiLink(link.name, library);
+		segments.push({
+			text: link.raw,
+			link: {
+				name: link.name,
+				...(link.heading ? { heading: link.heading } : {}),
+				display: unresolved ? link.raw : (link.alias ?? link.name),
+				unresolved,
+			},
+		});
 		cursor = at + link.raw.length;
 	}
 	if (cursor < text.length) segments.push({ text: text.slice(cursor) });
@@ -240,8 +289,16 @@ export function MarkdownEditor({
 	onSave,
 	notice,
 	undo,
+	noteId,
+	wikiCandidates,
+	onWikiLinkResolved,
+	onCreateNote,
+	noteHeadings,
+	backlinks: backlinksProp,
+	noteDocs,
+	attachments,
 }: MarkdownEditorProps) {
-	const [blocks, setBlocks] = useState<MarkdownBlock[]>(() => markdownToBlocks(value));
+	const [blocks, setBlocks] = useState<MarkdownBlock[]>(() => markdownToBlocks(parseFrontmatter(value).body));
 	const [focused, setFocused] = useState<number | null>(null);
 	const [focusedItem, setFocusedItem] = useState(0);
 	const [slash, setSlash] = useState<SlashState | null>(null);
@@ -254,10 +311,33 @@ export function MarkdownEditor({
 	const [dropTo, setDropTo] = useState<number | null>(null);
 	const [selectionActive, setSelectionActive] = useState(false);
 	const [activeMarks, setActiveMarks] = useState<Set<string>>(() => new Set());
+	// FIX B2: whole-document source mode and the Obsidian-like panels.
+	const [mode, setMode] = useState<"blocks" | "source">("blocks");
+	const [sourceText, setSourceText] = useState(value);
+	const [frontmatterRaw, setFrontmatterRaw] = useState(() => parseFrontmatter(value).raw);
+	const [imageMenuOpen, setImageMenuOpen] = useState(false);
+	const [sessionAttachments, setSessionAttachments] = useState<NoteAttachment[]>([]);
+	const [backlinksOpen, setBacklinksOpen] = useState(false);
+	const [frontmatterOpen, setFrontmatterOpen] = useState(false);
+	const [historyOpen, setHistoryOpen] = useState(false);
+	const [history, setHistory] = useState<NoteVersion[]>([]);
+	const [historyPreview, setHistoryPreview] = useState<NoteVersion | null>(null);
+	const [disambiguation, setDisambiguation] = useState<{
+		index: number; name: string; heading?: string; matches: ResolvedWikiLink[];
+	} | null>(null);
+	const [unresolved, setUnresolved] = useState<{ name: string } | null>(null);
+	const [unresolvedName, setUnresolvedName] = useState("");
+	const [localNotice, setLocalNotice] = useState("");
+	const [dragOver, setDragOver] = useState(false);
 
 	const textareas = useRef(new Map<string, HTMLTextAreaElement | null>());
 	const blockRefs = useRef(new Map<number, HTMLDivElement | null>());
+	const sourceRef = useRef<HTMLTextAreaElement | null>(null);
+	const frontmatterRawRef = useRef(frontmatterRaw);
+	const historyTimer = useRef<number | undefined>(undefined);
+	const sourceFullSelection = useRef(false);
 	const lastEmitted = useRef(value);
+	frontmatterRawRef.current = frontmatterRaw;
 	/** Set by `onSelect` when the whole block is selected; consumed by a clear. */
 	const fullSelection = useRef(false);
 	const slashRef = useRef(slash);
@@ -272,18 +352,60 @@ export function MarkdownEditor({
 	useEffect(() => {
 		if (value !== lastEmitted.current) {
 			lastEmitted.current = value;
-			setBlocks(markdownToBlocks(value));
+			const parsed = parseFrontmatter(value);
+			setFrontmatterRaw(parsed.raw);
+			setSourceText(value);
+			setBlocks(markdownToBlocks(parsed.body));
 			setSlash(null);
 			setWiki(null);
 		}
 	}, [value]);
 
+	/** Snapshot saves at most once per idle burst, newest first, in localStorage. */
+	const scheduleHistory = useCallback((markdown: string) => {
+		if (typeof window === "undefined") return;
+		if (historyTimer.current !== undefined) window.clearTimeout(historyTimer.current);
+		historyTimer.current = window.setTimeout(() => {
+			setHistory((old) => {
+				const next = addVersion(old, markdown);
+				try { window.localStorage.setItem(historyKey(noteId ?? ""), JSON.stringify(next)); }
+				catch { /* private mode / storage disabled: history is best-effort */ }
+				return next;
+			});
+		}, 800);
+	}, [noteId]);
+
+	useEffect(() => {
+		if (typeof window === "undefined") return;
+		try { setHistory(normalizeHistory(JSON.parse(window.localStorage.getItem(historyKey(noteId ?? "")) ?? "[]"))); }
+		catch { setHistory([]); }
+	}, [noteId]);
+
+	useEffect(() => () => {
+		if (historyTimer.current !== undefined) window.clearTimeout(historyTimer.current);
+	}, []);
+
+	/** Apply a full Markdown string (source mode, frontmatter, history restore). */
+	const applyMarkdown = useCallback((next: string, meta?: { cleared?: boolean }) => {
+		const parsed = parseFrontmatter(next);
+		frontmatterRawRef.current = parsed.raw;
+		setFrontmatterRaw(parsed.raw);
+		lastEmitted.current = next;
+		setSourceText(next);
+		setBlocks(markdownToBlocks(parsed.body));
+		onChange(next, meta);
+		scheduleHistory(next);
+	}, [onChange, scheduleHistory]);
+
 	const commit = useCallback((next: MarkdownBlock[], meta?: { cleared?: boolean }) => {
-		const markdown = blocksToMarkdown(next);
+		const body = blocksToMarkdown(next);
+		const markdown = setRawFrontmatter(body, frontmatterRawRef.current);
 		lastEmitted.current = markdown;
 		setBlocks(next);
+		setSourceText(markdown);
 		onChange(markdown, meta);
-	}, [onChange]);
+		scheduleHistory(markdown);
+	}, [onChange, scheduleHistory]);
 
 	const focusKey = useCallback((key: string | null) => {
 		if (!key) return;
@@ -489,6 +611,40 @@ export function MarkdownEditor({
 		});
 	}, [blocks, commit, focused, focusedItem]);
 
+	/** Insert into the whole-document textarea, preserving the caret. */
+	const insertIntoSource = useCallback((element: HTMLTextAreaElement, snippet: string) => {
+		const start = element.selectionStart;
+		const end = element.selectionEnd;
+		const next = element.value.slice(0, start) + snippet + element.value.slice(end);
+		applyMarkdown(next);
+		requestAnimationFrame(() => {
+			element.focus();
+			element.setSelectionRange(start + snippet.length, start + snippet.length);
+		});
+	}, [applyMarkdown]);
+
+	/** Upload an image through the existing route, remember it, and embed it. */
+	const insertImage = useCallback(async (file: File, element?: HTMLTextAreaElement | null) => {
+		const url = await onImagePaste(file);
+		if (!url) { setLocalNotice("Could not store that image."); return; }
+		setSessionAttachments((old) => [...old.filter((entry) => entry.url !== url), { name: file.name || "attachment", url }]);
+		setLocalNotice("");
+		const markup = `![](${url})`;
+		if (mode === "source" && sourceRef.current) insertIntoSource(sourceRef.current, markup);
+		else if (element) insertText(element, markup);
+		else commit([...blocks, { type: "image", src: url, alt: "" }]);
+		setImageMenuOpen(false);
+	}, [blocks, commit, insertIntoSource, insertText, mode, onImagePaste]);
+
+	const onDropImage = useCallback(async (event: ReactDragEvent<HTMLDivElement>) => {
+		const files = Array.from(event.dataTransfer?.files ?? []).filter((file) => file.type.startsWith("image/"));
+		if (!files.length) return;
+		event.preventDefault();
+		event.stopPropagation();
+		setDragOver(false);
+		for (const file of files) await insertImage(file);
+	}, [insertImage]);
+
 	const pickWiki = useCallback((entry: WikiCandidate) => {
 		if (!wiki) return;
 		const name = (entry.title || entry.fileName.replace(/\.md$/i, "")).trim();
@@ -616,10 +772,7 @@ export function MarkdownEditor({
 		const image = Array.from(event.clipboardData.files).find((file) => file.type.startsWith("image/"));
 		if (!image) return;
 		event.preventDefault();
-		const element = event.currentTarget;
-		const url = await onImagePaste(image);
-		if (!url) return;
-		insertText(element, `![](${url})`);
+		await insertImage(image, event.currentTarget);
 	};
 
 	const onSelect = (event: ChangeEvent<HTMLTextAreaElement>) => {
@@ -710,6 +863,54 @@ export function MarkdownEditor({
 		setDropTo(null);
 	};
 
+	const allCandidates = useMemo(() => wikiCandidates ?? library, [wikiCandidates, library]);
+	const parsedFrontmatter = useMemo(() => parseFrontmatter(sourceText), [sourceText]);
+	const allAttachments = useMemo(
+		() => [...sessionAttachments, ...(attachments ?? []).filter((entry) => !sessionAttachments.some((own) => own.url === entry.url))],
+		[sessionAttachments, attachments],
+	);
+	const backlinkTarget = useMemo(() => {
+		const candidate = allCandidates.find((entry) => entry.id === noteId);
+		return {
+			id: noteId ?? "",
+			name: candidate?.title || candidate?.fileName.replace(/\.md$/i, "") || blocks.find((block) => block.type === "h1")?.text || "",
+		};
+	}, [allCandidates, blocks, noteId]);
+	const backlinks = backlinksProp ?? findBacklinks(noteDocs ?? [], backlinkTarget, allCandidates);
+
+	const openResolved = useCallback((target: ResolvedWikiLink, heading?: string, fallbackName?: string) => {
+		const verified = heading && noteHeadings?.[target.materialId]
+			? findHeadingMatch(noteHeadings[target.materialId]!, heading)
+			: undefined;
+		if (verified) setLocalNotice("");
+		if (onWikiLinkResolved) onWikiLinkResolved(target, verified ?? heading);
+		else {
+			const candidate = allCandidates.find((entry) => entry.id === target.materialId);
+			const name = candidate?.title || candidate?.fileName.replace(/\.md$/i, "") || fallbackName || "";
+			onWikiLink(name, verified ?? heading);
+		}
+		if (heading) {
+			const anchor = headingAnchor(target.materialId, verified ?? heading);
+			requestAnimationFrame(() => { document.getElementById(anchor)?.scrollIntoView({ block: "start" }); });
+		}
+		setDisambiguation(null);
+	}, [allCandidates, noteHeadings, onWikiLink, onWikiLinkResolved]);
+
+	const onWikiChip = useCallback((link: RenderSegment["link"]) => {
+		if (!link) return;
+		const matches = resolveWikiLinks(link.name, allCandidates);
+		if (!matches.length) {
+			setUnresolved({ name: link.name });
+			setUnresolvedName(link.name);
+			return;
+		}
+		if (matches.length > 1) {
+			setDisambiguation({ index: 0, name: link.name, ...(link.heading ? { heading: link.heading } : {}), matches });
+			return;
+		}
+		openResolved(matches[0]!, link.heading, link.name);
+	}, [allCandidates, openResolved]);
+
 	const rendered = (block: MarkdownBlock) => {
 		// Structural Markdown must stay whole: extracting a chip out of a fence,
 		// equation, table row or image would leave an unbalanced fragment.
@@ -722,12 +923,15 @@ export function MarkdownEditor({
 			? createElement("button", {
 				key: `wiki-${i}`,
 				type: "button",
-				className: styles.wikiChip,
-				"data-wiki-link": piece.link.name,
-				title: piece.link.heading ? `${piece.link.name}#${piece.link.heading}` : piece.link.name,
+				className: `${styles.wikiChip} ${piece.link.unresolved ? styles.wikiChipUnresolved : ""}`,
+				"data-wiki-link": piece.link.unresolved ? undefined : piece.link.name,
+				"data-wiki-unresolved": piece.link.unresolved ? piece.link.name : undefined,
+				title: piece.link.unresolved
+					? `Create note ${piece.link.name}`
+					: piece.link.heading ? `${piece.link.name}#${piece.link.heading}` : piece.link.name,
 				onPointerDown: (event: ReactPointerEvent) => { keepFocusOnPointerDown(event); event.stopPropagation(); },
-				onClick: (event: React.MouseEvent) => { event.stopPropagation(); onWikiLink(piece.link!.name, piece.link!.heading); },
-			}, piece.link.name)
+				onClick: (event: React.MouseEvent) => { event.stopPropagation(); onWikiChip(piece.link!); },
+			}, piece.link.display)
 			: createElement(HostMarkdown, { key: `md-${i}`, text: piece.text }));
 		if (block.type === "callout") {
 			const tone = block.tone ?? "note";
@@ -841,23 +1045,36 @@ export function MarkdownEditor({
 	];
 
 	const empty = blocks.length === 1 && blockText(blocks[0]!).trim() === "";
-	const words = wordCount(value);
+	const words = wordCount(mode === "source" ? sourceText : parsedFrontmatter.body);
 	const toolbarOpen = focused !== null || selectionActive;
+	const closePanels = () => {
+		setImageMenuOpen(false);
+		setBacklinksOpen(false);
+		setFrontmatterOpen(false);
+		setHistoryOpen(false);
+		setDisambiguation(null);
+		setUnresolved(null);
+		setHistoryPreview(null);
+	};
 
 	return (
 		<div
-			className={`${styles.editor} ${compact ? styles.compact : ""}`}
+			className={`${styles.editor} ${compact ? styles.compact : ""} ${dragOver ? styles.editorDragOver : ""}`}
 			data-testid="note-editor"
 			data-lh-note-editor
 			/* Tile drags are armed only from a tab or a title-bar grip; the
 			 * document-level listener uses this marker as a second guard. */
 			data-dnd-no-drag
 			onPointerDown={stopPointer}
+			onDragOver={(event) => { if (Array.from(event.dataTransfer?.types ?? []).includes("Files")) { event.preventDefault(); setDragOver(true); } }}
+			onDragLeave={(event) => { if (event.currentTarget === event.target) setDragOver(false); }}
+			onDrop={(event) => { void onDropImage(event); }}
 			onKeyDown={(event) => {
 				if (event.key !== "Escape") return;
 				// Close editor menus/toolbar state first, and never let the
 				// reader's window-level handler interpret this as "cancel edit".
-				const open = slash !== null || wiki !== null || handleOpen !== null || turnOpen !== null;
+				const open = slash !== null || wiki !== null || handleOpen !== null || turnOpen !== null
+					|| imageMenuOpen || backlinksOpen || frontmatterOpen || historyOpen || disambiguation !== null || unresolved !== null;
 				if (!open && focused === null && !selectionActive) return;
 				event.preventDefault();
 				event.stopPropagation();
@@ -866,8 +1083,136 @@ export function MarkdownEditor({
 				setHandleOpen(null);
 				setTurnOpen(null);
 				setSelectionActive(false);
+				closePanels();
 			}}
 		>
+			<div className={styles.editorBar} role="toolbar" aria-label="Note views" data-testid="note-editor-bar" onPointerDown={stopPointer}>
+				<button
+					type="button" data-testid="editor-mode-blocks" aria-pressed={mode === "blocks"}
+					className={`${styles.modeButton} ${mode === "blocks" ? styles.modeActive : ""}`}
+					onPointerDown={keepFocusOnPointerDown}
+					onClick={() => { setMode("blocks"); closePanels(); }}
+				><NotebookPen size={13} /> Blocks</button>
+				<button
+					type="button" data-testid="editor-mode-source" aria-pressed={mode === "source"}
+					className={`${styles.modeButton} ${mode === "source" ? styles.modeActive : ""}`}
+					onPointerDown={keepFocusOnPointerDown}
+					onClick={() => { setMode("source"); closePanels(); }}
+				><Code size={13} /> Source</button>
+				<span className={styles.barSpacer} />
+				<button type="button" className={styles.modeButton} aria-label="Insert image" data-testid="editor-insert-image"
+					aria-expanded={imageMenuOpen} title="Insert image"
+					onPointerDown={keepFocusOnPointerDown} onClick={() => { setImageMenuOpen(!imageMenuOpen); setBacklinksOpen(false); setFrontmatterOpen(false); setHistoryOpen(false); }}>
+					<ImagePlus size={13} />
+				</button>
+				<button type="button" className={styles.modeButton} aria-label="Frontmatter" data-testid="editor-frontmatter"
+					aria-expanded={frontmatterOpen} title="Subject and tag"
+					onPointerDown={keepFocusOnPointerDown} onClick={() => { setFrontmatterOpen(!frontmatterOpen); setImageMenuOpen(false); setBacklinksOpen(false); setHistoryOpen(false); }}>
+					<Tag size={13} />
+				</button>
+				<button type="button" className={styles.modeButton} aria-label="Backlinks" data-testid="editor-backlinks"
+					aria-expanded={backlinksOpen} title="Notes linking here"
+					onPointerDown={keepFocusOnPointerDown} onClick={() => { setBacklinksOpen(!backlinksOpen); setImageMenuOpen(false); setFrontmatterOpen(false); setHistoryOpen(false); }}>
+					<Link2 size={13} />{backlinks.length ? <span className={styles.barCount}>{backlinks.length}</span> : null}
+				</button>
+				<button type="button" className={styles.modeButton} aria-label="History" data-testid="editor-history"
+					aria-expanded={historyOpen} title="Version history"
+					onPointerDown={keepFocusOnPointerDown} onClick={() => { setHistoryOpen(!historyOpen); setHistoryPreview(null); setImageMenuOpen(false); setBacklinksOpen(false); setFrontmatterOpen(false); }}>
+					<History size={13} />
+				</button>
+			</div>
+			{imageMenuOpen && (
+				<div className={styles.featurePanel} data-testid="editor-image-menu" onPointerDown={stopPointer}>
+					<strong>Attachment folder</strong>
+					<p>Paste an image, drop a file here, or pick one below.</p>
+					<label className={styles.uploadButton}>
+						Upload from disk
+						<input type="file" accept="image/*" data-testid="editor-image-file" hidden
+							onChange={(event) => {
+								const file = event.target.files?.[0];
+								if (file) void insertImage(file);
+								event.target.value = "";
+							}} />
+					</label>
+					{allAttachments.length === 0
+						? <p className={styles.featureEmpty}>No attachments yet.</p>
+						: allAttachments.map((entry) => (
+							<button key={entry.url} type="button" className={styles.featureRow} data-testid="editor-attachment"
+								onPointerDown={keepFocusOnPointerDown}
+								onClick={() => {
+									const target = mode === "source" ? sourceRef.current : textareas.current.values().next().value;
+									if (target) insertText(target, `![](${entry.url})`);
+									else commit([...blocks, { type: "image", src: entry.url, alt: "" }]);
+									setImageMenuOpen(false);
+								}}>{entry.name}</button>
+						))}
+				</div>
+			)}
+			{frontmatterOpen && (
+				<div className={styles.featurePanel} data-testid="editor-frontmatter-panel" onPointerDown={stopPointer}>
+					<strong>Frontmatter</strong>
+					<label className={styles.fieldRow}>Subject
+						<input data-testid="frontmatter-subject" value={String(parsedFrontmatter.frontmatter.subject ?? "")}
+							onChange={(event) => applyMarkdown(withFrontmatter(sourceText, { subject: event.target.value }))} />
+					</label>
+					<label className={styles.fieldRow}>Tag
+						<input data-testid="frontmatter-tag" value={String(parsedFrontmatter.frontmatter.tag ?? "")}
+							onChange={(event) => applyMarkdown(withFrontmatter(sourceText, { tag: event.target.value }))} />
+					</label>
+				</div>
+			)}
+			{backlinksOpen && (
+				<div className={styles.featurePanel} data-testid="editor-backlinks-panel" onPointerDown={stopPointer}>
+					<strong>Backlinks</strong>
+					{backlinks.length === 0 ? <p className={styles.featureEmpty}>No notes link here yet.</p>
+						: backlinks.map((entry) => (
+							<button key={entry.id} type="button" className={styles.backlinkRow} onPointerDown={keepFocusOnPointerDown}
+								onClick={() => { onWikiLink(entry.title); setBacklinksOpen(false); }}>
+								<span>{entry.title}</span><span className={styles.backlinkSubject}>{entry.subjectId}</span>
+								<span className={styles.backlinkContext}>{entry.context}</span>
+							</button>
+						))}
+				</div>
+			)}
+			{historyOpen && (
+				<div className={styles.featurePanel} data-testid="editor-history-panel" onPointerDown={stopPointer}>
+					<strong>Version history</strong>
+					{history.length === 0 ? <p className={styles.featureEmpty}>No saved versions yet.</p>
+						: history.map((version) => (
+							<div key={version.id} className={styles.historyRow}>
+								<button type="button" className={styles.featureRow} data-testid="history-preview"
+									onPointerDown={keepFocusOnPointerDown} onClick={() => setHistoryPreview(version)}>
+									{new Date(version.savedAt).toLocaleString()}
+								</button>
+								<button type="button" className={styles.featureRow} data-testid="history-restore"
+									onPointerDown={keepFocusOnPointerDown}
+									onClick={() => { applyMarkdown(version.markdown); setHistoryPreview(null); setHistoryOpen(false); }}>
+									<RotateCcw size={12} /> Restore
+								</button>
+							</div>
+						))}
+					{historyPreview && <pre className={styles.historyPreview} data-testid="history-preview-text">{historyPreview.markdown}</pre>}
+				</div>
+			)}
+			{unresolved && (
+				<div className={styles.featurePanel} data-testid="editor-create-note" onPointerDown={stopPointer}>
+					<strong>Create “{unresolved.name}”</strong>
+					<form onSubmit={(event) => {
+						event.preventDefault();
+						const name = unresolvedName.trim();
+						if (name) {
+							if (onCreateNote) onCreateNote(name);
+							else setLocalNotice("Creating notes is not available in this view.");
+						}
+						setUnresolved(null);
+					}}>
+						<input data-testid="editor-create-note-name" value={unresolvedName} autoFocus
+							onChange={(event) => setUnresolvedName(event.target.value)} />
+						<button type="submit" className={styles.modeButton}>Create</button>
+						<button type="button" className={styles.modeButton} onClick={() => setUnresolved(null)}>Cancel</button>
+					</form>
+				</div>
+			)}
 			<div
 				className={`${styles.toolbar} ${toolbarOpen ? "" : styles.toolbarClosed}`}
 				role="toolbar"
@@ -892,7 +1237,7 @@ export function MarkdownEditor({
 				})}
 			</div>
 
-			<div
+			{mode === "blocks" && <div
 				className={styles.blocks}
 				onClick={(event) => {
 					// An empty note's sole block renders no Markdown, so it has no
@@ -1033,14 +1378,65 @@ export function MarkdownEditor({
 						</div>
 					);
 				})}
-			</div>
+			</div>}
+
+			{mode === "source" && (
+				<div className={styles.sourceWrap}>
+					<InlineOverlay text={sourceText} />
+					<textarea
+						data-testid="note-source-editor"
+						data-editor-key="source"
+						ref={(element) => { sourceRef.current = element; }}
+						className={`${styles.textarea} ${styles.textareaRaw} ${styles.sourceEditor}`}
+						value={sourceText}
+						spellCheck
+						onPointerDown={stopPointer}
+						onChange={(event) => {
+							const next = event.target.value;
+							const cleared = next === "" && sourceFullSelection.current && sourceText !== "";
+							sourceFullSelection.current = false;
+							applyMarkdown(next, cleared ? { cleared: true } : undefined);
+						}}
+						onSelect={(event) => {
+							const element = event.currentTarget;
+							sourceFullSelection.current = element.selectionEnd > element.selectionStart
+								&& element.selectionStart === 0 && element.selectionEnd === element.value.length;
+						}}
+						onPaste={(event) => { void onPaste(event); }}
+						onKeyDown={(event) => {
+							if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+								event.preventDefault();
+								onSave?.();
+							}
+						}}
+					/>
+				</div>
+			)}
 
 			{slashMenu}
 			{wikiMenu}
+			{disambiguation && typeof document !== "undefined" && (
+				createPortal(
+					<div className={styles.wikiMenu} role="listbox" aria-label="Choose note" data-testid="wiki-disambiguation"
+						style={{ left: 16, top: 80, width: WIKI_WIDTH + 60 }} onPointerDown={stopPointer}>
+						<p className={styles.disambiguationTitle}>{disambiguation.name} — choose a note</p>
+						{disambiguation.matches.map((match) => (
+							<button key={match.materialId} type="button" role="option" className={styles.wikiRow}
+								onPointerDown={keepFocusOnPointerDown}
+								onClick={() => openResolved(match, disambiguation.heading, disambiguation.name)}>
+								<NotebookPen size={14} className={styles.slashIcon} />
+								<span className={styles.wikiName}>{allCandidates.find((entry) => entry.id === match.materialId)?.fileName ?? match.materialId}</span>
+								<span className={styles.wikiSubject}>{match.subjectId}</span>
+							</button>
+						))}
+					</div>,
+					document.body,
+				)
+			)}
 
 			<div className={styles.footer}>
 				<div className={styles.status} aria-live="polite">
-					{notice && <span className={styles.notice}>{notice}</span>}
+					{(notice || localNotice) && <span className={styles.notice}>{notice || localNotice}</span>}
 					{undo && (
 						<button type="button" data-testid="note-undo-clear" className={styles.retry} onPointerDown={keepFocusOnPointerDown} onClick={undo.onClick}>{undo.label ?? "Undo clear"}</button>
 					)}
@@ -1055,7 +1451,7 @@ export function MarkdownEditor({
 				</div>
 				<div className={styles.count}>
 					<span>{words} words</span>
-					<span className={styles.blockCount}> · {blocks.length} blocks</span>
+					{mode === "blocks" && <span className={styles.blockCount}> · {blocks.length} blocks</span>}
 				</div>
 				<div className={styles.outline} aria-label="Headings">
 					{headings.map(({ block, index }) => (

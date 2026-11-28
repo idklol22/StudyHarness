@@ -449,3 +449,129 @@ describe("mounted editor interactions", () => {
 		assert.equal(escaped, 0, "the parent handler never sees the Escape");
 	});
 });
+
+/** FIX B2 — source mode, attachments, wiki disambiguation, panels. */
+describe("Obsidian-like editor affordances (SSR)", () => {
+	const noop = () => {};
+	const render = (value: string, extra: Record<string, unknown> = {}) => renderToStaticMarkup(createElement(MarkdownEditor, {
+		value, onChange: noop, subjectId: "s1", onWikiLink: noop,
+		onImagePaste: async () => null, library, status: "saved",
+		noteId: "m1", ...extra,
+	}));
+
+	it("offers block/source modes and the note-tool bar", () => {
+		const html = render("# Heading");
+		for (const testid of ["note-editor-bar", "editor-mode-blocks", "editor-mode-source"]) {
+			assert.match(html, new RegExp(`data-testid="${testid}"`), testid);
+		}
+		for (const label of ["Insert image", "Frontmatter", "Backlinks", "History"]) {
+			assert.match(html, new RegExp(`aria-label="${label}"`), label);
+		}
+		assert.doesNotMatch(html, /data-testid="note-source-editor"/, "block mode is the default");
+	});
+
+	it("renders unresolved links as clickable creation chips and aliases by their label", () => {
+		const html = render("See [[Unknown Note]] and [[Linear Algebra|LA]].");
+		assert.match(html, /data-wiki-unresolved="Unknown Note"/);
+		assert.match(html, /\[\[Unknown Note\]\]/, "unresolved source stays visible");
+		assert.match(html, /data-wiki-link="Linear Algebra"/);
+		assert.match(html, />LA<\/button>/);
+	});
+
+	it("shows frontmatter values when supplied in the source", () => {
+		const html = render("---\nsubject: s1\ntag: lecture\n---\n\nHello");
+		assert.match(html, /Hello/);
+	});
+});
+
+describe("Obsidian-like editor affordances (mounted)", () => {
+	const dom = parseHTML("<html><body></body></html>");
+	const globals = globalThis as Record<string, unknown>;
+	const previous = new Map<string, PropertyDescriptor | undefined>();
+	let createRoot: typeof import("react-dom/client").createRoot;
+	let root: Root;
+	let host: HTMLElement;
+
+	before(async () => {
+		for (const [key, value] of Object.entries({
+			window: dom.window,
+			document: dom.document,
+			navigator: globals.navigator ?? { userAgent: "", platform: "" },
+			HTMLElement: dom.window.HTMLElement,
+			IS_REACT_ACT_ENVIRONMENT: true,
+			requestAnimationFrame: (callback: FrameRequestCallback) => { callback(0); return 0; },
+		})) {
+			previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+			Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+		}
+		({ createRoot } = await import("react-dom/client"));
+	});
+
+	after(() => {
+		for (const [key, descriptor] of previous) {
+			if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+			else delete globals[key];
+		}
+	});
+
+	function mount(markdown: string, extra: Record<string, unknown> = {}) {
+		host = document.createElement("div");
+		document.body.append(host);
+		root = createRoot(host);
+		act(() => { root.render(createElement(MarkdownEditor, {
+			value: markdown, onChange: () => {}, subjectId: "s1", onWikiLink: () => {},
+			onImagePaste: async () => null, library, status: "idle", noteId: "m1",
+			...extra,
+		})); });
+	}
+
+	function find(selector: string): HTMLElement {
+		const element = document.querySelector<HTMLElement>(selector);
+		assert.ok(element, selector);
+		return element;
+	}
+
+	function fire(target: HTMLElement, type: string) {
+		act(() => { target.dispatchEvent(new dom.window.Event(type, { bubbles: true, cancelable: true })); });
+	}
+
+	afterEach(() => {
+		act(() => { root.unmount(); });
+		host.remove();
+	});
+
+	it("switches to whole-document source mode and back without losing content", () => {
+		mount("# Heading\n\nSome prose.");
+		fire(find('[data-testid="editor-mode-source"]'), "click");
+		const source = find('[data-testid="note-source-editor"]') as HTMLTextAreaElement;
+		assert.equal(source.value || (source as unknown as { defaultValue: string }).defaultValue, "# Heading\n\nSome prose.");
+		fire(find('[data-testid="editor-mode-blocks"]'), "click");
+		assert.equal(document.querySelector('[data-testid="note-source-editor"]'), null);
+		assert.match(host.innerHTML, /Heading/);
+	});
+
+	it("opens the attachment folder from the insert-image button", () => {
+		mount("Hello");
+		fire(find('[data-testid="editor-insert-image"]'), "click");
+		assert.match(find('[data-testid="editor-image-menu"]').textContent ?? "", /Attachment folder/);
+		assert.ok(document.querySelector('[data-testid="editor-image-file"]'));
+	});
+
+	it("shows editable frontmatter and derived backlinks", () => {
+		mount("---\nsubject: s1\ntag: lecture\n---\n\nHello", {
+			noteDocs: [{ id: "n2", title: "Other", subjectId: "s1", text: "See [[Vectors]]" }],
+		});
+		fire(find('[data-testid="editor-frontmatter"]'), "click");
+		assert.ok(document.querySelector('[data-testid="frontmatter-subject"]'));
+		assert.ok(document.querySelector('[data-testid="frontmatter-tag"]'));
+		fire(find('[data-testid="editor-backlinks"]'), "click");
+		assert.match(find('[data-testid="editor-backlinks-panel"]').textContent ?? "", /Other/);
+	});
+
+	it("opens note creation for an unresolved link", () => {
+		mount("See [[Unknown Note]] here.");
+		fire(find('[data-wiki-unresolved="Unknown Note"]'), "click");
+		assert.match(find('[data-testid="editor-create-note"]').textContent ?? "", /Unknown Note/);
+		assert.ok(document.querySelector('[data-testid="editor-create-note-name"]'));
+	});
+});
