@@ -123,6 +123,7 @@ const targets = {
 	stackTop: { kind: "stack", columnId: "col-1", groupId: "g-1", edge: "top", marker: rect(0, 100, 500, 150) } as DndTarget,
 	stackBottom: { kind: "stack", columnId: "col-1", groupId: "g-1", edge: "bottom", marker: rect(0, 250, 500, 150) } as DndTarget,
 	center: { kind: "center", groupId: "g-1", marker: rect(0, 100, 500, 300) } as DndTarget,
+	rowEdge: { kind: "row-edge", rowIndex: 0, marker: rect(0, 300, 1000, 2) } as DndTarget,
 };
 
 const tabSource: DragSource = { kind: "tab", tabId: "a", fromGroupId: "g-1" };
@@ -226,6 +227,7 @@ describe("T153 — pointer drag start, feedback and commit", () => {
 			[targets.stackTop, "dnd-stack", "Stack above"],
 			[targets.stackBottom, "dnd-stack", "Stack below"],
 			[targets.center, "dnd-center", "Add as tab"],
+			[targets.rowEdge, "dnd-row-edge", "New row"],
 		];
 		try {
 			await act(async () => { view.begin(tabSource); });
@@ -236,6 +238,24 @@ describe("T153 — pointer drag start, feedback and commit", () => {
 				assert.ok(element, `${testId} is rendered for ${next.kind}`);
 				if (label) assert.match(element!.textContent ?? "", new RegExp(label));
 			}
+		} finally {
+			await view.unmount();
+		}
+	});
+
+	it("the row-edge marker is a full-width ring line labelled New row", async () => {
+		const view = await mount(() => targets.rowEdge, () => {});
+		try {
+			await act(async () => { view.begin(tabSource); });
+			await view.move(20);
+			const marker = win.document.querySelector<HTMLElement>('[data-testid="dnd-row-edge"]')!;
+			assert.ok(marker, "the new-row target paints a marker");
+			assert.match(marker.getAttribute("class") ?? "", /dndRowEdge/, "token-styled class");
+			assert.equal(marker.style.left, "0");
+			assert.equal(marker.style.top, "300px");
+			assert.equal(marker.style.width, "1000px");
+			assert.equal(marker.style.height, "2px", "the spec's 2px insertion line");
+			assert.match(marker.textContent ?? "", /New row/);
 		} finally {
 			await view.unmount();
 		}
@@ -479,6 +499,172 @@ describe("T153 — pointer drag start, feedback and commit", () => {
 		} finally {
 			await act(async () => { root.unmount(); });
 			host.remove();
+		}
+	});
+});
+
+/** Two strips; geometry.columns is filled from row 1 just like the measurer. */
+const rowGeometry: DndGeometry = {
+	strip: rect(0, 0, 1000, 700),
+	columns: [{
+		id: "col-1", index: 0, rect: rect(0, 0, 500, 300),
+		groups: [{
+			id: "g-1", rect: rect(0, 0, 500, 300), tabBar: rect(0, 0, 500, 28),
+			tabs: [{ id: "a", rect: rect(0, 0, 100, 28) }],
+		}],
+	}],
+	rows: [
+		{
+			id: "row-1", strip: rect(0, 0, 1000, 300), columns: [{
+				id: "col-1", index: 0, rect: rect(0, 0, 500, 300),
+				groups: [{
+					id: "g-1", rect: rect(0, 0, 500, 300), tabBar: rect(0, 0, 500, 28),
+					tabs: [{ id: "a", rect: rect(0, 0, 100, 28) }],
+				}],
+			}],
+		},
+		{
+			id: "row-2", strip: rect(0, 400, 1000, 700), columns: [
+				{
+					id: "col-2", index: 0, rect: rect(0, 400, 500, 700),
+					groups: [{
+						id: "g-2", rect: rect(0, 400, 500, 700), tabBar: rect(0, 400, 500, 28),
+						tabs: [{ id: "b", rect: rect(0, 400, 100, 28) }],
+					}],
+				},
+				{ id: "col-3", index: 1, rect: rect(500, 400, 500, 700), groups: [] },
+			],
+		},
+	],
+};
+
+function RowHarness({ resolve, dispatch, apiRef }: HarnessProps) {
+	const api = useWorkspaceDrag({ resolve, dispatch, measure: () => rowGeometry });
+	apiRef.current = api;
+	return (
+		<div>
+			<div data-dnd-strip data-row-id="row-1">
+				<div data-dnd-column data-column-id="col-1" data-dnd-column-index="0">
+					<div data-dnd-group data-group-id="g-1">
+						<div data-dnd-tabbar data-group-id="g-1">
+							<div data-dnd-tab data-tab-id="a">A</div>
+						</div>
+					</div>
+				</div>
+			</div>
+			<div data-dnd-strip data-row-id="row-2">
+				<div data-dnd-column data-column-id="col-2" data-dnd-column-index="0">
+					<div data-dnd-group data-group-id="g-2">
+						<div data-dnd-tabbar data-group-id="g-2">
+							<div data-dnd-tab data-tab-id="b">B</div>
+						</div>
+					</div>
+				</div>
+				<div data-dnd-column data-column-id="col-3" data-dnd-column-index="1" />
+			</div>
+			<DragFeedback drag={api.drag} title="A" tabCount={1} />
+		</div>
+	);
+}
+
+async function mountRows(resolve: DragResolver, dispatch: (action: DropAction) => void) {
+	const host = win.document.createElement("div");
+	win.document.body.appendChild(host);
+	const root = createRoot(host);
+	const apiRef: { current: WorkspaceDrag | null } = { current: null };
+	await act(async () => {
+		root.render(<RowHarness resolve={resolve} dispatch={dispatch} apiRef={apiRef} />);
+	});
+	const tab = win.document.querySelector<HTMLElement>("[data-tab-id='a']")!;
+	const strips = Array.from(win.document.querySelectorAll<HTMLElement>("[data-dnd-strip]"));
+	return {
+		strips, tab,
+		async begin(x = 10, y = 10) {
+			await act(async () => {
+				apiRef.current!.begin(tabSource, {
+					clientX: x, clientY: y, pointerId: 1, button: 0, buttons: 1,
+					currentTarget: tab, preventDefault: () => {},
+				});
+			});
+		},
+		async move(x: number, y: number) {
+			await act(async () => { win.document.dispatchEvent(pointer("pointermove", x, y)); });
+		},
+		async up(x: number, y: number) {
+			await act(async () => { win.document.dispatchEvent(pointer("pointerup", x, y)); });
+		},
+		async unmount() {
+			await act(async () => { root.unmount(); });
+			host.remove();
+		},
+	};
+}
+
+describe("T156 review — cross-row feedback and drag safety", () => {
+	it("a trailing gap in row 2 widens row 2's column, not row 1's", async () => {
+		const target: DndTarget = {
+			kind: "gap", columnIndex: 2, rowId: "row-2", marker: rect(1000, 400, 2, 300),
+		};
+		const view = await mountRows(() => target, () => {});
+		try {
+			await view.begin();
+			await view.move(20, 20);
+			const row1 = view.strips[0]!.querySelector<HTMLElement>('[data-column-id="col-1"]')!;
+			const row2 = view.strips[1]!.querySelector<HTMLElement>('[data-column-id="col-3"]')!;
+			assert.equal(row1.style.getPropertyValue("margin-right"), "", "row 1 is untouched");
+			assert.equal(row2.style.getPropertyValue("margin-right"), "108px", "the target row's last column opens");
+		} finally {
+			await view.unmount();
+		}
+	});
+
+	it("a tabbar target in row 2 tints row 2's bar", async () => {
+		const target: DndTarget = {
+			kind: "tabbar", groupId: "g-2", index: 0, rowId: "row-2", marker: rect(0, 400, 2, 28),
+		};
+		const view = await mountRows(() => target, () => {});
+		try {
+			await view.begin();
+			await view.move(20, 20);
+			const tint = win.document.querySelector<HTMLElement>('[data-testid="dnd-tabbar"] [class*="dndTabbarTint"]')!;
+			assert.ok(tint, "the tint is drawn");
+			assert.equal(tint.style.left, "0");
+			assert.equal(tint.style.top, "400px", "the lower row's bar, not row 1's");
+			assert.equal(tint.style.width, "500px");
+		} finally {
+			await view.unmount();
+		}
+	});
+
+	it("freezes every strip during the drag and unfreezes them on release", async () => {
+		const view = await mountRows(() => targets.center, () => {});
+		try {
+			await view.begin();
+			await view.move(24, 20);
+			assert.ok(view.strips.every((strip) => strip.getAttribute("data-dnd-active") === "true"),
+				"both rows' tile bodies are frozen");
+			await view.up(24, 20);
+			assert.ok(view.strips.every((strip) => strip.getAttribute("data-dnd-active") === null));
+		} finally {
+			await view.unmount();
+		}
+	});
+
+	it("auto-scrolls the strip under the pointer, not always row 1", async () => {
+		const view = await mountRows(() => targets.center, () => {});
+		try {
+			const [first, second] = view.strips;
+			first!.scrollLeft = 100;
+			second!.scrollLeft = 100;
+			await view.begin(10, 10);
+			await view.move(60, 500); // inside row 2, outside the 48px edge zone
+			assert.equal(first!.scrollLeft, 100);
+			assert.equal(second!.scrollLeft, 100);
+			await view.move(10, 500); // row 2's left auto-scroll zone
+			assert.equal(first!.scrollLeft, 100, "row 1 is not scrolled");
+			assert.equal(second!.scrollLeft, 80, "the pointer's row is scrolled");
+		} finally {
+			await view.unmount();
 		}
 	});
 });

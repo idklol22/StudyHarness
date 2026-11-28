@@ -14,7 +14,12 @@ import {
 	fillStripWidths,
 	FALLBACK_STRIP_WIDTH,
 	OVERVIEW_CARD_HEIGHT,
+	OVERVIEW_ROW_GAP,
+	rowsOf,
 	overviewBoxes,
+	overviewBoxHeight,
+	overviewFloatBoxes,
+	overviewMarkerFor,
 	overviewScale,
 	overviewTarget,
 	studySpaceOverviewDropAction,
@@ -45,14 +50,6 @@ interface CardGesture {
 	started: boolean;
 }
 
-interface Marker {
-	kind: "edge" | "tile";
-	x: number;
-	y: number;
-	w: number;
-	h: number;
-}
-
 const DRAG_THRESHOLD = 5;
 const GAP = 12;
 const FALLBACK_TILE_WIDTH = 480;
@@ -63,40 +60,6 @@ const finite = (value: number, fallback: number): number =>
 /** Resolve the live strip element from its pane without touching TileStrip. */
 function resolveStrip(pane: HTMLElement | null): HTMLElement | null {
 	return pane?.querySelector<HTMLElement>('[data-testid="study-strip"]') ?? null;
-}
-
-/**
- * Marker coordinates live in the SAME unscaled content plane as the cards:
- * the marker is a sibling inside the scaled `overviewContent` element.
- */
-/** Every group card is the same fixed height: label + tab row + padding. */
-function boxHeight(_box: OverviewColumnBox): number {
-	return OVERVIEW_CARD_HEIGHT;
-}
-
-function markerFor(drop: OverviewDrop, boxes: readonly OverviewColumnBox[]): Marker | null {
-	if (!boxes.length) return null;
-	if (drop.type === "column-edge") {
-		const last = boxes[boxes.length - 1]!;
-		const x = drop.index >= boxes.length
-			? last.x + last.w
-			: boxes[Math.max(0, drop.index)]!.x;
-		return { kind: "edge", x, y: 0, w: 2, h: boxHeight(last) };
-	}
-	if (drop.type === "tile") {
-		const box = boxes.find((candidate) => candidate.columnId === drop.columnId);
-		const tab = box?.tiles.find((candidate) => candidate.tileId === drop.tileId);
-		if (!box || !tab) return null;
-		return {
-			kind: "tile",
-			// A thin vertical line on the tab's leading/trailing edge.
-			x: box.x + tab.x + (drop.edge === "after" ? tab.w : 0),
-			y: tab.y,
-			w: 2,
-			h: tab.h,
-		};
-	}
-	return null;
 }
 
 /** Horizontal-only scroll: the strip stays scrollable at the 0.25 scale floor. */
@@ -160,7 +123,9 @@ export function Overview({ state, onDispatch, stripPaneRef, stripWidth: measured
 			.filter((box) => box.tiles.length > 0);
 	}, [state, tileWidth, tileHeight, stripWidth]);
 	const scale = overviewScale(tileWidth, stripWidth || tileWidth);
-	const marker = drag ? markerFor(drop, boxes) : null;
+	// Marker coordinates live in the same unscaled content plane as the cards:
+	// a sibling inside the scaled `overviewContent` element.
+	const marker = drag ? overviewMarkerFor(drop, boxes) : null;
 
 	/** Convert a viewport point to unscaled overview content coordinates. */
 	const contentPoint = useCallback((event: ReactPointerEvent): { x: number; y: number } => {
@@ -231,8 +196,21 @@ export function Overview({ state, onDispatch, stripPaneRef, stripWidth: measured
 	};
 
 	const focused = state.focusedTileId;
+	// T156 — one horizontal band per grid row; the DOM offsets mirror the
+	// unscaled y values from `overviewBoxes`, so hit-testing agrees with drawing.
+	const rows = rowsOf(state);
+	const rowBands = rows
+		.map((row, index) => ({
+			row,
+			index,
+			cards: boxes.filter((box) => (box.rowId ?? rows[0]!.id) === row.id),
+		}))
+		.filter((band) => band.cards.length > 0);
 	const contentStyle: CSSProperties = {
-		display: "block",
+		display: "flex",
+		flexDirection: "column",
+		gap: OVERVIEW_ROW_GAP,
+		alignItems: "stretch",
 		transform: `scale(${scale})`,
 		transformOrigin: "top left",
 		width: "max-content",
@@ -253,16 +231,25 @@ export function Overview({ state, onDispatch, stripPaneRef, stripWidth: measured
 		>
 			<div ref={surfaceRef} className={styles.overviewSurface}>
 				<div className={styles.overviewContent} style={contentStyle}>
-					<div className={styles.overviewColumnRow} style={{ gap: GAP }}>
-					{boxes.map((box, index) => {
+					{rowBands.map((band) => (
+					<div
+						key={band.row.id}
+						className={styles.overviewRow}
+						data-overview-row-id={band.row.id}
+						aria-label={`Row ${band.index + 1}`}
+						style={{ gap: GAP, minHeight: tileHeight }}
+					>
+						<span className={styles.overviewRowLabel} aria-hidden="true">Row {band.index + 1}</span>
+					{band.cards.map((box, index) => {
 						if (box.tiles.length === 0) return null; // never render an empty column card
-						const height = boxHeight(box);
+						const height = overviewBoxHeight(box) - (box.y ?? 0);
 						return (
 							<div
 								key={box.groupId}
 								className={styles.overviewColumn}
 								data-overview-column-id={box.columnId}
 								data-overview-group-id={box.groupId}
+								data-overview-row-id={box.rowId}
 								style={{ width: box.w, height }}
 								onPointerDown={(event) => onCardPointerDown(event, {
 									id: box.columnId, kind: "column", title: `Column ${index + 1}`,
@@ -281,7 +268,7 @@ export function Overview({ state, onDispatch, stripPaneRef, stripWidth: measured
 												key={tile.id}
 												className={`${styles.overviewTile} ${focused === tile.id ? styles.overviewTileFocused : ""}`}
 												data-overview-tile-id={tile.id}
-												style={{ width: tileBox.w, height: tileBox.h }}
+												style={{ top: tileBox.y - (box.y ?? 0), width: tileBox.w, height: tileBox.h }}
 												onPointerDown={(event) => onCardPointerDown(event, {
 													id: tile.id, kind: "tile", title: tile.title,
 												})}
@@ -307,6 +294,8 @@ export function Overview({ state, onDispatch, stripPaneRef, stripWidth: measured
 							</div>
 						);
 					})}
+					</div>
+					))}
 					{marker && (
 						<div
 							className={styles.overviewMarker}
@@ -319,7 +308,6 @@ export function Overview({ state, onDispatch, stripPaneRef, stripWidth: measured
 							}}
 						/>
 					)}
-					</div>
 				</div>
 			</div>
 			{drag && (

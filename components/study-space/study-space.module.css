@@ -333,7 +333,84 @@
 	overflow-x: hidden;
 }
 
-/* ---- The endless horizontal strip ---- */
+/* ---- T156 — 2D grid: vertical rows of horizontal strips ---- */
+.grid {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	overflow-y: auto;
+	padding: 12px 16px;
+}
+
+.gridRow {
+	display: flex;
+	flex: 1 0 280px;
+	gap: 8px;
+	min-height: 0;
+}
+
+/* 24px gutter control on the right of every row. */
+.removeRowButton {
+	display: flex;
+	width: 24px;
+	height: 24px;
+	flex: 0 0 24px;
+	align-self: flex-start;
+	align-items: center;
+	justify-content: center;
+	margin-top: 12px;
+	padding: 0;
+	border: 1px solid var(--color-border);
+	border-radius: 5px;
+	background: var(--color-card);
+	font-size: 14px;
+	line-height: 1;
+	color: var(--color-muted-foreground);
+	cursor: pointer;
+}
+
+.removeRowButton:hover:not(:disabled) {
+	color: var(--color-accent);
+}
+
+.removeRowButton:disabled {
+	cursor: not-allowed;
+	opacity: .4;
+}
+
+.removeRowButton:focus-visible {
+	outline: 2px solid var(--color-ring);
+	outline-offset: 1px;
+}
+
+/* 28px toolbar control, sibling of Overview. */
+.addRowButton {
+	display: flex;
+	width: 28px;
+	height: 28px;
+	flex: 0 0 28px;
+	align-items: center;
+	justify-content: center;
+	padding: 0;
+	border: 0;
+	border-radius: 5px;
+	background: transparent;
+	font-size: 16px;
+	line-height: 1;
+	color: var(--color-muted-foreground);
+	cursor: pointer;
+}
+
+.addRowButton:hover {
+	color: var(--color-accent);
+}
+
+.addRowButton:focus-visible {
+	outline: 2px solid var(--color-ring);
+	outline-offset: -2px;
+}
+
+/* ---- The horizontal strips inside the grid ---- */
 .stripPane {
 	position: relative;
 	display: flex;
@@ -344,8 +421,10 @@
 
 .strip {
 	display: flex;
+	flex: 1 1 auto;
 	gap: 12px;
 	align-items: stretch;
+	min-width: 0;
 	overflow-x: auto;
 	overflow-y: hidden;
 	width: 100%;
@@ -799,6 +878,15 @@
 	to { width: var(--dnd-gap-width, 120px); }
 }
 
+/* T156 — a new-row boundary: the marker rect is a 2px full-width ring line. */
+.dndRowEdge {
+	position: fixed;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: var(--color-ring);
+}
+
 .dndStack {
 	position: fixed;
 	display: flex;
@@ -889,8 +977,27 @@
 	width: 100%;
 	height: 100%;
 	overflow-x: auto;
-	overflow-y: hidden;
+	overflow-y: auto;
 	overscroll-behavior-x: contain;
+}
+
+/* T156 — one horizontal band per grid row in the overview. */
+.overviewRow {
+	position: relative;
+	display: flex;
+	align-items: flex-start;
+	gap: 12px;
+	width: max-content;
+}
+
+.overviewRowLabel {
+	position: absolute;
+	top: -15px;
+	left: 0;
+	font-size: 10px;
+	text-transform: uppercase;
+	letter-spacing: .08em;
+	color: var(--color-muted-foreground);
 }
 
 .overviewContent {
@@ -1704,4 +1811,214 @@
 .shortcutEmpty {
 	font-size: 12px;
 	color: var(--color-muted-foreground);
+}
+
+/* ---- 02-T148 — workflow switcher: a third, zoomed-out stage ---- */
+/*
+ * Mounted inside the strip pane (never over the Files rail). It uses the same
+ * token scrim as .overview but deliberately adds no blur. Local classes only.
+ */
+.workflowSwitcher {
+	position: absolute;
+	inset: 0;
+	z-index: 70;
+	background: color-mix(in srgb, var(--color-background) 92%, transparent);
+}
+
+/* Match .overview when glass is disabled; the switcher never uses blur. */
+:global(html[data-glass="off"]) .workflowSwitcher {
+	background: var(--color-background);
+}
+
+.workflowSwitcherBody {
+	display: grid;
+	width: 100%;
+	height: 100%;
+	grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+	gap: 16px;
+	overflow-y: auto;
+	padding: 24px;
+	align-content: start;
+}
+
+.workflowCard {
+	display: flex;
+	height: 220px;
+	min-width: 0;
+	flex-direction: column;
+	overflow: hidden;
+	border: 1px solid var(--color-border);
+	border-radius: 10px;
+	background: var(--color-card);
+	cursor: pointer;
+}
+
+.workflowCard:hover,
+.workflowCard:focus-visible {
+	outline: 2px solid var(--color-ring);
+	outline-offset: -1px;
+}
+
+.workflowCardActive {
+	outline: 2px solid var(--color-ring);
+	outline-offset: -1px;
+}
+
+.workflowThumbnail {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+	overflow: hidden;
+	margin: 8px 8px 0;
+	border: 1px solid var(--color-border);
+	border-radius: 8px;
+}
+
+.workflowTileBand {
+	position: absolute;
+	display: flex;
+	box-sizing: border-box;
+	min-width: 8px;
+	align-items: center;
+	overflow: hidden;
+	padding: 0 4px;
+	border: 1px solid var(--color-border);
+	border-radius: 4px;
+	background: var(--color-card);
+	font-size: 9px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--color-foreground);
+	cursor: grab;
+	touch-action: none;
+	user-select: none;
+}
+
+.workflowTileBand:active {
+	cursor: grabbing;
+}
+
+.workflowTileBand:focus-visible {
+	outline: 2px solid var(--color-ring);
+	outline-offset: -2px;
+}
+
+.workflowTileBandTitle {
+	display: block;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.workflowEmpty {
+	display: flex;
+	height: 100%;
+	align-items: center;
+	justify-content: center;
+	font-size: 12px;
+	color: var(--color-muted-foreground);
+}
+
+.workflowMore {
+	position: absolute;
+	right: 6px;
+	bottom: 4px;
+	font-size: 10px;
+	color: var(--color-muted-foreground);
+}
+
+.workflowCardFooter {
+	display: flex;
+	height: 42px;
+	flex: 0 0 42px;
+	align-items: center;
+	gap: 6px;
+	padding: 0 8px;
+}
+
+.workflowNameButton {
+	min-width: 0;
+	flex: 1;
+	overflow: hidden;
+	padding: 2px 0;
+	border: 0;
+	background: transparent;
+	font-size: 12px;
+	font-weight: 600;
+	text-align: left;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--color-foreground);
+	cursor: text;
+}
+
+.workflowNameButton:hover {
+	text-decoration: underline;
+}
+
+.workflowNameButton:focus-visible,
+.workflowNameInput:focus-visible,
+.workflowCardAction:focus-visible,
+.workflowNewCard:focus-visible {
+	outline: 2px solid var(--color-ring);
+	outline-offset: 1px;
+}
+
+.workflowNameInput {
+	width: 100%;
+	min-width: 0;
+	flex: 1;
+	height: 22px;
+	padding: 0 4px;
+	border: 1px solid var(--color-ring);
+	border-radius: 4px;
+	background: var(--color-card);
+	font-size: 12px;
+	color: var(--color-foreground);
+}
+
+.workflowCardAction {
+	flex: 0 0 auto;
+	padding: 2px 4px;
+	border: 0;
+	border-radius: 4px;
+	background: transparent;
+	font-size: 10px;
+	color: var(--color-muted-foreground);
+	cursor: pointer;
+}
+
+.workflowCardAction:hover:not(:disabled) {
+	color: var(--color-accent);
+}
+
+.workflowCardAction:disabled {
+	cursor: not-allowed;
+	opacity: .4;
+}
+
+.workflowNewCard {
+	display: flex;
+	height: 220px;
+	min-width: 0;
+	align-items: center;
+	justify-content: center;
+	border: 1px dashed var(--color-border);
+	border-radius: 10px;
+	background: transparent;
+	font-size: 12px;
+	color: var(--color-muted-foreground);
+	cursor: pointer;
+}
+
+.workflowNewCard:hover {
+	border-color: var(--color-ring);
+	color: var(--color-accent);
+}
+
+@media (max-width: 719px) {
+	.workflowSwitcherBody {
+		grid-template-columns: 1fr;
+	}
 }

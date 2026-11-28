@@ -7,7 +7,7 @@
  */
 import { useEffect, type CSSProperties, type ReactNode } from "react";
 import { GripVerticalIcon } from "lucide-react";
-import { GAP_EXPANDED, type Rect } from "@/src/core";
+import { GAP_EXPANDED, type DndColumn, type Rect } from "@/src/core";
 import type { DragSnapshot } from "./use-workspace-drag.tsx";
 import styles from "./study-space.module.css";
 
@@ -48,9 +48,19 @@ export function DragFeedback({ drag, title = "", icon, tabCount = 0 }: DragFeedb
 	// `resolve` allocates a fresh target on every pointermove. Key the
 	// animations on stable primitives so React does not tear down and re-apply
 	// the inline styles each move (which skips the 150ms/160ms transitions).
+	// T156 — `geometry.columns` is filled from row 1 by the measurer, so a
+	// row-local `columnIndex`/`groupId` must resolve against that target's own
+	// strip. Legacy geometry without `rows` (or a target without `rowId`) keeps
+	// the flat fallback.
+	const columnsInRow = (rowId?: string): readonly DndColumn[] =>
+		(rowId ? geometry?.rows?.find((row) => row.id === rowId)?.columns : undefined)
+		?? geometry?.columns ?? [];
+
+	const tabbarRowId = target.kind === "tabbar" ? target.rowId : undefined;
 	const tabbarGroupId = target.kind === "tabbar" ? target.groupId : "";
 	const tabbarIndex = target.kind === "tabbar" ? target.index : -1;
-	const columns = geometry?.columns ?? [];
+	const gapRowId = target.kind === "gap" ? target.rowId : undefined;
+	const columns = columnsInRow(gapRowId);
 	const gapColumnIndex = target.kind === "gap" ? target.columnIndex : -1;
 	const gapIsTrailing = target.kind === "gap" && gapColumnIndex >= columns.length;
 	const gapColumnId = target.kind === "gap"
@@ -79,7 +89,7 @@ export function DragFeedback({ drag, title = "", icon, tabCount = 0 }: DragFeedb
 				tab.style.removeProperty("transition");
 			}
 		};
-	}, [visible, target.kind, tabbarGroupId, tabbarIndex]);
+	}, [visible, target.kind, tabbarRowId, tabbarGroupId, tabbarIndex]);
 
 	// gap: the column at the insertion index makes room, then gives it back.
 	// A trailing gap (after the last column) has no column at `columns.length`,
@@ -96,7 +106,7 @@ export function DragFeedback({ drag, title = "", icon, tabCount = 0 }: DragFeedb
 			element.style.removeProperty(margin);
 			element.style.removeProperty("transition");
 		};
-	}, [visible, target.kind, gapColumnIndex, gapColumnId, gapIsTrailing]);
+	}, [visible, target.kind, gapRowId, gapColumnIndex, gapColumnId, gapIsTrailing]);
 
 	if (!visible || !source || !pointer) return null;
 
@@ -118,7 +128,7 @@ export function DragFeedback({ drag, title = "", icon, tabCount = 0 }: DragFeedb
 			{target.kind === "tabbar" && (
 				<div className={styles.dndTabbar} data-testid="dnd-tabbar">
 					{(() => {
-						const group = geometry?.columns.flatMap((column) => column.groups)
+						const group = columnsInRow(tabbarRowId).flatMap((column) => column.groups)
 							.find((candidate) => candidate.id === target.groupId);
 						return group ? (
 							<div className={styles.dndTabbarTint} style={box(group.tabBar)} />
@@ -144,6 +154,21 @@ export function DragFeedback({ drag, title = "", icon, tabCount = 0 }: DragFeedb
 					} as CSSProperties}
 				>
 					<span className={styles.dndLabel}>New column</span>
+				</div>
+			)}
+
+			{target.kind === "row-edge" && (
+				<div
+					className={styles.dndRowEdge}
+					data-testid="dnd-row-edge"
+					style={{
+						left: target.marker.left,
+						top: target.marker.top,
+						width: Math.max(0, target.marker.width),
+						height: Math.max(0, target.marker.height),
+					} as CSSProperties}
+				>
+					<span className={styles.dndLabel}>New row</span>
 				</div>
 			)}
 

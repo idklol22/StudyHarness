@@ -38,6 +38,8 @@ export interface Rect {
 export interface ColumnBox {
 	id: string;
 	rect: Rect;
+	/** T156 — row this column belongs to; absent means the base row. */
+	rowId?: string;
 }
 
 /** Measured tile window. `tabs` carries the 28px tab strips of stacked groups
@@ -46,6 +48,8 @@ export interface TileBox {
 	id: string;
 	rect: Rect;
 	tabs?: readonly TabBox[];
+	/** T156 — row this tile's column belongs to; absent means the base row. */
+	rowId?: string;
 }
 
 /** One measured tab in a stacked group's tab strip. */
@@ -64,11 +68,17 @@ export interface TabBox {
  * is a 2px line at the nearest column edge — never a phantom empty column.
  */
 export type DropTarget =
-	| { kind: "edge"; columnId: string; marker: Rect }
-	| { kind: "stack"; columnId: string; tileId: string; before: boolean; marker: Rect }
-	| { kind: "tab"; columnId: string; tabId: string; before: boolean; marker: Rect }
-	| { kind: "background"; columnId: string; marker: Rect }
+	| { kind: "edge"; columnId: string; marker: Rect; rowId?: string }
+	| { kind: "stack"; columnId: string; tileId: string; before: boolean; marker: Rect; rowId?: string }
+	| { kind: "tab"; columnId: string; tabId: string; before: boolean; marker: Rect; rowId?: string }
+	| { kind: "background"; columnId: string; marker: Rect; rowId?: string }
 	| null;
+
+/** Filter measured boxes to one row. An absent id keeps every legacy box. */
+export function boxesInRow<T extends ColumnBox | TileBox>(boxes: readonly T[], rowId?: string): T[] {
+	if (!rowId) return [...boxes];
+	return boxes.filter((box) => box.rowId === rowId);
+}
 
 /** Distance from a column edge that claims a NEW column instead of a stack. */
 export const EDGE_ZONE = 24;
@@ -116,12 +126,14 @@ export function dropTargetFromPoint(
 	for (const column of columns) {
 		const { rect } = column;
 		if (point.y < rect.top || point.y > rect.bottom) continue;
+		const row = column.rowId ? { rowId: column.rowId } : {};
 
 		if (point.x >= rect.left - EDGE_ZONE && point.x <= rect.left + EDGE_ZONE) {
 			return {
 				kind: "edge",
 				columnId: column.id,
 				marker: { left: rect.left, top: rect.top, right: rect.left, bottom: rect.bottom, width: 0, height: rect.height },
+				...row,
 			};
 		}
 		if (point.x >= rect.right - EDGE_ZONE && point.x <= rect.right + EDGE_ZONE) {
@@ -129,6 +141,7 @@ export function dropTargetFromPoint(
 				kind: "edge",
 				columnId: column.id,
 				marker: { left: rect.right, top: rect.top, right: rect.right, bottom: rect.bottom, width: 0, height: rect.height },
+				...row,
 			};
 		}
 
@@ -148,10 +161,13 @@ export function dropTargetFromPoint(
 						tabId: tab.id,
 						before,
 						marker: { left: x, top: tab.rect.top, right: x, bottom: tab.rect.bottom, width: 0, height: tab.rect.height },
+						...row,
 					};
 				}
 			}
-			const tile = tiles.find((candidate) => candidate.rect.top <= point.y && point.y <= candidate.rect.bottom);
+			const tile = tiles.find((candidate) => candidate.rect.left <= point.x && point.x <= candidate.rect.right
+				&& candidate.rect.top <= point.y && point.y <= candidate.rect.bottom
+				&& (!column.rowId || !candidate.rowId || candidate.rowId === column.rowId));
 			if (tile) {
 				const h = tile.rect.height;
 				const bandTop = tile.rect.top + h * 0.2;
@@ -164,12 +180,13 @@ export function dropTargetFromPoint(
 						tileId: tile.id,
 						before,
 						marker: lineAt(tile.rect, before ? tile.rect.top : tile.rect.bottom),
+						...row,
 					};
 				}
 			}
 			// Gaps above/below a tile, or a 0/1-tile column's spare room: a new
 			// column inserted immediately right of this one.
-			return { kind: "background", columnId: column.id, marker: backgroundLine(columns, columns.indexOf(column), "right") };
+			return { kind: "background", columnId: column.id, marker: backgroundLine(columns, columns.indexOf(column), "right"), ...row };
 		}
 	}
 
@@ -187,6 +204,7 @@ export function dropTargetFromPoint(
 		kind: "background",
 		columnId: anchor.id,
 		marker: backgroundLine(columns, index, index + 1 < columns.length ? "left" : "right"),
+		...(anchor.rowId ? { rowId: anchor.rowId } : {}),
 	};
 }
 
@@ -312,5 +330,5 @@ export function newColumnPlacement(
 
 /** Convert a measured column to the box geometry expects. */
 export function columnBox(column: Column, rect: Rect): ColumnBox {
-	return { id: column.id, rect };
+	return { id: column.id, rect, ...(column.rowId ? { rowId: column.rowId } : {}) };
 }
