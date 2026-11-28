@@ -425,8 +425,11 @@
 	gap: 12px;
 	align-items: stretch;
 	min-width: 0;
+	/* Each row strip is the vertical scroll container for its own stacked
+	   groups: 3 windows x 240px cannot fit a ~280px row, so the extra height
+	   must scroll here. Horizontal panning stays on this same element. */
 	overflow-x: auto;
-	overflow-y: hidden;
+	overflow-y: auto;
 	width: 100%;
 	padding: 12px 16px 16px;
 	scrollbar-width: thin;

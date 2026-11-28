@@ -31,6 +31,10 @@ export interface GridRow {
 /** The base row used whenever `rows` / `column.rowId` are absent (legacy v1). */
 export const BASE_ROW_ID = "row-1";
 
+/** Rendered height of one grid row (matches `.gridRow { flex: 1 0 280px }`).
+ *  A column whose stacked windows need more than this scrolls in its row strip. */
+export const GRID_ROW_MIN_HEIGHT = 280;
+
 export type GridKey = {
 	axis: "column" | "row";
 	direction: -1 | 1;

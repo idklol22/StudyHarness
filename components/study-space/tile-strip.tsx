@@ -20,6 +20,7 @@ import {
 	DEFAULT_GROUP_HEIGHT,
 	FALLBACK_STRIP_WIDTH,
 	GROUP_MIN_HEIGHT,
+	GRID_ROW_MIN_HEIGHT,
 	columnTileIds,
 	fillStripWidths,
 	resizeGroupHeights,
@@ -423,6 +424,12 @@ function RowStrip({
 	// 02-T141 — the resolved widths are the single source of truth for CSS:
 	// they fill this row's strip exactly (or scroll at the 240px floor).
 	const filledWidths = fillStripWidths(columns, stripWidth, 12);
+	// With up to three stacked groups at 240px each the content is taller than
+	// a ~280px grid row. The strip owns that overflow vertically (see `.strip`),
+	// so every window stays reachable while horizontal paging still works here.
+	const verticalScroll = columns.some((column) => column.groups.length > 1
+		&& (column.heights?.reduce((sum, height) => sum + height, 0)
+			?? column.groups.length * GROUP_MIN_HEIGHT) > GRID_ROW_MIN_HEIGHT);
 
 	return (
 		<main
@@ -430,6 +437,7 @@ function RowStrip({
 			className={`${styles.strip} ${panning ? styles.stripPanning : ""}`}
 			data-testid={first ? "study-strip" : `study-strip-${row.id}`}
 			data-row-id={row.id}
+			data-vertical-scroll={verticalScroll ? "true" : undefined}
 			data-dnd-strip
 			style={{ "--strip-width": `${stripWidth}px` } as React.CSSProperties}
 			onScroll={dnd.remeasure}
