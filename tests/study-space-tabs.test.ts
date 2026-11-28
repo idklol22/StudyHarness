@@ -235,7 +235,11 @@ describe("legacy parse and round-trip", () => {
 		assert(!json.includes("tileIds"));
 		assert(json.includes("activeGroupId"));
 		assert(json.includes("pxWidth"));
-		assert.deepEqual(parseStudySpace(json), s);
+		assert.deepEqual(parseStudySpace(json), {
+			...s,
+			rows: s.rows,
+			columns: s.columns.map((column) => ({ ...column, rowId: "row-1" })),
+		});
 	});
 });
 

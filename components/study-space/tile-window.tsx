@@ -455,7 +455,7 @@ export function TileWindow({
 					<XIcon size={14} aria-hidden="true" />
 				</button>
 			</div>
-			<div className={styles.tileBody} data-dnd-tile-body>
+			<div className={styles.tileBody} data-dnd-tile-body data-tile-scroll>
 				{Body ? <Body {...bodyProps} /> : null}
 			</div>
 		</article>

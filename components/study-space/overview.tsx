@@ -14,6 +14,8 @@ import {
 	fillStripWidths,
 	FALLBACK_STRIP_WIDTH,
 	OVERVIEW_CARD_HEIGHT,
+	OVERVIEW_ROW_GAP,
+	rowsOf,
 	floatingTabIds,
 	overviewBoxes,
 	overviewFloatBoxes,
@@ -90,9 +92,10 @@ function resolveStrip(pane: HTMLElement | null): HTMLElement | null {
  * Marker coordinates live in the SAME unscaled content plane as the cards:
  * the marker is a sibling inside the scaled `overviewContent` element.
  */
-/** Every group card is the same fixed height: label + tab row + padding. */
-function boxHeight(_box: OverviewColumnBox): number {
-	return OVERVIEW_CARD_HEIGHT;
+/** Bottom of a card, from its last tab; row bands offset `y` by row index. */
+function boxHeight(box: OverviewColumnBox): number {
+	const last = box.tiles[box.tiles.length - 1];
+	return last ? last.y + last.h : OVERVIEW_CARD_HEIGHT;
 }
 
 function markerFor(drop: OverviewDrop, boxes: readonly OverviewColumnBox[]): Marker | null {
@@ -102,7 +105,8 @@ function markerFor(drop: OverviewDrop, boxes: readonly OverviewColumnBox[]): Mar
 		const x = drop.index >= boxes.length
 			? last.x + last.w
 			: boxes[Math.max(0, drop.index)]!.x;
-		return { kind: "edge", x, y: 0, w: 2, h: boxHeight(last) };
+		const y = last.y ?? 0;
+		return { kind: "edge", x, y, w: 2, h: Math.max(1, boxHeight(last) - y) };
 	}
 	if (drop.type === "tile") {
 		const box = boxes.find((candidate) => candidate.columnId === drop.columnId);
@@ -287,8 +291,21 @@ export function Overview({ state, onDispatch, stripPaneRef, stripWidth: measured
 	};
 
 	const focused = state.focusedTileId;
+	// T156 — one horizontal band per grid row; the DOM offsets mirror the
+	// unscaled y values from `overviewBoxes`, so hit-testing agrees with drawing.
+	const rows = rowsOf(state);
+	const rowBands = rows
+		.map((row, index) => ({
+			row,
+			index,
+			cards: boxes.filter((box) => (box.rowId ?? rows[0]!.id) === row.id),
+		}))
+		.filter((band) => band.cards.length > 0);
 	const contentStyle: CSSProperties = {
-		display: "block",
+		display: "flex",
+		flexDirection: "column",
+		gap: OVERVIEW_ROW_GAP,
+		alignItems: "stretch",
 		transform: `scale(${scale})`,
 		transformOrigin: "top left",
 		width: "max-content",
@@ -309,16 +326,25 @@ export function Overview({ state, onDispatch, stripPaneRef, stripWidth: measured
 		>
 			<div ref={surfaceRef} className={styles.overviewSurface}>
 				<div className={styles.overviewContent} style={contentStyle}>
-					<div className={styles.overviewColumnRow} style={{ gap: GAP }}>
-					{boxes.map((box, index) => {
+					{rowBands.map((band) => (
+					<div
+						key={band.row.id}
+						className={styles.overviewRow}
+						data-overview-row-id={band.row.id}
+						aria-label={`Row ${band.index + 1}`}
+						style={{ gap: GAP, minHeight: tileHeight }}
+					>
+						<span className={styles.overviewRowLabel} aria-hidden="true">Row {band.index + 1}</span>
+					{band.cards.map((box, index) => {
 						if (box.tiles.length === 0) return null; // never render an empty column card
-						const height = boxHeight(box);
+						const height = boxHeight(box) - (box.y ?? 0);
 						return (
 							<div
 								key={box.groupId}
 								className={styles.overviewColumn}
 								data-overview-column-id={box.columnId}
 								data-overview-group-id={box.groupId}
+								data-overview-row-id={box.rowId}
 								style={{ width: box.w, height }}
 								onPointerDown={(event) => onCardPointerDown(event, {
 									id: box.columnId, kind: "column", title: `Column ${index + 1}`,
@@ -337,7 +363,7 @@ export function Overview({ state, onDispatch, stripPaneRef, stripWidth: measured
 												key={tile.id}
 												className={`${styles.overviewTile} ${focused === tile.id ? styles.overviewTileFocused : ""}`}
 												data-overview-tile-id={tile.id}
-												style={{ width: tileBox.w, height: tileBox.h }}
+												style={{ top: tileBox.y - (box.y ?? 0), width: tileBox.w, height: tileBox.h }}
 												onPointerDown={(event) => onCardPointerDown(event, {
 													id: tile.id, kind: "tile", title: tile.title,
 												})}
@@ -363,6 +389,8 @@ export function Overview({ state, onDispatch, stripPaneRef, stripWidth: measured
 							</div>
 						);
 					})}
+					</div>
+					))}
 					{marker && (
 						<div
 							className={styles.overviewMarker}
@@ -375,7 +403,6 @@ export function Overview({ state, onDispatch, stripPaneRef, stripWidth: measured
 							}}
 						/>
 					)}
-					</div>
 					{floatingCards.length > 0 && (
 						<div
 							className={styles.overviewFloatRow}

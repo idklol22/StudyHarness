@@ -18,6 +18,7 @@ import type {
 import type { DndGeometry, Library, Rect, Subject } from "@/src/core";
 import {
 	COLUMN_FRACTIONS,
+	columnsInRow,
 	COLUMN_MIN_WIDTH,
 	DEFAULT_GROUP_HEIGHT,
 	FALLBACK_STRIP_WIDTH,
@@ -31,12 +32,15 @@ import {
 	floatingTabIds,
 	resizeFloatFrame,
 	resizeGroupHeights,
+	rowIdOfColumn,
+	rowsOf,
 	scrollLeftForDrag,
 	stackBelowPreviousAction,
 	widthFromLeftPointer,
 	widthFromPointer,
 	type Column,
 	type DragSource,
+	type GridRow,
 	type FloatRect,
 	type FloatEdge as CoreFloatEdge,
 	type FloatingTile,
@@ -47,7 +51,7 @@ import {
 } from "@/src/core";
 import { kindIcon, TileWindow } from "./tile-window.tsx";
 import { DragFeedback } from "./drag-feedback.tsx";
-import { useWorkspaceDrag } from "./use-workspace-drag.tsx";
+import { useWorkspaceDrag, type WorkspaceDrag } from "./use-workspace-drag.tsx";
 import styles from "./study-space.module.css";
 
 /**
@@ -380,9 +384,8 @@ const EMPTY_RECT: Rect = { left: 0, top: 0, right: 0, bottom: 0, width: 0, heigh
  * bar and tab carries a `data-dnd-*` hook so the pure resolver never sees the
  * DOM itself. Called on drag start and whenever the strip scrolls.
  */
-function measureDndGeometry(root: HTMLElement | null): DndGeometry {
-	if (!root) return { strip: EMPTY_RECT, columns: [] };
-	const columns = Array.from(root.querySelectorAll<HTMLElement>("[data-dnd-column]")).map((element, fallbackIndex) => {
+function measureColumns(strip: HTMLElement): DndGeometry["columns"] {
+	return Array.from(strip.querySelectorAll<HTMLElement>("[data-dnd-column]")).map((element, fallbackIndex) => {
 		const groups = Array.from(element.querySelectorAll<HTMLElement>("[data-dnd-group]")).map((group) => {
 			const bar = group.querySelector<HTMLElement>("[data-dnd-tabbar]")
 				?? group.querySelector<HTMLElement>("[data-dnd-titlebar]")
@@ -404,7 +407,21 @@ function measureDndGeometry(root: HTMLElement | null): DndGeometry {
 			groups,
 		};
 	});
-	return { strip: rectOf(root), columns };
+}
+
+function measureDndGeometry(root: HTMLElement | null): DndGeometry {
+	if (!root) return { strip: EMPTY_RECT, columns: [] };
+	// T156 — measure every row strip so a release over another row can land
+	// there. Legacy single strips (no nested `[data-dnd-strip]`) keep the flat
+	// geometry shape and behave exactly as before.
+	const strips = Array.from(root.querySelectorAll<HTMLElement>("[data-dnd-strip]"));
+	if (!strips.length) return { strip: rectOf(root), columns: measureColumns(root) };
+	const rows = strips.map((strip) => ({
+		id: strip.dataset.rowId ?? "row-1",
+		strip: rectOf(strip),
+		columns: measureColumns(strip),
+	}));
+	return { strip: rectOf(root), columns: rows[0]!.columns, rows };
 }
 
 const rectFromFrame = (frame: FloatRect): Rect => ({
@@ -423,28 +440,33 @@ function frameFromDrag(rect: Rect, start: { x: number; y: number }, point: { x: 
 	};
 }
 
-export function TileStrip({
-	state, onDispatch, library, onSetState,
-	stripWidth: measuredWidth,
-}: TileStripProps) {
+interface RowStripProps extends TileStripProps {
+	row: GridRow;
+	first: boolean;
+	/** The one drag system lives at grid level so a drop can cross rows. */
+	dnd: WorkspaceDrag;
+	/** The first row's strip is shared with the shell for width measurement. */
+	stripRef?: React.RefObject<HTMLElement | null>;
+}
+
+/** One row: a horizontally scrolling strip of columns, with its own pan,
+ *  wheel, resize and split gestures. Row-local state never leaks to siblings. */
+function RowStrip({
+	state, onDispatch, library, onSetState, stripWidth: measuredWidth,
+	row, first, dnd, stripRef: stripRefProp,
+}: RowStripProps) {
 	const [internalWidth, setInternalWidth] = useState(FALLBACK_STRIP_WIDTH);
 	// A supplied width is the test seam (and lets the shell share one measure);
 	// otherwise the strip measures its own visible client width below.
 	const stripWidth = typeof measuredWidth === "number" && Number.isFinite(measuredWidth)
 		? measuredWidth
 		: internalWidth;
-	const stripRef = useRef<HTMLElement | null>(null);
+	const ownStripRef = useRef<HTMLElement | null>(null);
+	const stripRef = stripRefProp ?? ownStripRef;
 	const pan = useRef<PanGesture | null>(null);
 	const splitGesture = useRef<SplitGesture | null>(null);
 	const columnResize = useRef<ColumnResizeGesture | null>(null);
 	const [panning, setPanning] = useState(false);
-
-	/** The one drag system for docked tabs and windows. BL wires `drop` into
-	 *  the reducer; until then the injected dispatch is the test seam. */
-	const dnd = useWorkspaceDrag({
-		measure: () => measureDndGeometry(stripRef.current),
-		dispatch: (action) => onDispatch(action as unknown as StudySpaceAction),
-	});
 
 	const beginTabDrag = (event: ReactPointerEvent<HTMLDivElement>, tabId: string) => {
 		const column = state.columns.find((candidate) => columnTileIds(candidate).includes(tabId));
@@ -540,13 +562,27 @@ export function TileStrip({
 		setPanning(false);
 	};
 
-	/* ---- Trackpad two-finger horizontal scroll ---- */
+	/* ---- Trackpad two-finger horizontal scroll: this row only ---- */
 	const onWheel = (event: ReactWheelEvent<HTMLElement>) => {
-		if (!event.shiftKey && Math.abs(event.deltaX) <= Math.abs(event.deltaY)) return;
+		const dx = Number.isFinite(event.deltaX) ? event.deltaX : 0;
+		const dy = Number.isFinite(event.deltaY) ? event.deltaY : 0;
+		const horizontal = event.shiftKey ? (dy || dx) : dx;
+		if (!event.shiftKey && Math.abs(dx) <= Math.abs(dy)) return; // vertical: native grid scroll
+		const target = event.target as HTMLElement | null;
+		const scroller = target?.closest?.("[data-tile-scroll]") as HTMLElement | null;
+		if (scroller) {
+			const canScrollX = scroller.scrollWidth > scroller.clientWidth + 1;
+			const canScrollY = scroller.scrollHeight > scroller.clientHeight + 1;
+			// Shift+wheel is ALWAYS a horizontal pan, even over a tall PDF or a
+			// wide table: skip only when the tile itself can scroll sideways.
+			const wantsY = event.shiftKey ? false : Math.abs(dy) >= Math.abs(dx);
+			if ((wantsY && canScrollY) || (!wantsY && canScrollX)) return;
+		}
 		const element = stripRef.current;
 		if (!element) return;
-		const delta = event.deltaX || event.deltaY;
-		element.scrollLeft += delta;
+		event.preventDefault();
+		const max = Math.max(0, element.scrollWidth - element.clientWidth);
+		element.scrollLeft = scrollLeftForDrag(element.scrollLeft, event.clientX, event.clientX - horizontal, max);
 	};
 
 	/* ---- Stacked-window divider: pointer drag + arrow keys (T154) ---- */
@@ -628,7 +664,7 @@ export function TileStrip({
 		event.currentTarget.setPointerCapture(event.pointerId);
 		const section = event.currentTarget.closest<HTMLElement>("[data-column-id]");
 		const neighbourIndex = side === "left" ? index - 1 : index + 1;
-		const neighbour = state.columns[neighbourIndex];
+		const neighbour = columns[neighbourIndex];
 		const neighbourSection = neighbour
 			? section?.parentElement?.querySelector<HTMLElement>(`[data-column-id="${neighbour.id}"]`)
 			: null;
@@ -683,30 +719,20 @@ export function TileStrip({
 		}
 	};
 
+	const columns = columnsInRow(state, row.id);
+	// The shell's contract: any tile in the map means columns are rendered,
+	// even a genuinely empty root column (T140 resize seam).
 	const hasTiles = Object.keys(state.tiles).length > 0;
 	// 02-T141 — the resolved widths are the single source of truth for CSS:
-	// they fill the measured strip exactly (or scroll at the 240px floor).
-	const filledWidths = fillStripWidths(state.columns, stripWidth, 12);
-	const dndSource = dnd.drag.source;
-	const sourceTab = dndSource?.kind === "tab" ? state.tiles[dndSource.tabId] : undefined;
-	// A window source has no single tile in the drag source; use its group's
-	// active tile for the ghost icon (and its tabIds for the ghost count).
-	const sourceGroup = dndSource?.kind === "window"
-		? state.columns.flatMap((column) => column.groups).find((group) => group.id === dndSource.groupId)
-		: undefined;
-	const sourceWindowTab = sourceGroup
-		? state.tiles[sourceGroup.tabIds.includes(sourceGroup.activeTabId)
-			? sourceGroup.activeTabId
-			: sourceGroup.tabIds[0]!]
-		: undefined;
-	const sourceIconTile = sourceTab ?? sourceWindowTab;
-	const SourceIcon = sourceIconTile ? kindIcon(sourceIconTile.kind) : undefined;
+	// they fill this row's strip exactly (or scroll at the 240px floor).
+	const filledWidths = fillStripWidths(columns, stripWidth, 12);
 
 	return (
 		<main
 			ref={stripRef}
 			className={`${styles.strip} ${panning ? styles.stripPanning : ""}`}
-			data-testid="study-strip"
+			data-testid={first ? "study-strip" : `study-strip-${row.id}`}
+			data-row-id={row.id}
 			data-dnd-strip
 			style={{ "--strip-width": `${stripWidth}px` } as React.CSSProperties}
 			onScroll={dnd.remeasure}
@@ -719,7 +745,7 @@ export function TileStrip({
 			{!hasTiles ? (
 				<div className={styles.emptyStrip}>Open a file from the left to start your workspace.</div>
 			) : (
-				state.columns.map((column, index) => {
+				columns.map((column, index) => {
 					const groups = column.groups;
 					const flex = `0 0 ${filledWidths[index] ?? COLUMN_MIN_WIDTH}px`;
 					return (
@@ -842,7 +868,99 @@ export function TileStrip({
 					);
 				})
 			)}
+		</main>
+	);
+}
 
+/** T156 — a workflow is a 2D grid: vertically stacked rows, each an
+ *  independently scrolling strip of columns. Floats and the drag ghost live at
+ *  grid level so they can be seen above every row. */
+export function TileStrip(props: TileStripProps) {
+	const { state, onDispatch, library, onSetState } = props;
+	const gridRef = useRef<HTMLDivElement | null>(null);
+	const firstStripRef = useRef<HTMLElement | null>(null);
+	const rows = rowsOf(state);
+
+	/** The one drag system for docked tabs and windows, measuring ALL rows. */
+	const dnd = useWorkspaceDrag({
+		measure: () => measureDndGeometry(gridRef.current),
+		dispatch: (action) => onDispatch(action as unknown as StudySpaceAction),
+	});
+
+	const dndSource = dnd.drag.source;
+	const sourceTab = dndSource?.kind === "tab" ? state.tiles[dndSource.tabId] : undefined;
+	const sourceGroup = dndSource?.kind === "window"
+		? state.columns.flatMap((column) => column.groups).find((group) => group.id === dndSource.groupId)
+		: undefined;
+	const sourceWindowTab = sourceGroup
+		? state.tiles[sourceGroup.tabIds.includes(sourceGroup.activeTabId)
+			? sourceGroup.activeTabId
+			: sourceGroup.tabIds[0]!]
+		: undefined;
+	const sourceIconTile = sourceTab ?? sourceWindowTab;
+	const SourceIcon = sourceIconTile ? kindIcon(sourceIconTile.kind) : undefined;
+
+	const subjectOf = useCallback((subjectId: string): Subject | undefined =>
+		library.subjects.find((subject) => subject.id === subjectId), [library.subjects]);
+
+	const openFromRenderer = useCallback((ref: TileRef, opts?: OpenTileOptions) => {
+		if (opts?.stackOn) {
+			onDispatch({ type: "stackWindow", id: ref.id, ontoId: opts.stackOn, edge: "bottom" });
+			return;
+		}
+		const columnId = typeof opts?.column === "number" ? state.columns[opts.column]?.id : undefined;
+		onDispatch({ type: "open", tile: ref, opts: { columnId, focus: opts?.focus } });
+	}, [onDispatch, state.columns]);
+
+	const onDockTabOn = useCallback((draggedId: string, ontoId: string) => {
+		if (!draggedId || !ontoId || draggedId === ontoId) return;
+		const floatKey = Object.entries(state.floating)
+			.find(([key, entry]) => key === draggedId || floatingTabIds(key, entry).includes(draggedId))?.[0];
+		if (floatKey) onDispatch({ type: "dockTile", id: floatKey, ontoId, activeTabId: draggedId });
+		else onDispatch({ type: "joinTab", id: draggedId, ontoId });
+	}, [onDispatch, state.floating]);
+
+	const tileFrame = (id: string): FloatRect | undefined => {
+		const element = gridRef.current && [...gridRef.current.querySelectorAll<HTMLElement>("[data-tile-id]")]
+			.find((candidate) => candidate.dataset.tileId === id);
+		if (!element) return undefined;
+		const rect = rectOf(element);
+		return {
+			x: rect.left, y: rect.top,
+			width: Math.max(FLOATING_MIN_WIDTH, rect.width),
+			height: Math.max(FLOATING_MIN_HEIGHT, rect.height),
+		};
+	};
+
+	return (
+		<div ref={gridRef} className={styles.grid} data-testid="study-grid">
+			{rows.map((row, index) => {
+				const hasTiles = columnsInRow(state, row.id).some((column) => columnTileIds(column).length > 0);
+				return (
+					<div key={row.id} className={styles.gridRow} data-row-id={row.id}>
+						<RowStrip
+							{...props}
+							row={row}
+							first={index === 0}
+							dnd={dnd}
+							stripRef={index === 0 ? firstStripRef : undefined}
+						/>
+						<button
+							type="button"
+							className={styles.removeRowButton}
+							aria-label={`Remove row ${index + 1}`}
+							title={`Remove row ${index + 1}`}
+							disabled={rows.length === 1 || hasTiles}
+							onClick={() => onDispatch({ type: "removeRow", rowId: row.id })}
+						>
+							×
+						</button>
+					</div>
+				);
+			})}
+
+			{/* Floats are fixed-position and outside every column; rendered once
+			    at grid level so they float above all rows. */}
 			{Object.entries(state.floating).map(([id, entry]) => {
 				const tile = state.tiles[id];
 				if (!tile) return null;
@@ -860,7 +978,7 @@ export function TileStrip({
 						onDispatch={onDispatch}
 						onSetState={onSetState}
 						onOpenTile={openFromRenderer}
-						stripRef={stripRef}
+						stripRef={firstStripRef}
 					/>
 				);
 			})}
@@ -871,6 +989,6 @@ export function TileStrip({
 				icon={SourceIcon ? <SourceIcon size={14} /> : undefined}
 				tabCount={sourceGroup?.tabIds.length ?? 0}
 			/>
-		</main>
+		</div>
 	);
 }

@@ -17,6 +17,10 @@ import {
 	type StudySpaceAction,
 	type StudySpaceState,
 } from "./layout.ts";
+import { gridDropAction, rowForTile, rowIdOfColumn, rowsOf } from "./grid.ts";
+
+/** Vertical gap between the overview's row bands (same plane as the boxes). */
+export const OVERVIEW_ROW_GAP = 24;
 
 /** Plain overview-space rectangle (top-left origin, flat numbers only). */
 export interface Rect {
@@ -39,6 +43,10 @@ export interface OverviewTabBox {
 /** One rendered group card, plus its tabs, in left-to-right / top-to-bottom order. */
 export interface OverviewColumnBox {
 	columnId: string;
+	/** T156 — the row this card's column scrolls in (absent for legacy/base). */
+	rowId?: string;
+	/** Top of this card's row band in the unscaled plane (absent when zero). */
+	y?: number;
 	/** The group this card represents (one card per group, not per column). */
 	groupId: string;
 	x: number;
@@ -58,12 +66,26 @@ export interface OverviewFloatBox extends Rect {
 /** What the pointer hovers in the overview: a tab band, a floating card,
  *  a column edge, or empty space. */
 export type OverviewDrop =
-	| { type: "tile"; columnId: string; groupId: string; tileId: string; edge: "before" | "after" }
+	| { type: "tile"; columnId: string; groupId: string; tileId: string; edge: "before" | "after"; rowId?: string }
 	| { type: "float"; floatKey: string; tabId: string }
-	| { type: "column-edge"; index: number }
-	| { type: "empty" };
+	| { type: "column-edge"; index: number; rowId?: string }
+	| { type: "empty"; rowId?: string };
 
 const FINITE = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+
+/** A row-tagged card only owns hit tests inside its own band. Legacy boxes
+ *  without a row keep the old flat behaviour (vertical edges span the plane). */
+function inRowBand(box: OverviewColumnBox, y: number): boolean {
+	if (!box.rowId || !box.tabs.length) return true;
+	let min = Number.POSITIVE_INFINITY;
+	let max = Number.NEGATIVE_INFINITY;
+	for (const tab of box.tabs) {
+		if (!FINITE(tab.y) || !FINITE(tab.h)) return true;
+		min = Math.min(min, tab.y);
+		max = Math.max(max, tab.y + tab.h);
+	}
+	return y >= min - 8 && y <= max + 8;
+}
 
 function round3(value: number): number {
 	return Math.round(value * 1000) / 1000;
@@ -104,20 +126,29 @@ export function overviewTarget(
 	const zone = Math.min(16, FINITE(gapPx) && gapPx > 0 ? gapPx : 12);
 	for (let i = 0; i < boxes.length; i++) {
 		const box = boxes[i]!;
-		if (!FINITE(box.x) || !FINITE(box.w)) continue;
-		if (Math.abs(point.x - box.x) <= zone) return { type: "column-edge", index: i };
-		if (i === boxes.length - 1 && Math.abs(point.x - (box.x + box.w)) <= zone) {
-			return { type: "column-edge", index: boxes.length };
+		if (!FINITE(box.x) || !FINITE(box.w) || !inRowBand(box, point.y)) continue;
+		const row = box.rowId ? { rowId: box.rowId } : {};
+		if (Math.abs(point.x - box.x) <= zone) return { type: "column-edge", index: i, ...row };
+		// Every row band owns its own virtual right edge, so another row's
+		// cards cannot claim the space after this one.
+		const next = boxes[i + 1];
+		const lastInBand = !next || (next.rowId ?? "") !== (box.rowId ?? "");
+		if (lastInBand && Math.abs(point.x - (box.x + box.w)) <= zone) {
+			return { type: "column-edge", index: i + 1, ...row };
 		}
 	}
 
 	// 2. Tab boxes: a single horizontal row per card; the left/right half of
 	//    each tab's width selects the insert edge.
 	for (const box of boxes) {
+		if (!inRowBand(box, point.y)) continue;
 		for (const tab of box.tabs) {
-			if (!FINITE(tab.x) || !FINITE(tab.y) || !FINITE(tab.w) || !FINITE(tab.h) || !FINITE(box.x)) continue;
-			const left = box.x + tab.x;
-			const right = left + tab.w;
+			if (!FINITE(tab.y) || !FINITE(tab.h) || !FINITE(box.x) || !FINITE(box.w)) continue;
+			// Full overview cards carry tab.x/tab.w; row-band callers may pass
+			// only y/h, in which case the whole card is the hit band.
+			const hasTabX = FINITE(tab.x) && FINITE(tab.w);
+			const left = hasTabX ? box.x + tab.x! : box.x + box.w * 0.15;
+			const right = hasTabX ? left + tab.w! : box.x + box.w * 0.85;
 			if (point.x >= left && point.x <= right && point.y >= tab.y && point.y <= tab.y + tab.h) {
 				return {
 					type: "tile",
@@ -125,6 +156,7 @@ export function overviewTarget(
 					groupId: box.groupId,
 					tileId: tab.tileId,
 					edge: point.x < left + tab.w / 2 ? "before" : "after",
+					...(box.rowId ? { rowId: box.rowId } : {}),
 				};
 			}
 		}
@@ -164,38 +196,46 @@ export function overviewBoxes(
 	const width = FINITE(tileWidth) ? Math.max(120, tileWidth) : 120;
 	const height = FINITE(tileHeight) ? Math.max(0, tileHeight) : 0;
 	const spacing = FINITE(gap) ? gap : 12;
-	let x = 0;
 	const boxes: OverviewColumnBox[] = [];
-	state.columns.forEach((column, index) => {
-		const measured = widths?.[index];
-		const w = Math.max(120, FINITE(measured) && measured > 0
-			? measured
-			: width * (COLUMN_FRACTIONS[column.width] ?? 1));
-		// One card per group; each card lists its tabs in a single horizontal row.
-		const groupCount = Math.max(1, state.columns[index]!.groups.length);
-		const slotHeight = Math.round((height - spacing) / groupCount);
-		const tabW = Math.max(80, Math.min(120, Math.round(w / 3)));
-		column.groups.forEach((group, groupIndex) => {
-			const ids = group.tabIds.filter((id) => Boolean(state.tiles[id]));
-			const slotTop = groupIndex * slotHeight;
-			const tabs = ids.map((tileId, tabIndex) => ({
-				tileId,
-				x: OVERVIEW_TAB_X + tabIndex * (tabW + OVERVIEW_TAB_GAP),
-				y: slotTop + OVERVIEW_LABEL_H,
-				w: tabW,
-				h: OVERVIEW_TAB_ROW_H,
-			}));
-			boxes.push({
-				columnId: column.id,
-				groupId: group.id,
-				x,
-				w,
-				tabs,
-				tiles: tabs,
+	// T156 — one horizontal band per grid row, with x reset for each band.
+	for (const [rowIndex, row] of rowsOf(state).entries()) {
+		let x = 0;
+		const yOffset = rowIndex * (height + OVERVIEW_ROW_GAP);
+		for (const column of state.columns) {
+			if (rowIdOfColumn(column) !== row.id) continue;
+			const index = state.columns.indexOf(column);
+			const measured = widths?.[index];
+			const w = Math.max(120, FINITE(measured) && measured > 0
+				? measured
+				: width * (COLUMN_FRACTIONS[column.width] ?? 1));
+			// One card per group; each card lists its tabs in a single row.
+			const groupCount = Math.max(1, column.groups.length);
+			const slotHeight = Math.round((height - spacing) / groupCount);
+			const tabW = Math.max(80, Math.min(120, Math.round(w / 3)));
+			column.groups.forEach((group, groupIndex) => {
+				const ids = group.tabIds.filter((id) => Boolean(state.tiles[id]));
+				const slotTop = groupIndex * slotHeight + yOffset;
+				const tabs = ids.map((tileId, tabIndex) => ({
+					tileId,
+					x: OVERVIEW_TAB_X + tabIndex * (tabW + OVERVIEW_TAB_GAP),
+					y: slotTop + OVERVIEW_LABEL_H,
+					w: tabW,
+					h: OVERVIEW_TAB_ROW_H,
+				}));
+				boxes.push({
+					columnId: column.id,
+					...(column.rowId ? { rowId: column.rowId } : {}),
+					...(yOffset ? { y: yOffset } : {}),
+					groupId: group.id,
+					x,
+					w,
+					tabs,
+					tiles: tabs,
+				});
 			});
-		});
-		x += w + spacing;
-	});
+			x += w + spacing;
+		}
+	}
 	return boxes;
 }
 
@@ -262,18 +302,9 @@ export function overviewDropAction(
 		}
 		return { type: "joinTab", id: draggedId, ontoId: drop.tabId };
 	}
-	if (drop.type === "tile") {
-		if (drop.tileId === draggedId) return { type: "focus", id: draggedId };
-		return { type: "joinTab", id: draggedId, ontoId: drop.tileId };
-	}
-	if (drop.type === "column-edge") {
-		if (state.columns.some((column: Column) => column.id === draggedId)) {
-			return { type: "moveColumn", columnId: draggedId, toIndex: drop.index };
-		}
-		const column = state.columns[Math.max(0, Math.min(state.columns.length - 1, drop.index))];
-		return { type: "moveTile", id: draggedId, toColumnId: column?.id ?? "", newColumn: true };
-	}
-	return { type: "focus", id: draggedId };
+	// T156 — tile/column/empty drops are row-aware (cross-row drops move the
+	// tile into the target row instead of stacking it in the source one).
+	return gridDropAction(state, draggedId, drop, rowForTile(state, draggedId));
 }
 
 /** Exported for readers that only need the flat tile ids of a column. */

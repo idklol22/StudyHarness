@@ -30,6 +30,7 @@ const col = (id: string, tileIds: string[], width: Column["width"] = "full", spl
 	width,
 	groups: tileIds.length ? [{ id: `g-${id}`, tabIds: [...tileIds], activeTabId: tileIds[0]! }] : [],
 	split,
+	rowId: "row-1",
 });
 
 const state = (columns: Column[], tiles: TileRef[], focusedTileId: string | null = null): StudySpaceState => ({
@@ -64,7 +65,7 @@ describe("open", () => {
 		const t = tile("a");
 		const s0 = emptyStudySpace();
 		const s1 = studySpaceReducer(s0, { type: "open", tile: t });
-		assert.deepEqual(s1.columns, [{ id: "col-1", width: "half", groups: [{ id: "g-1", tabIds: ["a"], activeTabId: "a" }], split: 0.5 }]);
+		assert.deepEqual(s1.columns, [{ id: "col-1", width: "half", groups: [{ id: "g-1", tabIds: ["a"], activeTabId: "a" }], split: 0.5, rowId: "row-1" }]);
 		assert.deepEqual(s1.tiles, { a: t });
 		assert.equal(s1.focusedTileId, "a");
 		assert.notEqual(s1, s0);
@@ -75,7 +76,7 @@ describe("open", () => {
 		const s0 = state([col("col-1", ["a"]), col("col-2", [])], [tile("a"), tile("b")], "b");
 		const s1 = studySpaceReducer(s0, { type: "open", tile: tile("a", { title: "Changed" }) });
 		assert.equal(s1.focusedTileId, "a");
-		assert.deepEqual(s1.columns, s0.columns);
+		assert.deepEqual(s1.columns, [col("col-1", ["a"])], "empty columns are pruned on every action");
 		assert.equal(s1.tiles.a, s0.tiles.a, "the stored tile object is not replaced");
 	});
 
@@ -88,7 +89,7 @@ describe("open", () => {
 		const s0 = state([col("col-1", ["a"]), col("col-3", [])], [tile("a")], "a");
 		const t = tile("b");
 		const s1 = studySpaceReducer(s0, { type: "open", tile: t, opts: { columnId: "col-1", newColumn: true, focus: false } });
-		assert.deepEqual(s1.columns.map((c) => c.id), ["col-1", "col-4", "col-3"]);
+		assert.deepEqual(s1.columns.map((c) => c.id), ["col-1", "col-4"], "the empty target column is pruned");
 		assert.deepEqual(columnTileIds(s1.columns[1]!), ["b"]);
 		assert.equal(s1.focusedTileId, "a", "focus:false keeps the old focus");
 	});
@@ -103,7 +104,7 @@ describe("open", () => {
 	it("opens into the focused tile's group as a new active tab", () => {
 		const s0 = state([col("col-1", ["a", "b"]), col("col-2", [])], [tile("a"), tile("b")], "a");
 		const s1 = studySpaceReducer(s0, { type: "open", tile: tile("c") });
-		assert.deepEqual(s1.columns.map((c) => columnTileIds(c)), [["a", "b", "c"], []]);
+		assert.deepEqual(s1.columns.map((c) => columnTileIds(c)), [["a", "b", "c"]], "empty columns are pruned");
 		assert.equal(s1.columns[0]!.groups[0]!.activeTabId, "c", "the new tab becomes active");
 		assert.equal(s1.activeGroupId, "g-col-1");
 	});
@@ -142,7 +143,8 @@ describe("close", () => {
 		const s1 = studySpaceReducer(s0, { type: "close", id: "b" });
 		assert.deepEqual(s1.columns.map((c) => c.id), ["col-1"]);
 		const s2 = studySpaceReducer(s1, { type: "close", id: "a" });
-		assert.deepEqual(s2.columns, [col("col-1", [])], "one empty column remains");
+		const { rowId: _rowId, ...root } = col("col-1", []);
+		assert.deepEqual(s2.columns, [root], "one empty column remains");
 		assert.equal(s2.focusedTileId, null);
 	});
 
@@ -317,9 +319,9 @@ describe("serialization and repair", () => {
 		const t2 = tile("a");
 		const s0 = state([col("col-1", ["b", "a"], "half", 0.35)], [t1, t2], "a");
 		const json = serializeStudySpace(s0);
-		assert.deepEqual(Object.keys(JSON.parse(json)), ["columns", "tiles", "focusedTileId", "filesWidth", "filesCollapsed", "overviewOpen", "floating"]);
+		assert.deepEqual(Object.keys(JSON.parse(json)), ["columns", "rows", "tiles", "focusedTileId", "filesWidth", "filesCollapsed", "overviewOpen", "floating"]);
 		assert.deepEqual(Object.keys(JSON.parse(json).tiles), ["a", "b"]);
-		assert.deepEqual(readStudySpace(json), s0);
+		assert.deepEqual(readStudySpace(json), { ...s0, rows: [{ id: "row-1" }] });
 	});
 
 	it("repairs duplicate/orphan tiles, bad widths, duplicate columns and bad splits", () => {
@@ -371,7 +373,7 @@ describe("serialization and repair", () => {
 		const s = studySpaceReducer(emptyStudySpace(), { type: "open", tile: tile("a") });
 		writeStudySpace(s, storage);
 		assert.equal(store.has(STUDY_SPACE_STORAGE_KEY), true);
-		assert.deepEqual(readStudySpace(undefined, storage), s);
+		assert.deepEqual(readStudySpace(undefined, storage), { ...s, columns: s.columns.map((column) => ({ ...column, rowId: "row-1" })) });
 		const throwing = {
 			getItem: () => { throw new Error("nope"); },
 			setItem: () => { throw new Error("nope"); },

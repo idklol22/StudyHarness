@@ -14,6 +14,7 @@ import {
 	followUpDepth,
 	followUpOpenAction,
 	followUpTitle,
+	gridKeyFor,
 	kbdEventForAction,
 	KEYBOARD_ACTIONS,
 	makeTileId,
@@ -32,6 +33,13 @@ import {
 	visibleContext,
 	workspaceActionForBinding,
 	writeStudySpace,
+	activeWorkflow,
+	readWorkflowState,
+	workflowReducer,
+	workflowSwitchDirection,
+	WORKFLOW_STORAGE_KEY,
+	writeWorkflowState,
+	zoomStepFromPinch,
 	columnTileIds,
 	type AskAboutDetail,
 	type Column,
@@ -43,6 +51,9 @@ import {
 	type StudySpaceApi,
 	type StudySpaceState,
 	type TileRef,
+	type WorkflowAction,
+	type WorkflowState,
+	type WorkflowZoom,
 } from "@/src/core";
 import { FilePlus2Icon, LayoutGridIcon, MessageSquarePlusIcon } from "lucide-react";
 import { useLibrary } from "@/components/study/subject-panel";
@@ -54,6 +65,7 @@ import { StudySpaceProvider } from "./tile-registry.tsx";
 import { TileStrip } from "./tile-strip.tsx";
 import type { DragDescriptor } from "./tile-strip.tsx";
 import { Overview } from "./overview.tsx";
+import { WorkflowSwitcher } from "./workflow-switcher.tsx";
 import "./tiles/placeholder-tile.tsx";
 // T129 — the Markdown note tile replaces the "note" placeholder. Imported last
 // so last-registration-wins hands the kind to this renderer in every bundle.
@@ -66,7 +78,30 @@ import "./tiles/pdf-tile.tsx";
 import "./tiles/slides-tile.tsx";
 import styles from "./study-space.module.css";
 
-export { STUDY_SPACE_STORAGE_KEY };
+export { STUDY_SPACE_STORAGE_KEY, WORKFLOW_STORAGE_KEY };
+
+/** The three zoom stages, shared by Ctrl+O and the toolbar button. */
+export const NEXT_ZOOM: Readonly<Record<WorkflowZoom, WorkflowZoom>> = {
+	grid: "overview",
+	overview: "workflows",
+	workflows: "grid",
+};
+export const ZOOM_BUTTON_TITLE: Readonly<Record<WorkflowZoom, string>> = {
+	grid: "Overview",
+	overview: "All workflows",
+	workflows: "Back to grid",
+};
+
+export function nextWorkflowZoom(zoom: WorkflowZoom): WorkflowZoom {
+	return NEXT_ZOOM[zoom];
+}
+
+export function workflowZoomTitle(zoom: WorkflowZoom): string {
+	return ZOOM_BUTTON_TITLE[zoom];
+}
+
+const isWorkflowState = (value: StudySpaceState | WorkflowState): value is WorkflowState =>
+	Boolean(value) && Array.isArray((value as WorkflowState).workflows);
 
 /** useLibrary swallows a failed fetch; settle to the empty state instead of spinning forever. */
 const LOADING_SETTLE_MS = 1200;
@@ -97,12 +132,93 @@ function nextChatColumnId(columns: readonly Column[]): string {
 	return candidate;
 }
 
+/** The one capture-phase keyboard handler for the v2 root state. */
+export function handleWorkflowKeyDown(
+	event: KeyboardEvent,
+	current: WorkflowState,
+	dispatch: (action: WorkflowAction) => void,
+): void {
+	if (isTypingTarget(event.target)) return;
+	// Ctrl+Alt+Left/Right is owned here: stopPropagation keeps the global
+	// `ws-snap-*` binding from also firing on the same chord.
+	const direction = workflowSwitchDirection(event);
+	if (direction !== null) {
+		event.preventDefault();
+		event.stopPropagation();
+		dispatch({ type: "switchWorkflow", direction });
+		return;
+	}
+	const grid = activeWorkflow(current).grid;
+	const key = typeof event.key === "string" ? event.key.toLowerCase() : "";
+	const mod = event.ctrlKey || event.metaKey;
+	if (current.zoom === "overview" && !mod && !event.altKey && !event.shiftKey) {
+		const overviewKey = gridKeyFor(key, false);
+		if (overviewKey) {
+			event.preventDefault();
+			event.stopPropagation();
+			dispatch({ type: "grid", action: overviewKey.axis === "row"
+				? { type: "moveFocusRow", direction: overviewKey.direction }
+				: { type: "moveFocus", direction: overviewKey.direction } });
+			return;
+		}
+		if (key === "enter" && grid.focusedTileId) {
+			event.preventDefault();
+			event.stopPropagation();
+			dispatch({ type: "grid", action: { type: "focus", id: grid.focusedTileId } });
+			dispatch({ type: "setZoom", zoom: "grid" });
+			return;
+		}
+		if (key === "delete" && grid.focusedTileId) {
+			event.preventDefault();
+			event.stopPropagation();
+			dispatch({ type: "grid", action: { type: "close", id: grid.focusedTileId } });
+			return;
+		}
+	}
+	if (mod && !event.altKey) {
+		const gridKey = gridKeyFor(key, event.shiftKey);
+		if (gridKey) {
+			event.preventDefault();
+			event.stopPropagation();
+			dispatch({ type: "grid", action: gridKey.axis === "row"
+				? (gridKey.move
+					? { type: "moveFocusedTileRow", direction: gridKey.direction }
+					: { type: "moveFocusRow", direction: gridKey.direction })
+				: (gridKey.move
+					? { type: "moveFocusedColumn", direction: gridKey.direction }
+					: { type: "moveFocus", direction: gridKey.direction }) });
+			return;
+		}
+	}
+	if (mod && !event.shiftKey && !event.altKey && key === "r") {
+		event.preventDefault();
+		event.stopPropagation();
+		const focused = grid.focusedTileId;
+		const column = focused ? grid.columns.find((candidate) => columnTileIds(candidate).includes(focused)) : undefined;
+		if (column) dispatch({ type: "grid", action: { type: "cycleWidth", columnId: column.id } });
+		return;
+	}
+	if (mod && !event.shiftKey && !event.altKey && key === "o") {
+		event.preventDefault();
+		event.stopPropagation();
+		// Ctrl+O keeps its toggle: a second press from overview opens the
+		// workflow switcher; a third returns to the grid.
+		dispatch({ type: "setZoom", zoom: NEXT_ZOOM[current.zoom] });
+		return;
+	}
+	if (event.key === "Escape" && current.zoom !== "grid") dispatch({ type: "zoomIn" });
+}
+
 /** Pure key handling for the four owned chords (plus overview navigation). */
 export function handleStudySpaceKeyDown(
 	event: KeyboardEvent,
-	current: StudySpaceState,
-	dispatch: (action: StudySpaceAction) => void,
+	current: StudySpaceState | WorkflowState,
+	dispatch: (action: StudySpaceAction | WorkflowAction) => void,
 ): void {
+	if (isWorkflowState(current)) {
+		handleWorkflowKeyDown(event, current, (action) => dispatch(action));
+		return;
+	}
 	if (isTypingTarget(event.target)) return;
 	const mod = event.ctrlKey || event.metaKey;
 	const key = event.key.toLowerCase();
@@ -171,7 +287,8 @@ export interface OpenChatOptions {
 
 export interface StudySpaceViewProps {
 	library: Library;
-	state: StudySpaceState;
+	/** v1 embedders pass a grid; v2 passes the workflow root. */
+	state: StudySpaceState | WorkflowState;
 	filesPanel: FilesPanelState;
 	dragging: DragDescriptor | null;
 	pendingColumnId: string | null;
@@ -190,6 +307,8 @@ export interface StudySpaceViewProps {
 	onSetState: (id: string, partial: Record<string, unknown>) => void;
 	onOpenTile: (ref: TileRef, opts?: OpenTileOptions) => void;
 	onDispatch: (action: StudySpaceAction) => void;
+	/** v2 root dispatcher; optional for v1 embedders. */
+	onWorkflowDispatch?: (action: WorkflowAction) => void;
 	onDraggingChange: (next: DragDescriptor | null) => void;
 	/** Chat tiles call this with the parent tile id and the captured selection. */
 	onFollowUp?: (parentTileId: string, selection: string) => void;
@@ -213,14 +332,29 @@ export function StudySpaceView({
 	onSetState,
 	onOpenTile,
 	onDispatch,
+	onWorkflowDispatch,
 	onDraggingChange,
 }: StudySpaceViewProps) {
+	const rootState = isWorkflowState(state) ? state : undefined;
+	const active = rootState ? activeWorkflow(rootState) : undefined;
+	const grid: StudySpaceState = active ? active.grid : state as StudySpaceState;
+	const zoom: WorkflowZoom = rootState?.zoom ?? (grid.overviewOpen ? "overview" : "grid");
+	const activeName = active?.name ?? "Workflow 1";
+	/** Every v2 gesture ends in a root action; v1 embedders keep their seam. */
+	const dispatchRoot = useCallback((action: WorkflowAction) => {
+		if (onWorkflowDispatch) onWorkflowDispatch(action);
+		else if (action.type === "grid") onDispatch(action.action);
+		else if (action.type === "setZoom") onDispatch({ type: "setOverview", open: action.zoom === "overview" });
+		else if (action.type === "zoomOut") onDispatch({ type: "setOverview", open: true });
+		else if (action.type === "zoomIn") onDispatch({ type: "setOverview", open: false });
+	}, [onWorkflowDispatch, onDispatch]);
+	const cycleZoom = useCallback(() => dispatchRoot({ type: "setZoom", zoom: NEXT_ZOOM[zoom] }), [dispatchRoot, zoom]);
 	const api: StudySpaceApi = {
-		tiles: readingOrder(state).map((id) => state.tiles[id]!).filter((tile): tile is TileRef => Boolean(tile)),
+		tiles: readingOrder(grid).map((id) => grid.tiles[id]!).filter((tile): tile is TileRef => Boolean(tile)),
 		openTile: onOpenTile,
 		closeTile: (id) => onDispatch({ type: "close", id }),
 		focusTile: (id) => onDispatch({ type: "focus", id }),
-		visibleContext: () => visibleContext(state),
+		visibleContext: () => visibleContext(grid),
 		followUp: onFollowUp,
 	};
 	const stripPaneRef = useRef<HTMLDivElement | null>(null);
@@ -243,23 +377,45 @@ export function StudySpaceView({
 		observer.observe(pane);
 		return () => observer.disconnect();
 	}, []);
-	// T134 — keep the focused tile (notably a freshly opened chat column) in
-	// view. The strip is the horizontal scroller; scrollLeft is the only thing
-	// we touch, so vertical scrolling and the Files rail stay untouched.
+	// Trackpad pinch is a ctrl+wheel on the strip pane; one zoom step per 80
+	// accumulated pixels. A fired step is consumed so the browser does not zoom.
+	const pinchAccumulator = useRef(0);
 	useEffect(() => {
-		if (!state.focusedTileId) return;
-		const strip = stripPaneRef.current?.querySelector<HTMLElement>('[data-testid="study-strip"]');
-		const tile = strip?.querySelector<HTMLElement>(`[data-tile-id="${state.focusedTileId}"]`);
-		if (!strip || !tile) return;
+		const pane = stripPaneRef.current;
+		if (!pane) return;
+		const onWheel = (event: WheelEvent) => {
+			if (!event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+			const step = zoomStepFromPinch(event.deltaY, event.deltaMode, pinchAccumulator.current);
+			pinchAccumulator.current = step.acc;
+			if (!step.fired) return;
+			event.preventDefault();
+			dispatchRoot({ type: step.dir > 0 ? "zoomOut" : "zoomIn" });
+		};
+		pane.addEventListener("wheel", onWheel, { passive: false });
+		return () => pane.removeEventListener("wheel", onWheel);
+	}, [dispatchRoot]);
+	// T134/T156 — keep the focused tile in view in BOTH axes: its own row strip
+	// scrolls horizontally, the grid container scrolls vertically.
+	useEffect(() => {
+		if (!grid.focusedTileId) return;
+		const pane = stripPaneRef.current;
+		const tile = pane?.querySelector<HTMLElement>(`[data-tile-id="${grid.focusedTileId}"]`);
+		const strip = tile?.closest<HTMLElement>("[data-dnd-strip]");
+		const scrollGrid = pane?.querySelector<HTMLElement>('[data-testid="study-grid"]');
+		if (!tile || !strip) return;
 		const left = tile.offsetLeft - strip.offsetLeft;
 		const right = left + tile.offsetWidth;
 		if (left < strip.scrollLeft) strip.scrollLeft = Math.max(0, left - 16);
 		else if (right > strip.scrollLeft + strip.clientWidth) {
 			strip.scrollLeft = right - strip.clientWidth + 16;
 		}
-	}, [state.focusedTileId, state.columns.length]);
+		if (scrollGrid && tile.offsetTop < scrollGrid.scrollTop) scrollGrid.scrollTop = tile.offsetTop;
+		else if (scrollGrid && tile.offsetTop + tile.offsetHeight > scrollGrid.scrollTop + scrollGrid.clientHeight) {
+			scrollGrid.scrollTop = tile.offsetTop + tile.offsetHeight - scrollGrid.clientHeight;
+		}
+	}, [grid.focusedTileId, grid.columns.length, grid.rows?.length]);
 	// The toolbar's New note needs a subject: the focused tile's, else the first.
-	const focused = state.focusedTileId ? state.tiles[state.focusedTileId] : undefined;
+	const focused = grid.focusedTileId ? grid.tiles[grid.focusedTileId] : undefined;
 	const noteSubjectId = focused?.subjectId ?? library.subjects[0]?.id;
 	// The exported view is also used by embedders that do not pass `onAddChat`;
 	// they still get a working button through the existing chat entry point.
@@ -267,7 +423,7 @@ export function StudySpaceView({
 	return (
 		<div className={`flex h-dvh min-w-0 flex-col overflow-x-hidden bg-background text-foreground ${styles.shell}`}>
 			<header className={`h-11 shrink-0 ${styles.header}`}>
-				<h1 className={styles.headerTitle}>Workspace</h1>
+				<h1 className={styles.headerTitle} data-testid="workflow-name">Workspace · {activeName}</h1>
 				{chatError && (
 					<span className={styles.chatError} role="status" aria-live="polite" title={chatError}>
 						{chatError}
@@ -298,10 +454,19 @@ export function StudySpaceView({
 					</button>
 					<button
 						type="button"
+						className={styles.addRowButton}
+						aria-label="Add row"
+						title="Add row"
+						onClick={() => onDispatch({ type: "addRow" })}
+					>
+						+
+					</button>
+					<button
+						type="button"
 						className={styles.overviewButton}
 						aria-label="Overview"
-						title="Overview (Ctrl/⌘+O)"
-						onClick={() => onDispatch({ type: "setOverview", open: !state.overviewOpen })}
+						title={workflowZoomTitle(zoom)}
+						onClick={cycleZoom}
 					>
 						<LayoutGridIcon size={15} aria-hidden="true" />
 					</button>
@@ -312,7 +477,7 @@ export function StudySpaceView({
 				<div ref={stripPaneRef} className={styles.stripPane}>
 					<StudySpaceProvider value={api}>
 						<TileStrip
-							state={state}
+							state={grid}
 							library={library}
 							pendingColumnId={pendingColumnId}
 							dragging={dragging}
@@ -323,8 +488,11 @@ export function StudySpaceView({
 							onDraggingChange={onDraggingChange}
 						/>
 					</StudySpaceProvider>
-					{state.overviewOpen && (
-						<Overview state={state} onDispatch={onDispatch} stripPaneRef={stripPaneRef} stripWidth={stripWidth} />
+					{zoom === "overview" && (
+						<Overview state={grid} onDispatch={onDispatch} stripPaneRef={stripPaneRef} stripWidth={stripWidth} />
+					)}
+					{zoom === "workflows" && rootState && (
+						<WorkflowSwitcher state={rootState} onDispatch={dispatchRoot} />
 					)}
 				</div>
 			</div>
@@ -382,7 +550,9 @@ export function StudySpace() {
 	const { library, refresh } = useLibrary();
 	useServerEvent("sources-changed", refresh);
 
-	const [state, setState] = useState<StudySpaceState>(() => readStudySpace());
+	// 02-T148 — the root record owns every workflow; the v1 helpers stay intact
+	// inside each `grid`, including the half-width defaults and row layout.
+	const [state, setState] = useState<WorkflowState>(() => readWorkflowState());
 	const [filter, setFilter] = useState("");
 	const [dragging, setDragging] = useState<DragDescriptor | null>(null);
 	const [pendingColumnId, setPendingColumnId] = useState<string | null>(null);
@@ -390,10 +560,17 @@ export function StudySpace() {
 	const [narrow, setNarrow] = useState(false);
 	const stateRef = useRef(state);
 	stateRef.current = state;
+	/** The active workflow's grid — every tile/column handler works on this. */
+	const gridOf = useCallback(() => activeWorkflow(stateRef.current).grid, []);
 
-	const dispatch = useCallback((action: StudySpaceAction) => {
-		setState((current) => studySpaceReducer(current, action));
+	/** Root actions: grid actions are applied to the active workflow only. */
+	const dispatch = useCallback((action: WorkflowAction) => {
+		setState((current) => workflowReducer(current, action));
 	}, []);
+	/** The seam used by TileStrip and every tile renderer (v1 actions). */
+	const dispatchGrid = useCallback((action: StudySpaceAction) => {
+		dispatch({ type: "grid", action });
+	}, [dispatch]);
 
 	/**
 	 * 03-T142 — compute an on-screen insertion slot for a new column from the
@@ -420,7 +597,7 @@ export function StudySpace() {
 	// Debounced persistence: a change cancels the previous pending write, and
 	// unmount clears the last one.
 	useEffect(() => {
-		const timer = window.setTimeout(() => writeStudySpace(state), 250);
+		const timer = window.setTimeout(() => writeWorkflowState(state), 250);
 		return () => window.clearTimeout(timer);
 	}, [state]);
 
@@ -428,7 +605,7 @@ export function StudySpace() {
 	// bubble listener, so the chords below never reach it. The `?` cheat sheet
 	// and all `ws-*` mod+alt chords stay owned by that global registry.
 	useEffect(() => {
-		const onKeyDown = (event: KeyboardEvent) => handleStudySpaceKeyDown(event, stateRef.current, dispatch);
+		const onKeyDown = (event: KeyboardEvent) => handleWorkflowKeyDown(event, stateRef.current, dispatch);
 		window.addEventListener("keydown", onKeyDown, true);
 		return () => window.removeEventListener("keydown", onKeyDown, true);
 	}, [dispatch]);
@@ -455,7 +632,7 @@ export function StudySpace() {
 	const onFocusColumn = useCallback((id: string) => setPendingColumnId(id), []);
 
 	const onOpenFile = useCallback<NonNullable<StudySpaceViewProps["onOpenFile"]>>((entry, opts) => {
-		const current = stateRef.current;
+		const current = gridOf();
 		const existing = Object.values(current.tiles).find((tile) => tile.fileId === entry.id);
 		const ref: TileRef = {
 			id: existing?.id ?? makeTileId(),
@@ -474,21 +651,21 @@ export function StudySpace() {
 			columnId = placement.anchorColumnId ?? columnId;
 			reveal = placement.reveal;
 		}
-		dispatch({
+		dispatchGrid({
 			type: "open",
 			tile: ref,
 			opts: { ...options, columnId },
 		});
 		reveal?.();
 		setPendingColumnId(null);
-		if (narrow && !current.filesCollapsed) dispatch({ type: "toggleFilesCollapsed" });
+		if (narrow && !current.filesCollapsed) dispatchGrid({ type: "toggleFilesCollapsed" });
 	}, [dispatch, narrow, pendingColumnId]);
 
 	// A chat-creation failure is a muted header status, never a crash or a red
 	// banner (the tile's own load failures use the same quiet register).
 	const [chatError, setChatError] = useState<string | null>(null);
 	const onOpenChat = useCallback<NonNullable<StudySpaceViewProps["onOpenChat"]>>(async (subjectId, opts) => {
-		const current = stateRef.current;
+		const current = gridOf();
 		setChatError(null);
 		let chatId: string;
 		try {
@@ -523,7 +700,7 @@ export function StudySpace() {
 			placement = measureNewColumn(current, columnId);
 			columnId = placement.anchorColumnId ?? columnId;
 		}
-		dispatch({
+		dispatchGrid({
 			type: "open",
 			tile: ref,
 			opts: { columnId, newColumn: isNew && Boolean(opts?.newColumn), focus: opts?.focus },
@@ -532,10 +709,10 @@ export function StudySpace() {
 		// The protected `open` reducer appends a column when no `columnId` is
 		// given, so "nothing focused" needs a follow-up move to the strip start.
 		if (isNew && opts?.atStart && !columnId) {
-			dispatch({ type: "moveColumn", columnId: nextChatColumnId(stateRef.current.columns), toIndex: 0 });
+			dispatchGrid({ type: "moveColumn", columnId: nextChatColumnId(gridOf().columns), toIndex: 0 });
 		}
 		setPendingColumnId(null);
-		if (narrow && !current.filesCollapsed) dispatch({ type: "toggleFilesCollapsed" });
+		if (narrow && !current.filesCollapsed) dispatchGrid({ type: "toggleFilesCollapsed" });
 	}, [dispatch, narrow, pendingColumnId]);
 
 	/**
@@ -545,7 +722,7 @@ export function StudySpace() {
 	 * column. No router navigation; the reducer owns the column insertion.
 	 */
 	const onAddChat = useCallback(() => {
-		const current = stateRef.current;
+		const current = gridOf();
 		const focused = current.focusedTileId ? current.tiles[current.focusedTileId] : undefined;
 		// Empty library: the button stays enabled and the chat is created unplaced.
 		const subjectId = focused?.subjectId ?? library.subjects[0]?.id;
@@ -562,44 +739,50 @@ export function StudySpace() {
 		});
 	}, [library, onOpenChat]);
 
-	/** Renderers never mutate a tile: a patch produces a fresh tile object. */
+	/** Renderers never mutate a tile: a patch produces a fresh tile object in
+	 *  the ACTIVE workflow only, leaving every other workflow untouched. */
 	const onSetState = useCallback((id: string, partial: Record<string, unknown>) => {
-		setState((current) => {
-			const tile = current.tiles[id];
-			if (!tile) return current;
-			return {
-				...current,
-				tiles: {
-					...current.tiles,
-					[id]: { ...tile, state: { ...(tile.state ?? {}), ...partial } },
+		setState((root) => {
+			const at = root.workflows.findIndex((workflow) => workflow.id === root.activeWorkflowId);
+			if (at < 0) return root;
+			const grid = activeWorkflow(root).grid;
+			const tile = grid.tiles[id];
+			if (!tile) return root;
+			const workflows = root.workflows.slice();
+			workflows[at] = {
+				...workflows[at]!,
+				grid: {
+					...grid,
+					tiles: { ...grid.tiles, [id]: { ...tile, state: { ...(tile.state ?? {}), ...partial } } },
 				},
 			};
+			return { ...root, workflows };
 		});
 	}, []);
 
 	const onOpenTile = useCallback((ref: TileRef, opts?: OpenTileOptions) => {
-		const current = stateRef.current;
+		const current = gridOf();
 		if (opts?.stackOn) {
 			// T154 — a stack is a real vertical window below the named tile,
 			// never the legacy tab-join alias.
-			dispatch({ type: "stackWindow", id: ref.id, ontoId: opts.stackOn, edge: "bottom" });
+			dispatchGrid({ type: "stackWindow", id: ref.id, ontoId: opts.stackOn, edge: "bottom" });
 			return;
 		}
 		const columnId = typeof opts?.column === "number" ? current.columns[opts.column]?.id : undefined;
-		dispatch({ type: "open", tile: ref, opts: { columnId, focus: opts?.focus } });
+		dispatchGrid({ type: "open", tile: ref, opts: { columnId, focus: opts?.focus } });
 	}, [dispatch]);
 
 	// One captured event, one source of truth: the pure handler below owns the
 	// draft/draftRef decision so it can be pinned without mounting the shell.
 	useEffect(() => {
-		const onAskAbout = (event: Event) => handleAskAboutEvent(event, stateRef.current, dispatch, onSetState);
+		const onAskAbout = (event: Event) => handleAskAboutEvent(event, gridOf(), dispatchGrid, onSetState);
 		window.addEventListener(ASK_ABOUT_EVENT, onAskAbout);
 		return () => window.removeEventListener(ASK_ABOUT_EVENT, onAskAbout);
 	}, [dispatch, onSetState]);
 
 	/** T129 — open a blank note tile; the renderer creates the .md material on first edit. */
 	const onNewNote = useCallback((subjectId: string) => {
-		dispatch({
+		dispatchGrid({
 			type: "open",
 			tile: {
 				id: makeTileId(),
@@ -610,7 +793,7 @@ export function StudySpace() {
 			},
 			opts: { focus: true },
 		});
-		if (narrow && !stateRef.current.filesCollapsed) dispatch({ type: "toggleFilesCollapsed" });
+		if (narrow && !gridOf().filesCollapsed) dispatchGrid({ type: "toggleFilesCollapsed" });
 	}, [dispatch, narrow]);
 
 	/**
@@ -620,7 +803,7 @@ export function StudySpace() {
 	 * live in the pure helper so they can be pinned by tests.
 	 */
 	const onFollowUp = useCallback(async (parentId: string, selection: string) => {
-		const current = stateRef.current;
+		const current = gridOf();
 		const parent = current.tiles[parentId];
 		if (!parent) return;
 		const column = current.columns.find((candidate) => columnTileIds(candidate).includes(parentId));
@@ -634,7 +817,7 @@ export function StudySpace() {
 				const link: unknown = current.tiles[cursor]?.state?.parentTileId;
 				cursor = typeof link === "string" && current.tiles[link] ? link : undefined;
 			}
-			if (cursor) dispatch({ type: "focus", id: cursor });
+			if (cursor) dispatchGrid({ type: "focus", id: cursor });
 			let ancestor: string | undefined = parentId;
 			const visited = new Set<string>();
 			while (ancestor && !visited.has(ancestor)) {
@@ -642,7 +825,7 @@ export function StudySpace() {
 				const link: unknown = current.tiles[ancestor]?.state?.parentTileId;
 				ancestor = typeof link === "string" && current.tiles[link] ? link : undefined;
 			}
-			if (ancestor) dispatch({ type: "focus", id: ancestor });
+			if (ancestor) dispatchGrid({ type: "focus", id: ancestor });
 			return;
 		}
 		let chatId: string;
@@ -672,7 +855,7 @@ export function StudySpace() {
 			},
 		};
 		const action = followUpOpenAction(current, parentId, selection, ref);
-		if (action) dispatch(action);
+		if (action) dispatchGrid(action);
 	}, [dispatch]);
 
 	/**
@@ -683,7 +866,7 @@ export function StudySpace() {
 	 */
 	const workspaceKeyRef = useRef<(action: KeyAction) => void>(() => {});
 	workspaceKeyRef.current = (action: KeyAction) => {
-		const current = stateRef.current;
+		const current = gridOf();
 		const focused = current.focusedTileId;
 		const column = focused ? current.columns.find((c) => columnTileIds(c).includes(focused)) : undefined;
 		if (action === "ws-scroll-prev" || action === "ws-scroll-next") {
@@ -715,7 +898,7 @@ export function StudySpace() {
 			const element = document.querySelector<HTMLElement>(`[data-tile-id="${mapped.id}"]`);
 			const rect = element?.getBoundingClientRect();
 			if (rect && Number.isFinite(rect.width) && Number.isFinite(rect.height)) {
-				dispatch({
+				dispatchGrid({
 					type: "floatTile",
 					id: mapped.id,
 					rect: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
@@ -723,7 +906,7 @@ export function StudySpace() {
 				return;
 			}
 		}
-		dispatch(mapped);
+		dispatchGrid(mapped);
 	};
 	useEffect(() => {
 		const handlers = new Map<KeyAction, (event: Event) => void>();
@@ -742,18 +925,19 @@ export function StudySpace() {
 		};
 	}, []);
 
+	const grid = gridOf();
 	const filesPanel: FilesPanelState = {
-		width: state.filesWidth,
-		collapsed: state.filesCollapsed,
+		width: grid.filesWidth,
+		collapsed: grid.filesCollapsed,
 		query: filter,
 		loading,
 		narrow,
 		onQueryChange: setFilter,
-		onToggleCollapsed: () => dispatch({ type: "toggleFilesCollapsed" }),
-		onResize: (width) => dispatch({ type: "setFilesWidth", width }),
-		onResetWidth: () => dispatch({ type: "setFilesWidth", width: FILES_DEFAULT_WIDTH }),
+		onToggleCollapsed: () => dispatchGrid({ type: "toggleFilesCollapsed" }),
+		onResize: (width) => dispatchGrid({ type: "setFilesWidth", width }),
+		onResetWidth: () => dispatchGrid({ type: "setFilesWidth", width: FILES_DEFAULT_WIDTH }),
 		onClose: () => {
-			if (!stateRef.current.filesCollapsed) dispatch({ type: "toggleFilesCollapsed" });
+			if (!gridOf().filesCollapsed) dispatchGrid({ type: "toggleFilesCollapsed" });
 		},
 		onNewNote,
 	};
@@ -775,7 +959,8 @@ export function StudySpace() {
 			onFocusColumn={onFocusColumn}
 			onSetState={onSetState}
 			onOpenTile={onOpenTile}
-			onDispatch={dispatch}
+			onDispatch={dispatchGrid}
+			onWorkflowDispatch={dispatch}
 			onDraggingChange={setDragging}
 		/>
 	);

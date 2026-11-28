@@ -13,8 +13,22 @@ import { isTileKind, type TileKind, type TileRef, type VisibleContextEntry } fro
 import { absorbEmptyColumns } from "./fill.ts";
 import { overviewDropAction, type OverviewDrop } from "./overview.ts";
 import type { DropAction } from "./dnd.ts";
+import {
+	BASE_ROW_ID,
+	columnsInRow,
+	gridReadingOrder,
+	groupFocusId,
+	nextRowId,
+	pruneGrid,
+	reorderColumnInRow,
+	rowForTile,
+	rowIdOfColumn,
+	rowsOf,
+	type GridRow,
+} from "./grid.ts";
 
 export type { OpenTileOptions, StudySpaceApi, TileComponentProps, TileKind, TileRef, VisibleContextEntry } from "./kinds.ts";
+export type { GridRow } from "./grid.ts";
 
 /** The single persisted key. Older/later `lh.studyspace.*` keys are never used. */
 export const STUDY_SPACE_STORAGE_KEY = "lh.studyspace.v1";
@@ -67,6 +81,8 @@ export interface Column {
 	heights?: number[];
 	/** Exact persisted pixel width. When absent, `width` is the preset. */
 	pxWidth?: number;
+	/** T156 — row this column scrolls in. Absence means the base row. */
+	rowId?: string;
 }
 
 /** All tab ids in a column, groups top-to-bottom. Single source of truth.
@@ -132,6 +148,8 @@ export function floatingTabIds(id: string, entry: FloatingTile): string[] {
 
 export interface StudySpaceState {
 	columns: Column[];
+	/** T156 — horizontal scroll rows. Absence means a single base row. */
+	rows?: GridRow[];
 	tiles: Record<string, TileRef>;
 	focusedTileId: string | null;
 	/** Last group a file/note joined. */
@@ -186,6 +204,12 @@ export type StudySpaceAction =
 	| { type: "moveColumn"; columnId: string; toIndex: number }
 	| { type: "moveFocus"; direction: -1 | 1 }
 	| { type: "moveFocusedColumn"; direction: -1 | 1 }
+	/** T156 — grid rows. `addRow` with a tileId moves it into the new row. */
+	| { type: "addRow"; atIndex?: number; tileId?: string }
+	| { type: "removeRow"; rowId: string }
+	| { type: "moveTileToRow"; id: string; toRowId: string; columnId?: string; newColumn?: boolean; groupId?: string }
+	| { type: "moveFocusRow"; direction: -1 | 1 }
+	| { type: "moveFocusedTileRow"; direction: -1 | 1 }
 	| { type: "setFilesWidth"; width: number }
 	| { type: "toggleFilesCollapsed" }
 	| { type: "setOverview"; open: boolean }
@@ -405,8 +429,24 @@ function makeGroup(tabIds: string[] = [], id?: string): TabGroup {
 }
 
 /** A column holding exactly one fresh group, with a globally unique group id. */
-function makeColumn(id: string, allColumns: readonly Column[], tabIds: string[] = []): Column {
-	return { id, width: "half", groups: [makeGroup(tabIds, nextGroupId(allGroupsOf(allColumns)))], split: 0.5 };
+function makeColumn(id: string, allColumns: readonly Column[], tabIds: string[] = [], rowId?: string): Column {
+	return {
+		id,
+		width: "half",
+		groups: [makeGroup(tabIds, nextGroupId(allGroupsOf(allColumns)))],
+		split: 0.5,
+		...(rowId && rowId !== BASE_ROW_ID ? { rowId } : {}),
+	};
+}
+
+/** Repoint a column at a row, including the implicit base row. */
+function withRowId(column: Column, rowId: string): Column {
+	return rowId === BASE_ROW_ID ? column : { ...column, rowId };
+}
+
+/** Where a newly opened tile goes: the focused tile's row, else the last row. */
+function defaultOpenRowId(state: StudySpaceState): string {
+	return state.focusedTileId ? rowForTile(state, state.focusedTileId) : rowsOf(state).at(-1)!.id;
 }
 
 /** Copy of `floating` without one id; no-op when the id is absent. */
@@ -450,7 +490,8 @@ function defaultFloatRect(columnIndex: number): FloatRect {
 
 export function emptyStudySpace(): StudySpaceState {
 	return {
-		columns: [{ id: "col-1", width: "half", groups: [], split: 0.5 }],
+		columns: [{ id: "col-1", width: "half", groups: [], split: 0.5, rowId: BASE_ROW_ID }],
+		rows: [{ id: BASE_ROW_ID, scratch: true }],
 		tiles: {},
 		focusedTileId: null,
 		filesWidth: FILES_DEFAULT_WIDTH,
@@ -481,17 +522,10 @@ function nextColumnId(columns: readonly Column[]): string {
 	return candidate;
 }
 
-/** Columns left to right, tabs top to bottom in each group, then floats in z order. */
+/** Rows top to bottom, then columns left to right, tabs top to bottom in each
+ *  group, then floats in z order. Multi-tab floats contribute every tab. */
 export function readingOrder(state: StudySpaceState): string[] {
-	const out: string[] = [];
-	for (const column of state.columns) for (const id of columnTileIds(column)) if (!out.includes(id)) out.push(id);
-	const floating = Object.entries(state.floating).sort((a, b) => a[1].z - b[1].z);
-	for (const [id, entry] of floating) {
-		for (const tabId of floatingTabIds(id, entry)) {
-			if (state.tiles[tabId] && !out.includes(tabId)) out.push(tabId);
-		}
-	}
-	return out;
+	return gridReadingOrder(state);
 }
 
 /**
@@ -541,6 +575,23 @@ export function groupById(state: StudySpaceState, id: string): TabGroup | undefi
 export function assertLayoutInvariant(state: StudySpaceState): string[] {
 	const errors: string[] = [];
 	if (!state || !Array.isArray(state.columns)) return ["columns is not an array"];
+	if (state.rows !== undefined) {
+		if (!Array.isArray(state.rows) || state.rows.length === 0) {
+			errors.push("rows must be a non-empty array");
+		} else {
+			const rowIds = new Set<string>();
+			for (const row of state.rows) {
+				if (!row || typeof row.id !== "string" || !row.id) errors.push("a row has no id");
+				else if (rowIds.has(row.id)) errors.push(`duplicate row id ${row.id}`);
+				else rowIds.add(row.id);
+			}
+			for (const column of state.columns) {
+				if (column.rowId !== undefined && !rowIds.has(column.rowId)) {
+					errors.push(`column ${column.id} has unknown rowId ${column.rowId}`);
+				}
+			}
+		}
+	}
 	const floating = state.floating && typeof state.floating === "object" ? state.floating : {};
 	const floatingIds = new Set<string>();
 	for (const [id, entry] of Object.entries(floating)) {
@@ -648,8 +699,9 @@ function pruneEmptyGroups(columns: Column[]): Column[] {
 	return absorbEmptyColumns(withGroups, []);
 }
 
-/** The group a new file/note joins: focused tab, else activeGroupId, else last. */
-function joinTargetGroup(state: StudySpaceState): { columnIndex: number; groupIndex: number } {
+/** The group a new file/note joins: focused tab, else activeGroupId, else the
+ *  last column of `preferredRowId` (never a column in another row). */
+function joinTargetGroup(state: StudySpaceState, preferredRowId?: string): { columnIndex: number; groupIndex: number } {
 	if (state.focusedTileId) {
 		const home = groupFor(state, state.focusedTileId);
 		if (home) {
@@ -662,12 +714,16 @@ function joinTargetGroup(state: StudySpaceState): { columnIndex: number; groupIn
 	if (state.activeGroupId) {
 		for (let ci = 0; ci < state.columns.length; ci++) {
 			const gi = state.columns[ci]!.groups.findIndex((group) => group.id === state.activeGroupId);
-			if (gi >= 0) return { columnIndex: ci, groupIndex: gi };
+			if (gi >= 0 && (!preferredRowId || rowIdOfColumn(state.columns[ci]) === preferredRowId)) {
+				return { columnIndex: ci, groupIndex: gi };
+			}
 		}
 	}
-	const ci = Math.max(0, state.columns.length - 1);
-	const column = state.columns[ci]!;
-	if (column.groups.length) return { columnIndex: ci, groupIndex: column.groups.length - 1 };
+	const rowColumns = preferredRowId ? columnsInRow(state, preferredRowId) : state.columns;
+	const last = rowColumns.at(-1);
+	const ci = last ? state.columns.indexOf(last) : state.columns.length;
+	const column = state.columns[ci];
+	if (column?.groups.length) return { columnIndex: ci, groupIndex: column.groups.length - 1 };
 	// A one-column empty workspace: create the first group in place.
 	return { columnIndex: ci, groupIndex: 0 };
 }
@@ -675,8 +731,15 @@ function joinTargetGroup(state: StudySpaceState): { columnIndex: number; groupIn
 /**
  * The one mutation entry point. Unknown actions and no-ops return the exact
  * input reference; nothing (including `TileRef.state`) is ever mutated.
+ * Every changed layout is reconciled once, so a row whose last tile leaves
+ * disappears automatically.
  */
 export function studySpaceReducer(state: StudySpaceState, action: StudySpaceAction): StudySpaceState {
+	const next = reduce(state, action);
+	return next === state ? state : pruneGrid(next);
+}
+
+function reduce(state: StudySpaceState, action: StudySpaceAction): StudySpaceState {
 	switch (action.type) {
 		case "open": {
 			const tile = action.tile;
@@ -708,8 +771,9 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 			if (opts.newColumn || isNewChat) {
 				target = opts.columnId ? columns.findIndex((column) => column.id === opts.columnId) : -1;
 				if (opts.columnId && target < 0) return state;
+				const rowId = target >= 0 ? rowIdOfColumn(columns[target]) : defaultOpenRowId(state);
 				const at = target >= 0 ? target + 1 : columns.length;
-				columns = [...columns.slice(0, at), makeColumn(nextColumnId(columns), columns), ...columns.slice(at)];
+				columns = [...columns.slice(0, at), makeColumn(nextColumnId(columns), columns, [], rowId), ...columns.slice(at)];
 				target = at;
 				groupIndex = 0;
 				// The only empty column permitted is the single empty root. Fill
@@ -717,7 +781,7 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 				if (state.columns.length === 1 && state.columns[0]!.groups.length === 0) {
 					const root = columns[0]!;
 					const fresh = columns[1]!;
-					columns = [{ ...root, groups: fresh.groups }, ...columns.slice(2)];
+					columns = [{ ...withRowId(root, rowId), groups: fresh.groups }, ...columns.slice(2)];
 					target = 0;
 				}
 			} else if (opts.columnId) {
@@ -726,8 +790,14 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 				const at = joinTargetGroupForColumn(state, columns, target);
 				groupIndex = at;
 			} else {
-				const at = joinTargetGroup(state);
-				target = at.columnIndex;
+				const rowId = defaultOpenRowId(state);
+				// An empty, user-added row has no placeholder column: create one.
+				if (!columnsInRow(state, rowId).length) {
+					const at = columns.length;
+					columns = [...columns, makeColumn(nextColumnId(columns), columns, [], rowId)];
+				}
+				const at = joinTargetGroup(state, rowId);
+				target = Math.min(at.columnIndex, columns.length - 1);
 				groupIndex = at.groupIndex;
 			}
 			if (!columns[target]) return state;
@@ -1182,7 +1252,7 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 			for (let i = 0; i <= sourceIndex && i < columns.length; i++) {
 				if (columnTileIds(columns[i]!).length > 0) at++;
 			}
-			const fresh = makeColumn(nextColumnId(columns), columns, [id]);
+			const fresh = makeColumn(nextColumnId(columns), columns, [id], rowIdOfColumn(home.column));
 			columns.splice(at, 0, fresh);
 			const pruned = reconcileHeights(state.columns, pruneEmptyGroups(columns));
 			return { ...state, columns: pruned, activeGroupId: fresh.groups[0]!.id };
@@ -1265,13 +1335,12 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 		case "moveColumn": {
 			const from = state.columns.findIndex((column) => column.id === action.columnId);
 			if (from < 0 || !isFiniteNumber(action.toIndex)) return state;
-			const to = clamp(Math.trunc(action.toIndex), 0, state.columns.length - 1);
-			if (from === to) return state;
-			const columns = state.columns.slice();
-			const [moved] = columns.splice(from, 1);
-			if (!moved) return state;
-			columns.splice(to, 0, moved);
-			return { ...state, columns };
+			// T156 — reorder inside this column's row only; never cross rows.
+			const rowColumns = columnsInRow(state, rowIdOfColumn(state.columns[from]));
+			const to = clamp(Math.trunc(action.toIndex), 0, rowColumns.length - 1);
+			const localFrom = rowColumns.findIndex((column) => column.id === action.columnId);
+			if (localFrom === to || localFrom < 0) return state;
+			return reorderColumnInRow(state, action.columnId, from, to);
 		}
 		case "moveFocus": {
 			const order = readingOrder(state);
@@ -1289,13 +1358,106 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 			if (!state.focusedTileId) return state;
 			const from = columnIndexOf(state, state.focusedTileId);
 			if (from < 0) return state;
-			const to = from + action.direction;
-			if (to < 0 || to >= state.columns.length) return state;
-			const columns = state.columns.slice();
-			const [moved] = columns.splice(from, 1);
-			if (!moved) return state;
-			columns.splice(to, 0, moved);
-			return { ...state, columns };
+			const rowColumns = columnsInRow(state, rowIdOfColumn(state.columns[from]));
+			const localFrom = rowColumns.findIndex((column) => column.id === state.columns[from]!.id);
+			const to = localFrom + action.direction;
+			if (to < 0 || to >= rowColumns.length) return state;
+			return reorderColumnInRow(state, rowColumns[localFrom]!.id, from, to);
+		}
+		// --- T156: grid rows ---------------------------------------------------
+		case "addRow": {
+			const rows = rowsOf(state);
+			const at = clamp(Math.trunc(isFiniteNumber(action.atIndex) ? action.atIndex : rows.length - 1), -1, rows.length - 1);
+			const id = nextRowId(rows);
+			const rowsNext = rows.slice();
+			rowsNext.splice(at + 1, 0, action.tileId ? { id } : { id, scratch: true });
+			let next: StudySpaceState = { ...state, rows: rowsNext, ...(action.tileId ? {} : { focusedTileId: null }) };
+			if (action.tileId && state.tiles[action.tileId]) {
+				next = studySpaceReducer(next, { type: "moveTileToRow", id: action.tileId, toRowId: id });
+			}
+			return next;
+		}
+		case "removeRow": {
+			const rows = rowsOf(state);
+			if (rows.length <= 1 || !rows.some((row) => row.id === action.rowId)) return state;
+			if (columnsInRow(state, action.rowId).some((column) => columnTileIds(column).length > 0)) return state;
+			return {
+				...state,
+				rows: rows.filter((row) => row.id !== action.rowId),
+				columns: state.columns.filter((column) => rowIdOfColumn(column) !== action.rowId),
+			};
+		}
+		case "moveTileToRow": {
+			const { id, toRowId } = action;
+			if (!id || !state.tiles[id] || !rowsOf(state).some((row) => row.id === toRowId)) return state;
+			let columns = removeFromLayout(state, id);
+			const inRow = columns.filter((column) => rowIdOfColumn(column) === toRowId);
+			let target = action.columnId ? inRow.find((column) => column.id === action.columnId) : inRow.at(-1);
+			if (action.newColumn || !target) {
+				const anchor = target ?? inRow.at(-1);
+				const at = anchor ? columns.indexOf(anchor) + 1 : columns.length;
+				const fresh = makeColumn(nextColumnId(columns), columns, [], toRowId);
+				columns.splice(at, 0, fresh);
+				target = fresh;
+			}
+			let column = columns.find((candidate) => candidate.id === target!.id);
+			if (!column || column.groups.length >= MAX_GROUPS_PER_COLUMN) return state;
+			let group = action.groupId ? column.groups.find((candidate) => candidate.id === action.groupId) : undefined;
+			if (!group) {
+				group = makeGroup([], nextGroupId(column.groups));
+				column.groups.push(group);
+			}
+			column.groups = column.groups.map((candidate) => candidate.id === group!.id
+				? { ...candidate, tabIds: [...candidate.tabIds, id], activeTabId: id }
+				: candidate);
+			columns = reconcileHeights(state.columns, pruneEmptyGroups(columns));
+			return {
+				...state,
+				columns,
+				focusedTileId: id,
+				activeGroupId: group.id,
+				floating: omitFloating(state.floating, id),
+			};
+		}
+		case "moveFocusRow":
+		case "moveFocusedTileRow": {
+			const focused = state.focusedTileId;
+			if (!focused) return state;
+			const home = groupFor(state, focused);
+			if (!home) return state;
+			const rows = rowsOf(state);
+			const from = rows.findIndex((row) => row.id === rowIdOfColumn(home.column));
+			if (from < 0) return state;
+			let to = from + action.direction;
+			// Focus navigation skips empty rows; moving the window may land
+			// directly in a scratch row (the reducer creates its first column).
+			if (action.type === "moveFocusRow") {
+				while (to >= 0 && to < rows.length && !columnsInRow(state, rows[to]!.id).length) {
+					to += action.direction;
+				}
+			}
+			if (to < 0 || to >= rows.length) return state;
+			const targetRow = rows[to]!.id;
+			const rowColumns = columnsInRow(state, targetRow);
+			const sourceIndex = columnsInRow(state, rowIdOfColumn(home.column)).indexOf(home.column);
+			const index = clamp(sourceIndex, 0, Math.max(0, rowColumns.length - 1));
+			const targetColumn = rowColumns[index];
+			if (action.type === "moveFocusRow") {
+				if (!targetColumn) return state;
+				const group = targetColumn.groups
+					.find((candidate) => candidate.tabIds.some((tabId) => state.tiles[tabId]))
+					?? targetColumn.groups[0];
+				if (!group) return state;
+				const nextFocus = groupFocusId(group, state.tiles);
+				return nextFocus && nextFocus !== focused ? { ...state, focusedTileId: nextFocus } : state;
+			}
+			if (!state.tiles[focused]) return state;
+			return studySpaceReducer(state, {
+				type: "moveTileToRow",
+				id: focused,
+				toRowId: targetRow,
+				...(targetColumn ? { columnId: targetColumn.id } : { newColumn: true }),
+			});
 		}
 		case "setFilesWidth": {
 			if (!isFiniteNumber(action.width)) return state;
@@ -1354,7 +1516,7 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 				destColumnId = column.id;
 				destGroupIndex = column.groups.findIndex((group) => group.id === target.groupId);
 				if (destGroupIndex < 0) return state;
-			} else if (!isFiniteNumber(target.columnIndex)) {
+			} else if (target.kind !== "row-edge" && !isFiniteNumber(target.columnIndex)) {
 				return state;
 			}
 
@@ -1371,9 +1533,36 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 			// group (and column) is then pruned by the existing fill rules.
 			let columns = removeIdsFromLayout(state, tabs);
 
+			if (target.kind === "row-edge") {
+				const first = tabs[0]!;
+				let next = studySpaceReducer(state, { type: "addRow", atIndex: target.rowIndex, tileId: first });
+				const toRowId = rowForTile(next, first);
+				// A whole window carries several tabs: keep them together in the
+				// new row's group instead of scattering them across rows.
+				const home = groupFor(next, first);
+				for (const rest of tabs.slice(1)) {
+					next = studySpaceReducer(next, {
+						type: "moveTileToRow", id: rest, toRowId,
+						...(home ? { columnId: home.column.id, groupId: home.group.id } : {}),
+					});
+				}
+				if (next === state) return state;
+				return { ...next, focusedTileId: activate };
+			}
+
 			if (target.kind === "gap") {
-				const at = clamp(Math.trunc(target.columnIndex), 0, columns.length);
-				const fresh = makeColumn(nextColumnId(columns), columns, tabs);
+				let at = clamp(Math.trunc(target.columnIndex), 0, columns.length);
+				if (target.rowId) {
+					// A gap's index is row-local: translate it into the global
+					// column array after lifting the source out.
+					const inRow = columnsInRow(state, target.rowId);
+					const index = clamp(Math.trunc(target.columnIndex), 0, inRow.length);
+					const anchor = inRow[Math.min(index, inRow.length - 1)];
+					at = anchor ? columns.findIndex((column) => column.id === anchor!.id) : columns.length;
+					if (at < 0) at = columns.length;
+					if (index >= inRow.length) at++;
+				}
+				const fresh = makeColumn(nextColumnId(columns), columns, tabs, target.rowId);
 				// makeColumn activates the first tab; keep the dragged window's
 				// active tab in focus so the highlight matches focusedTileId.
 				fresh.groups[0] = { ...fresh.groups[0]!, activeTabId: activate };
@@ -1467,7 +1656,9 @@ export function serializeStudySpace(state: StudySpaceState): string {
 			split: column.split,
 			...(Array.isArray(column.heights) ? { heights: [...column.heights] } : {}),
 			...(isFiniteNumber(column.pxWidth) ? { pxWidth: column.pxWidth } : {}),
+			rowId: rowIdOfColumn(column),
 		})),
+		rows: rowsOf(state).map((row) => ({ id: row.id, ...(row.scratch ? { scratch: true } : {}) })),
 		tiles,
 		focusedTileId: state.focusedTileId,
 		...(state.activeGroupId ? { activeGroupId: state.activeGroupId } : {}),
@@ -1561,6 +1752,17 @@ export function parseStudySpace(raw: string | null | undefined): StudySpaceState
 		tiles[id] = tile;
 	}
 
+	// --- rows: dedupe ids, drop invalid entries and keep the base row fallback.
+	const rowIds = new Set<string>();
+	const rows: GridRow[] = [];
+	for (const value of Array.isArray(root.rows) ? root.rows : []) {
+		const record = asRecord(value);
+		if (!record || typeof record.id !== "string" || !record.id || rowIds.has(record.id)) continue;
+		rowIds.add(record.id);
+		rows.push(record.scratch === true ? { id: record.id, scratch: true } : { id: record.id });
+	}
+	if (!rows.length) rows.push({ id: BASE_ROW_ID });
+
 	// --- columns: dedupe ids, migrate legacy tileIds, repair width and split.
 	const columns: Column[] = [];
 	const columnIds = new Set<string>();
@@ -1600,9 +1802,13 @@ export function parseStudySpace(raw: string | null | undefined): StudySpaceState
 				? { heights } : {}),
 			...(isFiniteNumber(record.pxWidth) && record.pxWidth >= COLUMN_MIN_WIDTH
 				? { pxWidth: record.pxWidth } : {}),
+			// Persist the resolved row explicitly; absent legacy ids default to
+			// the base row and unknown ids are mapped to the first row.
+			rowId: typeof record.rowId === "string" && record.rowId && rowIds.has(record.rowId)
+				? record.rowId : rows[0]!.id,
 		});
 	}
-	if (columns.length === 0) columns.push(makeColumn("col-1", columns));
+	if (columns.length === 0) columns.push(makeColumn("col-1", columns, [], rows[0]!.id));
 
 	// --- floating: valid frames only, and only for tiles that exist. An id
 	// cannot be both floating and docked: floating wins.
@@ -1689,6 +1895,7 @@ export function parseStudySpace(raw: string | null | undefined): StudySpaceState
 		: FILES_DEFAULT_WIDTH;
 	return {
 		columns: absorbEmptyColumns(columns, []),
+		rows,
 		tiles,
 		focusedTileId: focused,
 		...(activeGroupId ? { activeGroupId } : {}),

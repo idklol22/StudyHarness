@@ -2,6 +2,10 @@
 export * from "./files.ts";
 /** 02-T127 — the public tile contract (kinds, refs, context entries, helpers). */
 export * from "./kinds.ts";
+/** 01-T156 — pure row/grid helpers and key mapping (no DOM, no React). */
+export * from "./grid.ts";
+/** 01-T156 — named workflows, v2 persistence and the third zoom stage. */
+export * from "./workflows.ts";
 /** T125 — layout reducer + persistence for the scrolling tile strip. */
 export * from "./layout.ts";
 /** 02-T141 — pure empty-column pruning + strip-fill maths (no DOM, no React). */
@@ -33,6 +37,7 @@ export * from "./subject-scope.ts";
  *  spec name remains exported by `overview.ts` itself (and its tests). */
 export {
 	OVERVIEW_CARD_HEIGHT,
+	OVERVIEW_ROW_GAP,
 	overviewBoxes,
 	overviewFloatBoxes,
 	overviewScale,

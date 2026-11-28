@@ -187,7 +187,11 @@ describe("T154 — persisted heights and the divider rule", () => {
 		const after = studySpaceReducer(before, { type: "setGroupHeights", columnId: "col-1", heights: [100, 900] });
 		assert.deepEqual(after.columns[0]!.heights, [GROUP_MIN_HEIGHT, 900]);
 		assert.equal(studySpaceReducer(after, { type: "setGroupHeights", columnId: "col-1", heights: [240, 900] }), after);
-		assert.deepEqual(parseStudySpace(serializeStudySpace(after)), after, "heights survive a save/load round trip");
+		assert.deepEqual(parseStudySpace(serializeStudySpace(after)), {
+			...after,
+			rows: [{ id: "row-1" }],
+			columns: after.columns.map((column) => ({ ...column, rowId: "row-1" })),
+		}, "heights survive a save/load round trip");
 		assert.deepEqual(clampGroupHeights([100, -2, 500]), [240, 240, 500]);
 	});
 
