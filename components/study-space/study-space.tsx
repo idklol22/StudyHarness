@@ -147,6 +147,18 @@ export function handleWorkflowKeyDown(
 	current: WorkflowState,
 	dispatch: (action: WorkflowAction) => void,
 ): void {
+	// Fullscreen exit is checked BEFORE the typing guard: inside a fullscreen
+	// note/chat the focus is a textarea/contenteditable, which used to swallow
+	// Escape. Other typing layers stay owned by their own handlers.
+	if (event.key === "Escape") {
+		const inFullscreen = activeWorkflow(current).grid.fullscreenTileId;
+		if (inFullscreen) {
+			event.preventDefault();
+			event.stopPropagation();
+			dispatch({ type: "grid", action: { type: "setFullscreen", id: null } });
+			return;
+		}
+	}
 	if (isTypingTarget(event.target)) return;
 	// Ctrl+Alt+Left/Right is owned here: stopPropagation keeps the global
 	// `ws-snap-*` binding from also firing on the same chord.
@@ -511,10 +523,15 @@ export function StudySpaceView({
 				.filter((column) => columnTileIds(column).includes(fullscreenId))
 				.map((column) => ({
 					...column,
-					groups: column.groups.filter((group) => group.tabIds.includes(fullscreenId)),
+					// Only the focused WINDOW is visible. Its sibling tabs stay in
+					// the untouched `grid`, so no tab bar can switch live state.
+					groups: column.groups
+						.filter((group) => group.tabIds.includes(fullscreenId))
+						.map((group) => ({ ...group, tabIds: [fullscreenId], activeTabId: fullscreenId })),
 				})),
 			floating: fullscreenId && grid.floating?.[fullscreenId]
 				? { [fullscreenId]: grid.floating?.[fullscreenId] } : {},
+			focusedTileId: fullscreenId,
 			overviewOpen: false,
 		}
 		: grid;
