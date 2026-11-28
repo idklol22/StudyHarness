@@ -277,7 +277,7 @@ function defaultFloatRect(columnIndex: number): FloatRect {
 
 export function emptyStudySpace(): StudySpaceState {
 	return {
-		columns: [{ id: "col-1", width: "full", groups: [], split: 0.5 }],
+		columns: [{ id: "col-1", width: "half", groups: [], split: 0.5 }],
 		tiles: {},
 		focusedTileId: null,
 		filesWidth: FILES_DEFAULT_WIDTH,

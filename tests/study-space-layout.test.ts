@@ -48,9 +48,9 @@ describe("constants and emptyStudySpace", () => {
 		assert.deepEqual(COLUMN_FRACTIONS, { third: 1 / 3, half: 1 / 2, twothirds: 2 / 3, full: 1 });
 	});
 
-	it("starts with one empty full-width column and defaults", () => {
+	it("starts with one empty half-width column and defaults (a lone column still fills the strip)", () => {
 		const s = emptyStudySpace();
-		assert.deepEqual(s.columns, [col("col-1", [])]);
+		assert.deepEqual(s.columns, [col("col-1", [], "half")]);
 		assert.deepEqual(s.tiles, {});
 		assert.equal(s.focusedTileId, null);
 		assert.equal(s.filesWidth, 280);
@@ -64,7 +64,7 @@ describe("open", () => {
 		const t = tile("a");
 		const s0 = emptyStudySpace();
 		const s1 = studySpaceReducer(s0, { type: "open", tile: t });
-		assert.deepEqual(s1.columns, [{ id: "col-1", width: "full", groups: [{ id: "g-1", tabIds: ["a"], activeTabId: "a" }], split: 0.5 }]);
+		assert.deepEqual(s1.columns, [{ id: "col-1", width: "half", groups: [{ id: "g-1", tabIds: ["a"], activeTabId: "a" }], split: 0.5 }]);
 		assert.deepEqual(s1.tiles, { a: t });
 		assert.equal(s1.focusedTileId, "a");
 		assert.notEqual(s1, s0);

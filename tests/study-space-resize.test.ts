@@ -266,10 +266,10 @@ describe("serialize / parse round-trip", () => {
 		assert.equal(huge.columns[0]!.pxWidth, 10000);
 	});
 
-	it("starts with one empty full-width column", () => {
+	it("starts with one empty half-width column", () => {
 		const s = emptyStudySpace();
 		assert.equal(s.columns.length, 1);
-		assert.equal(s.columns[0]!.width, "full");
+		assert.equal(s.columns[0]!.width, "half");
 		assert.equal(s.floating && Object.keys(s.floating).length, 0);
 	});
 });
