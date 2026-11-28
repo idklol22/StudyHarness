@@ -18,12 +18,14 @@ import {
 	FALLBACK_STRIP_WIDTH,
 	FLOATING_MIN_HEIGHT,
 	FLOATING_MIN_WIDTH,
+	GROUP_MIN_HEIGHT,
 	STUDY_SPACE_FLOAT_KEY,
 	columnTileIds,
 	fillStripWidths,
 	floatingDecision,
 	floatingTabIds,
 	resizeFloatFrame,
+	resizeGroupHeights,
 	scrollLeftForDrag,
 	widthFromLeftPointer,
 	widthFromPointer,
@@ -74,7 +76,16 @@ export interface TileStripProps {
 }
 
 interface PanGesture { x: number; scrollLeft: number }
-interface SplitGesture { columnId: string; pointerId: number; rect: Rect }
+/** T154 — the divider trades pixels between the two groups it separates;
+ *  heights are persisted (or seeded from the measured DOM) on pointerdown. */
+interface SplitGesture {
+	columnId: string;
+	pointerId: number;
+	rect: Rect;
+	startY: number;
+	index: number;
+	heights: number[];
+}
 /** T140 — exact-pixel column resize: remember both adjacent start widths so
  * the divider trades pixels and neither side drops below the 240px floor. */
 interface ColumnResizeGesture {
@@ -527,23 +538,35 @@ export function TileStrip({
 		element.scrollLeft += delta;
 	};
 
-	/* ---- Split divider drag ---- */
-	const onSplitPointerDown = (event: ReactPointerEvent<HTMLDivElement>, column: Column) => {
+	/* ---- Stacked-window divider drag (T154) ---- */
+	const onSplitPointerDown = (
+		event: ReactPointerEvent<HTMLDivElement>, column: Column, groupIndex: number,
+	) => {
 		if (event.button !== 0) return;
 		event.preventDefault();
 		event.stopPropagation();
 		event.currentTarget.setPointerCapture(event.pointerId);
-		const parent = event.currentTarget.parentElement;
+		const parent = event.currentTarget.parentElement?.closest<HTMLElement>("[data-column-id]");
 		if (!parent) return;
-		splitGesture.current = { columnId: column.id, pointerId: event.pointerId, rect: rectOf(parent) };
+		const index = groupIndex - 1; // the divider separates groups[index] and groups[index + 1]
+		const slots = Array.from(parent.querySelectorAll<HTMLElement>("[data-dnd-group]"));
+		const heights = column.heights && column.heights.length === column.groups.length
+			? [...column.heights]
+			: slots.map((slot) => Math.max(GROUP_MIN_HEIGHT, Math.round(slot.getBoundingClientRect().height)));
+		splitGesture.current = {
+			columnId: column.id, pointerId: event.pointerId, rect: rectOf(parent),
+			startY: event.clientY, index, heights,
+		};
 	};
 
 	const onSplitPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
 		const gesture = splitGesture.current;
 		if (!gesture || gesture.pointerId !== event.pointerId || !(event.buttons & 1)) return;
 		event.stopPropagation();
-		const fraction = (event.clientY - gesture.rect.top) / Math.max(1, gesture.rect.height);
-		onDispatch({ type: "setSplit", columnId: gesture.columnId, split: fraction });
+		const start = gesture.heights[gesture.index] ?? GROUP_MIN_HEIGHT;
+		const upper = start + (event.clientY - gesture.startY);
+		const heights = resizeGroupHeights(gesture.heights, gesture.index, upper);
+		onDispatch({ type: "setGroupHeights", columnId: gesture.columnId, heights });
 	};
 
 	const onSplitPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -681,19 +704,30 @@ export function TileStrip({
 									? state.tiles[group.activeTabId]
 									: state.tiles[group.tabIds[0]!];
 								const tabTiles = group.tabIds.map((id) => state.tiles[id]).filter((tile): tile is TileRef => Boolean(tile));
+								const stacked = groups.length > 1;
+								const heights = column.heights && column.heights.length === groups.length
+									? column.heights : undefined;
+								const slotStyle = heights
+									? { flex: `${heights[groupIndex] ?? GROUP_MIN_HEIGHT} 1 0px`, minHeight: GROUP_MIN_HEIGHT }
+									: stacked && groupIndex === 0
+										? {
+											flex: `0 0 calc((100% - ${(groups.length - 1) * 10}px) * ${column.split})`,
+											minHeight: GROUP_MIN_HEIGHT,
+										}
+										: { flex: 1, ...(stacked ? { minHeight: GROUP_MIN_HEIGHT } : {}) };
 								return (
 									<div key={group.id} className={styles.tileSlot}
 										data-dnd-group
 										data-group-id={group.id}
 										data-dnd-group-index={groupIndex}
-										style={groupIndex === 0 && groups.length > 1
-											? { flex: `0 0 calc((100% - 10px) * ${column.split})` }
-											: { flex: 1 }}>
+										style={slotStyle}>
 										{groupIndex > 0 && (
 											<div className={styles.splitDivider} role="separator" aria-orientation="horizontal"
 												aria-label="Resize stacked groups"
-												data-testid={`split-${column.id}`}
-												onPointerDown={(event) => onSplitPointerDown(event, column)}
+												data-testid={groupIndex === 1
+													? `split-${column.id}` : `split-${column.id}-${groupIndex}`}
+												data-split-column={column.id}
+												onPointerDown={(event) => onSplitPointerDown(event, column, groupIndex)}
 												onPointerMove={onSplitPointerMove}
 												onPointerUp={onSplitPointerUp}
 												onPointerCancel={onSplitPointerUp} />

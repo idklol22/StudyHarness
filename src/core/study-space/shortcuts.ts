@@ -33,7 +33,8 @@ export type WorkspaceFocusAction =
 	| "ws-close" | "ws-toggle-float"
 	| "ws-grow-width" | "ws-shrink-width" | "ws-grow-height" | "ws-shrink-height"
 	| "ws-reset-size" | "ws-prev-tab" | "ws-next-tab" | "ws-overview"
-	| "ws-stack" | "ws-split-tab" | "ws-new-chat" | "ws-new-note";
+	| "ws-stack" | "ws-split-tab" | "ws-move-up" | "ws-move-down"
+	| "ws-focus-prev-window" | "ws-focus-next-window" | "ws-new-chat" | "ws-new-note";
 
 /** Marker written into a floating shell's data attribute (renderer seam). */
 export const STUDY_SPACE_FLOAT_KEY = "float";
@@ -379,13 +380,29 @@ export function studySpaceActionForWorkspace(action: KeyAction, state: StudySpac
 		}
 		case "ws-stack": {
 			if (!focused) return null;
-			const order = readingOrderForShortcuts(state);
-			const index = order.indexOf(focused);
-			const previous = index > 0 ? order[index - 1] : undefined;
-			return previous ? { type: "stackTile", id: focused, ontoId: previous } : null;
+			// T154 — the predecessor is the previous WINDOW (group), not the
+			// previous tab of the same group. The whole focused window becomes
+			// a new group BELOW that predecessor: a vertical split, never a tab.
+			const home = focused ? groupForTile(state, focused) : undefined;
+			if (!home) return null;
+			const groups = state.columns.flatMap((candidate) => candidate.groups);
+			const at = groups.indexOf(home.group);
+			const previous = at > 0 ? groups[at - 1] : undefined;
+			if (!previous) return null;
+			const ontoId = previous.tabIds.includes(previous.activeTabId)
+				? previous.activeTabId : previous.tabIds[0];
+			return ontoId ? { type: "stackWindow", id: focused, ontoId, edge: "bottom" } : null;
 		}
 		case "ws-split-tab":
 			return focused && state.tiles[focused] ? { type: "splitTile", id: focused } : null;
+		case "ws-move-up":
+			return focused && state.tiles[focused] ? { type: "moveWindow", id: focused, direction: -1 } : null;
+		case "ws-move-down":
+			return focused && state.tiles[focused] ? { type: "moveWindow", id: focused, direction: 1 } : null;
+		case "ws-focus-prev-window":
+			return focused && state.tiles[focused] ? { type: "focusStackedWindow", id: focused, direction: -1 } : null;
+		case "ws-focus-next-window":
+			return focused && state.tiles[focused] ? { type: "focusStackedWindow", id: focused, direction: 1 } : null;
 		case "ws-overview":
 			return { type: "setOverview", open: !state.overviewOpen };
 		case "ws-new-chat":
