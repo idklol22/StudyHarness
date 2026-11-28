@@ -21,6 +21,7 @@ import {
 	fillStripWidths,
 	groupForTile,
 	resizeFloatFrame,
+	stackInsertIndex,
 	widthFromPointer,
 	type Column,
 	type DropTarget,
@@ -32,7 +33,7 @@ import {
 	type StudySpaceState,
 	type TileRef,
 } from "@/src/core";
-import { dropTargetFromPoint, newColumnPlacement, scrollLeftForDrag, type ColumnBox, type Rect, type TileBox } from "@/src/core/study-space/geometry.ts";
+import { dropTargetFromPoint, newColumnPlacement, scrollLeftForDrag, type ColumnBox, type Rect, type TabBox, type TileBox } from "@/src/core/study-space/geometry.ts";
 import { TileWindow } from "./tile-window.tsx";
 import styles from "./study-space.module.css";
 
@@ -301,8 +302,8 @@ function rectOf(element: Element): Rect {
 	return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
 }
 
-function targetStyle(rect: Rect, kind: "edge" | "stack" | "background"): React.CSSProperties {
-	if (kind === "edge") {
+function targetStyle(rect: Rect, kind: "edge" | "stack" | "tab" | "background"): React.CSSProperties {
+	if (kind === "edge" || kind === "tab") {
 		return {
 			position: "fixed",
 			left: rect.left,
@@ -354,6 +355,7 @@ export function TileStrip({
 	const stripRef = useRef<HTMLElement | null>(null);
 	const pan = useRef<PanGesture | null>(null);
 	const tileGesture = useRef<TileGesture | null>(null);
+	const tabGesture = useRef<{ id: string; pointerId: number } | null>(null);
 	const splitGesture = useRef<SplitGesture | null>(null);
 	const columnResize = useRef<ColumnResizeGesture | null>(null);
 	const [panning, setPanning] = useState(false);
@@ -433,13 +435,20 @@ export function TileStrip({
 			columns.push({ id, rect: rectOf(element) });
 		}
 		// 03-T142 — collect tile ids through columnTileIds: only the active tab
-		// of each group has a rendered tile element to measure.
+		// of each group has a rendered tile element to measure. Each tile also
+		// reports its tab strip so a drop on a tab is a reorder, not a new column.
 		const tiles: TileBox[] = [];
 		for (const element of strip.querySelectorAll<HTMLElement>("[data-tile-id]")) {
 			const id = element.dataset.tileId;
 			const groupId = element.dataset.groupId;
 			if (!id || !groupId) continue;
-			tiles.push({ id, rect: rectOf(element) });
+			const tabBoxes: TabBox[] = [];
+			for (const tab of element.querySelectorAll<HTMLElement>("[data-tab-id]")) {
+				const tabId = tab.dataset.tabId;
+				if (!tabId) continue;
+				tabBoxes.push({ id: tabId, rect: rectOf(tab) });
+			}
+			tiles.push({ id, rect: rectOf(element), ...(tabBoxes.length ? { tabs: tabBoxes } : {}) });
 		}
 		return { columns, tiles };
 	};
@@ -481,17 +490,13 @@ export function TileStrip({
 		if (gesture.started && target) {
 			if (target.kind === "stack") {
 				// Drop on a tile's middle band: reorder into that group at the
-				// slot immediately before/after the hovered tab.
-				const home = state.columns
-					.map((column) => ({ column, group: column.groups.find((group) => group.tabIds.includes(target.tileId)) }))
-					.find((entry) => entry.group);
-				if (home?.group) {
-					const at = home.group.tabIds.indexOf(target.tileId);
-					const index = Math.max(0, at + (target.before ? 0 : 1));
-					onDispatch({ type: "reorderTab", id: gesture.id, toGroupId: home.group.id, index });
-				} else {
-					onDispatch({ type: "joinTab", id: gesture.id, ontoId: target.tileId });
-				}
+				// slot immediately before/after the hovered tab. The index is
+				// computed AFTER removing the source, so a source already ahead
+				// of the target shifts one slot left.
+				const at = stackInsertIndex(state, gesture.id, target.tileId, target.before);
+				const home = at >= 0 ? groupForTile(state, target.tileId) : undefined;
+				if (home) onDispatch({ type: "reorderTab", id: gesture.id, toGroupId: home.group.id, index: at });
+				else onDispatch({ type: "joinTab", id: gesture.id, ontoId: target.tileId });
 			} else {
 				// A column edge or background drop inserts a NEW column. Use the
 				// pure placement rule so it lands on-screen and fully visible.
@@ -506,6 +511,53 @@ export function TileStrip({
 				onDispatch({ type: "moveTile", id: gesture.id, toColumnId: anchor ?? target.columnId, newColumn: true });
 				// Reveal the new column after the store commits.
 				if (strip) requestAnimationFrame(() => { strip.scrollLeft = placement.scrollLeft; });
+			}
+		}
+		onDraggingChange(null);
+	};
+
+	/* ---- Tab-strip pointer drag (5px threshold) → reorderTab ---- */
+	const tabDropAt = (event: ReactPointerEvent<HTMLElement>, id: string, width: number, title: string): DropTarget => {
+		const { columns, tiles } = measure();
+		const target = dropTargetFromPoint({ x: event.clientX, y: event.clientY }, columns, tiles);
+		if (target?.kind === "tab" || target?.kind === "stack") {
+			onDraggingChange({ id, title, width, x: event.clientX + 12, y: event.clientY + 12, target });
+		} else {
+			onDraggingChange({ id, title, width, x: event.clientX + 12, y: event.clientY + 12, target: null });
+		}
+		return target;
+	};
+
+	const onTabDragStart = (event: ReactPointerEvent<HTMLDivElement>, id: string) => {
+		const tile = state.tiles[id];
+		if (!tile) return;
+		tabGesture.current = { id, pointerId: event.pointerId };
+		const strip = event.currentTarget.closest<HTMLElement>("[data-tile-id]");
+		tabDropAt(event, id, strip ? rectOf(strip).width : 120, tile.title);
+	};
+
+	const onTabDragMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+		const gesture = tabGesture.current;
+		if (!gesture || gesture.pointerId !== event.pointerId) return;
+		tabDropAt(event, gesture.id, 120, state.tiles[gesture.id]?.title ?? "");
+	};
+
+	const onTabDragEnd = (event: ReactPointerEvent<HTMLDivElement>) => {
+		const gesture = tabGesture.current;
+		if (!gesture || gesture.pointerId !== event.pointerId) return;
+		tabGesture.current = null;
+		// Resolve at the drop point itself: the render-time `dragging` snapshot
+		// can lag one pointermove behind under rapid gestures.
+		const { columns, tiles } = measure();
+		const target = dropTargetFromPoint({ x: event.clientX, y: event.clientY }, columns, tiles);
+		if (target?.kind === "tab" || target?.kind === "stack") {
+			const ontoId = target.kind === "tab" ? target.tabId : target.tileId;
+			const home = groupForTile(state, ontoId);
+			if (home) {
+				const index = stackInsertIndex(state, gesture.id, ontoId, target.before);
+				if (index >= 0) {
+					onDispatch({ type: "reorderTab", id: gesture.id, toGroupId: home.group.id, index });
+				}
 			}
 		}
 		onDraggingChange(null);
@@ -645,7 +697,9 @@ export function TileStrip({
 												activeTabId={group.activeTabId}
 												groupId={group.id}
 												onSetActiveTab={(tabId) => onDispatch({ type: "setActiveTab", groupId: group.id, tabId })}
-												onReorderTab={(tabId, toIndex) => onDispatch({ type: "reorderTab", id: tabId, toGroupId: group.id, index: toIndex })}
+												onTabDragStart={onTabDragStart}
+												onTabDragMove={onTabDragMove}
+												onTabDragEnd={onTabDragEnd}
 												onFocus={() => onDispatch({ type: "focus", id: activeTile.id })}
 												onClose={() => onDispatch({ type: "close", id: activeTile.id })}
 												onCloseTab={(tabId) => onDispatch({ type: "close", id: tabId })}

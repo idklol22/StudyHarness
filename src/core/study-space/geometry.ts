@@ -40,8 +40,16 @@ export interface ColumnBox {
 	rect: Rect;
 }
 
-/** Measured tile window. */
+/** Measured tile window. `tabs` carries the 28px tab strips of stacked groups
+ *  so a drop on a tab is classified as a reorder, not a new-column background. */
 export interface TileBox {
+	id: string;
+	rect: Rect;
+	tabs?: readonly TabBox[];
+}
+
+/** One measured tab in a stacked group's tab strip. */
+export interface TabBox {
 	id: string;
 	rect: Rect;
 }
@@ -58,6 +66,7 @@ export interface TileBox {
 export type DropTarget =
 	| { kind: "edge"; columnId: string; marker: Rect }
 	| { kind: "stack"; columnId: string; tileId: string; before: boolean; marker: Rect }
+	| { kind: "tab"; columnId: string; tabId: string; before: boolean; marker: Rect }
 	| { kind: "background"; columnId: string; marker: Rect }
 	| null;
 
@@ -124,6 +133,24 @@ export function dropTargetFromPoint(
 		}
 
 		if (point.x >= rect.left && point.x <= rect.right) {
+			// 03-T142 — a tab strip sits in the tile's top 28px. Test it BEFORE
+			// the tile's middle-band rule: otherwise the whole strip is read as
+			// the top 20% band of the tile and a tab drop creates a new column.
+			for (const tile of tiles) {
+				for (const tab of tile.tabs ?? []) {
+					if (point.x < tab.rect.left || point.x > tab.rect.right
+						|| point.y < tab.rect.top || point.y > tab.rect.bottom) continue;
+					const before = point.x < tab.rect.left + tab.rect.width / 2;
+					const x = before ? tab.rect.left : tab.rect.right;
+					return {
+						kind: "tab",
+						columnId: column.id,
+						tabId: tab.id,
+						before,
+						marker: { left: x, top: tab.rect.top, right: x, bottom: tab.rect.bottom, width: 0, height: tab.rect.height },
+					};
+				}
+			}
 			const tile = tiles.find((candidate) => candidate.rect.top <= point.y && point.y <= candidate.rect.bottom);
 			if (tile) {
 				const h = tile.rect.height;

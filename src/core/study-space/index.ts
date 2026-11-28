@@ -25,6 +25,7 @@ export * from "./context-set.ts";
  *  study-space one is re-exported under a distinct barrel name. The exact
  *  spec name remains exported by `overview.ts` itself (and its tests). */
 export {
+	OVERVIEW_CARD_HEIGHT,
 	overviewBoxes,
 	overviewScale,
 	overviewTarget,

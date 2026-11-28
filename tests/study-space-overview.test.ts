@@ -24,9 +24,15 @@ const stateOf = (columns: Column[], tiles: TileRef[]): StudySpaceState => ({
 	columns,
 	tiles: Object.fromEntries(tiles.map((t) => [t.id, t])),
 });
-const box = (columnId: string, x: number, w: number, tiles: Array<[string, number, number]>, groupId = `g-${columnId}`): OverviewColumnBox => {
-	const tabEntries = tiles.map(([tileId, y, h]) => ({ tileId, y, h }));
-	return { columnId, groupId, x, w, tiles: tabEntries, tabs: tabEntries };
+const box = (
+	columnId: string,
+	x: number,
+	w: number,
+	tiles: Array<[string, number, number, number, number]>,
+	groupId = `g-${columnId}`,
+): OverviewColumnBox => {
+	const tabEntries = tiles.map(([tileId, tx, y, tw, th]) => ({ tileId, x: tx, y, w: tw, h: th }));
+	return { columnId, groupId, x, w, tabs: tabEntries, tiles: tabEntries };
 };
 const everyTileOnce = (s: StudySpaceState): boolean => {
 	const ids = s.columns.flatMap((c) => columnTileIds(c));
@@ -58,22 +64,22 @@ describe("overviewScale", () => {
 
 describe("overviewTarget", () => {
 	const boxes = [
-		box("col-1", 0, 200, [["a", 0, 100], ["b", 100, 100]]),
-		box("col-2", 212, 200, [["c", 0, 200]]),
+		box("col-1", 0, 200, [["a", 8, 22, 80, 48], ["b", 92, 22, 80, 48]]),
+		box("col-2", 212, 200, [["c", 8, 22, 120, 48]]),
 	];
 
-	it("returns tile before/after from the middle 70% of the tile band", () => {
-		assert.deepEqual(overviewTarget({ x: 100, y: 25 }, boxes), { type: "tile", columnId: "col-1", groupId: "g-col-1", tileId: "a", edge: "before" });
-		assert.deepEqual(overviewTarget({ x: 100, y: 75 }, boxes), { type: "tile", columnId: "col-1", groupId: "g-col-1", tileId: "a", edge: "after" });
-		assert.deepEqual(overviewTarget({ x: 100, y: 175 }, boxes), { type: "tile", columnId: "col-1", groupId: "g-col-1", tileId: "b", edge: "after" });
+	it("returns tile before/after from the horizontal half of a tab", () => {
+		assert.deepEqual(overviewTarget({ x: 20, y: 40 }, boxes), { type: "tile", columnId: "col-1", groupId: "g-col-1", tileId: "a", edge: "before" });
+		assert.deepEqual(overviewTarget({ x: 70, y: 40 }, boxes), { type: "tile", columnId: "col-1", groupId: "g-col-1", tileId: "a", edge: "after" });
+		assert.deepEqual(overviewTarget({ x: 150, y: 40 }, boxes), { type: "tile", columnId: "col-1", groupId: "g-col-1", tileId: "b", edge: "after" });
 	});
 
-	it("column edges win over the tile band at the boundary", () => {
-		// x=8 is inside col-1's left edge zone AND inside tile a's band.
-		assert.deepEqual(overviewTarget({ x: 8, y: 50 }, boxes), { type: "column-edge", index: 0 });
-		// x=205 is within 16px of col-2's left edge (212), also inside tile b's band.
-		assert.deepEqual(overviewTarget({ x: 205, y: 150 }, boxes), { type: "column-edge", index: 1 });
-		assert.deepEqual(overviewTarget({ x: 100, y: 50 }, boxes, 12), { type: "tile", columnId: "col-1", groupId: "g-col-1", tileId: "a", edge: "after" }, "away from an edge the tile wins");
+	it("column edges win over a tab at the boundary", () => {
+		// x=8 is inside col-1's left edge zone AND inside tab a.
+		assert.deepEqual(overviewTarget({ x: 8, y: 40 }, boxes), { type: "column-edge", index: 0 });
+		// x=205 is within 16px of col-2's left edge (212).
+		assert.deepEqual(overviewTarget({ x: 205, y: 40 }, boxes), { type: "column-edge", index: 1 });
+		assert.deepEqual(overviewTarget({ x: 60, y: 50 }, boxes, 12), { type: "tile", columnId: "col-1", groupId: "g-col-1", tileId: "a", edge: "after" }, "away from an edge the tab wins");
 	});
 
 	it("detects each column's left edge within/outside 16px", () => {
@@ -113,7 +119,7 @@ describe("overviewBoxes", () => {
 		assert.deepEqual(overviewBoxes(stateOf([], []), 400, 400), []);
 
 		const one = overviewBoxes(stateOf([col("col-1", ["a"])], [tile("a")]), 400, 400);
-		const oneTab = [{ tileId: "a", y: 14, h: 192 }];
+		const oneTab = [{ tileId: "a", x: 8, y: 22, w: 120, h: 48 }];
 		assert.deepEqual(one, [{ columnId: "col-1", groupId: "g-col-1", x: 0, w: 400, tabs: oneTab, tiles: oneTab }]);
 		assert.equal(one[0]!.w, 400);
 
@@ -121,17 +127,23 @@ describe("overviewBoxes", () => {
 		assert.deepEqual(two.map((b) => [b.columnId, b.x, b.w]), [["col-1", 0, 200], ["col-2", 212, 400]]);
 		assert.equal(two[0]!.x + two[0]!.w, 200, "col-1 ends before col-2 starts");
 		assert.ok(two[1]!.x >= two[0]!.x + two[0]!.w, "no overlap");
-		assert.deepEqual(two[0]!.tiles.map((t) => t.y), [14, 143]);
+		assert.deepEqual(two[0]!.tiles.map((t) => t.x), [8, 92], "tabs share one horizontal row");
+		assert.deepEqual(two[0]!.tiles.map((t) => t.y), [22, 22]);
 		assert.deepEqual(overviewBoxes(stateOf([col("col-1", ["a"])], [tile("a")]), 400, 400), one, "deterministic");
 	});
 
-	it("lists every tab inside its group card without overlap", () => {
+	it("fits three tabs in one card and scrolls the rest horizontally", () => {
 		const ids = Array.from({ length: 8 }, (_, i) => `t${i}`);
 		const boxes = overviewBoxes(stateOf([col("col-1", ids)], ids.map(tile)), 400, 800, 12);
 		assert.equal(boxes.length, 1, "one card per group");
 		assert.deepEqual(boxes[0]!.tabs.map((t) => t.tileId), ids);
 		assert.ok(boxes[0]!.tabs.every((t) => t.h >= 14), "each tab is tappable");
-		assert.ok(boxes[0]!.tabs.every((t, i, all) => i === 0 || t.y >= all[i - 1]!.y + all[i - 1]!.h));
+		assert.ok(boxes[0]!.tabs.every((t, i, all) => i === 0 || t.x >= all[i - 1]!.x + all[i - 1]!.w + 4));
+		assert.ok(boxes[0]!.tabs.every((t) => t.y === 22), "one horizontal row, not vertical stacking");
+		// Three 120px tabs at 4px gaps fit inside the 400px card.
+		const third = boxes[0]!.tabs[2]!;
+		assert.ok(third.x + third.w <= 400, "the first three tabs fit on-screen");
+		assert.ok(boxes[0]!.tabs[7]!.x + boxes[0]!.tabs[7]!.w > 400, "further tabs overflow into the scroll row");
 	});
 
 	it("renders no card for a column with zero groups", () => {

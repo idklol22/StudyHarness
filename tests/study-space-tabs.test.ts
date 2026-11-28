@@ -1,5 +1,6 @@
 /** 03-T142 — pure tab-stack rules: groups, placement, actions and migration. */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import {
 	allGroups,
@@ -11,13 +12,14 @@ import {
 	parseStudySpace,
 	readingOrder,
 	serializeStudySpace,
+	stackInsertIndex,
 	studySpaceReducer,
 	type Column,
 	type StudySpaceAction,
 	type StudySpaceState,
 	type TileRef,
 } from "../src/core/study-space/layout.ts";
-import { newColumnPlacement } from "../src/core/study-space/geometry.ts";
+import { dropTargetFromPoint, newColumnPlacement } from "../src/core/study-space/geometry.ts";
 import { studySpaceActionForWorkspace } from "../src/core/study-space/shortcuts.ts";
 
 const tile = (id: string, kind: TileRef["kind"] = "pdf"): TileRef => ({
@@ -291,5 +293,54 @@ describe("newColumnPlacement", () => {
 		assert.deepEqual(withAnchor, withoutAnchor, "an off-screen anchor falls back to the visible-centre rule");
 		// Both indices stay inside the visible prefix and reveal the column.
 		assert.ok(withAnchor.index <= 2, `index ${withAnchor.index} must be among visible columns`);
+	});
+});
+
+describe("review fixes", () => {
+	it("reorderTab and joinTab remove a re-docked id from floating", () => {
+		const base: StudySpaceState = {
+			...emptyStudySpace(),
+			columns: [{ id: "col-1", width: "full", split: 0.5, groups: [{ id: "g-1", tabIds: ["a"], activeTabId: "a" }] }],
+			tiles: { a: tile("a"), b: tile("b") },
+			floating: { b: { x: 10, y: 10, width: 300, height: 200, z: 1 } },
+		};
+		for (const action of [
+			{ type: "reorderTab" as const, id: "b", toGroupId: "g-1", index: 0 },
+			{ type: "joinTab" as const, id: "b", ontoId: "a" },
+		]) {
+			const next = studySpaceReducer(base, action);
+			assert.deepEqual(next.floating, {}, `${action.type} must undock the id`);
+			assert.deepEqual(assertLayoutInvariant(next), []);
+			assert.equal(Object.keys(next.floating).length, 0);
+		}
+		assert.ok(base.floating.b, "input state is never mutated");
+	});
+
+	it("stackInsertIndex shifts the slot for a source ahead of the target", () => {
+		const s = stateOf([{ id: "g-1", tabs: ["a", "b", "c"], active: "a" }], []);
+		// Dragging `a` before `c`: after removing `a`, `c` sits at index 1.
+		assert.equal(stackInsertIndex(s, "a", "c", true), 1);
+		// Dragging `c` before `a` keeps the pre-removal slot 0.
+		assert.equal(stackInsertIndex(s, "c", "a", true), 0);
+	});
+
+	it("a point on a tab strip resolves to a tab target, not a new column", () => {
+		const column = { id: "col-1", rect: { left: 0, top: 0, right: 400, bottom: 400, width: 400, height: 400 } };
+		const tabRect = { left: 0, top: 0, right: 120, bottom: 28, width: 120, height: 28 };
+		const tiles = [{ id: "a", rect: { ...column.rect }, tabs: [{ id: "b", rect: tabRect }] }];
+		const target = dropTargetFromPoint({ x: 60, y: 14 }, [column], tiles);
+		assert.equal(target?.kind, "tab");
+		assert.deepEqual(target && target.kind === "tab" ? { tabId: target.tabId, before: target.before } : null, { tabId: "b", before: false });
+		assert.equal(dropTargetFromPoint({ x: 200, y: 200 }, [column], tiles)?.kind, "stack");
+	});
+
+	it("the study-space CSS is balanced and keeps the glass-off overview rules", () => {
+		const css = readFileSync(new URL("../components/study-space/study-space.module.css", import.meta.url), "utf8");
+		const opens = (css.match(/\{/g) ?? []).length;
+		const closes = (css.match(/\}/g) ?? []).length;
+		assert.equal(opens, closes, "every CSS block must close (postcss parse)");
+		assert.match(css, /:global\(html\[data-glass="off"\]\) \.overviewTile\s*\{[^}]*background:\s*var\(--color-card\)/);
+		assert.match(css, /:global\(html\[data-glass="off"\]\) \.overviewTile\s*\{[^}]*border:\s*1px solid var\(--color-border\)/);
+		assert.match(css, /\.overviewTabRow\s*\{[^}]*overflow-x:\s*auto/s);
 	});
 });

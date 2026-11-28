@@ -13,6 +13,7 @@ import type { PointerEvent as ReactPointerEvent, CSSProperties } from "react";
 import {
 	fillStripWidths,
 	FALLBACK_STRIP_WIDTH,
+	OVERVIEW_CARD_HEIGHT,
 	overviewBoxes,
 	overviewScale,
 	overviewTarget,
@@ -69,10 +70,9 @@ function resolveStrip(pane: HTMLElement | null): HTMLElement | null {
  * Marker coordinates live in the SAME unscaled content plane as the cards:
  * the marker is a sibling inside the scaled `overviewContent` element.
  */
-/** Bottom of a column card, from its last tile. */
-function boxHeight(box: OverviewColumnBox): number {
-	const last = box.tiles[box.tiles.length - 1];
-	return last ? last.y + last.h : 90;
+/** Every group card is the same fixed height: label + tab row + padding. */
+function boxHeight(_box: OverviewColumnBox): number {
+	return OVERVIEW_CARD_HEIGHT;
 }
 
 function markerFor(drop: OverviewDrop, boxes: readonly OverviewColumnBox[]): Marker | null {
@@ -86,14 +86,15 @@ function markerFor(drop: OverviewDrop, boxes: readonly OverviewColumnBox[]): Mar
 	}
 	if (drop.type === "tile") {
 		const box = boxes.find((candidate) => candidate.columnId === drop.columnId);
-		const tile = box?.tiles.find((candidate) => candidate.tileId === drop.tileId);
-		if (!box || !tile) return null;
+		const tab = box?.tiles.find((candidate) => candidate.tileId === drop.tileId);
+		if (!box || !tab) return null;
 		return {
 			kind: "tile",
-			x: box.x,
-			y: drop.edge === "before" ? tile.y : tile.y + tile.h,
-			w: box.w,
-			h: 1,
+			// A thin vertical line on the tab's leading/trailing edge.
+			x: box.x + tab.x + (drop.edge === "after" ? tab.w : 0),
+			y: tab.y,
+			w: 2,
+			h: tab.h,
 		};
 	}
 	return null;
@@ -273,36 +274,38 @@ export function Overview({ state, onDispatch, stripPaneRef, stripWidth: measured
 								onPointerCancel={onCardPointerUp}
 							>
 								<span className={styles.overviewColumnLabel}>Column {index + 1}</span>
-								{box.tiles.map((tileBox) => {
-									const tile: TileRef | undefined = state.tiles[tileBox.tileId];
-									if (!tile) return null;
-									return (
-										<div
-											key={tile.id}
-											className={`${styles.overviewTile} ${focused === tile.id ? styles.overviewTileFocused : ""}`}
-											data-overview-tile-id={tile.id}
-											style={{ top: tileBox.y, height: tileBox.h, left: 0, width: box.w }}
-											onPointerDown={(event) => onCardPointerDown(event, {
-												id: tile.id, kind: "tile", title: tile.title,
-											})}
-											onPointerMove={onCardPointerMove}
-											onPointerUp={onCardPointerUp}
-											onPointerCancel={onCardPointerUp}
-										>
-											<span className={styles.overviewTileTitle} title={tile.title}>{tile.title}</span>
-											<button
-												type="button"
-												className={styles.overviewClose}
-												data-overview-close={tile.id}
-												aria-label={`Close ${tile.title}`}
-												onPointerDown={(event) => event.stopPropagation()}
-												onClick={(event) => { event.stopPropagation(); closeTile(tile.id); }}
+								<div className={styles.overviewTabRow}>
+									{box.tiles.map((tileBox) => {
+										const tile: TileRef | undefined = state.tiles[tileBox.tileId];
+										if (!tile) return null;
+										return (
+											<div
+												key={tile.id}
+												className={`${styles.overviewTile} ${focused === tile.id ? styles.overviewTileFocused : ""}`}
+												data-overview-tile-id={tile.id}
+												style={{ width: tileBox.w, height: tileBox.h }}
+												onPointerDown={(event) => onCardPointerDown(event, {
+													id: tile.id, kind: "tile", title: tile.title,
+												})}
+												onPointerMove={onCardPointerMove}
+												onPointerUp={onCardPointerUp}
+												onPointerCancel={onCardPointerUp}
 											>
-												×
-											</button>
-										</div>
-									);
-								})}
+												<span className={styles.overviewTileTitle} title={tile.title}>{tile.title}</span>
+												<button
+													type="button"
+													className={styles.overviewClose}
+													data-overview-close={tile.id}
+													aria-label={`Close ${tile.title}`}
+													onPointerDown={(event) => event.stopPropagation()}
+													onClick={(event) => { event.stopPropagation(); closeTile(tile.id); }}
+												>
+													×
+												</button>
+											</div>
+										);
+									})}
+								</div>
 							</div>
 						);
 					})}

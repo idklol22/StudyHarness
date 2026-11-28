@@ -710,7 +710,7 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 					}
 				}
 			}
-			return { ...state, columns, activeGroupId: group.id };
+			return { ...state, columns, activeGroupId: group.id, floating: omitFloating(state.floating, id) };
 		}
 		case "stackTile":
 			// Alias of joinTab: joining a tab appends it to the target's group.
@@ -735,7 +735,7 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 				activeTabId: id,
 			};
 			const pruned = pruneEmptyGroups(columns);
-			return { ...state, columns: pruned, activeGroupId: group.id };
+			return { ...state, columns: pruned, activeGroupId: group.id, floating: omitFloating(state.floating, id) };
 		}
 		case "reorderTab": {
 			const { id, toGroupId, index } = action;
@@ -759,7 +759,7 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 				}
 			}
 			if (!found) return state;
-			return { ...state, columns: pruneEmptyGroups(columns), activeGroupId: toGroupId };
+			return { ...state, columns: pruneEmptyGroups(columns), activeGroupId: toGroupId, floating: omitFloating(state.floating, id) };
 		}
 		case "splitTab": {
 			const { id } = action;

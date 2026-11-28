@@ -44,6 +44,10 @@ export interface TileWindowProps {
 	onSetActiveTab?: (tabId: string) => void;
 	onCloseTab?: (tabId: string) => void;
 	onReorderTab?: (tabId: string, toIndex: number) => void;
+	/** Pointer-drag reordering of a tab (5px threshold, owned by TabButton). */
+	onTabDragStart?: (event: ReactPointerEvent<HTMLDivElement>, tabId: string) => void;
+	onTabDragMove?: (event: ReactPointerEvent<HTMLDivElement>) => void;
+	onTabDragEnd?: (event: ReactPointerEvent<HTMLDivElement>) => void;
 	onFocus: () => void;
 	onClose: () => void;
 	onCycleWidth: () => void;
@@ -91,17 +95,30 @@ const MENU_ITEMS = [
 	{ label: "Close", action: "close" },
 ] as const;
 
-/** One Chrome-style tab: icon + truncated title + close ×, with middle-click close. */
+/** One Chrome-style tab: icon + truncated title + close ×, with middle-click
+ *  close and a pointer drag past 5px that asks the strip to reorder it. HTML5
+ *  drag events are deliberately not used: they never produce a drop here. */
 function TabButton({
-	info, active, onSelect, onClose,
+	info, active, onSelect, onClose, onDragStart, onDragMove, onDragEnd,
 }: {
 	info: TileRef;
 	active: boolean;
 	onSelect: (id: string) => void;
 	onClose: (id: string) => void;
+	onDragStart?: (event: ReactPointerEvent<HTMLDivElement>, tabId: string) => void;
+	onDragMove?: (event: ReactPointerEvent<HTMLDivElement>) => void;
+	onDragEnd?: (event: ReactPointerEvent<HTMLDivElement>) => void;
 }) {
 	const Icon = kindIcon(info.kind);
 	const id = info.id;
+	const gesture = useRef<{ pointerId: number; startX: number; startY: number; started: boolean } | null>(null);
+	const suppressClick = useRef(false);
+	const release = (event: ReactPointerEvent<HTMLDivElement>) => {
+		const target = event.currentTarget;
+		if (typeof target.hasPointerCapture === "function" && target.hasPointerCapture(event.pointerId)) {
+			target.releasePointerCapture(event.pointerId);
+		}
+	};
 	return (
 		<div
 			className={`${styles.tab} ${active ? styles.tabActive : ""}`}
@@ -110,13 +127,48 @@ function TabButton({
 			role="tab"
 			aria-selected={active}
 			title={info.title}
-			draggable
-			onDragStart={(event) => {
-				event.dataTransfer?.setData("text/tab-id", id);
-				event.dataTransfer?.setData("text/plain", id);
+			onPointerDown={(event: ReactPointerEvent<HTMLDivElement>) => {
+				if (event.button !== 0) return;
+				gesture.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, started: false };
+				suppressClick.current = false;
+				if (typeof event.currentTarget.setPointerCapture === "function") {
+					event.currentTarget.setPointerCapture(event.pointerId);
+				}
+			}}
+			onPointerMove={(event: ReactPointerEvent<HTMLDivElement>) => {
+				const activeGesture = gesture.current;
+				if (!activeGesture || activeGesture.pointerId !== event.pointerId) return;
+				if (!activeGesture.started) {
+					const distance = Math.hypot(event.clientX - activeGesture.startX, event.clientY - activeGesture.startY);
+					if (distance <= 5) return;
+					activeGesture.started = true;
+					onDragStart?.(event, id);
+				} else {
+					onDragMove?.(event);
+				}
+			}}
+			onPointerUp={(event: ReactPointerEvent<HTMLDivElement>) => {
+				const activeGesture = gesture.current;
+				gesture.current = null;
+				release(event);
+				if (activeGesture?.started) {
+					suppressClick.current = true;
+					onDragEnd?.(event);
+				}
+			}}
+			onPointerCancel={(event: ReactPointerEvent<HTMLDivElement>) => {
+				const activeGesture = gesture.current;
+				gesture.current = null;
+				release(event);
+				if (activeGesture?.started) {
+					suppressClick.current = true;
+					onDragEnd?.(event);
+				}
 			}}
 			onClick={(event: ReactMouseEvent<HTMLDivElement>) => {
-				if (event.button === 0) onSelect(id);
+				if (event.button !== 0) return;
+				if (suppressClick.current) { suppressClick.current = false; return; }
+				onSelect(id);
 			}}
 			onAuxClick={(event: ReactMouseEvent<HTMLDivElement>) => {
 				if (event.button === 1) { event.preventDefault(); onClose(id); }
@@ -140,6 +192,7 @@ function TabButton({
 export function TileWindow({
 	tile, focused, subject, tabs, activeTabId, groupId,
 	onSetActiveTab, onCloseTab, onReorderTab,
+	onTabDragStart, onTabDragMove, onTabDragEnd,
 	onFocus, onClose, onCycleWidth, onMoveNewColumn, onStackPrevious,
 	onSetState, onOpenTile,
 	onTitlePointerDown, onTitlePointerMove, onTitlePointerUp,
@@ -198,6 +251,22 @@ export function TileWindow({
 		onPointerCancel: onResizePointerUp,
 	});
 
+	/** Standalone windows (no TileStrip hit-test) still reorder within their
+	 *  own group: the source is removed first, so shift the hovered slot left
+	 *  when it sits after the dragged tab. */
+	const localTabReorder = (event: ReactPointerEvent<HTMLDivElement>, id: string) => {
+		const strip = event.currentTarget.parentElement;
+		const tabsInDom = Array.from(strip?.querySelectorAll<HTMLElement>("[data-tab-id]") ?? []);
+		let at = tabsInDom.length;
+		for (let i = 0; i < tabsInDom.length; i++) {
+			const rect = tabsInDom[i]!.getBoundingClientRect();
+			if (event.clientX < rect.left + rect.width / 2) { at = i; break; }
+		}
+		const sourceAt = tabs?.findIndex((candidate) => candidate.id === id) ?? -1;
+		if (sourceAt >= 0 && sourceAt < at) at--;
+		onReorderTab?.(id, Math.max(0, at));
+	};
+
 	const showTabs = Boolean(tabs && tabs.length > 1);
 	return (
 		<>
@@ -211,13 +280,19 @@ export function TileWindow({
 		>
 			{showTabs && (
 				<div className={styles.tabStrip} role="tablist" aria-label="Open tabs">
-					{tabs!.map((info, index) => (
+					{tabs!.map((info) => (
 						<TabButton
 							key={info.id}
 							info={info}
 							active={activeTabId === info.id}
 							onSelect={(id) => onSetActiveTab?.(id)}
 							onClose={(id) => onCloseTab?.(id)}
+							onDragStart={(event, id) => onTabDragStart?.(event, id)}
+							onDragMove={(event) => onTabDragMove?.(event)}
+							onDragEnd={(event) => {
+								if (onTabDragEnd) onTabDragEnd(event);
+								else localTabReorder(event, info.id);
+							}}
 						/>
 					))}
 				</div>
