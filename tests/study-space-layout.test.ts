@@ -68,7 +68,7 @@ describe("open", () => {
 		assert.deepEqual(s1.tiles, { a: t });
 		assert.equal(s1.focusedTileId, "a");
 		assert.notEqual(s1, s0);
-		assert.deepEqual(s0.columns, [col("col-1", [])], "input untouched");
+		assert.deepEqual(s0.columns, [col("col-1", [], "half")], "input untouched");
 	});
 
 	it("focuses an already-open tile instead of duplicating it", () => {
