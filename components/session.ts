@@ -28,9 +28,11 @@ export interface UseChatSessionOptions {
 	initiallyInFlight?: boolean;
 	/** Per-turn visible-study-space header. Never persisted and never part of ChatInput. */
 	viewContext?: string;
+	/** 01-T146 — per-turn subject ids of this tile's open non-chat tiles. Top-level POST only. */
+	viewSubjects?: string[];
 }
 
-export function useChatSession({ chatId, initialMessages, initialError, initiallyInFlight, viewContext }: UseChatSessionOptions) {
+export function useChatSession({ chatId, initialMessages, initialError, initiallyInFlight, viewContext, viewSubjects }: UseChatSessionOptions) {
 	// The model is per-mount (chatId-keyed component); onChange forces the
 	// re-render. The ref pattern keeps it stable across renders.
 	const modelRef = useRef<SessionModel | null>(null);
@@ -42,6 +44,7 @@ export function useChatSession({ chatId, initialMessages, initialError, initiall
 	// snapshot. Two tiles sharing one chat id each carry their own header;
 	// nothing here touches ChatInput or the persisted record.
 	model.viewContext = viewContext;
+	model.viewSubjects = viewSubjects;
 	// The render VERSION — bumped by every model change, so the state memo
 	// below recomputes exactly when the model actually changed. (Using the
 	// reducer's dispatch as the memo dep was a freeze bug: dispatch is

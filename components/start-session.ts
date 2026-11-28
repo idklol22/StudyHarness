@@ -5,6 +5,8 @@ interface SessionCreation {
 	title: string;
 	/** Where the chat lives in the Study library and how it starts (validated by the server). */
 	placement?: ChatPlacement;
+	/** 01-T146 — a Workspace chat starts unplaced and infers its subject per turn. */
+	workspace?: boolean;
 	kind?: "practice";
 	graphContext?: { propositions: readonly { id: string; name: string; statement: string }[] };
 }

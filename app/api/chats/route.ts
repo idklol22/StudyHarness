@@ -21,7 +21,7 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
-	const body = (await req.json().catch(() => ({}))) as { title?: unknown; kind?: unknown; graphContext?: unknown; placement?: unknown };
+	const body = (await req.json().catch(() => ({}))) as { title?: unknown; kind?: unknown; graphContext?: unknown; placement?: unknown; workspace?: unknown };
 	// Where the session lives in the Study library and how it starts (owner, 2026-11-19): validated
 	// against the library, never guessed — a stale subject/topic refuses.
 	let placement;
@@ -33,7 +33,10 @@ export async function POST(req: Request) {
 	// Practice sessions (owner, 2026-10-04): kind "practice" marks the
 	// record — the practice agent + its tools from turn 1, no extraction.
 	const kind = body.kind === "practice" ? ("practice" as const) : undefined;
-	const chat = createChat(titleFromPrompt(title || "Untitled session"), kind, placement);
+	// 01-T146 — a Workspace chat starts unplaced and infers its subject itself.
+	// It never sends a placement; other creation paths keep their validated one.
+	const workspace = body.workspace === true;
+	const chat = createChat(titleFromPrompt(title || "Untitled session"), kind, placement, workspace);
 	// PER-SESSION MODELS (owner, 2026-09-28): a session owns its model +
 	// thinking level from birth — stamped verbatim from the STRONG slot,
 	// the new-session default. From here the strong slot never reaches

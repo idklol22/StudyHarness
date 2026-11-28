@@ -178,7 +178,9 @@ export interface StudySpaceViewProps {
 	chatError?: string | null;
 	onOpenFile: (entry: FileEntry, opts?: { newColumn?: boolean; focus?: boolean }) => void;
 	onNewNote: (subjectId: string) => void;
-	onOpenChat: (subjectId: string, opts?: OpenChatOptions) => void;
+	/** Opens a Workspace chat tile; the subject is only a tile hint, never a
+	 *  placement — the chat infers its own subject from the open tiles + query. */
+	onOpenChat: (subjectId: string | undefined, opts?: OpenChatOptions) => void;
 	/** Toolbar "Add chat": a new chat column beside the focused tile. */
 	onAddChat?: () => void;
 	onFocusColumn: (id: string) => void;
@@ -255,7 +257,6 @@ export function StudySpaceView({
 						className={`${styles.newChatButton} ${styles.addChatButton}`}
 						aria-label="Add chat"
 						title="Add chat"
-						disabled={library.subjects.length === 0}
 						onClick={() => {
 							if (onAddChat) onAddChat();
 							else if (chatSubjectId) onOpenChat(chatSubjectId);
@@ -445,8 +446,10 @@ export function StudySpace() {
 			// that stash before the tile mounts — otherwise every new tile would
 			// auto-send the literal text "New chat" as the learner's first turn.
 			const starter = new SessionStarter();
+			// A Workspace chat starts UNPLACED: it picks its subject itself on
+			// each text turn (01-T146). `subjectId` is only a tile hint.
 			const path = await starter.start(
-				{ title: "New chat", placement: { subjectId, topicIds: [], startMode: "scratch" } },
+				{ title: "New chat", workspace: true },
 				(...args) => fetch(...args),
 			);
 			chatId = path.slice("/chat/".length);
@@ -457,7 +460,7 @@ export function StudySpace() {
 		}
 		setChatError(null);
 		// A chat id is a stable tile id: opening the same chat twice focuses it.
-		const ref: TileRef = { kind: "chat", id: `chat_${chatId}`, subjectId, chatId, title: "New chat" };
+		const ref: TileRef = { kind: "chat", id: `chat_${chatId}`, subjectId: subjectId ?? "", chatId, title: "New chat" };
 		const isNew = !current.tiles[ref.id] && Boolean(opts?.newColumn);
 		// A pending Files-rail target must not steal the column an explicit
 		// "Add chat" action computed from the focused tile.
@@ -485,8 +488,8 @@ export function StudySpace() {
 	const onAddChat = useCallback(() => {
 		const current = stateRef.current;
 		const focused = current.focusedTileId ? current.tiles[current.focusedTileId] : undefined;
+		// Empty library: the button stays enabled and the chat is created unplaced.
 		const subjectId = focused?.subjectId ?? library.subjects[0]?.id;
-		if (!subjectId) return; // the toolbar button is disabled when there are no subjects
 		const column = focused
 			? current.columns.find((candidate) => candidate.tileIds.includes(focused.id))
 			: undefined;
@@ -637,7 +640,7 @@ export function StudySpace() {
 		}
 		if (action === "ws-new-chat") {
 			const subjectId = focused ? current.tiles[focused]?.subjectId : library.subjects[0]?.id;
-			if (subjectId) void onOpenChat(subjectId, { newColumn: true, focus: true, ignorePendingColumn: true });
+			void onOpenChat(subjectId, { newColumn: true, focus: true, ignorePendingColumn: true });
 			return;
 		}
 		if (action === "ws-new-note") {

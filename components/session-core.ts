@@ -258,6 +258,8 @@ export interface SessionModelOptions extends SessionModelDeps {
 	initialError?: string;
 	/** One-turn visible-study-space header; travels only in the POST body. */
 	viewContext?: string;
+	/** 01-T146 — ordered subject ids of open non-chat tiles; top-level POST only. */
+	viewSubjects?: string[];
 	/** Fires on every state change (the hook re-renders). */
 	onChange?: () => void;
 	/** The reattach settled terminal (turn-settled): no turn running, the
@@ -271,6 +273,8 @@ export class SessionModel {
 	 * render so a tile's latest context is what the next send carries. Never
 	 * part of ChatInput and never written to the record. */
 	viewContext?: string;
+	/** 01-T146 — per-turn subject scope of this tile's open non-chat tiles. */
+	viewSubjects?: string[];
 	/** Injectable fetch (tests); defaults to the global. */
 	fetch: typeof globalThis.fetch;
 	/** Steers sent but not yet drained (the queued indicator's truth). */
@@ -343,6 +347,7 @@ export class SessionModel {
 		// the next send always carries the tile's current visible files. Never
 		// part of ChatInput and never written to the record.
 		this.viewContext = opts.viewContext;
+		this.viewSubjects = opts.viewSubjects;
 		this.base = copyImmutableData(opts.initialMessages);
 		this.tail = copyImmutableData(this.tail);
 		if (pluginQuestionCallsOf(this.base).some(call => call.status === "answerable" || call.status === "unreadable")) { this.reconciliationValue = "syncing"; this.readyRef = false; }
@@ -569,7 +574,7 @@ export class SessionModel {
 		// The context header rides the POST body's TOP LEVEL only. It is never
 		// part of `input`, never appended to the record, and may change between
 		// turns (two tiles can share one chat with different open files).
-		const body = JSON.stringify({ chatId: this.chatId, input, viewContext: this.viewContext });
+		const body = JSON.stringify({ chatId: this.chatId, input, viewContext: this.viewContext, viewSubjects: this.viewSubjects });
 		const init: RequestInit = {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },

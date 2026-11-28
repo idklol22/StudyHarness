@@ -58,6 +58,9 @@ export interface ChatRecord {
 	/** Where the session lives in the Study library (subject, optional topic) and how it started
 	 * (from scratch, or checking what the learner knows first). Absent on sessions that predate Study. */
 	placement?: ChatPlacement;
+	/** 01-T146 — a Workspace chat picks its subject itself from the open tiles and the
+	 * question; it is never asked to choose one. Absent on all other sessions. */
+	workspace?: boolean;
 	/** Topics the chat covered and files it touched; absent on untagged chats. */
 	tags?: ChatTags;
 	/** The session's plan tree, written by the native plan tools. */
