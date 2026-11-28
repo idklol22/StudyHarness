@@ -21,6 +21,10 @@ export const STUDY_SPACE_STORAGE_KEY = "lh.studyspace.v1";
 
 export type ColumnWidth = "third" | "half" | "twothirds" | "full";
 
+/** T158 — the four screen quarters a window can occupy. `t`/`b` is the
+ *  vertical slot inside a half-width column; `l`/`r` selects the column. */
+export type Quarter = "tl" | "tr" | "bl" | "br";
+
 /** Width as a fraction of the strip's VISIBLE width. `full` may overflow and scroll. */
 export const COLUMN_FRACTIONS: Readonly<Record<ColumnWidth, number>> = {
 	third: 1 / 3,
@@ -141,6 +145,12 @@ export interface StudySpaceState {
 	filesWidth: number;
 	filesCollapsed: boolean;
 	overviewOpen: boolean;
+	/** T158 — fullscreen is a VIEW of one window: no column/tab is removed, so
+	 *  exiting restores the exact layout. Transient; never persisted. */
+	fullscreenTileId?: string | null;
+	/** T158 — the quarter the focused window was last placed in, so
+	 *  Ctrl+Alt+Arrow can move to the adjacent quarter. */
+	quarter?: { tileId: string; quadrant: Quarter } | null;
 }
 
 export interface OpenOpts {
@@ -190,6 +200,23 @@ export type StudySpaceAction =
 	| { type: "toggleFilesCollapsed" }
 	| { type: "setOverview"; open: boolean }
 	| { type: "overviewDrop"; id: string; drop: OverviewDrop }
+	// ---- T158 tiling shortcuts (additive; see the reducer section below) ----
+	/** Move the focused TAB into the neighbouring column's window as a tab. */
+	| { type: "joinNeighbour"; id: string; direction: -1 | 1 }
+	/** Pull the focused tab out into its own column beside its window. */
+	| { type: "splitOut"; id: string }
+	/** Add the focused tab as a separate stacked window above/below. */
+	| { type: "stackFocused"; id: string; edge: "top" | "bottom" }
+	/** Gather every tab on the strip into the focused window. */
+	| { type: "gatherStrip"; id: string }
+	/** Spread all tabs of the focused window into one column each. */
+	| { type: "spreadWindow"; id: string }
+	/** Place the focused window in one quarter of the visible screen. */
+	| { type: "setQuarter"; id: string; quadrant: Quarter }
+	/** Cycle the focused column's width one preset step (1/3 → 1/2 → 2/3 → full). */
+	| { type: "stepColumnWidth"; id: string; direction: -1 | 1 }
+	/** Fullscreen one window (null restores the untouched layout). */
+	| { type: "setFullscreen"; id: string | null }
 	| DropAction;
 
 /** Storage seam — localStorage by default, injectable in tests. */
@@ -1310,6 +1337,126 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 			return { ...state, overviewOpen: action.open };
 		case "overviewDrop":
 			return studySpaceReducer(state, overviewDropAction(state, action.id, action.drop));
+		// ---- T158 — tiling shortcuts. Pure, additive, and layered on the
+		// existing actions: none of them edits a floating or drag branch. ----
+		case "joinNeighbour": {
+			const { id, direction } = action;
+			if (!id || !state.tiles[id] || (direction !== -1 && direction !== 1)) return state;
+			const home = groupFor(state, id);
+			if (!home) return state;
+			const ci = state.columns.indexOf(home.column);
+			const neighbour = state.columns[ci + direction];
+			if (!neighbour || neighbour.groups.length === 0) return state;
+			// Approaching from the left joins the neighbour's LAST window; from
+			// the right, its FIRST. The focused tab alone travels.
+			const target = neighbour.groups[direction < 0 ? neighbour.groups.length - 1 : 0]!;
+			const columns = reconcileHeights(state.columns, pruneEmptyGroups(removeFromLayout(state, id)));
+			const column = columns.find((candidate) => candidate.id === neighbour.id);
+			if (!column) return state;
+			const gi = column.groups.findIndex((group) => group.id === target.id);
+			if (gi < 0) return state;
+			const previous = column.groups[gi]!;
+			const joined: TabGroup = { ...previous, tabIds: [...previous.tabIds, id], activeTabId: id };
+			const next = columns.map((candidate) => candidate.id !== column.id ? candidate : {
+				...candidate,
+				groups: candidate.groups.map((group, index) => index === gi ? joined : group),
+			});
+			return { ...state, columns: next, focusedTileId: id, activeGroupId: joined.id, floating: omitFloating(state.floating, id) };
+		}
+		case "splitOut":
+			return action.id && state.tiles[action.id]
+				? studySpaceReducer(state, { type: "splitTab", id: action.id }) : state;
+		case "stackFocused": {
+			const { id, edge } = action;
+			if (!id || !state.tiles[id] || (edge !== "top" && edge !== "bottom")) return state;
+			const home = groupFor(state, id);
+			if (!home) return state;
+			const gi = home.column.groups.indexOf(home.group);
+			const neighbour = home.column.groups[gi + (edge === "top" ? -1 : 1)];
+			if (neighbour) {
+				const ontoId = neighbour.tabIds.includes(neighbour.activeTabId)
+					? neighbour.activeTabId : neighbour.tabIds[0]!;
+				return ontoId ? studySpaceReducer(state, { type: "stackWindow", id, ontoId, edge }) : state;
+			}
+			// At the column edge: add the new window in the SAME column rather
+			// than delegating to the cross-column `moveWindow` rule.
+			if (home.column.groups.length >= MAX_GROUPS_PER_COLUMN) return state;
+			const tabs = home.group.tabIds.filter((tabId) => Boolean(state.tiles[tabId]));
+			if (!tabs.length) return state;
+			let columns = removeIdsFromLayout(state, tabs);
+			let column = columns.find((candidate) => candidate.id === home.column.id);
+			if (!column) {
+				// The source group was the column's last one: keep the empty
+				// column in place so the new window can stack inside it.
+				column = { ...home.column, groups: [] };
+				columns.splice(state.columns.indexOf(home.column), 0, column);
+			}
+			const group = { ...makeGroup(tabs, nextGroupId(column.groups)), activeTabId: id };
+			const at = edge === "top" ? 0 : column.groups.length;
+			column.groups.splice(at, 0, group);
+			column.heights = splitHeightsAt(column.heights, column.groups.length - 1, at);
+			return {
+				...state,
+				columns: reconcileHeights(state.columns, pruneEmptyGroups(columns)),
+				focusedTileId: id,
+				activeGroupId: group.id,
+			};
+		}
+		case "gatherStrip": {
+			const { id } = action;
+			if (!id || !state.tiles[id]) return state;
+			const home = groupFor(state, id);
+			if (!home) return state;
+			const elsewhere = state.columns.flatMap(columnTileIds).filter((tabId) => tabId !== id);
+			const tabIds = [
+				...home.group.tabIds.filter((tabId) => tabId !== id),
+				id,
+				...elsewhere.filter((tabId) => !home.group.tabIds.includes(tabId)),
+			];
+			const group: TabGroup = { ...home.group, tabIds, activeTabId: id };
+			const column: Column = { ...home.column, groups: [group], split: 0.5, heights: undefined };
+			return {
+				...state,
+				columns: [column],
+				focusedTileId: id,
+				activeGroupId: group.id,
+			};
+		}
+		case "spreadWindow": {
+			const { id } = action;
+			if (!id || !state.tiles[id]) return state;
+			const home = groupFor(state, id);
+			if (!home) return state;
+			let next = state;
+			// Split from the right so the surviving columns keep the group's
+			// original tab order (splitTab inserts immediately after its source).
+			for (const tabId of home.group.tabIds.slice(1).reverse()) {
+				if (next.tiles[tabId]) next = studySpaceReducer(next, { type: "splitTab", id: tabId });
+			}
+			return next;
+		}
+		case "setQuarter":
+			return applyQuarter(state, action.id, action.quadrant);
+		case "stepColumnWidth": {
+			const { id, direction } = action;
+			if (!id || !state.tiles[id] || (direction !== -1 && direction !== 1)) return state;
+			const home = groupFor(state, id);
+			if (!home) return state;
+			const current = COLUMN_CYCLE.indexOf(home.column.width);
+			const width = COLUMN_CYCLE[(current + direction + COLUMN_CYCLE.length) % COLUMN_CYCLE.length]!;
+			return studySpaceReducer(state, { type: "resizeColumn", columnId: home.column.id, width });
+		}
+		case "setFullscreen": {
+			const id = action.id;
+			if (id !== null && (!id || !state.tiles[id])) return state;
+			const nextId = id ?? null;
+			if ((state.fullscreenTileId ?? null) === nextId) return state;
+			return {
+				...state,
+				fullscreenTileId: nextId,
+				...(nextId ? { focusedTileId: nextId } : {}),
+			};
+		}
 		case "drop": {
 			const { source, target } = action;
 			if (target.kind === "none") return state;
@@ -1441,6 +1588,79 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 		default:
 			return state;
 	}
+}
+
+/** T158 — place a whole WINDOW in a screen quarter: a half-width column at
+ *  the left/right edge, with its group at the top/bottom of that column. The
+ *  group (all its tabs) travels as one; heights and widths stay reconciled. */
+function applyQuarter(state: StudySpaceState, id: string, quadrant: Quarter): StudySpaceState {
+	if (!id || !state.tiles[id] || !["tl", "tr", "bl", "br"].includes(quadrant)) return state;
+	const home = groupFor(state, id);
+	if (!home) return state;
+	const left = quadrant === "tl" || quadrant === "bl";
+	const top = quadrant === "tl" || quadrant === "tr";
+	const ci = state.columns.indexOf(home.column);
+	const gi = home.column.groups.indexOf(home.group);
+	const columns = state.columns.map((column) => ({
+		...column,
+		groups: column.groups.slice(),
+		...(column.heights ? { heights: column.heights.slice() } : {}),
+	}));
+	const source = columns[ci]!;
+	const [group] = source.groups.splice(gi, 1);
+	if (!group) return state;
+	let target: Column;
+	let targetIndex: number;
+	if (left) {
+		targetIndex = 0;
+	} else {
+		targetIndex = columns.length;
+	}
+	if (ci === (left ? 0 : state.columns.length - 1)) {
+		// Already at the requested edge: reuse the source column in place.
+		target = source;
+		targetIndex = ci;
+	} else {
+		columns.splice(ci, 1);
+		if (source.groups.length === 0 && columns.length) {
+			target = source;
+		} else {
+			target = makeColumn(nextColumnId(columns), columns);
+		}
+		columns.splice(targetIndex, 0, target);
+	}
+	const at = top ? 0 : target.groups.length;
+	target.groups.splice(at, 0, group);
+	// A quarter is HALF height too: when nothing is stacked in the target
+	// column, borrow one window from the neighbouring column as its partner.
+	if (target.groups.length < 2) {
+		const targetAt = columns.indexOf(target);
+		const otherIndex = columns.findIndex((candidate, index) => index !== targetAt && candidate.groups.length > 0);
+		if (otherIndex >= 0) {
+			const other = columns[otherIndex]!;
+			const [partner] = other.groups.splice(0, 1);
+			if (partner) {
+				target.groups.splice(top ? target.groups.length : 0, 0, partner);
+				if (other.groups.length === 0) columns.splice(otherIndex, 1);
+			}
+		}
+	}
+	const stackAt = target.groups.indexOf(group);
+	target.heights = splitHeightsAt(target.heights, target.groups.length - 1, stackAt);
+	target.split = 0.5;
+	target.width = "half";
+	targetIndex = columns.indexOf(target);
+	// A quarter always has a visible half-width counterpart when one exists.
+	const neighbour = columns[targetIndex + (left ? 1 : -1)];
+	if (neighbour) neighbour.width = "half";
+	const focusInGroup = group.tabIds.includes(state.focusedTileId ?? "") ? state.focusedTileId! : group.activeTabId;
+	return {
+		...state,
+		columns: reconcileHeights(state.columns, pruneEmptyGroups(columns)),
+		focusedTileId: group.tabIds.includes(focusInGroup) ? focusInGroup : id,
+		activeGroupId: group.id,
+		quarter: { tileId: id, quadrant },
+	};
 }
 
 /** When an explicit columnId is supplied, join its last group (or make one). */

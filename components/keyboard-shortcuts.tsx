@@ -29,11 +29,14 @@ import { useRouter } from "next/navigation";
 import {
 	actionForBinding,
 	bindingForAction,
+	bindingForShortcut,
 	eventBinding,
 	formatBinding,
+	isStudySpaceShortcutId,
 	isTypingSurface,
 	kbdEventForAction,
 	KEYBOARD_ACTIONS,
+	STUDY_SPACE_SHORTCUTS,
 	workspaceActionForBinding,
 } from "@/src/core";
 import { pluginQuestionKeySuppressed, composingQuestionKey } from "./plugin-question-keys";
@@ -253,6 +256,20 @@ function CheatSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
 										</kbd>
 									</div>
 								))}
+								{/* T158 — Workspace tiling rows come from the SAME
+								    gallery key map, never a copied list. Legacy rows
+								    above already cover the registry-owned ids. */}
+								{scope === "workspace" && STUDY_SPACE_SHORTCUTS
+									.filter((def) => isStudySpaceShortcutId(def.id))
+									.map((def) => (
+										<div key={def.id} data-testid={`kbd-studyspace-${def.id}`}
+											className="flex items-center justify-between gap-4 text-sm">
+											<span className="text-muted-foreground">{def.label}</span>
+											<kbd className="rounded-md border border-border bg-background px-1.5 py-0.5 font-mono text-xs text-card-foreground">
+												{formatBinding(bindingForShortcut(def.id))}
+											</kbd>
+										</div>
+									))}
 							</div>
 						</div>
 					);

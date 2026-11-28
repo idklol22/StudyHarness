@@ -29,22 +29,27 @@ import {
 	STUDY_SPACE_STORAGE_KEY,
 	studySpaceActionForWorkspace,
 	studySpaceReducer,
+	studySpaceShortcutAction,
+	studySpaceShortcutForBinding,
+	shouldClaimStudySpaceShortcut,
 	visibleContext,
 	workspaceActionForBinding,
 	writeStudySpace,
 	columnTileIds,
+	eventBinding,
 	type AskAboutDetail,
 	type Column,
 	type FileEntry,
 	type KeyAction,
 	type Library,
 	type OpenTileOptions,
+	type ShortcutId,
 	type StudySpaceAction,
 	type StudySpaceApi,
 	type StudySpaceState,
 	type TileRef,
 } from "@/src/core";
-import { FilePlus2Icon, LayoutGridIcon, MessageSquarePlusIcon } from "lucide-react";
+import { FilePlus2Icon, KeyboardIcon, LayoutGridIcon, MessageSquarePlusIcon } from "lucide-react";
 import { useLibrary } from "@/components/study/subject-panel";
 import { useServerEvent } from "@/components/server-events";
 import { clearOpeningPrompt } from "@/components/opening-prompt";
@@ -54,6 +59,7 @@ import { StudySpaceProvider } from "./tile-registry.tsx";
 import { TileStrip } from "./tile-strip.tsx";
 import type { DragDescriptor } from "./tile-strip.tsx";
 import { Overview } from "./overview.tsx";
+import { ShortcutGallery } from "./shortcut-gallery.tsx";
 import "./tiles/placeholder-tile.tsx";
 // T129 — the Markdown note tile replaces the "note" placeholder. Imported last
 // so last-registration-wins hands the kind to this renderer in every bundle.
@@ -102,10 +108,31 @@ export function handleStudySpaceKeyDown(
 	event: KeyboardEvent,
 	current: StudySpaceState,
 	dispatch: (action: StudySpaceAction) => void,
+	options: { galleryOpen?: boolean; onGalleryToggle?: () => void } = {},
 ): void {
 	if (isTypingTarget(event.target)) return;
 	const mod = event.ctrlKey || event.metaKey;
 	const key = event.key.toLowerCase();
+	// T158 — Esc leaves fullscreen; the gallery owns its own Esc when open.
+	if (event.key === "Escape" && current.fullscreenTileId && !options.galleryOpen) {
+		event.preventDefault();
+		event.stopPropagation();
+		dispatch({ type: "setFullscreen", id: null });
+		return;
+	}
+	// The study space CLAIMS its own tiling chords in capture phase, so the
+	// global registry never sees them. Legacy bindings elsewhere stay intact.
+	const shortcutId = studySpaceShortcutForBinding(eventBinding(event));
+	if (shortcutId && shouldClaimStudySpaceShortcut(shortcutId, current)) {
+		event.preventDefault();
+		event.stopPropagation();
+		if (shortcutId === "ws-gallery") options.onGalleryToggle?.();
+		else {
+			const action = studySpaceShortcutAction(shortcutId, current);
+			if (action) dispatch(action);
+		}
+		return;
+	}
 	// While the overview is open, plain arrows walk cards, Enter zooms in and
 	// Delete closes the focused tile. These stay in this ONE capture listener.
 	if (current.overviewOpen && !mod && !event.altKey) {
@@ -193,6 +220,11 @@ export interface StudySpaceViewProps {
 	onDraggingChange: (next: DragDescriptor | null) => void;
 	/** Chat tiles call this with the parent tile id and the captured selection. */
 	onFollowUp?: (parentTileId: string, selection: string) => void;
+	/** T158 — the gallery overlay is view state; the shell owns the toggle. */
+	galleryOpen?: boolean;
+	onGalleryOpenChange?: (open: boolean) => void;
+	/** Clicking a gallery card runs the action on the focused window. */
+	onRunShortcut?: (id: ShortcutId) => void;
 }
 
 /** Pure shell: no hooks, no router, no browser access beyond the strip itself. */
@@ -214,6 +246,9 @@ export function StudySpaceView({
 	onOpenTile,
 	onDispatch,
 	onDraggingChange,
+	galleryOpen = false,
+	onGalleryOpenChange,
+	onRunShortcut,
 }: StudySpaceViewProps) {
 	const api: StudySpaceApi = {
 		tiles: readingOrder(state).map((id) => state.tiles[id]!).filter((tile): tile is TileRef => Boolean(tile)),
@@ -264,8 +299,28 @@ export function StudySpaceView({
 	// The exported view is also used by embedders that do not pass `onAddChat`;
 	// they still get a working button through the existing chat entry point.
 	const chatSubjectId = focused?.subjectId ?? defaultSubjectId ?? library.subjects[0]?.id;
+	// T158 — fullscreen is a VIEW, not a mutation: render only the focused
+	// window's group/column from a copy. Exiting simply drops the copy, so the
+	// original layout (widths, heights, tabs, scroll position) is restored.
+	const fullscreenId = state.fullscreenTileId && state.tiles[state.fullscreenTileId]
+		? state.fullscreenTileId : null;
+	const visibleState: StudySpaceState = fullscreenId
+		? {
+			...state,
+			columns: state.columns
+				.filter((column) => columnTileIds(column).includes(fullscreenId))
+				.map((column) => ({
+					...column,
+					groups: column.groups.filter((group) => group.tabIds.includes(fullscreenId)),
+				})),
+			floating: fullscreenId && state.floating[fullscreenId]
+				? { [fullscreenId]: state.floating[fullscreenId] } : {},
+			overviewOpen: false,
+		}
+		: state;
 	return (
 		<div className={`flex h-dvh min-w-0 flex-col overflow-x-hidden bg-background text-foreground ${styles.shell}`}>
+			{!fullscreenId && (
 			<header className={`h-11 shrink-0 ${styles.header}`}>
 				<h1 className={styles.headerTitle}>Workspace</h1>
 				{chatError && (
@@ -298,6 +353,16 @@ export function StudySpaceView({
 					</button>
 					<button
 						type="button"
+						className={styles.shortcutsButton}
+						aria-label="Shortcuts"
+						title="Shortcuts (Ctrl/⌘ + /)"
+						data-testid="shortcuts-button"
+						onClick={() => onGalleryOpenChange?.(true)}
+					>
+						<KeyboardIcon size={15} aria-hidden="true" />
+					</button>
+					<button
+						type="button"
 						className={styles.overviewButton}
 						aria-label="Overview"
 						title="Overview (Ctrl/⌘+O)"
@@ -307,12 +372,15 @@ export function StudySpaceView({
 					</button>
 				</div>
 			</header>
-			<div className={`flex min-h-0 flex-1 ${styles.body}`}>
-				<FilesPanel library={library} state={filesPanel} onOpenFile={onOpenFile} onOpenChat={onOpenChat} />
+			)}
+			<div className={fullscreenId ? styles.fullscreenBody : `flex min-h-0 flex-1 ${styles.body}`}>
+				{!fullscreenId && (
+					<FilesPanel library={library} state={filesPanel} onOpenFile={onOpenFile} onOpenChat={onOpenChat} />
+				)}
 				<div ref={stripPaneRef} className={styles.stripPane}>
 					<StudySpaceProvider value={api}>
 						<TileStrip
-							state={state}
+							state={visibleState}
 							library={library}
 							pendingColumnId={pendingColumnId}
 							dragging={dragging}
@@ -321,13 +389,22 @@ export function StudySpaceView({
 							onSetState={onSetState}
 							onFocusColumn={onFocusColumn}
 							onDraggingChange={onDraggingChange}
+							onRunShortcut={onRunShortcut}
 						/>
 					</StudySpaceProvider>
-					{state.overviewOpen && (
+					{state.overviewOpen && !fullscreenId && (
 						<Overview state={state} onDispatch={onDispatch} stripPaneRef={stripPaneRef} stripWidth={stripWidth} />
+					)}
+					{fullscreenId && (
+						<button type="button" className={styles.exitFullscreen} data-testid="exit-fullscreen"
+							onClick={() => onDispatch({ type: "setFullscreen", id: null })}>
+							Exit fullscreen
+						</button>
 					)}
 				</div>
 			</div>
+			<ShortcutGallery open={galleryOpen} onClose={() => onGalleryOpenChange?.(false)}
+				onRun={(id) => onRunShortcut?.(id)} />
 		</div>
 	);
 }
@@ -386,6 +463,9 @@ export function StudySpace() {
 	const [filter, setFilter] = useState("");
 	const [dragging, setDragging] = useState<DragDescriptor | null>(null);
 	const [pendingColumnId, setPendingColumnId] = useState<string | null>(null);
+	const [galleryOpen, setGalleryOpen] = useState(false);
+	const galleryOpenRef = useRef(galleryOpen);
+	galleryOpenRef.current = galleryOpen;
 	const [loading, setLoading] = useState(true);
 	const [narrow, setNarrow] = useState(false);
 	const stateRef = useRef(state);
@@ -428,7 +508,10 @@ export function StudySpace() {
 	// bubble listener, so the chords below never reach it. The `?` cheat sheet
 	// and all `ws-*` mod+alt chords stay owned by that global registry.
 	useEffect(() => {
-		const onKeyDown = (event: KeyboardEvent) => handleStudySpaceKeyDown(event, stateRef.current, dispatch);
+		const onKeyDown = (event: KeyboardEvent) => handleStudySpaceKeyDown(event, stateRef.current, dispatch, {
+			galleryOpen: galleryOpenRef.current,
+			onGalleryToggle: () => setGalleryOpen((open) => !open),
+		});
 		window.addEventListener("keydown", onKeyDown, true);
 		return () => window.removeEventListener("keydown", onKeyDown, true);
 	}, [dispatch]);
@@ -742,6 +825,20 @@ export function StudySpace() {
 		};
 	}, []);
 
+	/** T158 — a gallery card click runs the same pure resolution as a chord.
+	 *  Legacy/shell actions still ride the existing window-event seam. */
+	const runShortcut = useCallback((id: ShortcutId) => {
+		if (id === "ws-gallery") {
+			setGalleryOpen(false);
+			return;
+		}
+		const action = studySpaceShortcutAction(id, stateRef.current);
+		if (action) dispatch(action);
+		else if (KEYBOARD_ACTIONS.some((def) => def.id === id && !def.displayOnly)) {
+			window.dispatchEvent(new CustomEvent(kbdEventForAction(id as KeyAction)));
+		}
+	}, [dispatch]);
+
 	const filesPanel: FilesPanelState = {
 		width: state.filesWidth,
 		collapsed: state.filesCollapsed,
@@ -777,6 +874,9 @@ export function StudySpace() {
 			onOpenTile={onOpenTile}
 			onDispatch={dispatch}
 			onDraggingChange={setDragging}
+			galleryOpen={galleryOpen}
+			onGalleryOpenChange={setGalleryOpen}
+			onRunShortcut={runShortcut}
 		/>
 	);
 }

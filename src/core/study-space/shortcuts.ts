@@ -10,6 +10,7 @@ import {
 	COLUMN_MIN_WIDTH,
 	FLOATING_MIN_HEIGHT,
 	FLOATING_MIN_WIDTH,
+	FILES_DEFAULT_WIDTH,
 	clampColumnWidth,
 	SPLIT_MAX,
 	SPLIT_MIN,
@@ -18,11 +19,12 @@ import {
 	type Column,
 	type FloatRect,
 	type FloatingTile,
+	type Quarter,
 	type StudySpaceAction,
 	type StudySpaceState,
 	type TileRef,
 } from "./layout.ts";
-import type { KeyAction } from "../keyboard.ts";
+import { KEYBOARD_ACTIONS, bindingForAction, type KeyAction } from "../keyboard.ts";
 
 /** Every id in the subject-chat workspace family (registry-driven). */
 export type WorkspaceFocusAction =
@@ -439,4 +441,298 @@ export function centeredFloatRect(view: FloatRect, size: { width: number; height
 		width: size.width,
 		height: size.height,
 	};
+}
+
+/* ===========================================================================
+ * T158 — shortcut gallery + tiling chords. ADDITIVE SECTION. Everything above
+ * this line is the T139/T154 mapping and is left untouched, so lanes BO/BP can
+ * merge cleanly. This section is pure: no React, no DOM, no IO at module scope
+ * (the localStorage helpers are guarded and injectable).
+ *
+ * Collision policy: the legacy app registry (src/core/keyboard.ts) keeps its
+ * bindings for other surfaces. The study space CLAIMS its own chords in its
+ * capture-phase listener before that registry sees them, so e.g. Ctrl+Alt+↓
+ * stacks a window here while remaining "restore" everywhere else. Conflict
+ * checks are run over this map AND the app registry when a user rebinds.
+ * =========================================================================== */
+
+/** Ids owned by the study-space gallery (legacy ids live in `KeyAction`). */
+export type StudySpaceShortcutId =
+	| "ws-join-left" | "ws-join-right" | "ws-split-out"
+	| "ws-stack-above" | "ws-stack-below"
+	| "ws-gather" | "ws-spread"
+	| "ws-quarter-1" | "ws-quarter-2" | "ws-quarter-3" | "ws-quarter-4"
+	| "ws-quarter-left" | "ws-quarter-right" | "ws-quarter-up" | "ws-quarter-down"
+	| "ws-width-prev" | "ws-width-next"
+	| "ws-fullscreen" | "ws-gallery"
+	| "ws-toggle-files" | "ws-reset-files-width";
+
+export type ShortcutId = KeyAction | StudySpaceShortcutId;
+
+export const SHORTCUT_GROUPS = ["Tabs", "Windows", "Tiling", "Workflows", "Files", "Chat & notes"] as const;
+export type ShortcutGroup = (typeof SHORTCUT_GROUPS)[number];
+
+/** A tiny box in a 100×100 diagram grid — rendered as a pure CSS box. */
+export interface ShortcutDiagramBox { x: number; y: number; w: number; h: number }
+export interface ShortcutDiagram { before: ShortcutDiagramBox[]; after: ShortcutDiagramBox[] }
+
+export interface StudySpaceShortcutDef {
+	id: ShortcutId;
+	binding: string;
+	label: string;
+	description: string;
+	group: ShortcutGroup;
+	diagram: ShortcutDiagram;
+	/** Id belongs to the global registry; display binding is read from there. */
+	legacy?: boolean;
+	/** The study-space capture listener claims this chord (never reaches the
+	 *  global registry). Legacy rows stay with their existing owner. */
+	claim?: boolean;
+}
+
+const box = (x: number, y: number, w: number, h: number): ShortcutDiagramBox => ({ x, y, w, h });
+const ONE: ShortcutDiagramBox[] = [box(2, 2, 96, 96)];
+const TWO_COLS: ShortcutDiagramBox[] = [box(2, 2, 45, 96), box(53, 2, 45, 96)];
+const TWO_ROWS: ShortcutDiagramBox[] = [box(2, 2, 96, 45), box(2, 53, 96, 45)];
+const QUARTER = (col: 0 | 1, row: 0 | 1): ShortcutDiagramBox[] =>
+	[box(col ? 52 : 2, row ? 52 : 2, 46, 46)];
+
+/** The one source of truth for the gallery, the key map, the cheat sheet and
+ *  conflict detection. Defaults are all distinct inside this map. */
+export const STUDY_SPACE_SHORTCUTS: readonly StudySpaceShortcutDef[] = [
+	// --- Tabs ---
+	{ id: "ws-prev-tab", binding: "alt+bracketleft", label: "Previous tab", description: "Cycle to the tab on the left.", group: "Tabs", legacy: true, diagram: { before: [box(2, 2, 50, 96), box(52, 2, 46, 96)], after: [box(2, 2, 50, 96), box(52, 2, 46, 96)] } },
+	{ id: "ws-next-tab", binding: "alt+bracketright", label: "Next tab", description: "Cycle to the tab on the right.", group: "Tabs", legacy: true, diagram: { before: [box(2, 2, 50, 96), box(52, 2, 46, 96)], after: [box(2, 2, 50, 96), box(52, 2, 46, 96)] } },
+	{ id: "ws-join-left", binding: "mod+alt+shift+arrowleft", label: "Join tab left", description: "Move the focused tab into the window on its left.", group: "Tabs", claim: true, diagram: { before: TWO_COLS, after: [box(2, 2, 96, 96)] } },
+	{ id: "ws-join-right", binding: "mod+alt+shift+arrowright", label: "Join tab right", description: "Move the focused tab into the window on its right.", group: "Tabs", claim: true, diagram: { before: TWO_COLS, after: [box(2, 2, 96, 96)] } },
+	{ id: "ws-split-out", binding: "mod+alt+shift+arrowdown", label: "Split tab out", description: "Pull the focused tab into a new column beside its window.", group: "Tabs", claim: true, diagram: { before: ONE, after: TWO_COLS } },
+	// --- Windows ---
+	{ id: "ws-stack-above", binding: "mod+alt+arrowup", label: "Stack above", description: "Add the focused tab as a window above in this column.", group: "Windows", claim: true, diagram: { before: ONE, after: TWO_ROWS } },
+	{ id: "ws-stack-below", binding: "mod+alt+arrowdown", label: "Stack below", description: "Add the focused tab as a window below in this column.", group: "Windows", claim: true, diagram: { before: ONE, after: TWO_ROWS } },
+	{ id: "ws-gather", binding: "mod+alt+g", label: "Gather all tabs", description: "Collect every tab on the strip into the focused window.", group: "Windows", claim: true, diagram: { before: TWO_COLS, after: ONE } },
+	{ id: "ws-spread", binding: "mod+alt+shift+g", label: "Spread tabs out", description: "Give every tab of the focused window its own column.", group: "Windows", claim: true, diagram: { before: ONE, after: TWO_COLS } },
+	{ id: "ws-fullscreen", binding: "mod+alt+f", label: "Fullscreen window", description: "Fill the Workspace with one window; Esc exits.", group: "Windows", claim: true, diagram: { before: TWO_COLS, after: ONE } },
+	{ id: "ws-close", binding: "mod+alt+w", label: "Close window", description: "Close the focused tab.", group: "Windows", legacy: true, diagram: { before: ONE, after: [] } },
+	// --- Tiling ---
+	{ id: "ws-quarter-1", binding: "mod+alt+1", label: "Top-left quarter", description: "Move the window to the top-left quarter.", group: "Tiling", claim: true, diagram: { before: ONE, after: QUARTER(0, 0) } },
+	{ id: "ws-quarter-2", binding: "mod+alt+2", label: "Top-right quarter", description: "Move the window to the top-right quarter.", group: "Tiling", claim: true, diagram: { before: ONE, after: QUARTER(1, 0) } },
+	{ id: "ws-quarter-3", binding: "mod+alt+3", label: "Bottom-left quarter", description: "Move the window to the bottom-left quarter.", group: "Tiling", claim: true, diagram: { before: ONE, after: QUARTER(0, 1) } },
+	{ id: "ws-quarter-4", binding: "mod+alt+4", label: "Bottom-right quarter", description: "Move the window to the bottom-right quarter.", group: "Tiling", claim: true, diagram: { before: ONE, after: QUARTER(1, 1) } },
+	{ id: "ws-quarter-left", binding: "mod+alt+arrowleft", label: "Quarter left", description: "Move a quartered window to the adjacent left quarter.", group: "Tiling", claim: true, diagram: { before: QUARTER(1, 0), after: QUARTER(0, 0) } },
+	{ id: "ws-quarter-right", binding: "mod+alt+arrowright", label: "Quarter right", description: "Move a quartered window to the adjacent right quarter.", group: "Tiling", claim: true, diagram: { before: QUARTER(0, 0), after: QUARTER(1, 0) } },
+	{ id: "ws-quarter-up", binding: "mod+alt+shift+pageup", label: "Quarter up", description: "Move a quartered window to the quarter above.", group: "Tiling", claim: true, diagram: { before: QUARTER(0, 1), after: QUARTER(0, 0) } },
+	{ id: "ws-quarter-down", binding: "mod+alt+shift+pagedown", label: "Quarter down", description: "Move a quartered window to the quarter below.", group: "Tiling", claim: true, diagram: { before: QUARTER(0, 0), after: QUARTER(0, 1) } },
+	{ id: "ws-width-prev", binding: "mod+alt+bracketleft", label: "Narrower column", description: "Cycle the column width back: full → 2/3 → 1/2 → 1/3.", group: "Tiling", claim: true, diagram: { before: [box(2, 2, 90, 96)], after: [box(2, 2, 55, 96), box(60, 2, 38, 96)] } },
+	{ id: "ws-width-next", binding: "mod+alt+bracketright", label: "Wider column", description: "Cycle the column width forward: 1/3 → 1/2 → 2/3 → full.", group: "Tiling", claim: true, diagram: { before: [box(2, 2, 40, 96), box(46, 2, 52, 96)], after: [box(2, 2, 70, 96), box(76, 2, 22, 96)] } },
+	{ id: "ws-overview", binding: "mod+alt+o", label: "Overview", description: "Show every window as a zoomed-out card.", group: "Tiling", legacy: true, diagram: { before: TWO_COLS, after: [box(2, 30, 28, 40), box(36, 30, 28, 40), box(70, 30, 28, 40)] } },
+	// --- Workflows ---
+	{ id: "ws-gallery", binding: "mod+/", label: "Shortcut gallery", description: "Open this searchable gallery of all shortcuts.", group: "Workflows", claim: true, diagram: { before: ONE, after: [box(8, 8, 84, 84)] } },
+	{ id: "ws-move-up", binding: "mod+shift+arrowup", label: "Move window up", description: "Trade places with the window above.", group: "Workflows", legacy: true, diagram: { before: TWO_ROWS, after: TWO_ROWS } },
+	{ id: "ws-move-down", binding: "mod+shift+arrowdown", label: "Move window down", description: "Trade places with the window below.", group: "Workflows", legacy: true, diagram: { before: TWO_ROWS, after: TWO_ROWS } },
+	{ id: "ws-focus-prev-window", binding: "alt+arrowup", label: "Focus window above", description: "Focus the stacked window above.", group: "Workflows", legacy: true, diagram: { before: TWO_ROWS, after: TWO_ROWS } },
+	{ id: "ws-focus-next-window", binding: "alt+arrowdown", label: "Focus window below", description: "Focus the stacked window below.", group: "Workflows", legacy: true, diagram: { before: TWO_ROWS, after: TWO_ROWS } },
+	// --- Files ---
+	{ id: "ws-toggle-files", binding: "mod+alt+shift+e", label: "Toggle Files panel", description: "Hide or reveal the files rail.", group: "Files", claim: true, diagram: { before: [box(2, 2, 25, 96), box(31, 2, 67, 96)], after: ONE } },
+	{ id: "ws-reset-files-width", binding: "mod+alt+shift+0", label: "Reset Files width", description: "Restore the default files-rail width.", group: "Files", claim: true, diagram: { before: [box(2, 2, 38, 96), box(44, 2, 54, 96)], after: [box(2, 2, 30, 96), box(36, 2, 62, 96)] } },
+	// --- Chat & notes ---
+	{ id: "ws-new-chat", binding: "mod+alt+n", label: "New chat tile", description: "Open a new chat beside the focused window.", group: "Chat & notes", legacy: true, diagram: { before: ONE, after: TWO_COLS } },
+	{ id: "ws-new-note", binding: "mod+shift+n", label: "New note tile", description: "Open a blank note in the Workspace.", group: "Chat & notes", legacy: true, diagram: { before: ONE, after: TWO_COLS } },
+];
+
+/** Printed-character aliases accepted for rebinding/input events. */
+function normalizeShortcutBinding(binding: string): string {
+	const canonical = binding.replace(/(^|\+)([[\]])/g, (_w, sep: string, key: string) =>
+		`${sep}${key === "[" ? "bracketleft" : "bracketright"}`);
+	return canonical === "mod+slash" ? "mod+/" : canonical;
+}
+
+/** Persisted overrides ({actionId: binding}) under `lh.studyspace.keys`. */
+export type StudySpaceShortcutOverrides = Partial<Record<ShortcutId, string>>;
+export const STUDY_SPACE_KEYS_STORAGE = "lh.studyspace.keys";
+export const STUDY_SPACE_KEYS_CHANGED_EVENT = "lh:studyspace-keys-changed";
+
+type KeyStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+function shortcutStorage(storage?: KeyStorage | null): KeyStorage | null {
+	if (storage) return storage;
+	if (typeof window === "undefined") return null;
+	try {
+		return window.localStorage as unknown as KeyStorage;
+	} catch {
+		return null;
+	}
+}
+
+export function loadShortcutOverrides(storage?: KeyStorage | null): StudySpaceShortcutOverrides {
+	const source = shortcutStorage(storage);
+	if (!source) return {};
+	try {
+		const raw = source.getItem(STUDY_SPACE_KEYS_STORAGE);
+		if (!raw) return {};
+		const parsed = JSON.parse(raw) as StudySpaceShortcutOverrides;
+		return parsed && typeof parsed === "object" ? parsed : {};
+	} catch {
+		return {};
+	}
+}
+
+export function saveShortcutOverrides(overrides: StudySpaceShortcutOverrides, storage?: KeyStorage | null): void {
+	const target = shortcutStorage(storage);
+	if (!target) return;
+	try {
+		if (Object.keys(overrides).length) target.setItem(STUDY_SPACE_KEYS_STORAGE, JSON.stringify(overrides));
+		else target.removeItem(STUDY_SPACE_KEYS_STORAGE);
+	} catch {
+		/* storage unavailable = defaults keep working */
+	}
+	if (!storage && typeof window !== "undefined") {
+		window.dispatchEvent?.(new window.Event(STUDY_SPACE_KEYS_CHANGED_EVENT));
+	}
+}
+
+export function resetShortcutOverrides(storage?: KeyStorage | null): void {
+	saveShortcutOverrides({}, storage);
+}
+
+/** Effective binding for one gallery card (override-aware, legacy rows read
+ *  the app registry so the cheat sheet and gallery never drift). */
+export function bindingForShortcut(id: ShortcutId, overrides: StudySpaceShortcutOverrides = loadShortcutOverrides()): string {
+	const def = STUDY_SPACE_SHORTCUTS.find((candidate) => candidate.id === id);
+	if (!def) return "";
+	if (def.legacy) return bindingForAction(id as KeyAction) || def.binding;
+	return overrides[id] ?? def.binding;
+}
+
+/** Which card a normalized combo fires. */
+export function studySpaceShortcutForBinding(binding: string, overrides: StudySpaceShortcutOverrides = loadShortcutOverrides()): ShortcutId | undefined {
+	const normalized = normalizeShortcutBinding(binding);
+	for (const def of STUDY_SPACE_SHORTCUTS) {
+		if (normalizeShortcutBinding(bindingForShortcut(def.id, overrides)) === normalized) return def.id;
+	}
+	return undefined;
+}
+
+/** Other gallery cards using a combo — used by "Change" to warn before saving. */
+export function shortcutConflicts(
+	binding: string, ignore?: ShortcutId, overrides: StudySpaceShortcutOverrides = loadShortcutOverrides(),
+): ShortcutId[] {
+	const normalized = normalizeShortcutBinding(binding);
+	return STUDY_SPACE_SHORTCUTS
+		.filter((def) => def.id !== ignore && normalizeShortcutBinding(bindingForShortcut(def.id, overrides)) === normalized)
+		.map((def) => def.id);
+}
+
+/** Other APP-REGISTRY actions using a combo (legacy rows exempt themselves). */
+export function appShortcutConflicts(binding: string, ignore?: ShortcutId): KeyAction[] {
+	const normalized = normalizeShortcutBinding(binding);
+	return KEYBOARD_ACTIONS
+		.filter((def) => !def.displayOnly && def.id !== ignore
+			&& normalizeShortcutBinding(bindingForAction(def.id)) === normalized)
+		.map((def) => def.id);
+}
+
+export function isStudySpaceShortcutId(id: ShortcutId): id is StudySpaceShortcutId {
+	return STUDY_SPACE_SHORTCUTS.some((def) => def.id === id && !def.legacy);
+}
+
+export function shouldClaimStudySpaceShortcut(id: ShortcutId, state: StudySpaceState): boolean {
+	const def = STUDY_SPACE_SHORTCUTS.find((candidate) => candidate.id === id);
+	if (!def?.claim) return false;
+	// Left/right only mean "quarter move" while a window is actually quartered;
+	// otherwise they stay with the legacy snap handlers.
+	if (id === "ws-quarter-left" || id === "ws-quarter-right") {
+		return Boolean(state.focusedTileId && state.quarter?.tileId === state.focusedTileId);
+	}
+	return true;
+}
+
+/* ---- Pure action factories: shortcuts.ts → reducer ---- */
+
+export function joinNeighbourAction(state: StudySpaceState, direction: -1 | 1): StudySpaceAction | null {
+	const id = state.focusedTileId;
+	return id && state.tiles[id] && !state.floating[id]
+		? { type: "joinNeighbour", id, direction } : null;
+}
+
+export function splitOutAction(state: StudySpaceState): StudySpaceAction | null {
+	const id = state.focusedTileId;
+	return id && state.tiles[id] && !state.floating[id] ? { type: "splitOut", id } : null;
+}
+
+export function stackFocusedAction(state: StudySpaceState, edge: "top" | "bottom"): StudySpaceAction | null {
+	const id = state.focusedTileId;
+	return id && state.tiles[id] && !state.floating[id] ? { type: "stackFocused", id, edge } : null;
+}
+
+export function gatherAction(state: StudySpaceState): StudySpaceAction | null {
+	const id = state.focusedTileId;
+	return id && state.tiles[id] && !state.floating[id] ? { type: "gatherStrip", id } : null;
+}
+
+export function spreadAction(state: StudySpaceState): StudySpaceAction | null {
+	const id = state.focusedTileId;
+	return id && state.tiles[id] && !state.floating[id] ? { type: "spreadWindow", id } : null;
+}
+
+export function quarterAction(state: StudySpaceState, quadrant: Quarter): StudySpaceAction | null {
+	const id = state.focusedTileId;
+	return id && state.tiles[id] && !state.floating[id] ? { type: "setQuarter", id, quadrant } : null;
+}
+
+export function quarterMoveAction(state: StudySpaceState, direction: -1 | 1 | "up" | "down"): StudySpaceAction | null {
+	const id = state.focusedTileId;
+	if (!id || !state.tiles[id] || state.floating[id]) return null;
+	const quadrant = state.quarter?.tileId === id ? state.quarter.quadrant : "tl";
+	// Quadrant ids are row-first ("tl", "tr", "bl", "br").
+	const row = quadrant[0] === "t" ? "t" : "b";
+	const side = quadrant[1] === "l" ? "l" : "r";
+	const nextSide = direction === -1 ? "l" : direction === 1 ? "r" : side;
+	const nextRow = direction === "up" ? "t" : direction === "down" ? "b" : row;
+	return { type: "setQuarter", id, quadrant: `${nextRow}${nextSide}` as Quarter };
+}
+
+export function widthStepAction(state: StudySpaceState, direction: -1 | 1): StudySpaceAction | null {
+	const id = state.focusedTileId;
+	return id && state.tiles[id] && !state.floating[id] ? { type: "stepColumnWidth", id, direction } : null;
+}
+
+export function fullscreenAction(state: StudySpaceState): StudySpaceAction | null {
+	if (state.fullscreenTileId) return { type: "setFullscreen", id: null };
+	const id = state.focusedTileId;
+	return id && state.tiles[id] ? { type: "setFullscreen", id } : null;
+}
+
+/** The single resolution used by the gallery, the capture listener and tests. */
+export function studySpaceShortcutAction(
+	id: ShortcutId, state: StudySpaceState,
+): StudySpaceAction | null {
+	switch (id) {
+		case "ws-join-left": return joinNeighbourAction(state, -1);
+		case "ws-join-right": return joinNeighbourAction(state, 1);
+		case "ws-split-out": return splitOutAction(state);
+		// Ctrl+Alt+↑/↓ stack normally, but once the focused window is in a
+		// quarter they move it to the adjacent vertical quarter instead.
+		case "ws-stack-above":
+			return state.quarter?.tileId === state.focusedTileId
+				? quarterMoveAction(state, "up") : stackFocusedAction(state, "top");
+		case "ws-stack-below":
+			return state.quarter?.tileId === state.focusedTileId
+				? quarterMoveAction(state, "down") : stackFocusedAction(state, "bottom");
+		case "ws-gather": return gatherAction(state);
+		case "ws-spread": return spreadAction(state);
+		case "ws-quarter-1": return quarterAction(state, "tl");
+		case "ws-quarter-2": return quarterAction(state, "tr");
+		case "ws-quarter-3": return quarterAction(state, "bl");
+		case "ws-quarter-4": return quarterAction(state, "br");
+		case "ws-quarter-left": return quarterMoveAction(state, -1);
+		case "ws-quarter-right": return quarterMoveAction(state, 1);
+		case "ws-quarter-up": return quarterMoveAction(state, "up");
+		case "ws-quarter-down": return quarterMoveAction(state, "down");
+		case "ws-width-prev": return widthStepAction(state, -1);
+		case "ws-width-next": return widthStepAction(state, 1);
+		case "ws-fullscreen": return fullscreenAction(state);
+		case "ws-toggle-files": return { type: "toggleFilesCollapsed" };
+		case "ws-reset-files-width": return { type: "setFilesWidth", width: FILES_DEFAULT_WIDTH };
+		case "ws-gallery": return null; // UI overlay, not a reducer action
+		default: return studySpaceActionForWorkspace(id as KeyAction, state);
+	}
 }

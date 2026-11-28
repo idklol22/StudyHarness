@@ -22,7 +22,7 @@ import {
 	PresentationIcon,
 	XIcon,
 } from "lucide-react";
-import type { FloatEdge, Library, OpenTileOptions, Subject, TileComponentProps, TileKind, TileRef } from "@/src/core";
+import type { FloatEdge, Library, OpenTileOptions, ShortcutId, Subject, TileComponentProps, TileKind, TileRef } from "@/src/core";
 import { tileComponent } from "./tile-registry.tsx";
 import styles from "./study-space.module.css";
 
@@ -65,6 +65,8 @@ export interface TileWindowProps {
 	onCycleWidth: () => void;
 	onMoveNewColumn: () => void;
 	onStackPrevious: () => void;
+	/** T158 — every tiling shortcut also has a ⋯ menu item. */
+	onRunShortcut?: (id: ShortcutId) => void;
 	onSetState: (id: string, partial: Record<string, unknown>) => void;
 	onOpenTile: (ref: TileRef, opts?: OpenTileOptions) => void;
 	onTitlePointerDown?: (event: ReactPointerEvent<HTMLDivElement>, id: string) => void;
@@ -110,6 +112,25 @@ const MENU_ITEMS = [
 	{ label: "Stack below previous window", action: "stack" },
 	{ label: "Cycle width", action: "width" },
 	{ label: "Close", action: "close" },
+	// T158 — one menu item per tiling shortcut (same ids as the gallery).
+	{ label: "Join tab left", action: "shortcut", id: "ws-join-left" },
+	{ label: "Join tab right", action: "shortcut", id: "ws-join-right" },
+	{ label: "Split tab out", action: "shortcut", id: "ws-split-out" },
+	{ label: "Stack above", action: "shortcut", id: "ws-stack-above" },
+	{ label: "Stack below", action: "shortcut", id: "ws-stack-below" },
+	{ label: "Gather all tabs", action: "shortcut", id: "ws-gather" },
+	{ label: "Spread tabs out", action: "shortcut", id: "ws-spread" },
+	{ label: "Top-left quarter", action: "shortcut", id: "ws-quarter-1" },
+	{ label: "Top-right quarter", action: "shortcut", id: "ws-quarter-2" },
+	{ label: "Bottom-left quarter", action: "shortcut", id: "ws-quarter-3" },
+	{ label: "Bottom-right quarter", action: "shortcut", id: "ws-quarter-4" },
+	{ label: "Quarter left", action: "shortcut", id: "ws-quarter-left" },
+	{ label: "Quarter right", action: "shortcut", id: "ws-quarter-right" },
+	{ label: "Quarter up", action: "shortcut", id: "ws-quarter-up" },
+	{ label: "Quarter down", action: "shortcut", id: "ws-quarter-down" },
+	{ label: "Narrower column", action: "shortcut", id: "ws-width-prev" },
+	{ label: "Wider column", action: "shortcut", id: "ws-width-next" },
+	{ label: "Fullscreen window", action: "shortcut", id: "ws-fullscreen" },
 ] as const;
 
 /** One Chrome-style tab: icon + truncated title + close ×, with middle-click
@@ -229,7 +250,7 @@ export function TileWindow({
 	tile, focused, subject, library, tabs, activeTabId, groupId,
 	onSetActiveTab, onCloseTab, onTabFloat, onTabDockOn,
 	onWorkspaceTabDown, onWorkspaceWindowDown, nativeDrag,
-	onFocus, onClose, onCycleWidth, onMoveNewColumn, onStackPrevious,
+	onFocus, onClose, onCycleWidth, onMoveNewColumn, onStackPrevious, onRunShortcut,
 	onSetState, onOpenTile,
 	onTitlePointerDown, onTitlePointerMove, onTitlePointerUp,
 	floating, onFloat, onDock, onRaise,
@@ -295,11 +316,12 @@ export function TileWindow({
 		...(subject ? { subject } : {}),
 	};
 
-	const runMenu = (action: (typeof MENU_ITEMS)[number]["action"]) => {
+	const runMenu = (item: (typeof MENU_ITEMS)[number]) => {
 		setMenuOpen(false);
-		if (action === "new") onMoveNewColumn();
-		else if (action === "stack") onStackPrevious();
-		else if (action === "width") onCycleWidth();
+		if (item.action === "shortcut") onRunShortcut?.(item.id);
+		else if (item.action === "new") onMoveNewColumn();
+		else if (item.action === "stack") onStackPrevious();
+		else if (item.action === "width") onCycleWidth();
 		else onClose();
 	};
 
@@ -432,11 +454,11 @@ export function TileWindow({
 						<div className={styles.menu} role="menu" aria-label="Tile options">
 							{MENU_ITEMS.map((item) => (
 								<button
-									key={item.action}
+									key={"id" in item ? item.id : item.label}
 									type="button"
 									role="menuitem"
 									className={styles.menuItem}
-									onClick={() => runMenu(item.action)}
+									onClick={() => runMenu(item)}
 								>
 									{item.label}
 								</button>

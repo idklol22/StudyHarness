@@ -41,6 +41,7 @@ import {
 	type FloatEdge as CoreFloatEdge,
 	type FloatingTile,
 	type OpenTileOptions,
+	type ShortcutId,
 	type StudySpaceAction,
 	type StudySpaceState,
 	type TileRef,
@@ -79,6 +80,8 @@ export interface TileStripProps {
 	 *  itself from `clientWidth` (falling back to 1200). Tests inject this seam
 	 *  because linkedom reports `clientWidth === 0`. */
 	stripWidth?: number;
+	/** T158 — the window ⋯ menu runs gallery shortcuts on this tile. */
+	onRunShortcut?: (id: ShortcutId) => void;
 }
 
 interface PanGesture { x: number; scrollLeft: number }
@@ -140,6 +143,7 @@ interface ResizeGesture {
  * bottom-right resize grip, edge snap on drop, double-click to re-dock. */
 function FloatingWindow({
 	tile, entry, tiles, columns, focused, subject, library, onDispatch, onSetState, onOpenTile, onDockTabOn, stripRef,
+	onRunShortcut,
 }: {
 	tile: TileRef;
 	entry: FloatingTile;
@@ -153,6 +157,7 @@ function FloatingWindow({
 	onOpenTile: (ref: TileRef, opts?: OpenTileOptions) => void;
 	onDockTabOn: (draggedId: string, ontoId: string) => void;
 	stripRef: React.RefObject<HTMLElement | null>;
+	onRunShortcut?: (id: ShortcutId) => void;
 }) {
 	const initial = (): FloatRect => ({ x: entry.x, y: entry.y, width: entry.width, height: entry.height });
 	const [frame, setFrame] = useState<FloatRect>(initial);
@@ -347,6 +352,7 @@ function FloatingWindow({
 				onCycleWidth={() => undefined}
 				onMoveNewColumn={() => undefined}
 				onStackPrevious={() => undefined}
+				onRunShortcut={onRunShortcut}
 				onSetState={onSetState}
 				onOpenTile={onOpenTile}
 				onTitlePointerDown={onTitleDown}
@@ -425,7 +431,7 @@ function frameFromDrag(rect: Rect, start: { x: number; y: number }, point: { x: 
 
 export function TileStrip({
 	state, onDispatch, library, onSetState,
-	stripWidth: measuredWidth,
+	stripWidth: measuredWidth, onRunShortcut,
 }: TileStripProps) {
 	const [internalWidth, setInternalWidth] = useState(FALLBACK_STRIP_WIDTH);
 	// A supplied width is the test seam (and lets the shell share one measure);
@@ -806,6 +812,7 @@ export function TileStrip({
 													const action = stackBelowPreviousAction(state, activeTile.id);
 													if (action) onDispatch(action);
 												}}
+												onRunShortcut={onRunShortcut}
 												onSetState={onSetState}
 												onOpenTile={openFromRenderer}
 											/>
@@ -861,6 +868,7 @@ export function TileStrip({
 						onSetState={onSetState}
 						onOpenTile={openFromRenderer}
 						stripRef={stripRef}
+						onRunShortcut={onRunShortcut}
 					/>
 				);
 			})}
