@@ -46,6 +46,10 @@ function fixture() {
 	const globals: Record<string, unknown> = {
 		React, window: dom.window, document: dom.document, navigator: dom.window.navigator,
 		HTMLElement: dom.window.HTMLElement, Element: dom.window.Element, Node: dom.window.Node,
+		// FIX D — the extra pane rows leave HostDialog cleanup running after
+		// this fixture is restored; it must create linkedom events, not Node's
+		// native Event (whose eventPhase is read-only).
+		Event: dom.window.Event,
 		MutationObserver: dom.window.MutationObserver, CustomEvent: dom.window.CustomEvent,
 		getComputedStyle: style, IS_REACT_ACT_ENVIRONMENT: true,
 	};

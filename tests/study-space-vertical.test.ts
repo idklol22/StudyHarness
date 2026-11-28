@@ -217,8 +217,8 @@ describe("T154 — shortcut map and cheat-sheet registry", () => {
 		const bindings: Record<string, string> = {
 			"ws-move-up": "mod+shift+arrowup",
 			"ws-move-down": "mod+shift+arrowdown",
-			"ws-focus-prev-window": "alt+arrowup",
-			"ws-focus-next-window": "alt+arrowdown",
+			"ws-focus-prev-window": "alt+shift+arrowup",
+			"ws-focus-next-window": "alt+shift+arrowdown",
 		};
 		for (const [id, binding] of Object.entries(bindings)) {
 			const def = KEYBOARD_ACTIONS.find((entry) => entry.id === id);

@@ -277,13 +277,17 @@ describe("registry parity", () => {
 				{ id: "g-2", tabIds: ["b", "c"], activeTabId: "b" },
 			],
 		}], [tile("a"), tile("b"), tile("c")], "b");
+		const shellOnly = new Set([
+			"ws-new-chat", "ws-new-note", // async shell flows
+			"ws-scale-up", "ws-scale-down", // capture handler dispatches Agent C's action
+			"ws-pane-move-left", "ws-pane-move-right", "ws-pane-move-up", "ws-pane-move-down",
+		]);
 		for (const def of KEYBOARD_ACTIONS) {
 			if (def.scope !== "workspace" || def.displayOnly) continue;
 			const result = studySpaceActionForWorkspace(def.id, s);
-			// `ws-toggle-float` belongs to the older subject-chat workspace
-			// surface, not the study space: floating is gone here.
-			if (def.id === "ws-new-chat" || def.id === "ws-new-note" || def.id === "ws-toggle-float"
-				|| def.id.startsWith("ws-scroll-")) {
+			// Paging is owned by the DOM effect; the pane chords are claimed
+			// in capture phase and never reach the bubble listener.
+			if (shellOnly.has(def.id) || def.id.startsWith("ws-scroll-")) {
 				assert.equal(result, null, def.id);
 			} else if (/^ws-focus-[4-9]$/.test(def.id)) {
 				assert.equal(result, null, `${def.id} is out of range for three tiles`);
@@ -291,5 +295,10 @@ describe("registry parity", () => {
 				assert.notEqual(result, null, `${def.id} must map to an action`);
 			}
 		}
+		// FIX D — the dead float chord is now a live fullscreen toggle in the
+		// study space (floating was removed in T155).
+		assert.deepEqual(studySpaceActionForWorkspace("ws-toggle-float", s), { type: "setFullscreen", id: "b" });
+		assert.deepEqual(studySpaceActionForWorkspace("ws-row-move-up", s), { type: "moveFocusedTileRow", direction: -1 });
+		assert.deepEqual(studySpaceActionForWorkspace("ws-row-move-down", s), { type: "moveFocusedTileRow", direction: 1 });
 	});
 });

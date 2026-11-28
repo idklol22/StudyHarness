@@ -59,13 +59,24 @@ describe("keyboard rebind shares layout normalization with dispatch", () => {
 	it("captures a Russian modified key as an ordinary binding and resets it normally", async () => {
 		const host = await mount();
 		await click(host, "kbd-rebind-find");
-		const event = await press({ key: "л", code: "KeyK", ctrlKey: true, shiftKey: true });
+		// KeyL (not KeyK): Mod+Shift+K is the model picker's binding, so the
+		// new conflict check refuses it. KeyL is free and still proves the
+		// non-Latin physical-key fallback.
+		const event = await press({ key: "д", code: "KeyL", ctrlKey: true, shiftKey: true });
 		assert.equal(event.defaultPrevented, true, "capture must not type the layout character");
-		assert.deepEqual(loadOverrides(), { find: "mod+shift+k" });
-		assert.equal(actionForBinding(binding({ key: "K", code: "KeyK", metaKey: true, shiftKey: true })), "find");
+		assert.deepEqual(loadOverrides(), { find: "mod+shift+l" });
+		assert.equal(actionForBinding(binding({ key: "L", code: "KeyL", metaKey: true, shiftKey: true })), "find");
 		await click(host, "kbd-reset-find");
 		assert.deepEqual(loadOverrides(), {});
 		assert.equal(actionForBinding("mod+f"), "find");
+	});
+
+	it("refuses a rebind that shadows another action", async () => {
+		const host = await mount();
+		await click(host, "kbd-rebind-find");
+		await press({ key: "K", code: "KeyK", ctrlKey: true, shiftKey: true });
+		assert.deepEqual(loadOverrides(), {}, "the model-picker chord is not stolen");
+		assert.match(host.textContent ?? "", /Model selector/);
 	});
 
 	it("captures Alt/Option physical fallback and matches another non-ASCII layout", async () => {
