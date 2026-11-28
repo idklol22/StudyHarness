@@ -4,13 +4,14 @@
  * the action TYPES back from `layout.ts`), so the reducer dependency is
  * one-way and there is no runtime cycle.
  *
- * The component renders column cards from `overviewBoxes()` and hit-tests a
+ * The component renders group cards from `overviewBoxes()` and hit-tests a
  * pointer with `overviewTarget()` against those same boxes — one layout rule
- * for both drawing and dropping.
+ * for both drawing and dropping. A group card carries all of its tab ids; a
+ * drop onto one of them joins that group.
  */
 import {
 	COLUMN_FRACTIONS,
-	stackInsertIndex,
+	columnTileIds,
 	type Column,
 	type StudySpaceAction,
 	type StudySpaceState,
@@ -24,17 +25,21 @@ export interface Rect {
 	h: number;
 }
 
-/** One rendered column card, plus its tiles, in left-to-right / top-to-bottom order. */
+/** One rendered group card, plus its tabs, in left-to-right / top-to-bottom order. */
 export interface OverviewColumnBox {
 	columnId: string;
+	/** The group this card represents (one card per group, not per column). */
+	groupId: string;
 	x: number;
 	w: number;
+	tabs: Array<{ tileId: string; y: number; h: number }>;
+	/** Retained alias so older callers/tests that read `.tiles` keep working. */
 	tiles: Array<{ tileId: string; y: number; h: number }>;
 }
 
-/** What the pointer hovers in the overview: a tile band, a column edge, or empty space. */
+/** What the pointer hovers in the overview: a tab band, a column edge, or empty space. */
 export type OverviewDrop =
-	| { type: "tile"; columnId: string; tileId: string; edge: "before" | "after" }
+	| { type: "tile"; columnId: string; groupId: string; tileId: string; edge: "before" | "after" }
 	| { type: "column-edge"; index: number }
 	| { type: "empty" };
 
@@ -54,8 +59,8 @@ export function overviewScale(contentWidth: number, viewportWidth: number): numb
  * Resolve a point against the cards produced by `overviewBoxes()`, in the
  * same coordinate space (before the component's CSS scale transform).
  *
- * Order matters: a tile's middle 70% wins over everything, column edge zones
- * win over the outer 15% of a tile band, and anything else is empty space.
+ * Order matters: a tab's middle 70% wins over everything, column edge zones
+ * win over the outer 15% of a tab band, and anything else is empty space.
  * The virtual edge after the last column is a valid insertion slot.
  */
 export function overviewTarget(
@@ -66,7 +71,7 @@ export function overviewTarget(
 	if (!point || !FINITE(point.x) || !FINITE(point.y) || !boxes) return { type: "empty" };
 
 	// 1. Column edges: left edge of every column plus the virtual right edge
-	//    after the last one. They take precedence over tile bands at boundaries.
+	//    after the last one. They take precedence over tab bands at boundaries.
 	const zone = Math.min(16, FINITE(gapPx) && gapPx > 0 ? gapPx : 12);
 	for (let i = 0; i < boxes.length; i++) {
 		const box = boxes[i]!;
@@ -77,36 +82,19 @@ export function overviewTarget(
 		}
 	}
 
-	// 2. Tile bands: middle 70% of the width, whole tile height.
+	// 2. Tab bands: middle 70% of the width, whole tab height.
 	for (const box of boxes) {
-		for (const tile of box.tiles) {
-			if (!FINITE(tile.y) || !FINITE(tile.h) || !FINITE(box.x) || !FINITE(box.w)) continue;
+		for (const tab of box.tabs) {
+			if (!FINITE(tab.y) || !FINITE(tab.h) || !FINITE(box.x) || !FINITE(box.w)) continue;
 			const left = box.x + box.w * 0.15;
 			const right = box.x + box.w * 0.85;
-			if (point.x >= left && point.x <= right && point.y >= tile.y && point.y <= tile.y + tile.h) {
+			if (point.x >= left && point.x <= right && point.y >= tab.y && point.y <= tab.y + tab.h) {
 				return {
 					type: "tile",
 					columnId: box.columnId,
-					tileId: tile.tileId,
-					edge: point.y < tile.y + tile.h / 2 ? "before" : "after",
-				};
-			}
-		}
-	}
-
-	// 2. Tile bands: middle 70% of the width, whole tile height. Checked only
-	//    after the edge zones so a boundary point always lands on an edge.
-	for (const box of boxes) {
-		for (const tile of box.tiles) {
-			if (!FINITE(tile.y) || !FINITE(tile.h) || !FINITE(box.x) || !FINITE(box.w)) continue;
-			const left = box.x + box.w * 0.15;
-			const right = box.x + box.w * 0.85;
-			if (point.x >= left && point.x <= right && point.y >= tile.y && point.y <= tile.y + tile.h) {
-				return {
-					type: "tile",
-					columnId: box.columnId,
-					tileId: tile.tileId,
-					edge: point.y < tile.y + tile.h / 2 ? "before" : "after",
+					groupId: box.groupId,
+					tileId: tab.tileId,
+					edge: point.y < tab.y + tab.h / 2 ? "before" : "after",
 				};
 			}
 		}
@@ -116,10 +104,11 @@ export function overviewTarget(
 }
 
 /**
- * Deterministic, non-overlapping layout of columns and tiles. Column widths
- * come from COLUMN_FRACTIONS times a reference tile width (min 120), tiles
- * split a reference height evenly (at least ~90px each), and boxes start at
- * x/y = 0 with a `gap` between columns. When `widths` is supplied (the strip's
+ * Deterministic, non-overlapping layout of columns and groups. Column widths
+ * come from COLUMN_FRACTIONS times a reference tile width (min 120); each
+ * column's groups split a reference height evenly (at least ~90px each), and
+ * each group's tabs are listed inside its card. Boxes start at x/y = 0 with a
+ * `gap` between columns. When `widths` is supplied (the strip's
  * `fillStripWidths` output, one entry per column in order) those pixel widths
  * win so the zoomed-out cards match the live strip exactly.
  */
@@ -134,29 +123,43 @@ export function overviewBoxes(
 	const height = FINITE(tileHeight) ? Math.max(0, tileHeight) : 0;
 	const spacing = FINITE(gap) ? gap : 12;
 	let x = 0;
-	return state.columns.map((column, index) => {
+	const boxes: OverviewColumnBox[] = [];
+	state.columns.forEach((column, index) => {
 		const measured = widths?.[index];
 		const w = Math.max(120, FINITE(measured) && measured > 0
 			? measured
 			: width * (COLUMN_FRACTIONS[column.width] ?? 1));
-		const tileIds = column.tileIds.filter((id) => Boolean(state.tiles[id]));
-		const h = Math.round((height - spacing) / Math.max(1, tileIds.length));
-		let y = 0;
-		const tiles = tileIds.map((tileId) => {
-			const box = { tileId, y, h };
-			y += h;
-			return box;
+		// One card per group; each card lists its own tabs.
+		column.groups.forEach((group, groupIndex) => {
+			const ids = group.tabIds.filter((id) => Boolean(state.tiles[id]));
+			const h = Math.round((height - spacing) / Math.max(1, state.columns[index]!.groups.length));
+			const y = groupIndex * h;
+			const tabHeight = Math.max(18, Math.round(h / Math.max(1, ids.length + 1)));
+			const tabs = ids.map((tileId, tabIndex) => ({
+				tileId,
+				y: y + 14 + tabIndex * tabHeight,
+				h: Math.max(14, tabHeight - 2),
+			}));
+			boxes.push({
+				columnId: column.id,
+				groupId: group.id,
+				x,
+				w,
+				tabs,
+				tiles: tabs,
+			});
 		});
-		const box: OverviewColumnBox = { columnId: column.id, x, w, tiles };
 		x += w + spacing;
-		return box;
 	});
+	return boxes;
 }
 
 /**
  * Translate an overview drop into an ordinary reducer action. Pure: builds a
  * fresh action and never touches `state`. The reducer then applies it exactly
- * as if the strip itself had produced the gesture.
+ * as if the strip itself had produced the gesture. Dropping onto a tab joins
+ * that tab's group; a column-edge drops a tile into a fresh column (or moves a
+ * whole column); empty space focuses.
  */
 export function overviewDropAction(
 	state: StudySpaceState,
@@ -164,8 +167,8 @@ export function overviewDropAction(
 	drop: OverviewDrop,
 ): StudySpaceAction {
 	if (drop.type === "tile") {
-		const index = stackInsertIndex(state, draggedId, drop.tileId, drop.edge === "before");
-		return { type: "moveTile", id: draggedId, toColumnId: drop.columnId, index };
+		if (drop.tileId === draggedId) return { type: "focus", id: draggedId };
+		return { type: "joinTab", id: draggedId, ontoId: drop.tileId };
 	}
 	if (drop.type === "column-edge") {
 		if (state.columns.some((column: Column) => column.id === draggedId)) {
@@ -176,3 +179,6 @@ export function overviewDropAction(
 	}
 	return { type: "focus", id: draggedId };
 }
+
+/** Exported for readers that only need the flat tile ids of a column. */
+export { columnTileIds };

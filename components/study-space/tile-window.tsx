@@ -1,7 +1,8 @@
 "use client";
 
 /**
- * 03-T125 — one tile window: chrome, focus ring, the registered renderer body,
+ * 03-T142 — one tile window: Chrome-like tab strip (28px, shown only when a
+ * group holds more than one tab), focus ring, the registered renderer body,
  * the four-item overflow menu and the pointer-drag handle on its title bar.
  * All layout decisions stay in the parent strip; this component only reports
  * pointer events and asks for the reducer actions it needs.
@@ -9,7 +10,7 @@
  * T140 — a floating tile exposes eight resize handles (4 edges + 4 corners)
  * inside the floating shell; each reports its direction to the shell.
  */
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type MouseEvent as ReactMouseEvent } from "react";
 import {
 	FileTextIcon,
 	LayersIcon,
@@ -34,6 +35,15 @@ export interface TileWindowProps {
 	tile: TileRef;
 	focused: boolean;
 	subject?: Subject;
+	/** All tabs in this group, in order. */
+	tabs?: TileRef[];
+	/** Which tab is currently rendered inside this window. */
+	activeTabId?: string;
+	/** Id of the group this window belongs to (used by the strip's drag hit-test). */
+	groupId?: string;
+	onSetActiveTab?: (tabId: string) => void;
+	onCloseTab?: (tabId: string) => void;
+	onReorderTab?: (tabId: string, toIndex: number) => void;
 	onFocus: () => void;
 	onClose: () => void;
 	onCycleWidth: () => void;
@@ -81,13 +91,61 @@ const MENU_ITEMS = [
 	{ label: "Close", action: "close" },
 ] as const;
 
+/** One Chrome-style tab: icon + truncated title + close ×, with middle-click close. */
+function TabButton({
+	info, active, onSelect, onClose,
+}: {
+	info: TileRef;
+	active: boolean;
+	onSelect: (id: string) => void;
+	onClose: (id: string) => void;
+}) {
+	const Icon = kindIcon(info.kind);
+	const id = info.id;
+	return (
+		<div
+			className={`${styles.tab} ${active ? styles.tabActive : ""}`}
+			data-testid={`tab-${id}`}
+			data-tab-id={id}
+			role="tab"
+			aria-selected={active}
+			title={info.title}
+			draggable
+			onDragStart={(event) => {
+				event.dataTransfer?.setData("text/tab-id", id);
+				event.dataTransfer?.setData("text/plain", id);
+			}}
+			onClick={(event: ReactMouseEvent<HTMLDivElement>) => {
+				if (event.button === 0) onSelect(id);
+			}}
+			onAuxClick={(event: ReactMouseEvent<HTMLDivElement>) => {
+				if (event.button === 1) { event.preventDefault(); onClose(id); }
+			}}
+		>
+			<Icon size={12} className={styles.tabIcon} aria-hidden="true" />
+			<span className={styles.tabTitle}>{info.title}</span>
+			<button
+				type="button"
+				className={styles.tabClose}
+				aria-label={`Close ${info.title}`}
+				onPointerDown={(event) => event.stopPropagation()}
+				onClick={(event) => { event.stopPropagation(); onClose(id); }}
+			>
+				<XIcon size={10} aria-hidden="true" />
+			</button>
+		</div>
+	);
+}
+
 export function TileWindow({
-	tile, focused, subject,
+	tile, focused, subject, tabs, activeTabId, groupId,
+	onSetActiveTab, onCloseTab, onReorderTab,
 	onFocus, onClose, onCycleWidth, onMoveNewColumn, onStackPrevious,
 	onSetState, onOpenTile,
 	onTitlePointerDown, onTitlePointerMove, onTitlePointerUp,
-	floating, onDock, onRaise, onRaisePointerDown,
+	floating, onDock, onRaise,
 	onResizePointerDown, onResizePointerMove, onResizePointerUp,
+	onRaisePointerDown,
 }: TileWindowProps) {
 	const [menuOpen, setMenuOpen] = useState(false);
 	const menuRoot = useRef<HTMLDivElement | null>(null);
@@ -140,14 +198,30 @@ export function TileWindow({
 		onPointerCancel: onResizePointerUp,
 	});
 
+	const showTabs = Boolean(tabs && tabs.length > 1);
 	return (
 		<>
 		<article
 			data-testid={`tile-${tile.id}`}
 			data-tile-id={tile.id}
+			data-group-tab={activeTabId ?? tile.id}
+			data-group-id={groupId}
 			className={`${styles.tile} ${focused ? styles.focused : ""}`}
 			onPointerDown={onFocus}
 		>
+			{showTabs && (
+				<div className={styles.tabStrip} role="tablist" aria-label="Open tabs">
+					{tabs!.map((info, index) => (
+						<TabButton
+							key={info.id}
+							info={info}
+							active={activeTabId === info.id}
+							onSelect={(id) => onSetActiveTab?.(id)}
+							onClose={(id) => onCloseTab?.(id)}
+						/>
+					))}
+				</div>
+			)}
 			<div
 				className={`${styles.titleBar} ${floating ? styles.floatingTitleBar : ""} lh-no-drag`}
 				onDoubleClick={() => onDock?.()}

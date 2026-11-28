@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-	clampColumnWidth,
+	columnTileIds,clampColumnWidth,
 	COLUMN_MIN_WIDTH,
 	emptyStudySpace,
 	FLOATING_MIN_HEIGHT,
@@ -29,7 +29,7 @@ const tile = (id: string, extra: Partial<TileRef> = {}): TileRef => ({
 });
 
 const col = (id: string, tileIds: string[], width: Column["width"] = "full", split = 0.5, pxWidth?: number): Column => ({
-	id, width, tileIds, split,
+	id, width, groups: tileIds.length ? [{ id: `g-${id}`, tabIds: tileIds, activeTabId: tileIds[0]! }] : [], split,
 	...(pxWidth === undefined ? {} : { pxWidth }),
 });
 
@@ -255,7 +255,7 @@ describe("serialize / parse round-trip", () => {
 
 	it("drops invalid pxWidth and keeps the preset", () => {
 		const raw = JSON.stringify({
-			columns: [{ id: "col-1", width: "half", tileIds: ["a"], split: 0.5, pxWidth: 200 }],
+			columns: [{ id: "col-1", width: "half", groups: ["a"].length ? [{ id: `g-${"col-1"}`, tabIds: [...["a"]], activeTabId: ["a"][0]! }] : [], split: 0.5, pxWidth: 200 }],
 			tiles: { a: { id: "a", kind: "pdf", subjectId: "s1", title: "A" } },
 			floating: {},
 		});

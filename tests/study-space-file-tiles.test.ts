@@ -1,3 +1,4 @@
+import { columnTileIds } from "../src/core/study-space/layout.ts";
 /** T128 — PDF & slides file tiles: pure helpers, shell wiring and renderer registration. */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -80,7 +81,7 @@ describe("pagePatch", () => {
 });
 
 describe("nearestChatTile", () => {
-	const column = (id: string, tileIds: string[]): Column => ({ id, tileIds, width: "third", split: 0.5 });
+	const column = (id: string, tileIds: string[]): Column => ({ id, groups: tileIds.length ? [{ id: `g-${id}`, tabIds: [...tileIds], activeTabId: tileIds[0]! }] : [], width: "third", split: 0.5 });
 	const chat = (id: string): TileRef => tile({ id, kind: "chat", chatId: id, fileId: undefined, title: id });
 
 	it("picks the nearest column, then reading order within that column", () => {
@@ -149,7 +150,7 @@ describe("parseAskAboutDetail", () => {
 });
 
 describe("the shell's ASK_ABOUT_EVENT handler", () => {
-	const column = (id: string, tileIds: string[]): Column => ({ id, tileIds, width: "third", split: 0.5 });
+	const column = (id: string, tileIds: string[]): Column => ({ id, groups: tileIds.length ? [{ id: `g-${id}`, tabIds: [...tileIds], activeTabId: tileIds[0]! }] : [], width: "third", split: 0.5 });
 	const chat = (id: string): TileRef => tile({ id, kind: "chat", chatId: id, fileId: undefined, title: id });
 	const stateWith = (tiles: TileRef[], columns: Column[], focusedTileId: string | null = null): StudySpaceState => ({
 		...emptyStudySpace(),

@@ -1,11 +1,13 @@
 /**
- * 03-T125 — pure layout rules for the study-space tile strip. No React, no DOM,
+ * 03-T142 — pure layout rules for the study-space tile strip. No React, no DOM,
  * no IO: the shell imports these through `@/src/core` (see eslint.config.mjs)
  * and the same rules are pinned by tests/study-space-layout.test.ts.
  *
  * A workspace is an endless horizontal strip of columns. Each column holds at
- * most two stacked tiles; `split` is the height fraction of the first tile.
- * Every action is pure and returns the SAME object reference when irrelevant.
+ * least one group; a group holds at least one tab of ANY kind (pdf / note /
+ * slides / chat together). A group's `split` is shared by its column (the
+ * height fraction of the first group when more than one). Every action is pure
+ * and returns the SAME object reference when irrelevant.
  */
 import { isTileKind, type TileKind, type TileRef, type VisibleContextEntry } from "./kinds.ts";
 import { absorbEmptyColumns } from "./fill.ts";
@@ -38,14 +40,43 @@ export const FILES_MIN_WIDTH = 220;
 export const FILES_MAX_WIDTH = 360;
 export const FILES_DEFAULT_WIDTH = 280;
 
+/** One Chrome-like tab stack inside a column. */
+export interface TabGroup {
+	id: string;
+	tabIds: string[];
+	activeTabId: string;
+}
+
 export interface Column {
 	id: string;
 	width: ColumnWidth;
-	tileIds: string[];
-	/** Height fraction of the first stacked tile; ignored with 0 or 1 tiles. */
+	groups: TabGroup[];
+	/** Height fraction of the first stacked group; ignored with one group. */
 	split: number;
 	/** Exact persisted pixel width. When absent, `width` is the preset. */
 	pxWidth?: number;
+}
+
+/** All tab ids in a column, groups top-to-bottom. Single source of truth.
+ *  Defensive about legacy/partial shapes so callers never throw. */
+export function columnTileIds(column: Column): string[] {
+	if (!column || !Array.isArray(column.groups)) return [];
+	return column.groups.flatMap((group) => Array.isArray(group?.tabIds) ? group.tabIds : []);
+}
+
+/** Every group in every column, left-to-right then top-to-bottom. */
+export function allGroups(state: StudySpaceState): TabGroup[] {
+	return state.columns.flatMap((column) => column.groups);
+}
+
+/** The column + group containing `id`, or undefined. */
+export function groupForTile(state: StudySpaceState, id: string): { column: Column; group: TabGroup } | undefined {
+	for (const column of state.columns) {
+		for (const group of column.groups) {
+			if (group.tabIds.includes(id)) return { column, group };
+		}
+	}
+	return undefined;
 }
 
 /** The eight resize directions of a floating frame. */
@@ -65,7 +96,7 @@ export interface FloatingTile extends FloatRect {
 	z: number;
 	/** Column it was docked in, so `dockTile` can restore it. */
 	originColumnId?: string;
-	/** Index inside that column, so `dockTile` restores the exact position. */
+	/** Group index inside that column, so `dockTile` restores the position. */
 	index?: number;
 }
 
@@ -73,6 +104,8 @@ export interface StudySpaceState {
 	columns: Column[];
 	tiles: Record<string, TileRef>;
 	focusedTileId: string | null;
+	/** Last group a file/note joined. */
+	activeGroupId?: string;
 	/** Floating tiles are excluded from `columns` but stay in `tiles`. */
 	floating: Record<string, FloatingTile>;
 	filesWidth: number;
@@ -93,6 +126,10 @@ export type StudySpaceAction =
 	| { type: "moveTile"; id: string; toColumnId: string; index?: number; newColumn?: boolean; width?: ColumnWidth }
 	| { type: "stackTile"; id: string; ontoId: string }
 	| { type: "splitTile"; id: string; newColumn?: boolean }
+	| { type: "joinTab"; id: string; ontoId: string }
+	| { type: "reorderTab"; id: string; toGroupId: string; index: number }
+	| { type: "splitTab"; id: string }
+	| { type: "setActiveTab"; groupId: string; tabId: string }
 	| { type: "floatTile"; id: string; rect?: FloatRect }
 	| { type: "dockTile"; id: string; columnId: string; index?: number }
 	| { type: "setFloatFrame"; id: string; x: number; y: number; width?: number; height?: number }
@@ -183,8 +220,45 @@ function isColumnWidth(value: unknown): value is ColumnWidth {
 	return typeof value === "string" && Object.prototype.hasOwnProperty.call(COLUMN_FRACTIONS, value);
 }
 
-function makeColumn(id: string, tileIds: string[] = []): Column {
-	return { id, width: "full", tileIds, split: 0.5 };
+/** Every group in every column (used for global id generation). */
+function allGroupsOf(columns: readonly Column[]): TabGroup[] {
+	return columns.flatMap((column) => column.groups);
+}
+
+/** Deterministic, collision-free group id derived from ALL existing group ids. */
+function nextGroupId(groups: readonly TabGroup[]): string {
+	let max = 0;
+	for (const group of groups) {
+		const match = /^g-(\d+)$/.exec(group.id);
+		if (match) max = Math.max(max, Number(match[1]));
+	}
+	let candidate = `g-${max + 1}`;
+	const used = new Set(groups.map((g) => g.id));
+	while (used.has(candidate)) candidate = `g-${max + 1}-${candidate.length}`;
+	return candidate;
+}
+
+/** Generate a group id that is not in `used`, for migration across columns. */
+function nextGroupIdAvoiding(used: Set<string>): string {
+	let max = 0;
+	for (const id of used) {
+		const match = /^g-(\d+)$/.exec(id);
+		if (match) max = Math.max(max, Number(match[1]));
+	}
+	let candidate = `g-${max + 1}`;
+	while (used.has(candidate)) candidate = `g-${max + 1}-${candidate.length}`;
+	return candidate;
+}
+
+/** A fresh single-tab group. */
+function makeGroup(tabIds: string[] = [], id?: string): TabGroup {
+	const ids = [...new Set(tabIds)];
+	return { id: id ?? `g-${ids[0] ?? "new"}`, tabIds: ids, activeTabId: ids[0] ?? "" };
+}
+
+/** A column holding exactly one fresh group, with a globally unique group id. */
+function makeColumn(id: string, allColumns: readonly Column[], tabIds: string[] = []): Column {
+	return { id, width: "full", groups: [makeGroup(tabIds, nextGroupId(allGroupsOf(allColumns)))], split: 0.5 };
 }
 
 /** Copy of `floating` without one id; no-op when the id is absent. */
@@ -203,7 +277,7 @@ function defaultFloatRect(columnIndex: number): FloatRect {
 
 export function emptyStudySpace(): StudySpaceState {
 	return {
-		columns: [makeColumn("col-1")],
+		columns: [{ id: "col-1", width: "full", groups: [], split: 0.5 }],
 		tiles: {},
 		focusedTileId: null,
 		filesWidth: FILES_DEFAULT_WIDTH,
@@ -234,25 +308,20 @@ function nextColumnId(columns: readonly Column[]): string {
 	return candidate;
 }
 
-/** Columns left to right, tiles top to bottom, then floating tiles in z order. */
+/** Columns left to right, tabs top to bottom in each group, then floats in z order. */
 export function readingOrder(state: StudySpaceState): string[] {
 	const out: string[] = [];
-	for (const column of state.columns) for (const id of column.tileIds) if (!out.includes(id)) out.push(id);
+	for (const column of state.columns) for (const id of columnTileIds(column)) if (!out.includes(id)) out.push(id);
 	const floating = Object.entries(state.floating).sort((a, b) => a[1].z - b[1].z);
 	for (const [id] of floating) if (state.tiles[id] && !out.includes(id)) out.push(id);
 	return out;
 }
 
-function columnIndexOf(state: StudySpaceState, tileId: string): number {
-	return state.columns.findIndex((column) => column.tileIds.includes(tileId));
-}
-
 /**
- * Where a dragged tile lands when it is stacked before/after `ontoId`.
- * `moveTile` removes the id from every column first, so the hovered tile's
- * index is shifted by one when the source sat above it in the same column.
- * Returns -1 for an invalid drop (the caller then ignores the gesture).
- * Exported so the strip and its tests share one before/after rule.
+ * Index at which `id` should be inserted into `ontoId`'s group so the visual
+ * order matches a drop before/after the target tab. The source is conceptually
+ * removed first, so a source already ahead of the target shifts the slot left.
+ * `-1` when either id is unknown or already co-located with the target.
  */
 export function stackInsertIndex(
 	state: StudySpaceState,
@@ -261,12 +330,132 @@ export function stackInsertIndex(
 	before: boolean,
 ): number {
 	if (!id || id === ontoId || !state.tiles[id] || !state.tiles[ontoId]) return -1;
-	const column = state.columns.find((candidate) => candidate.tileIds.includes(ontoId));
-	if (!column) return -1;
-	const ontoAt = column.tileIds.indexOf(ontoId);
-	const sourceAt = column.tileIds.indexOf(id);
+	const home = groupForTile(state, ontoId);
+	if (!home) return -1;
+	const groupIds = home.group.tabIds;
+	const ontoAt = groupIds.indexOf(ontoId);
+	const sourceAt = groupIds.indexOf(id);
 	const targetAt = sourceAt >= 0 && sourceAt < ontoAt ? ontoAt - 1 : ontoAt;
 	return before ? targetAt : targetAt + 1;
+}
+
+function columnIndexOf(state: StudySpaceState, tileId: string): number {
+	return state.columns.findIndex((column) => columnTileIds(column).includes(tileId));
+}
+
+/** The group containing `id`, or undefined. */
+function groupFor(state: StudySpaceState, id: string): { column: Column; group: TabGroup } | undefined {
+	return groupForTile(state, id);
+}
+
+/** The group with a given id, or undefined. */
+export function groupById(state: StudySpaceState, id: string): TabGroup | undefined {
+	for (const column of state.columns) {
+		const group = column.groups.find((candidate) => candidate.id === id);
+		if (group) return group;
+	}
+	return undefined;
+}
+
+/**
+ * Layout invariants (03-T142). An empty = ok. The one permitted exception is
+ * a single root column with zero groups when the workspace has no tiles.
+ */
+export function assertLayoutInvariant(state: StudySpaceState): string[] {
+	const errors: string[] = [];
+	if (!state || !Array.isArray(state.columns)) return ["columns is not an array"];
+	const floating = state.floating && typeof state.floating === "object" ? state.floating : {};
+	for (const id of Object.keys(floating)) {
+		if (!state.tiles || !state.tiles[id]) errors.push(`floating ${id} has no tile`);
+	}
+	const placed = new Map<string, string>();
+	for (const column of state.columns) {
+		if (!Array.isArray(column.groups)) {
+			errors.push(`column ${column.id} has no groups array`);
+			continue;
+		}
+		for (const group of column.groups) {
+			if (!Array.isArray(group.tabIds) || group.tabIds.length === 0) {
+				errors.push(`group ${group.id} has no tabs`);
+				continue;
+			}
+			if (!group.tabIds.includes(group.activeTabId)) {
+				errors.push(`group ${group.id} activeTabId is not a tab`);
+			}
+			for (const id of group.tabIds) {
+				if (!state.tiles[id]) {
+					if (!errors.includes(`tab ${id} has no tile`)) errors.push(`tab ${id} has no tile`);
+				}
+				if (placed.has(id)) {
+					if (!errors.includes(`tile ${id} appears in more than one place`)) {
+						errors.push(`tile ${id} appears in more than one place`);
+					}
+				} else placed.set(id, `${column.id}/${group.id}`);
+				if (state.floating[id]) {
+					if (!errors.includes(`tile ${id} is both docked and floating`)) {
+						errors.push(`tile ${id} is both docked and floating`);
+					}
+				}
+			}
+		}
+	}
+	for (const id of Object.keys(state.floating)) {
+		if (placed.has(id) && !errors.includes(`tile ${id} is both docked and floating`)) {
+			errors.push(`tile ${id} is both docked and floating`);
+		}
+	}
+	const empty = state.columns.length === 1 && state.columns[0]!.groups.length === 0
+		&& Object.keys(state.tiles).length === 0 && Object.keys(floating).length === 0;
+	if (!empty && state.columns.some((column) => column.groups.length === 0)) {
+		errors.push("a non-root column has no groups");
+	}
+	return errors;
+}
+
+/** Removes every occurrence of `id` from all groups/floats. Returns fresh columns. */
+function removeFromLayout(state: StudySpaceState, id: string): Column[] {
+	return state.columns.map((column) => ({
+		...column,
+		groups: column.groups
+			.map((group) => ({ ...group, tabIds: group.tabIds.filter((candidate) => candidate !== id) }))
+			.filter((group) => group.tabIds.length > 0)
+			.map((group) => group.activeTabId === id
+				? { ...group, activeTabId: group.tabIds[group.tabIds.length - 1]! }
+				: group),
+	}));
+}
+
+/** Prune groups that became empty, then columns that became empty. */
+function pruneEmptyGroups(columns: Column[]): Column[] {
+	const withGroups = columns.map((column) => ({
+		...column,
+		groups: column.groups.filter((group) => group.tabIds.length > 0),
+	}));
+	return absorbEmptyColumns(withGroups, []);
+}
+
+/** The group a new file/note joins: focused tab, else activeGroupId, else last. */
+function joinTargetGroup(state: StudySpaceState): { columnIndex: number; groupIndex: number } {
+	if (state.focusedTileId) {
+		const home = groupFor(state, state.focusedTileId);
+		if (home) {
+			return {
+				columnIndex: state.columns.indexOf(home.column),
+				groupIndex: home.column.groups.indexOf(home.group),
+			};
+		}
+	}
+	if (state.activeGroupId) {
+		for (let ci = 0; ci < state.columns.length; ci++) {
+			const gi = state.columns[ci]!.groups.findIndex((group) => group.id === state.activeGroupId);
+			if (gi >= 0) return { columnIndex: ci, groupIndex: gi };
+		}
+	}
+	const ci = Math.max(0, state.columns.length - 1);
+	const column = state.columns[ci]!;
+	if (column.groups.length) return { columnIndex: ci, groupIndex: column.groups.length - 1 };
+	// A one-column empty workspace: create the first group in place.
+	return { columnIndex: ci, groupIndex: 0 };
 }
 
 /**
@@ -280,86 +469,150 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 			if (!tile || typeof tile.id !== "string" || !tile.id) return state;
 			const opts = action.opts ?? {};
 			if (state.tiles[tile.id]) {
-				if (opts.focus === false || state.focusedTileId === tile.id) return state;
-				return { ...state, focusedTileId: tile.id };
+				const home = groupForTile(state, tile.id);
+				if (opts.focus === false) return state;
+				if (state.focusedTileId === tile.id && (!home || home.group.activeTabId === tile.id)) return state;
+				return {
+					...state,
+					focusedTileId: tile.id,
+					...(home ? {
+						columns: state.columns.map((column) => column.id === home.column.id ? {
+							...column,
+							groups: column.groups.map((group) => group.id === home.group.id
+								? { ...group, activeTabId: tile.id }
+								: group),
+						} : column),
+						activeGroupId: home.group.id,
+					} : {}),
+				};
 			}
+			// A NEW chat always gets its own column, even without `newColumn`.
+			const isNewChat = tile.kind === "chat";
 			let columns = state.columns;
 			let target: number;
-			if (opts.newColumn) {
+			let groupIndex = 0;
+			if (opts.newColumn || isNewChat) {
 				target = opts.columnId ? columns.findIndex((column) => column.id === opts.columnId) : -1;
 				if (opts.columnId && target < 0) return state;
 				const at = target >= 0 ? target + 1 : columns.length;
-				columns = [...columns.slice(0, at), makeColumn(nextColumnId(columns)), ...columns.slice(at)];
+				columns = [...columns.slice(0, at), makeColumn(nextColumnId(columns), columns), ...columns.slice(at)];
 				target = at;
+				groupIndex = 0;
+				// The only empty column permitted is the single empty root. Fill
+				// it in place instead of leaving a zombie column behind.
+				if (state.columns.length === 1 && state.columns[0]!.groups.length === 0) {
+					const root = columns[0]!;
+					const fresh = columns[1]!;
+					columns = [{ ...root, groups: fresh.groups }, ...columns.slice(2)];
+					target = 0;
+				}
 			} else if (opts.columnId) {
 				target = columns.findIndex((column) => column.id === opts.columnId);
 				if (target < 0) return state;
-			} else if (state.focusedTileId) {
-				target = columnIndexOf(state, state.focusedTileId);
-				if (target < 0) target = columns.length - 1;
+				const at = joinTargetGroupForColumn(state, columns, target);
+				groupIndex = at;
 			} else {
-				target = columns.length - 1;
-			}
-			// Two stacked tiles max: a third open lands in a new right-hand column.
-			if (columns[target] && columns[target]!.tileIds.length >= 2) {
-				const at = target + 1;
-				columns = [...columns.slice(0, at), makeColumn(nextColumnId(columns)), ...columns.slice(at)];
-				target = at;
+				const at = joinTargetGroup(state);
+				target = at.columnIndex;
+				groupIndex = at.groupIndex;
 			}
 			if (!columns[target]) return state;
-			const nextColumns = columns.map((column, index) =>
-				index === target ? { ...column, tileIds: [...column.tileIds, tile.id] } : column,
-			);
+			const nextColumns = columns.map((column, index) => {
+				if (index !== target) return column;
+				const groups = column.groups.slice();
+				if (!groups[groupIndex]) groups[groupIndex] = makeGroup([], nextGroupId(groups));
+				const group = groups[groupIndex]!;
+				groups[groupIndex] = {
+					...group,
+					tabIds: [...group.tabIds, tile.id],
+					activeTabId: tile.id,
+				};
+				return { ...column, groups };
+			});
+			const nextGroup = nextColumns[target]!.groups[groupIndex]!;
 			return {
 				...state,
 				columns: nextColumns,
 				tiles: { ...state.tiles, [tile.id]: tile },
 				focusedTileId: opts.focus === false ? state.focusedTileId : tile.id,
+				activeGroupId: nextGroup.id,
 			};
 		}
 		case "close": {
 			if (!action.id || !state.tiles[action.id]) return state;
-			const order = readingOrder(state);
-			const at = order.indexOf(action.id);
+			const home = groupFor(state, action.id);
+			const closedWasActive = Boolean(home && home.group.activeTabId === action.id);
 			let nextFocus = state.focusedTileId;
+			let neighbour: string | null = null;
+			if (home && home.group.tabIds.length > 1) {
+				const at = home.group.tabIds.indexOf(action.id);
+				neighbour = home.group.tabIds[at - 1] ?? home.group.tabIds[at + 1] ?? null;
+			}
 			if (state.focusedTileId === action.id) {
-				nextFocus = at > 0 ? order[at - 1]! : (order[at + 1] ?? null);
+				// Nearest neighbour in the SAME group first, else reading order.
+				if (neighbour !== null) {
+					nextFocus = neighbour;
+				} else {
+					const order = readingOrder(state).filter((id) => id !== action.id);
+					const at = readingOrder(state).indexOf(action.id);
+					nextFocus = at > 0 ? order[at - 1]! : (order[0] ?? null);
+				}
+			}
+			if (closedWasActive && neighbour !== null) {
+				// Closing the active tab focuses and activates its nearest neighbour.
+				nextFocus = neighbour;
 			}
 			const tiles = { ...state.tiles };
 			delete tiles[action.id];
-			// Closing the last tile of a column prunes that column and hands its
-			// exact width to its nearest surviving neighbour (02-T141). With no
-			// tiles left, `absorbEmptyColumns` keeps one full-width root column.
-			const columns = absorbEmptyColumns(
-				state.columns
-					.map((column) => ({ ...column, tileIds: column.tileIds.filter((id) => id !== action.id) })),
-				[],
-			);
-			return { ...state, columns, tiles, focusedTileId: nextFocus, floating: omitFloating(state.floating, action.id) };
+			let columns = pruneEmptyGroups(removeFromLayout(state, action.id));
+			// The surviving group's active tab follows the nearest neighbour when
+			// the closed tile was the active one — independent of focus, so the
+			// group invariant holds even when no tile was focused.
+			const survivorActive = closedWasActive ? neighbour : null;
+			if (survivorActive && home) {
+				const survivor = columns.find((column) => column.id === home.column.id)
+					?.groups.find((group) => group.id === home.group.id);
+				if (survivor) {
+					columns = columns.map((column) => column.id === home.column.id
+						? { ...column, groups: column.groups.map((group) =>
+							group.id === home.group.id ? { ...group, activeTabId: survivorActive } : group) }
+						: column);
+				}
+			}
+			let activeGroupId = state.activeGroupId;
+			if (activeGroupId && !columns.some((column) => column.groups.some((group) => group.id === activeGroupId))) {
+				activeGroupId = nextFocus ? groupFor({ ...state, columns }, nextFocus)?.group.id : undefined;
+			}
+			return {
+				...state,
+				columns,
+				tiles,
+				focusedTileId: nextFocus,
+				activeGroupId,
+				floating: omitFloating(state.floating, action.id),
+			};
 		}
 		case "floatTile": {
 			const { id, rect } = action;
 			if (!id || !state.tiles[id] || state.floating[id]) return state;
-			const from = state.columns.find((column) => column.tileIds.includes(id));
-			if (!from) return state;
+			const home = groupFor(state, id);
+			if (!home) return state;
 			const z = 1 + Object.values(state.floating).reduce((max, entry) => Math.max(max, entry.z), 0);
 			const entry: FloatingTile = {
-				...(rect ?? defaultFloatRect(state.columns.indexOf(from))),
+				...(rect ?? defaultFloatRect(state.columns.indexOf(home.column))),
 				z,
-				originColumnId: from.id,
-				index: from.tileIds.indexOf(id),
+				originColumnId: home.column.id,
+				index: home.column.groups.indexOf(home.group),
 			};
-			const columns = absorbEmptyColumns(
-				state.columns.map((column) => ({
-					...column,
-					tileIds: column.tileIds.filter((candidate) => candidate !== id),
-				})),
-				[],
-			);
+			const columns = pruneEmptyGroups(removeFromLayout(state, id));
+			const floating = { ...state.floating, [id]: entry };
+			const activeGroupId = state.activeGroupId;
+			const repaired = activeGroupId && !columns.some((column) => column.groups.some((group) => group.id === activeGroupId));
 			return {
 				...state,
 				columns,
-				floating: { ...state.floating, [id]: entry },
+				floating,
+				...(repaired ? { activeGroupId: undefined } : {}),
 			};
 		}
 		case "setFloatFrame": {
@@ -398,19 +651,17 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 			const { id, columnId, index } = action;
 			const entry = state.floating[id];
 			if (!entry || !state.tiles[id]) return state;
-			const columns = state.columns.map((column) => ({
-				...column,
-				tileIds: column.tileIds.filter((candidate) => candidate !== id),
-			}));
+			const columns = removeFromLayout(state, id);
 			let target = columns.findIndex((column) => column.id === columnId);
 			if (target < 0) target = columns.length - 1;
 			if (target < 0) return state;
 			const bucket = columns[target]!;
-			const at = isFiniteNumber(index) ? clamp(Math.trunc(index), 0, bucket.tileIds.length) : bucket.tileIds.length;
-			columns[target] = { ...bucket, tileIds: [...bucket.tileIds.slice(0, at), id, ...bucket.tileIds.slice(at)] };
+			const at = isFiniteNumber(index) ? clamp(Math.trunc(index), 0, bucket.groups.length) : bucket.groups.length;
+			const group = makeGroup([id], nextGroupId(bucket.groups));
+			bucket.groups.splice(at, 0, group);
 			const floating = { ...state.floating };
 			delete floating[id];
-			return { ...state, columns, floating };
+			return { ...state, columns, floating, activeGroupId: group.id };
 		}
 		case "raiseFloat": {
 			const entry = state.floating[action.id];
@@ -437,58 +688,118 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 			if (!id || !state.tiles[id]) return state;
 			const originalTarget = state.columns.findIndex((column) => column.id === toColumnId);
 			if (originalTarget < 0) return state;
-			const sourceWidthId = state.columns.find((column) => column.tileIds.includes(id))?.id;
-			// T38: remove from EVERY column first, then insert — never two copies.
-			const columns = state.columns.map((column) => ({
-				...column,
-				tileIds: column.tileIds.filter((candidate) => candidate !== id),
-			}));
+			const sourceWidthId = groupFor(state, id)?.column.id;
+			// Remove from EVERY group first, then insert — never two copies.
+			let columns = removeFromLayout(state, id);
 			let target = originalTarget;
 			if (newColumn) {
 				const at = target + 1;
-				columns.splice(at, 0, makeColumn(nextColumnId(columns)));
-				target = at;
-			}
-			// A third tile is split into a new column instead of stacking three.
-			if (!newColumn && columns[target] && columns[target]!.tileIds.length >= 2) {
-				const at = target + 1;
-				columns.splice(at, 0, makeColumn(nextColumnId(columns)));
+				columns.splice(at, 0, makeColumn(nextColumnId(columns), columns));
 				target = at;
 			}
 			const bucket = columns[target];
 			if (!bucket) return state;
-			const length = bucket.tileIds.length;
-			const at = isFiniteNumber(index) ? clamp(Math.trunc(index), 0, length) : length;
-			columns[target] = {
-				...bucket,
-				tileIds: [...bucket.tileIds.slice(0, at), id, ...bucket.tileIds.slice(at)],
-			};
+			const at = isFiniteNumber(index) ? clamp(Math.trunc(index), 0, bucket.groups.length) : bucket.groups.length;
+			const group = makeGroup([id], nextGroupId(bucket.groups));
+			bucket.groups.splice(at, 0, group);
+			columns = pruneEmptyGroups(columns);
 			if (isColumnWidth(width)) {
-				for (let i = 0; i < columns.length; i++) {
-					if (columns[i]!.id === sourceWidthId || columns[i]!.id === columns[target]!.id) {
-						columns[i] = { ...columns[i]!, width };
+				for (const column of columns) {
+					if (column.id === sourceWidthId || column.id === bucket.id) {
+						column.width = width;
 					}
 				}
 			}
-			// The source may now be empty: prune it and hand its persisted
-			// width to the nearest survivor (never a phantom placeholder).
-			return { ...state, columns: absorbEmptyColumns(columns, []) };
+			return { ...state, columns, activeGroupId: group.id };
 		}
-		case "stackTile": {
-			if (action.id === action.ontoId || !state.tiles[action.id] || !state.tiles[action.ontoId]) return state;
-			const target = state.columns.find((column) => column.tileIds.includes(action.ontoId));
+		case "stackTile":
+			// Alias of joinTab: joining a tab appends it to the target's group.
+			return studySpaceReducer(state, { type: "joinTab", id: action.id, ontoId: action.ontoId });
+		case "splitTile":
+			return studySpaceReducer(state, { type: "splitTab", id: action.id });
+		case "joinTab": {
+			const { id, ontoId } = action;
+			if (!id || !ontoId || id === ontoId || !state.tiles[id] || !state.tiles[ontoId]) return state;
+			const target = groupFor(state, ontoId);
 			if (!target) return state;
-			const sourceAt = target.tileIds.indexOf(action.id);
-			const ontoAt = target.tileIds.indexOf(action.ontoId);
-			let index = ontoAt + 1;
-			if (sourceAt >= 0 && sourceAt < ontoAt) index -= 1;
-			return studySpaceReducer(state, { type: "moveTile", id: action.id, toColumnId: target.id, index });
+			const columns = removeFromLayout(state, id);
+			const ci = columns.findIndex((column) => column.id === target.column.id);
+			if (ci < 0) return state;
+			const column = columns[ci]!;
+			const gi = column.groups.findIndex((group) => group.id === target.group.id);
+			if (gi < 0) return state;
+			const group = column.groups[gi]!;
+			column.groups[gi] = {
+				...group,
+				tabIds: [...group.tabIds, id],
+				activeTabId: id,
+			};
+			const pruned = pruneEmptyGroups(columns);
+			return { ...state, columns: pruned, activeGroupId: group.id };
 		}
-		case "splitTile": {
-			if (!state.tiles[action.id]) return state;
-			const from = state.columns.find((column) => column.tileIds.includes(action.id));
-			if (!from) return state;
-			return studySpaceReducer(state, { type: "moveTile", id: action.id, toColumnId: from.id, newColumn: true });
+		case "reorderTab": {
+			const { id, toGroupId, index } = action;
+			if (!id || !state.tiles[id] || !isFiniteNumber(index)) return state;
+			let targetGroup: TabGroup | undefined;
+			for (const column of state.columns) {
+				targetGroup = column.groups.find((group) => group.id === toGroupId);
+				if (targetGroup) break;
+			}
+			if (!targetGroup) return state;
+			const columns = removeFromLayout(state, id);
+			let found = false;
+			for (const column of columns) {
+				const gi = column.groups.findIndex((group) => group.id === toGroupId);
+				if (gi >= 0) {
+					const group = column.groups[gi]!;
+					const at = clamp(Math.trunc(index), 0, group.tabIds.length);
+					column.groups[gi] = { ...group, tabIds: [...group.tabIds.slice(0, at), id, ...group.tabIds.slice(at)] };
+					found = true;
+					break;
+				}
+			}
+			if (!found) return state;
+			return { ...state, columns: pruneEmptyGroups(columns), activeGroupId: toGroupId };
+		}
+		case "splitTab": {
+			const { id } = action;
+			if (!id || !state.tiles[id]) return state;
+			const home = groupFor(state, id);
+			if (!home) return state;
+			const sourceIndex = state.columns.indexOf(home.column);
+			const columns = removeFromLayout(state, id);
+			// Count how many surviving columns were at or before the source.
+			// `pruneEmptyGroups` may drop the source entirely, so the new column
+			// must land at that surviving position, not at the stale raw index.
+			let at = 0;
+			for (let i = 0; i <= sourceIndex && i < columns.length; i++) {
+				if (columnTileIds(columns[i]!).length > 0) at++;
+			}
+			const fresh = makeColumn(nextColumnId(columns), columns, [id]);
+			columns.splice(at, 0, fresh);
+			const pruned = pruneEmptyGroups(columns);
+			return { ...state, columns: pruned, activeGroupId: fresh.groups[0]!.id };
+		}
+		case "setActiveTab": {
+			const { groupId, tabId } = action;
+			if (!groupId || !tabId || !state.tiles[tabId]) return state;
+			const home = groupById(state, groupId);
+			if (!home || !home.tabIds.includes(tabId)) return state;
+			let changed = home.activeTabId !== tabId;
+			const columns = state.columns.map((column) => ({
+				...column,
+				groups: column.groups.map((group) => {
+					if (group.id !== groupId || !group.tabIds.includes(tabId) || group.activeTabId === tabId) return group;
+					return { ...group, activeTabId: tabId };
+				}),
+			}));
+			if (!changed && state.focusedTileId === tabId && state.activeGroupId === groupId) return state;
+			return {
+				...state,
+				columns,
+				focusedTileId: tabId,
+				activeGroupId: groupId,
+			};
 		}
 		case "resizeColumn": {
 			if (!isColumnWidth(action.width)) return state;
@@ -505,7 +816,7 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 			if (at < 0 || state.columns[at]!.pxWidth === width) return state;
 			const columns = state.columns.slice();
 			// Only the exact width changes: `width` stays as the preset and
-			// `split` is left untouched (0/1/N tiles all work, including empty).
+			// `split` is left untouched.
 			columns[at] = { ...columns[at]!, pxWidth: width };
 			return { ...state, columns };
 		}
@@ -581,6 +892,13 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 	}
 }
 
+/** When an explicit columnId is supplied, join its last group (or make one). */
+function joinTargetGroupForColumn(state: StudySpaceState, columns: Column[], columnIndex: number): number {
+	const column = columns[columnIndex]!;
+	if (column.groups.length) return column.groups.length - 1;
+	return 0;
+}
+
 /** Fixed key order: columns first, tiles sorted by id. Empty columns are
  *  pruned here too, so a persisted layout never reintroduces a placeholder. */
 export function serializeStudySpace(state: StudySpaceState): string {
@@ -590,12 +908,17 @@ export function serializeStudySpace(state: StudySpaceState): string {
 		columns: absorbEmptyColumns(state.columns, []).map((column) => ({
 			id: column.id,
 			width: column.width,
-			tileIds: [...column.tileIds],
+			groups: column.groups.map((group) => ({
+				id: group.id,
+				tabIds: [...group.tabIds],
+				activeTabId: group.activeTabId,
+			})),
 			split: column.split,
 			...(isFiniteNumber(column.pxWidth) ? { pxWidth: column.pxWidth } : {}),
 		})),
 		tiles,
 		focusedTileId: state.focusedTileId,
+		...(state.activeGroupId ? { activeGroupId: state.activeGroupId } : {}),
 		filesWidth: state.filesWidth,
 		filesCollapsed: state.filesCollapsed,
 		overviewOpen: state.overviewOpen,
@@ -618,10 +941,34 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 	return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
+/** Parse a persisted group array, tolerating absent/corrupt entries. Tab ids
+ *  without a matching tile are dropped (layout invariant: every tab exists). */
+function parseGroups(value: unknown, usedIds: Set<string>, tiles: Record<string, TileRef>): TabGroup[] {
+	const groups: TabGroup[] = [];
+	const rawGroups = Array.isArray(value) ? value : [];
+	for (const entry of rawGroups) {
+		const record = asRecord(entry);
+		if (!record || typeof record.id !== "string" || !record.id || usedIds.has(record.id)) continue;
+		const tabIds: string[] = [];
+		const rawIds = Array.isArray(record.tabIds) ? record.tabIds : [];
+		for (const candidate of rawIds) {
+			if (typeof candidate !== "string" || tabIds.includes(candidate) || !tiles[candidate]) continue;
+			tabIds.push(candidate);
+		}
+		if (!tabIds.length) continue;
+		const active = typeof record.activeTabId === "string" && tabIds.includes(record.activeTabId)
+			? record.activeTabId : tabIds[0]!;
+		usedIds.add(record.id);
+		groups.push({ id: record.id, tabIds, activeTabId: active });
+	}
+	return groups;
+}
+
 /**
  * Defensive parse + repair. Never throws. Duplicates keep the first id, bad
  * widths become `full`, bad splits are clamped, tiles in no column are moved
- * into the last column, and references to missing tiles are dropped.
+ * into the last group, and references to missing tiles are dropped. Legacy
+ * `{tileIds:[…]}` records migrate to groups (1 tile → 1 group, 2 → 2 groups).
  */
 export function parseStudySpace(raw: string | null | undefined): StudySpaceState {
 	const fallback = emptyStudySpace();
@@ -658,34 +1005,47 @@ export function parseStudySpace(raw: string | null | undefined): StudySpaceState
 		tiles[id] = tile;
 	}
 
-	// --- columns: dedupe ids, dedupe tile refs, repair width and split.
+	// --- columns: dedupe ids, migrate legacy tileIds, repair width and split.
 	const columns: Column[] = [];
 	const columnIds = new Set<string>();
+	const groupIds = new Set<string>();
 	const rawColumns = Array.isArray(root.columns) ? root.columns : [];
 	for (const value of rawColumns) {
 		const record = asRecord(value);
 		if (!record || typeof record.id !== "string" || !record.id || columnIds.has(record.id)) continue;
 		columnIds.add(record.id);
-		const tileIds: string[] = [];
-		const rawIds = Array.isArray(record.tileIds) ? record.tileIds : [];
-		for (const candidate of rawIds) {
-			if (typeof candidate !== "string" || !tiles[candidate] || tileIds.includes(candidate)) continue;
-			tileIds.push(candidate);
+		let groups = parseGroups(record.groups, groupIds, tiles);
+		// Legacy lh.studyspace.v1 records stored `tileIds`. 1 tile → one group;
+		// 2 tiles → two one-tile groups preserving the old vertical stack.
+		if (!groups.length && Array.isArray(record.tileIds)) {
+			groups = [];
+			for (const candidate of record.tileIds as unknown[]) {
+				if (typeof candidate !== "string" || !tiles[candidate]) continue;
+				if (groups.some((group) => group.tabIds.includes(candidate))) continue;
+				// Derive an id that is unique across ALL columns seen so far.
+				let id = `g-${candidate}`;
+				if (groupIds.has(id)) {
+					let suffix = 2;
+					while (groupIds.has(`${id}-${suffix}`)) suffix++;
+					id = `${id}-${suffix}`;
+				}
+				groupIds.add(id);
+				groups.push(makeGroup([candidate], id));
+			}
 		}
 		columns.push({
 			id: record.id,
 			width: isColumnWidth(record.width) ? record.width : "full",
-			tileIds,
+			groups,
 			split: isFiniteNumber(record.split) ? clampSplit(record.split) : 0.5,
 			...(isFiniteNumber(record.pxWidth) && record.pxWidth >= COLUMN_MIN_WIDTH
 				? { pxWidth: record.pxWidth } : {}),
 		});
 	}
-	if (columns.length === 0) columns.push(makeColumn("col-1"));
+	if (columns.length === 0) columns.push(makeColumn("col-1", columns));
 
 	// --- floating: valid frames only, and only for tiles that exist. An id
-	// cannot be both floating and docked: floating wins, so it is removed from
-	// every column before the orphan pass below.
+	// cannot be both floating and docked: floating wins.
 	const floating: Record<string, FloatingTile> = {};
 	const rawFloating = asRecord(root.floating);
 	if (rawFloating) {
@@ -707,44 +1067,54 @@ export function parseStudySpace(raw: string | null | undefined): StudySpaceState
 			};
 		}
 	}
-	for (const column of columns) column.tileIds = column.tileIds.filter((id) => !floating[id]);
+	// Remove floating ids from every group; prune any group left empty.
+	for (const column of columns) {
+		column.groups = column.groups
+			.map((group) => ({ ...group, tabIds: group.tabIds.filter((id) => !floating[id]) }))
+			.filter((group) => group.tabIds.length > 0)
+			.map((group) => floating[group.activeTabId]
+				? { ...group, activeTabId: group.tabIds[group.tabIds.length - 1]! } : group);
+	}
 
-	// One tile may appear in only one column: keep the first occurrence.
+	// One tile may appear in only one group: keep the first occurrence.
 	const placed = new Set<string>();
 	for (const column of columns) {
-		column.tileIds = column.tileIds.filter((id) => {
-			if (placed.has(id)) return false;
-			placed.add(id);
-			return true;
-		});
+		column.groups = column.groups.map((group) => ({
+			...group,
+			tabIds: group.tabIds.filter((id) => {
+				if (placed.has(id)) return false;
+				placed.add(id);
+				return true;
+			}),
+		})).filter((group) => group.tabIds.length > 0);
+		for (const group of column.groups) {
+			if (!group.tabIds.includes(group.activeTabId)) group.activeTabId = group.tabIds[0]!;
+		}
 	}
-	// Orphans move into the last column (a third tile starts a new column).
+	// Orphans join the last group of the last column (creating one if needed).
 	for (const id of Object.keys(tiles)) {
 		if (placed.has(id) || floating[id]) continue;
 		let last = columns[columns.length - 1]!;
-		if (last.tileIds.length >= 2) {
-			last = makeColumn(nextColumnId(columns));
-			columns.push(last);
-		}
-		last.tileIds.push(id);
+		if (!last.groups.length) last.groups.push(makeGroup([], nextGroupId(last.groups)));
+		const group = last.groups[last.groups.length - 1]!;
+		group.tabIds.push(id);
 		placed.add(id);
 	}
 
-	// 02-T141: an imported layout must never resurrect an empty column. Prune
-	// them here (after orphan repair) and hand their pixel width to a neighbour.
 	const focused = typeof root.focusedTileId === "string" && tiles[root.focusedTileId]
 		? root.focusedTileId
 		: null;
+	const activeGroupId = typeof root.activeGroupId === "string" && columns.some((column) =>
+		column.groups.some((group) => group.id === root.activeGroupId))
+		? root.activeGroupId : undefined;
 	const width = isFiniteNumber(root.filesWidth)
 		? clamp(Math.round(root.filesWidth), FILES_MIN_WIDTH, FILES_MAX_WIDTH)
 		: FILES_DEFAULT_WIDTH;
-	// 02-T141: persisted layouts may contain empty columns (older builds left
-	// "Drop a file here" placeholders). Prune them and hand their pxWidth to
-	// the nearest neighbour; a zero-tile layout keeps one full-width root.
 	return {
 		columns: absorbEmptyColumns(columns, []),
 		tiles,
 		focusedTileId: focused,
+		...(activeGroupId ? { activeGroupId } : {}),
 		filesWidth: width,
 		filesCollapsed: typeof root.filesCollapsed === "boolean" ? root.filesCollapsed : false,
 		overviewOpen: typeof root.overviewOpen === "boolean" ? root.overviewOpen : false,

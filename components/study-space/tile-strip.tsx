@@ -17,9 +17,11 @@ import {
 	COLUMN_MIN_WIDTH,
 	FALLBACK_STRIP_WIDTH,
 	STUDY_SPACE_FLOAT_KEY,
-	clampColumnWidth,
+	columnTileIds,
 	fillStripWidths,
+	groupForTile,
 	resizeFloatFrame,
+	widthFromPointer,
 	type Column,
 	type DropTarget,
 	type FloatRect,
@@ -30,7 +32,7 @@ import {
 	type StudySpaceState,
 	type TileRef,
 } from "@/src/core";
-import { dropTargetFromPoint, scrollLeftForDrag, type ColumnBox, type Rect, type TileBox } from "@/src/core/study-space/geometry.ts";
+import { dropTargetFromPoint, newColumnPlacement, scrollLeftForDrag, type ColumnBox, type Rect, type TileBox } from "@/src/core/study-space/geometry.ts";
 import { TileWindow } from "./tile-window.tsx";
 import styles from "./study-space.module.css";
 
@@ -64,8 +66,17 @@ export interface TileStripProps {
 interface PanGesture { x: number; scrollLeft: number }
 interface TileGesture { id: string; pointerId: number; startX: number; startY: number; started: boolean; width: number; title: string }
 interface SplitGesture { columnId: string; pointerId: number; rect: Rect }
-/** T140 — exact-pixel column resize: remember the start width and pointer x. */
-interface ColumnResizeGesture { columnId: string; pointerId: number; startX: number; startPx: number }
+/** T140 — exact-pixel column resize: remember both adjacent start widths so
+ * the divider trades pixels and neither side drops below the 240px floor. */
+interface ColumnResizeGesture {
+	columnId: string;
+	pointerId: number;
+	startX: number;
+	startPx: number;
+	/** The column to the right of the handle, or null on the last column. */
+	neighbourId: string | null;
+	neighbourStartPx: number;
+}
 
 const DRAG_THRESHOLD = 5;
 const FLOAT_SNAP_MARGIN = 24;
@@ -176,7 +187,7 @@ function FloatingWindow({
 			index = 0;
 		} else if (edge === "right" && last) {
 			columnId = last.id;
-			index = last.tileIds.length;
+			index = last.groups.reduce((sum, g) => sum + g.tabIds.length, 0);
 		} else if (edge === "top") {
 			columnId = columnId ?? first?.id;
 			index = 0;
@@ -421,10 +432,13 @@ export function TileStrip({
 			if (!id) continue;
 			columns.push({ id, rect: rectOf(element) });
 		}
+		// 03-T142 — collect tile ids through columnTileIds: only the active tab
+		// of each group has a rendered tile element to measure.
 		const tiles: TileBox[] = [];
 		for (const element of strip.querySelectorAll<HTMLElement>("[data-tile-id]")) {
 			const id = element.dataset.tileId;
-			if (!id) continue;
+			const groupId = element.dataset.groupId;
+			if (!id || !groupId) continue;
 			tiles.push({ id, rect: rectOf(element) });
 		}
 		return { columns, tiles };
@@ -465,8 +479,34 @@ export function TileStrip({
 		if (hasPointerCapture(event.currentTarget, event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
 		const target = dragging?.target ?? null;
 		if (gesture.started && target) {
-			if (target.kind === "stack") onDispatch({ type: "stackTile", id: gesture.id, ontoId: target.tileId });
-			else onDispatch({ type: "moveTile", id: gesture.id, toColumnId: target.columnId, newColumn: true });
+			if (target.kind === "stack") {
+				// Drop on a tile's middle band: reorder into that group at the
+				// slot immediately before/after the hovered tab.
+				const home = state.columns
+					.map((column) => ({ column, group: column.groups.find((group) => group.tabIds.includes(target.tileId)) }))
+					.find((entry) => entry.group);
+				if (home?.group) {
+					const at = home.group.tabIds.indexOf(target.tileId);
+					const index = Math.max(0, at + (target.before ? 0 : 1));
+					onDispatch({ type: "reorderTab", id: gesture.id, toGroupId: home.group.id, index });
+				} else {
+					onDispatch({ type: "joinTab", id: gesture.id, ontoId: target.tileId });
+				}
+			} else {
+				// A column edge or background drop inserts a NEW column. Use the
+				// pure placement rule so it lands on-screen and fully visible.
+				const strip = stripRef.current;
+				const view = strip
+					? { scrollLeft: strip.scrollLeft, width: strip.clientWidth, gap: 12 }
+					: { scrollLeft: 0, width: stripWidth, gap: 12 };
+				const placement = newColumnPlacement(state, view, target.columnId);
+				// The reducer inserts the fresh column immediately right of
+				// `toColumnId`, so the placement index maps to that anchor.
+				const anchor = placement.index > 0 ? state.columns[placement.index - 1]?.id : undefined;
+				onDispatch({ type: "moveTile", id: gesture.id, toColumnId: anchor ?? target.columnId, newColumn: true });
+				// Reveal the new column after the store commits.
+				if (strip) requestAnimationFrame(() => { strip.scrollLeft = placement.scrollLeft; });
+			}
 		}
 		onDraggingChange(null);
 	};
@@ -507,16 +547,22 @@ export function TileStrip({
 	};
 
 	const onColumnResizeDown = (
-		event: ReactPointerEvent<HTMLDivElement>, column: Column,
+		event: ReactPointerEvent<HTMLDivElement>, column: Column, index: number,
 	) => {
 		if (event.button !== 0) return;
 		event.preventDefault();
 		event.stopPropagation();
 		event.currentTarget.setPointerCapture(event.pointerId);
 		const section = event.currentTarget.closest<HTMLElement>("[data-column-id]");
+		const neighbour = state.columns[index + 1];
+		const neighbourSection = neighbour
+			? section?.parentElement?.querySelector<HTMLElement>(`[data-column-id="${neighbour.id}"]`)
+			: null;
 		columnResize.current = {
 			columnId: column.id, pointerId: event.pointerId,
 			startX: event.clientX, startPx: columnStartPx(column, section),
+			neighbourId: neighbour?.id ?? null,
+			neighbourStartPx: neighbour ? columnStartPx(neighbour, neighbourSection ?? null) : 0,
 		};
 	};
 
@@ -524,8 +570,13 @@ export function TileStrip({
 		const gesture = columnResize.current;
 		if (!gesture || gesture.pointerId !== event.pointerId || !(event.buttons & 1)) return;
 		event.stopPropagation();
-		const width = clampColumnWidth(gesture.startPx + (event.clientX - gesture.startX));
-		if (width !== null) onDispatch({ type: "setColumnPxWidth", columnId: gesture.columnId, width });
+		const { width, neighbourWidth } = widthFromPointer(
+			gesture.startPx, gesture.startX, event.clientX, gesture.neighbourStartPx,
+		);
+		onDispatch({ type: "setColumnPxWidth", columnId: gesture.columnId, width });
+		if (gesture.neighbourId) {
+			onDispatch({ type: "setColumnPxWidth", columnId: gesture.neighbourId, width: neighbourWidth });
+		}
 	};
 
 	const onColumnResizeUp = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -558,58 +609,69 @@ export function TileStrip({
 				<div className={styles.emptyStrip}>Open a file from the left to start your workspace.</div>
 			) : (
 				state.columns.map((column, index) => {
-					const tiles = column.tileIds.map((id) => state.tiles[id]).filter((tile): tile is TileRef => Boolean(tile));
+					const groups = column.groups;
 					const flex = `0 0 ${filledWidths[index] ?? COLUMN_MIN_WIDTH}px`;
 					return (
 						<section
 							key={column.id}
 							className={styles.column}
 							data-column-id={column.id}
-							// fillStripWidths is authoritative: it reconciles the persisted
-							// pxWidth targets with "always fill the visible strip".
-							style={{ flex }}
 						>
-							{tiles.map((tile, tileIndex) => (
-									<div key={tile.id} className={styles.tileSlot}
-										style={tileIndex === 0 && tiles.length > 1
+							{groups.map((group, groupIndex) => {
+								const activeTile = group.tabIds.includes(group.activeTabId)
+									? state.tiles[group.activeTabId]
+									: state.tiles[group.tabIds[0]!];
+								const tabTiles = group.tabIds.map((id) => state.tiles[id]).filter((tile): tile is TileRef => Boolean(tile));
+								return (
+									<div key={group.id} className={styles.tileSlot}
+										style={groupIndex === 0 && groups.length > 1
 											? { flex: `0 0 calc((100% - 10px) * ${column.split})` }
 											: { flex: 1 }}>
-										{tileIndex > 0 && (
+										{groupIndex > 0 && (
 											<div className={styles.splitDivider} role="separator" aria-orientation="horizontal"
-												aria-label="Resize stacked tiles"
+												aria-label="Resize stacked groups"
 												data-testid={`split-${column.id}`}
 												onPointerDown={(event) => onSplitPointerDown(event, column)}
 												onPointerMove={onSplitPointerMove}
 												onPointerUp={onSplitPointerUp}
 												onPointerCancel={onSplitPointerUp} />
 										)}
-										<TileWindow
-											tile={tile}
-											focused={state.focusedTileId === tile.id}
-											subject={subjectOf(tile.subjectId)}
-											onFocus={() => onDispatch({ type: "focus", id: tile.id })}
-											onClose={() => onDispatch({ type: "close", id: tile.id })}
-											onCycleWidth={() => onDispatch({ type: "cycleWidth", columnId: column.id })}
-											onMoveNewColumn={() => onDispatch({ type: "splitTile", id: tile.id })}
-											onStackPrevious={() => {
-												const previous = state.columns[state.columns.indexOf(column) - 1]?.tileIds.at(-1);
-												if (previous) onDispatch({ type: "stackTile", id: tile.id, ontoId: previous });
-											}}
-											onSetState={onSetState}
-											onOpenTile={openFromRenderer}
-											onTitlePointerDown={onTitlePointerDown}
-											onTitlePointerMove={onTitlePointerMove}
-											onTitlePointerUp={onTitlePointerUp}
-										/>
+										{activeTile && (
+											<TileWindow
+												tile={activeTile}
+												focused={state.focusedTileId === activeTile.id}
+												subject={subjectOf(activeTile.subjectId)}
+												tabs={tabTiles}
+												activeTabId={group.activeTabId}
+												groupId={group.id}
+												onSetActiveTab={(tabId) => onDispatch({ type: "setActiveTab", groupId: group.id, tabId })}
+												onReorderTab={(tabId, toIndex) => onDispatch({ type: "reorderTab", id: tabId, toGroupId: group.id, index: toIndex })}
+												onFocus={() => onDispatch({ type: "focus", id: activeTile.id })}
+												onClose={() => onDispatch({ type: "close", id: activeTile.id })}
+												onCloseTab={(tabId) => onDispatch({ type: "close", id: tabId })}
+												onCycleWidth={() => onDispatch({ type: "cycleWidth", columnId: column.id })}
+												onMoveNewColumn={() => onDispatch({ type: "splitTab", id: activeTile.id })}
+												onStackPrevious={() => {
+													const previous = state.columns[index - 1]?.groups.at(-1)?.activeTabId;
+													if (previous) onDispatch({ type: "joinTab", id: activeTile.id, ontoId: previous });
+												}}
+												onSetState={onSetState}
+												onOpenTile={openFromRenderer}
+												onTitlePointerDown={onTitlePointerDown}
+												onTitlePointerMove={onTitlePointerMove}
+												onTitlePointerUp={onTitlePointerUp}
+											/>
+										)}
 									</div>
-								))}
+								);
+							})}
 							<div
 								className={styles.columnResizeHandle}
 								data-testid={`column-resize-${column.id}`}
 								role="separator"
 								aria-orientation="vertical"
 								aria-label={`Resize column ${column.id}`}
-								onPointerDown={(event) => onColumnResizeDown(event, column)}
+								onPointerDown={(event) => onColumnResizeDown(event, column, index)}
 								onPointerMove={onColumnResizeMove}
 								onPointerUp={onColumnResizeUp}
 								onPointerCancel={onColumnResizeUp}

@@ -5,7 +5,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
-import { emptyStudySpace, studySpaceReducer, type Column, type StudySpaceState, type TileRef } from "../src/core/study-space/layout.ts";
+import {
+	columnTileIds,emptyStudySpace, studySpaceReducer, type Column, type StudySpaceState, type TileRef } from "../src/core/study-space/layout.ts";
 import {
 	overviewBoxes,
 	overviewDropAction,
@@ -15,7 +16,7 @@ import {
 } from "../src/core/study-space/overview.ts";
 
 const col = (id: string, tileIds: string[], width: Column["width"] = "full"): Column => ({
-	id, width, tileIds, split: 0.5,
+	id, width, groups: tileIds.length ? [{ id: `g-${id}`, tabIds: [...tileIds], activeTabId: tileIds[0]! }] : [], split: 0.5,
 });
 const tile = (id: string): TileRef => ({ id, kind: "pdf", subjectId: "s1", title: `Tile ${id}` });
 const stateOf = (columns: Column[], tiles: TileRef[]): StudySpaceState => ({
@@ -23,11 +24,12 @@ const stateOf = (columns: Column[], tiles: TileRef[]): StudySpaceState => ({
 	columns,
 	tiles: Object.fromEntries(tiles.map((t) => [t.id, t])),
 });
-const box = (columnId: string, x: number, w: number, tiles: Array<[string, number, number]>): OverviewColumnBox => ({
-	columnId, x, w, tiles: tiles.map(([tileId, y, h]) => ({ tileId, y, h })),
-});
+const box = (columnId: string, x: number, w: number, tiles: Array<[string, number, number]>, groupId = `g-${columnId}`): OverviewColumnBox => {
+	const tabEntries = tiles.map(([tileId, y, h]) => ({ tileId, y, h }));
+	return { columnId, groupId, x, w, tiles: tabEntries, tabs: tabEntries };
+};
 const everyTileOnce = (s: StudySpaceState): boolean => {
-	const ids = s.columns.flatMap((c) => c.tileIds);
+	const ids = s.columns.flatMap((c) => columnTileIds(c));
 	return ids.length === Object.keys(s.tiles).length && new Set(ids).size === ids.length;
 };
 
@@ -61,9 +63,9 @@ describe("overviewTarget", () => {
 	];
 
 	it("returns tile before/after from the middle 70% of the tile band", () => {
-		assert.deepEqual(overviewTarget({ x: 100, y: 25 }, boxes), { type: "tile", columnId: "col-1", tileId: "a", edge: "before" });
-		assert.deepEqual(overviewTarget({ x: 100, y: 75 }, boxes), { type: "tile", columnId: "col-1", tileId: "a", edge: "after" });
-		assert.deepEqual(overviewTarget({ x: 100, y: 175 }, boxes), { type: "tile", columnId: "col-1", tileId: "b", edge: "after" });
+		assert.deepEqual(overviewTarget({ x: 100, y: 25 }, boxes), { type: "tile", columnId: "col-1", groupId: "g-col-1", tileId: "a", edge: "before" });
+		assert.deepEqual(overviewTarget({ x: 100, y: 75 }, boxes), { type: "tile", columnId: "col-1", groupId: "g-col-1", tileId: "a", edge: "after" });
+		assert.deepEqual(overviewTarget({ x: 100, y: 175 }, boxes), { type: "tile", columnId: "col-1", groupId: "g-col-1", tileId: "b", edge: "after" });
 	});
 
 	it("column edges win over the tile band at the boundary", () => {
@@ -71,7 +73,7 @@ describe("overviewTarget", () => {
 		assert.deepEqual(overviewTarget({ x: 8, y: 50 }, boxes), { type: "column-edge", index: 0 });
 		// x=205 is within 16px of col-2's left edge (212), also inside tile b's band.
 		assert.deepEqual(overviewTarget({ x: 205, y: 150 }, boxes), { type: "column-edge", index: 1 });
-		assert.deepEqual(overviewTarget({ x: 100, y: 50 }, boxes, 12), { type: "tile", columnId: "col-1", tileId: "a", edge: "after" }, "away from an edge the tile wins");
+		assert.deepEqual(overviewTarget({ x: 100, y: 50 }, boxes, 12), { type: "tile", columnId: "col-1", groupId: "g-col-1", tileId: "a", edge: "after" }, "away from an edge the tile wins");
 	});
 
 	it("detects each column's left edge within/outside 16px", () => {
@@ -111,27 +113,30 @@ describe("overviewBoxes", () => {
 		assert.deepEqual(overviewBoxes(stateOf([], []), 400, 400), []);
 
 		const one = overviewBoxes(stateOf([col("col-1", ["a"])], [tile("a")]), 400, 400);
-		assert.deepEqual(one, [{ columnId: "col-1", x: 0, w: 400, tiles: [{ tileId: "a", y: 0, h: 388 }] }]);
+		const oneTab = [{ tileId: "a", y: 14, h: 192 }];
+		assert.deepEqual(one, [{ columnId: "col-1", groupId: "g-col-1", x: 0, w: 400, tabs: oneTab, tiles: oneTab }]);
 		assert.equal(one[0]!.w, 400);
 
 		const two = overviewBoxes(stateOf([col("col-1", ["a", "b"], "half"), col("col-2", ["c"])], [tile("a"), tile("b"), tile("c")]), 400, 400, 12);
 		assert.deepEqual(two.map((b) => [b.columnId, b.x, b.w]), [["col-1", 0, 200], ["col-2", 212, 400]]);
 		assert.equal(two[0]!.x + two[0]!.w, 200, "col-1 ends before col-2 starts");
 		assert.ok(two[1]!.x >= two[0]!.x + two[0]!.w, "no overlap");
-		assert.deepEqual(two[0]!.tiles.map((t) => t.y), [0, 194]);
+		assert.deepEqual(two[0]!.tiles.map((t) => t.y), [14, 143]);
 		assert.deepEqual(overviewBoxes(stateOf([col("col-1", ["a"])], [tile("a")]), 400, 400), one, "deterministic");
 	});
 
-	it("keeps tiles at least ~90px tall even with many tiles", () => {
+	it("lists every tab inside its group card without overlap", () => {
 		const ids = Array.from({ length: 8 }, (_, i) => `t${i}`);
 		const boxes = overviewBoxes(stateOf([col("col-1", ids)], ids.map(tile)), 400, 800, 12);
-		assert.ok(boxes[0]!.tiles.every((t) => t.h >= 90), "each tile is readable");
-		assert.ok(boxes[0]!.tiles.every((t, i, all) => i === 0 || t.y >= all[i - 1]!.y + all[i - 1]!.h));
+		assert.equal(boxes.length, 1, "one card per group");
+		assert.deepEqual(boxes[0]!.tabs.map((t) => t.tileId), ids);
+		assert.ok(boxes[0]!.tabs.every((t) => t.h >= 14), "each tab is tappable");
+		assert.ok(boxes[0]!.tabs.every((t, i, all) => i === 0 || t.y >= all[i - 1]!.y + all[i - 1]!.h));
 	});
 
-	it("renders a card for a column with zero tiles", () => {
+	it("renders no card for a column with zero groups", () => {
 		const boxes = overviewBoxes(stateOf([col("col-1", [])], []), 400, 400);
-		assert.deepEqual(boxes, [{ columnId: "col-1", x: 0, w: 400, tiles: [] }]);
+		assert.deepEqual(boxes, []);
 	});
 
 	it("uses the width floor for narrow columns", () => {
@@ -141,14 +146,14 @@ describe("overviewBoxes", () => {
 });
 
 describe("overviewDropAction and the reducer", () => {
-	it("a tile drop onto another tile stacks it and shrinks the source column", () => {
+	it("a tile drop onto another tile joins its group", () => {
 		const s0 = stateOf([col("col-1", ["a", "b"]), col("col-2", ["c"])], [tile("a"), tile("b"), tile("c")]);
-		const action = overviewDropAction(s0, "a", { type: "tile", columnId: "col-2", tileId: "c", edge: "before" });
-		assert.deepEqual(action, { type: "moveTile", id: "a", toColumnId: "col-2", index: 0 });
+		const action = overviewDropAction(s0, "a", { type: "tile", columnId: "col-2", groupId: "g-col-2", tileId: "c", edge: "before" });
+		assert.deepEqual(action, { type: "joinTab", id: "a", ontoId: "c" });
 		const s1 = studySpaceReducer(s0, action);
-		assert.deepEqual(s1.columns.map((c) => c.tileIds), [["b"], ["a", "c"]]);
+		assert.deepEqual(s1.columns.map((c) => columnTileIds(c)), [["b"], ["c", "a"]]);
 		assert.equal(everyTileOnce(s1), true);
-		assert.deepEqual(s0.columns.map((c) => c.tileIds), [["a", "b"], ["c"]], "input untouched");
+		assert.deepEqual(s0.columns.map((c) => columnTileIds(c)), [["a", "b"], ["c"]], "input untouched");
 	});
 
 	it("a column-edge drop moves a column or inserts a new one for a tile", () => {
@@ -164,7 +169,7 @@ describe("overviewDropAction and the reducer", () => {
 		const s2 = studySpaceReducer(s0, insert);
 		// The emptied source column is pruned, so only the target and the new column remain.
 		assert.deepEqual(s2.columns.map((c) => c.id), ["col-2", "col-3"]);
-		assert.deepEqual(s2.columns[1]!.tileIds, ["a"]);
+		assert.deepEqual(columnTileIds(s2.columns[1]!), ["a"]);
 		assert.equal(everyTileOnce(s2), true);
 	});
 
@@ -180,20 +185,20 @@ describe("overviewDropAction and the reducer", () => {
 
 	it("the overviewDrop reducer action delegates to overviewDropAction", () => {
 		const s0 = stateOf([col("col-1", ["a"]), col("col-2", ["b"])], [tile("a"), tile("b")]);
-		const drop = { type: "tile", columnId: "col-2", tileId: "b", edge: "after" } as const;
+		const drop = { type: "tile", columnId: "col-2", groupId: "g-col-2", tileId: "b", edge: "after" } as const;
 		const viaAction = studySpaceReducer(s0, { type: "overviewDrop", id: "a", drop });
 		const viaHelper = studySpaceReducer(s0, overviewDropAction(s0, "a", drop));
 		assert.deepEqual(viaAction, viaHelper);
-		// moveTile prunes the emptied source column (02-T141), so only the
-		// destination survives with both tiles.
-		assert.deepEqual(viaAction.columns.map((c) => c.tileIds), [["b", "a"]], "empty source column is pruned");
+		// joinTab prunes the emptied source column (02-T141), so only the
+		// destination survives with both tabs in its group.
+		assert.deepEqual(viaAction.columns.map((c) => columnTileIds(c)), [["b", "a"]], "empty source column is pruned");
 		assert.equal(everyTileOnce(viaAction), true);
 	});
 
 	it("never duplicates a tile id after any drop", () => {
 		const s0 = stateOf([col("col-1", ["a", "b"]), col("col-2", ["c"])], [tile("a"), tile("b"), tile("c")]);
 		const drops = [
-			overviewDropAction(s0, "b", { type: "tile", columnId: "col-2", tileId: "c", edge: "after" }),
+			overviewDropAction(s0, "b", { type: "tile", columnId: "col-2", groupId: "g-col-2", tileId: "c", edge: "after" }),
 			overviewDropAction(s0, "c", { type: "column-edge", index: 0 }),
 			overviewDropAction(s0, "a", { type: "empty" }),
 		];

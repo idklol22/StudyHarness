@@ -147,7 +147,7 @@ it("a floating window exposes eight grips and dragging e dispatches resizeFloat 
 	const base = emptyStudySpace();
 	const withTile: StudySpaceState = {
 		...base,
-		columns: [{ id: "col-1", width: "full", tileIds: ["f1"], split: 0.5 }],
+		columns: [{ id: "col-1", width: "full", groups: ["f1"].length ? [{ id: `g-${"col-1"}`, tabIds: [...["f1"]], activeTabId: ["f1"][0]! }] : [], split: 0.5 }],
 		tiles: { f1: tile("f1") },
 		focusedTileId: "f1",
 		floating: {
@@ -186,7 +186,7 @@ describe("floating resize gesture regressions", () => {
 		const base = emptyStudySpace();
 		const state: StudySpaceState = {
 			...base,
-			columns: [{ id: "col-1", width: "full", tileIds: ["f1"], split: 0.5 }],
+			columns: [{ id: "col-1", width: "full", groups: ["f1"].length ? [{ id: `g-${"col-1"}`, tabIds: [...["f1"]], activeTabId: ["f1"][0]! }] : [], split: 0.5 }],
 			tiles: { f1: tile("f1") },
 			focusedTileId: null,
 			floating: {
@@ -212,7 +212,7 @@ describe("floating resize gesture regressions", () => {
 		const base = emptyStudySpace();
 		const state: StudySpaceState = {
 			...base,
-			columns: [{ id: "col-1", width: "full", tileIds: ["f1"], split: 0.5 }],
+			columns: [{ id: "col-1", width: "full", groups: ["f1"].length ? [{ id: `g-${"col-1"}`, tabIds: [...["f1"]], activeTabId: ["f1"][0]! }] : [], split: 0.5 }],
 			tiles: { f1: tile("f1") },
 			focusedTileId: "f1",
 			floating: {
@@ -262,7 +262,7 @@ describe("floating resize gesture regressions", () => {
 		const base = emptyStudySpace();
 		const state: StudySpaceState = {
 			...base,
-			columns: [{ id: "col-1", width: "full", tileIds: ["f1"], split: 0.5 }],
+			columns: [{ id: "col-1", width: "full", groups: ["f1"].length ? [{ id: `g-${"col-1"}`, tabIds: [...["f1"]], activeTabId: ["f1"][0]! }] : [], split: 0.5 }],
 			tiles: { f1: tile("f1") },
 			focusedTileId: "f1",
 			floating: {

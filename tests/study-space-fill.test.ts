@@ -7,10 +7,10 @@ import {
 	fillStripWidths,
 	widthFromPointer,
 } from "../src/core/study-space/fill.ts";
-import type { Column } from "../src/core/study-space/layout.ts";
+import { columnTileIds, type Column } from "../src/core/study-space/layout.ts";
 
 const col = (id: string, tileIds: string[], extra: Partial<Column> = {}): Column => ({
-	id, width: "full", tileIds, split: 0.5, ...extra,
+	id, width: "full", groups: tileIds.length ? [{ id: `g-${id}`, tabIds: tileIds, activeTabId: tileIds[0]! }] : [], split: 0.5, ...extra,
 });
 
 describe("absorbEmptyColumns", () => {
@@ -25,7 +25,7 @@ describe("absorbEmptyColumns", () => {
 		// input never mutated
 		assert.equal(input.length, 3);
 		assert.equal(input[0]!.pxWidth, 600);
-		assert.equal(input[1]!.tileIds.length, 0);
+		assert.equal(columnTileIds(input[1]!).length, 0);
 	});
 
 	it("an empty pivot with no left neighbour gives its width to the right", () => {
@@ -61,7 +61,7 @@ describe("absorbEmptyColumns", () => {
 		assert.equal(result.length, 1);
 		assert.equal(result[0]!.id, "col-1");
 		assert.equal(result[0]!.width, "full");
-		assert.deepEqual(result[0]!.tileIds, []);
+		assert.deepEqual(columnTileIds(result[0]!), []);
 	});
 
 	it("never mutates the input array or its column objects", () => {

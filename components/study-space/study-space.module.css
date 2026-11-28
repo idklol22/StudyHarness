@@ -380,6 +380,101 @@
 	box-shadow: inset 0 0 0 1.5px var(--color-ring);
 }
 
+/* ---- Chrome-style tab strip (28px, only for groups with >1 tab) ---- */
+.tabStrip {
+	display: flex;
+	height: 28px;
+	flex: 0 0 28px;
+	align-items: stretch;
+	overflow-x: auto;
+	overflow-y: hidden;
+	border-bottom: 1px solid var(--color-border);
+	background: color-mix(in srgb, var(--color-card) 92%, transparent);
+	scrollbar-width: none;
+	z-index: 2;
+}
+
+.tabStrip::-webkit-scrollbar {
+	display: none;
+}
+
+.tab {
+	display: flex;
+	min-width: 0;
+	max-width: 180px;
+	flex: 1 1 0;
+	align-items: center;
+	gap: 4px;
+	padding: 0 4px 0 8px;
+	border-right: 1px solid var(--color-border);
+	color: var(--color-muted-foreground);
+	cursor: pointer;
+	font-size: 11px;
+	user-select: none;
+}
+
+.tab:last-child {
+	border-right: 0;
+}
+
+.tabActive {
+	border-bottom: 2px solid var(--color-ring);
+	background: var(--color-card);
+	color: var(--color-foreground);
+}
+
+.tabIcon {
+	width: 12px;
+	height: 12px;
+	flex: 0 0 12px;
+	color: var(--color-muted-foreground);
+}
+
+.tabActive .tabIcon {
+	color: var(--color-accent);
+}
+
+.tabTitle {
+	min-width: 0;
+	flex: 1;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.tabClose {
+	display: flex;
+	width: 14px;
+	height: 14px;
+	flex: 0 0 14px;
+	align-items: center;
+	justify-content: center;
+	padding: 0;
+	border: 0;
+	border-radius: 3px;
+	background: transparent;
+	color: var(--color-muted-foreground);
+	cursor: pointer;
+}
+
+.tabClose:hover {
+	background: color-mix(in srgb, var(--color-accent) 16%, transparent);
+	color: var(--color-accent);
+}
+
+.tabClose:focus-visible {
+	outline: 2px solid var(--color-ring);
+	outline-offset: 1px;
+}
+
+:global(html[data-glass="off"]) .tabStrip {
+	background: var(--color-card);
+}
+
+:global(html[data-glass="off"]) .tab {
+	border-right: 1px solid var(--color-border);
+}
+
 .titleBar {
 	display: flex;
 	height: 34px;
@@ -576,8 +671,6 @@
 	border: 1px solid var(--color-border);
 	border-radius: 10px;
 	background: color-mix(in srgb, var(--color-card) 55%, transparent);
-}
-
 .overviewColumnLabel {
 	position: absolute;
 	top: 6px;

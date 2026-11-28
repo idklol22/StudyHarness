@@ -6,7 +6,7 @@
  * study-space barrel); it is deliberately NOT duplicated here.
  */
 import type { TileRef } from "./kinds.ts";
-import type { Column } from "./layout.ts";
+import { columnTileIds, type Column } from "./layout.ts";
 
 /** The only valid page shape: a finite integer ≥ 1, floored from a non-integer. */
 export function validPage(value: unknown): number | null {
@@ -50,7 +50,7 @@ export function nearestChatTile(
 	columns.forEach((column, index) => {
 		if (!column || typeof column.id !== "string" || columnIndex.has(column.id)) return;
 		columnIndex.set(column.id, index);
-		const ids = Array.isArray(column.tileIds) ? column.tileIds : [];
+		const ids = column && Array.isArray(column.groups) ? columnTileIds(column) : [];
 		for (let position = 0; position < ids.length; position++) {
 			if (typeof ids[position] === "string" && !positionInColumn.has(ids[position]!)) {
 				positionInColumn.set(ids[position]!, position);
@@ -94,7 +94,7 @@ export function nearestChatTile(
 
 function findColumnId(columns: readonly Column[], tileId: string): string | undefined {
 	for (const column of columns) {
-		if (column && Array.isArray(column.tileIds) && column.tileIds.includes(tileId)) return column.id;
+		if (column && Array.isArray(column.groups) && columnTileIds(column).includes(tileId)) return column.id;
 	}
 	return undefined;
 }

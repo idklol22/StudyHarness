@@ -7,7 +7,7 @@
  * then sized so their widths plus the gaps exactly fill the visible strip —
  * an under-filled strip is grown proportionally, an overflowing one scrolls.
  */
-import { COLUMN_FRACTIONS, COLUMN_MIN_WIDTH, type Column } from "./layout.ts";
+import { COLUMN_FRACTIONS, COLUMN_MIN_WIDTH, columnTileIds, type Column } from "./layout.ts";
 
 /** Used when a strip width is missing or non-finite (same value as the shell). */
 export const FALLBACK_STRIP_WIDTH = 1200;
@@ -15,7 +15,12 @@ export const FALLBACK_STRIP_WIDTH = 1200;
 const isFiniteNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 
 function rootColumn(): Column {
-	return { id: "col-1", width: "full", tileIds: [], split: 0.5 };
+	return { id: "col-1", width: "full", groups: [], split: 0.5 };
+}
+
+/** A fresh column holding one group with the given tabs (default: none). */
+function columnWith(id: string, tabIds: string[] = []): Column {
+	return { id, width: "full", groups: tabIds.length ? [{ id: `g-${id}`, tabIds: [...tabIds], activeTabId: tabIds[0]! }] : [], split: 0.5 };
 }
 
 /**
@@ -36,17 +41,17 @@ export function absorbEmptyColumns(
 	// column's exact pixels can still be handed to a surviving neighbour (the
 	// spec example empties the middle column by removing its id).
 	const emptied = columns
-		.map((column, index) => ({ column, index, gone: removed.has(column.id) || column.tileIds.length === 0 }))
+		.map((column, index) => ({ column, index, gone: removed.has(column.id) || columnTileIds(column).length === 0 }))
 		.filter((entry) => entry.gone);
 	const survivors = columns
 		.map((column, index) => ({ column, index }))
-		.filter(({ column }) => !removed.has(column.id) && column.tileIds.length > 0);
+		.filter(({ column }) => !removed.has(column.id) && columnTileIds(column).length > 0);
 	if (survivors.length === 0) return [rootColumn()];
 
 	// Fresh objects: the caller may share the input with the previous state.
 	const result: Column[] = survivors.map(({ column }) => ({
 		...column,
-		tileIds: [...column.tileIds],
+		groups: column.groups.map((group) => ({ ...group, tabIds: [...group.tabIds] })),
 	}));
 	const resultIndex = new Map<number, number>();
 	survivors.forEach(({ index }, at) => resultIndex.set(index, at));

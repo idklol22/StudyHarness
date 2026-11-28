@@ -260,9 +260,10 @@ export function Overview({ state, onDispatch, stripPaneRef, stripWidth: measured
 						const height = boxHeight(box);
 						return (
 							<div
-								key={box.columnId}
+								key={box.groupId}
 								className={styles.overviewColumn}
 								data-overview-column-id={box.columnId}
+								data-overview-group-id={box.groupId}
 								style={{ width: box.w, height }}
 								onPointerDown={(event) => onCardPointerDown(event, {
 									id: box.columnId, kind: "column", title: `Column ${index + 1}`,

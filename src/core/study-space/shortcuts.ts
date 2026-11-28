@@ -11,6 +11,8 @@ import {
 	clampColumnWidth,
 	SPLIT_MAX,
 	SPLIT_MIN,
+	columnTileIds,
+	groupForTile,
 	type Column,
 	type FloatRect,
 	type FloatingTile,
@@ -78,7 +80,7 @@ export function floatStateFor(tile: TileRef, column: Column): FloatingTile {
 		height: 320,
 		z: 1,
 		originColumnId: column.id,
-		index: Math.max(0, column.tileIds.indexOf(tile.id)),
+		index: Math.max(0, column.groups.findIndex((group) => group.tabIds.includes(tile.id))),
 	};
 }
 
@@ -98,7 +100,7 @@ export function floatSnapEdgeForDrag(
 
 /** Column holding a tile, or the remembered origin when it is floating. */
 function columnForTile(state: StudySpaceState, id: string): { column?: Column; index: number } {
-	const direct = state.columns.find((candidate) => candidate.tileIds.includes(id));
+	const direct = state.columns.find((candidate) => columnTileIds(candidate).includes(id));
 	if (direct) return { column: direct, index: state.columns.indexOf(direct) };
 	const originId = state.floating[id]?.originColumnId;
 	const origin = originId ? state.columns.find((candidate) => candidate.id === originId) : undefined;
@@ -110,7 +112,7 @@ export function scrollDeltaFor(state: StudySpaceState, direction: -1 | 1 = 1, co
 	const count = isFiniteNumber(columnCount) ? Math.max(1, Math.trunc(columnCount!)) : state.columns.length;
 	if (count === 0) return 0;
 	const focused = state.focusedTileId;
-	const at = focused ? state.columns.findIndex((column) => column.tileIds.includes(focused)) : -1;
+	const at = focused ? state.columns.findIndex((column) => columnTileIds(column).includes(focused)) : -1;
 	const base = at < 0 ? (direction === 1 ? -1 : count) : at;
 	return clamp(base + direction, 0, count - 1);
 }
@@ -131,7 +133,7 @@ export function followUpOpenAction(
 ): StudySpaceAction | null {
 	const parent = state.tiles[parentId];
 	if (!parent || tile.id === parentId) return null;
-	const parentHome = state.columns.find((column) => column.tileIds.includes(parentId))
+	const parentHome = state.columns.find((column) => columnTileIds(column).includes(parentId))
 		?? state.columns.find((column) => column.id === state.floating[parentId]?.originColumnId);
 	if (!parentHome) return null;
 	const storedDepth = Number(parent.state?.depth ?? 1);
@@ -229,7 +231,7 @@ export function studySpaceActionForWorkspace(action: KeyAction, state: StudySpac
 					?? state.columns[Math.max(0, state.columns.length - 1)]?.id;
 				return targetId ? { type: "dockTile", id: focused, columnId: targetId, index: entry.index } : null;
 			}
-			return state.columns.some((candidate) => candidate.tileIds.includes(focused))
+			return state.columns.some((candidate) => columnTileIds(candidate).includes(focused))
 				? { type: "floatTile", id: focused }
 				: null;
 		}
@@ -262,9 +264,9 @@ export function studySpaceActionForWorkspace(action: KeyAction, state: StudySpac
 				if (width === null) return null;
 				return { type: "setColumnPxWidth", columnId: column.id, width };
 			}
-			// Docked height stays the stacked split (±0.05, clamped); the
-			// existing two-tile-only rule is unchanged.
-			if (column.tileIds.length !== 2) return null;
+			// Docked height adjusts the column's group split. A single group has
+			// nothing to split, so the chord is a no-op then.
+			if (column.groups.length < 2) return null;
 			const split = clamp(column.split + (action === "ws-grow-height" ? 0.05 : -0.05), SPLIT_MIN, SPLIT_MAX);
 			return { type: "setSplit", columnId: column.id, split };
 		}
@@ -272,10 +274,18 @@ export function studySpaceActionForWorkspace(action: KeyAction, state: StudySpac
 			return { type: "resetSizes" };
 		case "ws-prev-tab":
 		case "ws-next-tab": {
-			if (!column || column.tileIds.length !== 2) return null;
-			const at = column.tileIds.indexOf(focused ?? "");
-			const other = column.tileIds[at === 0 ? 1 : 0];
-			return other ? { type: "focus", id: other } : null;
+			// Cycle tabs inside the focused tile's group (Chrome-like). With two
+			// tabs either direction lands on the other one; with three or more it
+			// moves one slot and wraps.
+			if (!focused || !column) return null;
+			const home = groupForTile(state, focused);
+			if (!home || home.group.tabIds.length < 2) return null;
+			const tabs = home.group.tabIds;
+			const at = tabs.indexOf(focused);
+			const step = action === "ws-next-tab" ? 1 : -1;
+			const other = tabs[(at + step + tabs.length) % tabs.length]!;
+			return other === focused ? null
+				: { type: "setActiveTab", groupId: home.group.id, tabId: other };
 		}
 		case "ws-stack": {
 			if (!focused) return null;
@@ -299,7 +309,7 @@ export function studySpaceActionForWorkspace(action: KeyAction, state: StudySpac
 /** Local import-free copy of reading order, so this module stays leaf-pure. */
 function readingOrderForShortcuts(state: StudySpaceState): string[] {
 	const out: string[] = [];
-	for (const column of state.columns) for (const id of column.tileIds) if (!out.includes(id)) out.push(id);
+	for (const column of state.columns) for (const id of columnTileIds(column)) if (!out.includes(id)) out.push(id);
 	const floating = Object.entries(state.floating).sort((a, b) => a[1].z - b[1].z);
 	for (const [id] of floating) if (state.tiles[id] && !out.includes(id)) out.push(id);
 	return out;
