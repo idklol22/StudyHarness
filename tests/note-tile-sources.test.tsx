@@ -23,6 +23,7 @@ registerHooks({
 });
 
 const { NoteTile } = await import("../components/study-space/tiles/note-tile.tsx");
+const { useWorkspaceDrag } = await import("../components/study-space/use-workspace-drag.tsx");
 
 const dom = parseHTML("<html><body></body></html>");
 const globals = globalThis as Record<string, unknown>;
@@ -281,5 +282,152 @@ describe("data-safety guard", () => {
 		await act(async () => { undo!.dispatchEvent(new dom.window.Event("click", { bubbles: true })); });
 		await act(async () => { await new Promise((resolve) => setTimeout(resolve, 700)); });
 		assert.ok(saves().some((call) => JSON.parse(call.body ?? "{}").text === "Alpha body\nBeta tail"), "undo writes the previous text back");
+	});
+});
+
+/** T157 — an editable surface must be reachable for every note source. */
+describe("editable note sources", () => {
+	const sources: Array<{
+		label: string;
+		tile: TileRef;
+		library?: Library;
+		pages: Record<string, Record<number, string>>;
+	}> = [
+		{
+			label: "a library text material",
+			tile: { id: "e1", kind: "note", subjectId: "s1", title: "Notes", fileId: "mat_lib", state: {} },
+			pages: libraryPages,
+		},
+		{
+			label: "a notes-folder note carried in state",
+			tile: {
+				id: "e2", kind: "note", subjectId: "s1", title: "Study notes", fileId: "mat_notes",
+				state: { fileId: "mat_notes", markdown: "## Notes folder heading\n\nSaved by hand" },
+			},
+			pages: {},
+		},
+		{
+			label: "a generated note carried in state",
+			tile: {
+				id: "e3", kind: "generated", subjectId: "s1", title: "Generated",
+				state: { markdown: "## Generated heading\n\nFrom the study agent" },
+			},
+			pages: {},
+		},
+		{
+			label: "a brand-new empty note",
+			tile: { id: "e4", kind: "note", subjectId: "s1", title: "New note", state: {} },
+			pages: {},
+		},
+	];
+
+	for (const source of sources) {
+		it(`opens ${source.label} with a working editable surface`, async () => {
+			const lib = libraryOf([libraryMaterial, material("mat_notes", "Study notes.md", 1, { source: "notes" })]);
+			stubFetch(lib, source.pages);
+			mount(source.tile, source.library);
+			await flush();
+			assert.ok(host.querySelector('[data-testid="note-editor"]'), "the editor is mounted once the content has loaded");
+			assert.equal(host.querySelector('[data-testid="note-loading"]'), null);
+
+			// A click on the rendered block reveals its raw Markdown textarea.
+			const block = host.querySelector<HTMLElement>('[data-focus-block="0"]');
+			assert.ok(block, "the first block is rendered as an editable block");
+			await act(async () => { block!.dispatchEvent(new dom.window.Event("click", { bubbles: true })); });
+			const area = host.querySelector<HTMLTextAreaElement>('[data-editor-key="b0"]');
+			assert.ok(area, "typing reaches a raw textarea");
+			const propsKey = Object.keys(area!).find((key) => key.startsWith("__reactProps"));
+			const props = (area as unknown as Record<string, Record<string, (...args: unknown[]) => void>>)[propsKey!];
+			assert.equal(typeof props?.onChange, "function");
+			await act(async () => { props!.onChange!({ target: { value: "Typed into every source" } }); });
+			assert.match(host.textContent ?? "", /Typed into every source/);
+		});
+	}
+});
+
+describe("T157 load guard and pointer safety", () => {
+	it("transitions a pending library load from loading to ready", async () => {
+		let release!: (value: Response) => void;
+		calls = [];
+		globalThis.fetch = async (input: string | URL | Request) => {
+			const url = String(input);
+			calls.push({ url, method: "GET" });
+			if (url === "/api/study/library") return json({ library: libraryOf([libraryMaterial]) });
+			if (/\/api\/study\/pages\/mat_lib\/1\?format=text$/.test(url)) {
+				return new Promise<Response>((resolve) => { release = resolve; });
+			}
+			return json({ text: "" });
+		};
+		mount({ id: "g1", kind: "note", subjectId: "s1", title: "Notes", fileId: "mat_lib", state: {} });
+		assert.ok(host.querySelector('[data-testid="note-loading"]'), "the load handshake starts in loading");
+		assert.ok(host.querySelector('[data-testid="note-editor"]'), "the editor surface stays mounted while loading");
+		assert.equal(saves().length, 0, "nothing is saved before the text arrives");
+		for (let attempt = 0; attempt < 10 && typeof release !== "function"; attempt++) {
+			await act(async () => { await Promise.resolve(); });
+		}
+		assert.equal(typeof release, "function", "the page fetch is in flight");
+		await act(async () => { release(json({ text: "# Loaded heading" })); });
+		await flush();
+		assert.equal(host.querySelector('[data-testid="note-loading"]'), null, "a resolved load reaches ready");
+		assert.match(host.textContent ?? "", /Loaded heading/);
+	});
+
+	it("treats an empty new note as ready without a network load", async () => {
+		stubFetch(libraryOf([]), {});
+		mount({ id: "g2", kind: "note", subjectId: "s1", title: "New note", state: {} });
+		assert.equal(host.querySelector('[data-testid="note-loading"]'), null, "no load is pending for a new note");
+		assert.ok(host.querySelector('[data-testid="note-editor"]'));
+		await flush();
+		assert.equal(host.querySelector('[data-testid="note-loading"]'), null);
+		assert.equal(saves().length, 0);
+	});
+
+	it("a pointerdown inside the note body does not start a tile drag", async () => {
+		stubFetch(libraryOf([libraryMaterial]), libraryPages);
+		mount({ id: "g3", kind: "note", subjectId: "s1", title: "Notes", fileId: "mat_lib", state: {} });
+		await flush();
+
+		// Put the editor inside the same body/strip wrappers the tile window uses.
+		const strip = document.createElement("div");
+		strip.setAttribute("data-dnd-strip", "");
+		const body = document.createElement("div");
+		body.setAttribute("data-dnd-tile-body", "");
+		body.append(host);
+		strip.append(body);
+		document.body.append(strip);
+		let bubbled = 0;
+		strip.addEventListener("pointerdown", () => { bubbled++; });
+		const editor = host.querySelector<HTMLElement>('[data-testid="note-editor"]')!;
+		assert.ok(editor.hasAttribute("data-dnd-no-drag"));
+		const down = new dom.window.Event("pointerdown", { bubbles: true, cancelable: true });
+		Object.defineProperties(down, {
+			clientX: { value: 12 }, clientY: { value: 12 }, pointerId: { value: 1 }, button: { value: 0 },
+		});
+		await act(async () => { editor.dispatchEvent(down); });
+		assert.equal(bubbled, 0, "the editor stops pointerdown before a drag handle can see it");
+		assert.equal(strip.hasAttribute("data-dnd-active"), false);
+		strip.remove();
+	});
+
+	it("the drag hook refuses a pointerdown armed from a tile body", async () => {
+		const apiRef: { current: ReturnType<typeof useWorkspaceDrag> | null } = { current: null };
+		function Harness() {
+			apiRef.current = useWorkspaceDrag({ dispatch() {}, measure: () => null });
+			return <div data-dnd-strip><div data-dnd-tile-body><span data-inside-note /></div></div>;
+		}
+		const hostDrag = document.createElement("div");
+		document.body.append(hostDrag);
+		const rootDrag = createRoot(hostDrag);
+		await act(async () => { rootDrag.render(<Harness />); });
+		const inside = hostDrag.querySelector<HTMLElement>("[data-inside-note]")!;
+		await act(async () => {
+			apiRef.current!.begin(
+				{ kind: "tab", tabId: "n", fromGroupId: "g" },
+				{ clientX: 0, clientY: 0, pointerId: 1, button: 0, currentTarget: inside, preventDefault() {} },
+			);
+		});
+		assert.equal(apiRef.current!.drag.source, null, "no drag is armed from a note body");
+		await act(async () => { rootDrag.unmount(); });
+		hostDrag.remove();
 	});
 });

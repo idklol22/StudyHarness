@@ -66,6 +66,9 @@
 .rendered {
 	width: 100%;
 	min-width: 0;
+	/* An empty paragraph renders no Markdown at all; without a hit area the
+	   only block in a brand-new note cannot be clicked to start editing. */
+	min-height: 1.6em;
 	cursor: text;
 }
 

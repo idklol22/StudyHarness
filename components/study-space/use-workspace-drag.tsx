@@ -125,9 +125,13 @@ export function useWorkspaceDrag({
 		if (!active?.element) return;
 		active.element.removeAttribute("data-drag-source");
 		if (active.element instanceof HTMLElement) active.element.style.removeProperty("opacity");
-		const strip = active.element.closest("[data-dnd-strip]")
-			?? document.querySelector<HTMLElement>("[data-dnd-strip]");
-		strip?.removeAttribute("data-dnd-active");
+		// Clear every strip, not just the one reachable from the source: a
+		// re-rendered strip can leave the old node detached while the live one
+		// still carries the attribute and freezes every tile body's pointer
+		// events. Idempotent, so overlapping gestures cannot strand it.
+		for (const node of document.querySelectorAll("[data-dnd-active]")) {
+			node.removeAttribute("data-dnd-active");
+		}
 		if (typeof active.element.releasePointerCapture === "function") {
 			try { active.element.releasePointerCapture(active.pointerId); } catch { /* already released */ }
 		}
@@ -193,8 +197,13 @@ export function useWorkspaceDrag({
 
 	const begin = useCallback((source: DragSource, event: DragPointer) => {
 		if (gesture.current || (typeof event.button === "number" && event.button !== 0)) return;
-		event.preventDefault?.();
 		const element = (event.currentTarget as Element | null) ?? null;
+		// Defense in depth: a note body (or any editor surface) is never a drag
+		// handle. Real handlers only forward tab/title-bar pointerdowns, but a
+		// stray bubbled event must not freeze the tile we are trying to type in.
+		if (typeof element?.closest === "function"
+			&& element.closest("[data-dnd-tile-body], [data-dnd-no-drag]")) return;
+		event.preventDefault?.();
 		if (element && typeof element.setPointerCapture === "function") {
 			try { element.setPointerCapture(event.pointerId); } catch { /* test DOMs may not implement capture */ }
 		}

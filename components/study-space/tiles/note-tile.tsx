@@ -299,23 +299,22 @@ export function NoteTile({ tile, setState, openTile, library }: TileComponentPro
 
 	const retryLoad = useCallback(() => { setLoadAttempt((attempt) => attempt + 1); }, []);
 
-	// No editor is mounted until the text is resolved, so nothing typed during
-	// a pending load can become a draft that overwrites the real note. A failed
-	// load stays visible with a retry instead of looking like an empty note.
+	// A failed load stays visible with a retry instead of looking like an empty
+	// note. A *pending* load, however, no longer unmounts the editor: the data-
+	// safety guard (noteSaveDecision + no autosave timer) already keeps every
+	// keystroke made while loading away from disk. Gating the whole surface on
+	// the load state made every note look uneditable whenever the handshake
+	// stalled, which is the T157 regression.
 	if (loadError) return (
 		<div className={styles.editor} role="alert" data-testid="note-load-error" onPointerDown={(event) => event.stopPropagation()}>
 			<div className={styles.status}>{loadError}</div>
 			<button type="button" data-testid="note-retry" className={styles.retry} onClick={retryLoad}>Retry</button>
 		</div>
 	);
-	if (loadState === "loading") return (
-		<div className={styles.editor} data-testid="note-loading" onPointerDown={(event) => event.stopPropagation()}>
-			<div className={styles.status}>Loading…</div>
-		</div>
-	);
 
 	return (
 		<div className={styles.editor} onPointerDown={(event) => event.stopPropagation()}>
+			{loadState === "loading" && <div className={styles.status} data-testid="note-loading">Loading…</div>}
 			<MarkdownEditor
 				value={markdown}
 				onChange={commit}
