@@ -258,7 +258,7 @@ function makeGroup(tabIds: string[] = [], id?: string): TabGroup {
 
 /** A column holding exactly one fresh group, with a globally unique group id. */
 function makeColumn(id: string, allColumns: readonly Column[], tabIds: string[] = []): Column {
-	return { id, width: "full", groups: [makeGroup(tabIds, nextGroupId(allGroupsOf(allColumns)))], split: 0.5 };
+	return { id, width: "half", groups: [makeGroup(tabIds, nextGroupId(allGroupsOf(allColumns)))], split: 0.5 };
 }
 
 /** Copy of `floating` without one id; no-op when the id is absent. */
