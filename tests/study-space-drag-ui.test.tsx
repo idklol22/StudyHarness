@@ -46,7 +46,32 @@ const { TileStrip } = await import("../components/study-space/tile-strip.tsx");
 const dom = parseHTML("<!doctype html><html><head></head><body></body></html>");
 const win = dom.window as unknown as Window & typeof globalThis;
 if (typeof (win as { getComputedStyle?: unknown }).getComputedStyle !== "function") (win as unknown as { getComputedStyle: () => CSSStyleDeclaration }).getComputedStyle = () => ({ getPropertyValue: () => "" }) as unknown as CSSStyleDeclaration;
-if (!(win as { KeyboardEvent?: unknown }).KeyboardEvent) (win as unknown as { KeyboardEvent: unknown }).KeyboardEvent = (win as unknown as { Event: unknown }).Event;
+if (!(win as { KeyboardEvent?: unknown }).KeyboardEvent) {
+	const BaseEvent = (win as unknown as { Event: typeof Event }).Event;
+	// linkedom has no KeyboardEvent: carry key and modifiers like the real one.
+	class ShimKeyboardEvent extends BaseEvent {
+		key: string; code: string; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean;
+		constructor(type: string, init: KeyboardEventInit = {}) {
+			super(type, init);
+			this.key = init.key ?? ""; this.code = init.code ?? "";
+			this.ctrlKey = !!init.ctrlKey; this.shiftKey = !!init.shiftKey; this.altKey = !!init.altKey; this.metaKey = !!init.metaKey;
+		}
+	}
+	(win as unknown as { KeyboardEvent: unknown }).KeyboardEvent = ShimKeyboardEvent;
+}
+if (!(win as { MouseEvent?: unknown }).MouseEvent) {
+	const BaseEvent = (win as unknown as { Event: typeof Event }).Event;
+	// linkedom has no MouseEvent: carry coordinates, button and modifiers.
+	class ShimMouseEvent extends BaseEvent {
+		clientX: number; clientY: number; button: number; buttons: number; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean;
+		constructor(type: string, init: MouseEventInit = {}) {
+			super(type, init);
+			this.clientX = init.clientX ?? 0; this.clientY = init.clientY ?? 0; this.button = init.button ?? 0; this.buttons = init.buttons ?? 0;
+			this.ctrlKey = !!init.ctrlKey; this.shiftKey = !!init.shiftKey; this.altKey = !!init.altKey; this.metaKey = !!init.metaKey;
+		}
+	}
+	(win as unknown as { MouseEvent: unknown }).MouseEvent = ShimMouseEvent;
+}
 // Node 26 exposes a getter-only global `navigator`; define it instead of assigning.
 Object.defineProperty(globalThis, "navigator", { value: win.navigator, configurable: true, writable: true });
 Object.assign(globalThis, {

@@ -443,6 +443,11 @@
 	width: 100%;
 	height: 6px;
 	flex: 0 0 6px;
+	/* The divider is a SIBLING of the two group slots, so its hit area cannot
+	   eat into a window's 240px floor. Cancel 5px of the column's 10px gap on
+	   each side to keep the previous 16px visual separation. */
+	margin-top: -5px;
+	margin-bottom: -5px;
 	background: var(--color-border);
 	cursor: row-resize;
 	touch-action: none;

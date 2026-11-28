@@ -33,6 +33,13 @@ export const COLUMN_CYCLE: readonly ColumnWidth[] = ["third", "half", "twothirds
 
 export const SPLIT_MIN = 0.2;
 export const SPLIT_MAX = 0.8;
+/** T154 — vertical tiling: every stacked window keeps at least 240px, and a
+ *  column holds at most three windows. Heights are persisted per group. */
+export const GROUP_MIN_HEIGHT = 240;
+export const MAX_GROUPS_PER_COLUMN = 3;
+/** Starting height for a group with no persisted pixels (split in two when a
+ *  window is stacked). The DOM scales these weights into the real column. */
+export const DEFAULT_GROUP_HEIGHT = 480;
 /** Exact pixel floor for columns. */
 export const COLUMN_MIN_WIDTH = 240;
 export const FILES_MIN_WIDTH = 220;
@@ -52,6 +59,10 @@ export interface Column {
 	groups: TabGroup[];
 	/** Height fraction of the first stacked group; ignored with one group. */
 	split: number;
+	/** T154 — persisted pixel heights of the groups, top to bottom. Aligned
+	 *  with `groups` by index; absent until a column is actually stacked or
+	 *  its divider is dragged. Each entry is at least GROUP_MIN_HEIGHT. */
+	heights?: number[];
 	/** Exact persisted pixel width. When absent, `width` is the preset. */
 	pxWidth?: number;
 }
@@ -101,6 +112,18 @@ export type StudySpaceAction =
 	| { type: "focus"; id: string }
 	| { type: "moveTile"; id: string; toColumnId: string; index?: number; newColumn?: boolean; width?: ColumnWidth }
 	| { type: "stackTile"; id: string; ontoId: string }
+	/** T154 — move the focused window's whole group above/below another
+	 *  window, creating a SEPARATE group (never a tab). */
+	| { type: "stackWindow"; id: string; ontoId: string; edge?: "top" | "bottom" }
+	/** T154 — pull a stacked window back out into its own column. */
+	| { type: "unstackWindow"; id: string }
+	/** T154 — move a whole window up/down; at the edge, split into the
+	 *  neighbouring column. */
+	| { type: "moveWindow"; id: string; direction: -1 | 1 }
+	/** T154 — focus the active tab of the group above/below in this column. */
+	| { type: "focusStackedWindow"; id: string; direction: -1 | 1 }
+	/** T154 — persist divider-dragged pixel heights (each >= 240px). */
+	| { type: "setGroupHeights"; columnId: string; heights: number[] }
 	| { type: "splitTile"; id: string; newColumn?: boolean }
 	| { type: "joinTab"; id: string; ontoId: string }
 	| { type: "reorderTab"; id: string; toGroupId: string; index: number }
@@ -129,6 +152,110 @@ function clamp(value: number, min: number, max: number): number {
 
 function clampSplit(value: number): number {
 	return clamp(value, SPLIT_MIN, SPLIT_MAX);
+}
+
+/** Coerce a persisted heights array to aligned, finite, floored pixels. */
+export function clampGroupHeights(heights: unknown, count?: number): number[] | undefined {
+	if (!Array.isArray(heights)) return undefined;
+	const length = count === undefined ? heights.length : Math.max(0, Math.trunc(count));
+	const out: number[] = [];
+	for (let i = 0; i < length; i++) {
+		const value = heights[i];
+		out.push(isFiniteNumberLike(value) ? Math.max(GROUP_MIN_HEIGHT, Math.round(value)) : GROUP_MIN_HEIGHT);
+	}
+	return out;
+}
+
+function isFiniteNumberLike(value: unknown): value is number {
+	return typeof value === "number" && Number.isFinite(value);
+}
+
+/**
+ * T154 — pure divider rule. `index` is the divider ABOVE group `index + 1`:
+ * its two neighbours trade pixels while both stay at or above 240px and their
+ * sum is preserved. Other windows keep their heights.
+ */
+export function resizeGroupHeights(heights: number[], index: number, upper: number): number[] {
+	if (!Array.isArray(heights) || !isFiniteNumberLike(index) || !isFiniteNumberLike(upper)) return heights;
+	const at = Math.trunc(index);
+	const lowerAt = at + 1;
+	if (at < 0 || lowerAt >= heights.length) return heights;
+	const current = clampGroupHeights(heights) ?? heights;
+	const pair = (current[at] ?? GROUP_MIN_HEIGHT) + (current[lowerAt] ?? GROUP_MIN_HEIGHT);
+	const upperHeight = clamp(Math.round(upper), GROUP_MIN_HEIGHT, pair - GROUP_MIN_HEIGHT);
+	const next = [...current];
+	next[at] = upperHeight;
+	next[lowerAt] = pair - upperHeight;
+	return next;
+}
+
+/** Seed/split a window's height when a new group is inserted at `index`. The
+ *  neighbour above (or below at the top edge) donates half of its pixels. */
+function splitHeightsAt(heights: number[] | undefined, count: number, index: number): number[] {
+	const base = heights && heights.length === count
+		? clampGroupHeights(heights, count)!
+		: Array.from({ length: count }, () => DEFAULT_GROUP_HEIGHT);
+	// The old group above the insertion donates half its pixels; at the top
+	// edge it is the old first group (new index 1).
+	const donor = index > 0 ? index - 1 : 0;
+	const donorHeight = Math.max(GROUP_MIN_HEIGHT * 2, base[donor] ?? DEFAULT_GROUP_HEIGHT);
+	const half = Math.floor(donorHeight / 2);
+	const next = [...base];
+	next[donor] = half;
+	next.splice(index, 0, half);
+	return clampGroupHeights(next) ?? next;
+}
+
+/** Index of the group nearest `center` (above first, then below) that passes
+ *  `allowed`. Used to find the neighbour that inherits or donates pixels. */
+function nearestIndex(
+	groups: readonly TabGroup[], center: number, allowed: (group: TabGroup) => boolean,
+): number {
+	for (let offset = 0; offset < groups.length; offset++) {
+		const below = center + offset;
+		if (below < groups.length && allowed(groups[below]!)) return below;
+		const above = center - offset;
+		if (offset > 0 && above >= 0 && allowed(groups[above]!)) return above;
+	}
+	return -1;
+}
+
+/**
+ * Carry persisted heights across any mutation that changes a column's group
+ * membership. Heights are matched by group id; pixels of removed groups go to
+ * their nearest surviving neighbour (above first), and a fresh group splits
+ * that neighbour's pixels. Columns without heights stay untouched.
+ */
+function reconcileHeights(before: readonly Column[], after: Column[]): Column[] {
+	return after.map((column) => {
+		const previous = before.find((candidate) => candidate.id === column.id);
+		if (!previous || !column.heights) return column;
+		const oldHeights = clampGroupHeights(previous.heights, previous.groups.length);
+		if (!oldHeights || oldHeights.length !== previous.groups.length) return column;
+		const oldMap = new Map(previous.groups.map((group, index) => [group.id, oldHeights[index]!]));
+		const heights = column.groups.map((group) => oldMap.get(group.id) ?? 0);
+		previous.groups.forEach((group, index) => {
+			if (column.groups.some((candidate) => candidate.id === group.id)) return;
+			const survivor = nearestIndex(previous.groups, index,
+				(candidate) => column.groups.some((kept) => kept.id === candidate.id));
+			if (survivor < 0) return;
+			const target = column.groups.findIndex((kept) => kept.id === previous.groups[survivor]!.id);
+			if (target >= 0) heights[target] = (heights[target] ?? 0) + oldHeights[index]!;
+		});
+		column.groups.forEach((group, index) => {
+			if (oldMap.has(group.id)) return;
+			const donor = nearestIndex(column.groups, index,
+				(candidate) => oldMap.has(candidate.id) && candidate.id !== group.id);
+			if (donor >= 0 && (heights[donor] ?? 0) >= GROUP_MIN_HEIGHT * 2) {
+				const half = Math.floor(heights[donor]! / 2);
+				heights[index] = half;
+				heights[donor] = heights[donor]! - half;
+			} else {
+				heights[index] = GROUP_MIN_HEIGHT;
+			}
+		});
+		return { ...column, heights: clampGroupHeights(heights, column.groups.length) };
+	});
 }
 
 function isFiniteNumber(value: unknown): value is number {
@@ -419,8 +546,12 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 				groupIndex = at.groupIndex;
 			}
 			if (!columns[target]) return state;
+			// T154 — a column holds at most three windows.
+			if (groupIndex >= columns[target]!.groups.length
+				&& columns[target]!.groups.length >= MAX_GROUPS_PER_COLUMN) return state;
 			const nextColumns = columns.map((column, index) => {
 				if (index !== target) return column;
+				// A fresh group inside a stacked column needs a height slot.
 				const groups = column.groups.slice();
 				if (!groups[groupIndex]) groups[groupIndex] = makeGroup([], nextGroupId(groups));
 				const group = groups[groupIndex]!;
@@ -431,10 +562,11 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 				};
 				return { ...column, groups };
 			});
-			const nextGroup = nextColumns[target]!.groups[groupIndex]!;
+			const reconciled = reconcileHeights(state.columns, nextColumns);
+			const nextGroup = reconciled[target]!.groups[groupIndex]!;
 			return {
 				...state,
-				columns: nextColumns,
+				columns: reconciled,
 				tiles: { ...state.tiles, [tile.id]: tile },
 				focusedTileId: opts.focus === false ? state.focusedTileId : tile.id,
 				activeGroupId: nextGroup.id,
@@ -466,7 +598,9 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 			}
 			const tiles = { ...state.tiles };
 			delete tiles[action.id];
-			let columns = pruneEmptyGroups(removeFromLayout(state, action.id));
+			// T154 — the closed window's pixels go to its neighbour in the same
+			// column (above first), so the column keeps its total height.
+			let columns = reconcileHeights(state.columns, pruneEmptyGroups(removeFromLayout(state, action.id)));
 			// The surviving group's active tab follows the nearest neighbour when
 			// the closed tile was the active one — independent of focus, so the
 			// group invariant holds even when no tile was focused.
@@ -495,11 +629,13 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 		}
 		case "resetSizes": {
 			const needsReset = state.columns.some((column) => column.width !== "full" || column.split !== 0.5
-				|| column.pxWidth !== undefined);
+				|| column.pxWidth !== undefined || column.heights !== undefined);
 			if (!needsReset) return state;
 			return {
 				...state,
-				columns: state.columns.map(({ pxWidth: _pxWidth, ...column }) => ({ ...column, width: "full" as const, split: 0.5 })),
+				columns: state.columns.map(({ pxWidth: _pxWidth, heights: _heights, ...column }) => ({
+					...column, width: "full" as const, split: 0.5,
+				})),
 			};
 		}
 		case "focus": {
@@ -522,10 +658,12 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 			}
 			const bucket = columns[target];
 			if (!bucket) return state;
+			// T154 — a column holds at most three windows.
+			if (bucket.groups.length >= MAX_GROUPS_PER_COLUMN) return state;
 			const at = isFiniteNumber(index) ? clamp(Math.trunc(index), 0, bucket.groups.length) : bucket.groups.length;
 			const group = makeGroup([id], nextGroupId(bucket.groups));
 			bucket.groups.splice(at, 0, group);
-			columns = pruneEmptyGroups(columns);
+			columns = reconcileHeights(state.columns, pruneEmptyGroups(columns));
 			if (isColumnWidth(width)) {
 				for (const column of columns) {
 					if (column.id === sourceWidthId || column.id === bucket.id) {
@@ -536,8 +674,120 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 			return { ...state, columns, activeGroupId: group.id };
 		}
 		case "stackTile":
-			// Alias of joinTab: joining a tab appends it to the target's group.
+			// Legacy alias: joining a tab appends it to the target's group.
+			// Vertical stacking uses `stackWindow` (T154), never this path.
 			return studySpaceReducer(state, { type: "joinTab", id: action.id, ontoId: action.ontoId });
+		case "stackWindow": {
+			const { id, ontoId } = action;
+			const edge = action.edge ?? "bottom";
+			if (!id || !ontoId || id === ontoId || !state.tiles[id] || !state.tiles[ontoId]) return state;
+			const source = groupFor(state, id);
+			const target = groupFor(state, ontoId);
+			if (!source || !target || source.group.id === target.group.id) return state;
+			const ci = state.columns.findIndex((column) => column.id === target.column.id);
+			if (ci < 0 || state.columns[ci]!.groups.length >= MAX_GROUPS_PER_COLUMN) return state;
+			const tabs = source.group.tabIds.filter((tabId) => Boolean(state.tiles[tabId]));
+			if (!tabs.length) return state;
+			const activate = source.group.tabIds.includes(source.group.activeTabId)
+				? source.group.activeTabId : tabs[0]!;
+			let columns = removeIdsFromLayout(state, tabs);
+			const column = columns.find((candidate) => candidate.id === target.column.id);
+			if (!column) return state;
+			const surviving = column.groups.findIndex((group) => group.id === target.group.id);
+			if (surviving < 0) return state;
+			const at = clamp(edge === "top" ? surviving : surviving + 1, 0, column.groups.length);
+			const group = { ...makeGroup(tabs, nextGroupId(column.groups)), activeTabId: activate };
+			column.groups.splice(at, 0, group);
+			column.heights = splitHeightsAt(column.heights, column.groups.length - 1, at);
+			return {
+				...state,
+				columns: reconcileHeights(state.columns, pruneEmptyGroups(columns)),
+				focusedTileId: activate,
+				activeGroupId: group.id,
+			};
+		}
+		case "unstackWindow": {
+			const { id } = action;
+			if (!id || !state.tiles[id]) return state;
+			const home = groupFor(state, id);
+			if (!home || home.column.groups.length < 2) return state;
+			const tabs = home.group.tabIds.filter((tabId) => Boolean(state.tiles[tabId]));
+			if (!tabs.length) return state;
+			const activate = home.group.tabIds.includes(home.group.activeTabId)
+				? home.group.activeTabId : tabs[0]!;
+			const ci = state.columns.indexOf(home.column);
+			let columns = reconcileHeights(state.columns, pruneEmptyGroups(removeIdsFromLayout(state, tabs)));
+			const at = clamp(ci + 1, 0, columns.length);
+			const fresh = makeColumn(nextColumnId(columns), columns, tabs);
+			fresh.groups[0] = { ...fresh.groups[0]!, activeTabId: activate };
+			columns.splice(at, 0, fresh);
+			return {
+				...state, columns, focusedTileId: activate, activeGroupId: fresh.groups[0]!.id,
+			};
+		}
+		case "moveWindow": {
+			const { id, direction } = action;
+			if (!id || !state.tiles[id] || (direction !== -1 && direction !== 1)) return state;
+			const home = groupFor(state, id);
+			if (!home) return state;
+			const ci = state.columns.indexOf(home.column);
+			const gi = home.column.groups.indexOf(home.group);
+			// Inside the column, the window trades places with its neighbour.
+			const swapWith = home.column.groups[gi + direction];
+			if (swapWith) {
+				const groups = home.column.groups.slice();
+				groups[gi] = swapWith;
+				groups[gi + direction] = home.group;
+				const heights = home.column.heights?.slice();
+				if (heights && heights.length === groups.length) {
+					const other = gi + direction;
+					[heights[gi], heights[other]] = [heights[other]!, heights[gi]!];
+				}
+				const columns = state.columns.slice();
+				columns[ci] = { ...home.column, groups, ...(heights ? { heights } : {}) };
+				return { ...state, columns, activeGroupId: home.group.id };
+			}
+			// At the top/bottom edge, split the window into the neighbouring
+			// column: LEFT for Up, RIGHT for Down.
+			const neighbour = state.columns[ci + direction];
+			if (!neighbour || neighbour.groups.length >= MAX_GROUPS_PER_COLUMN) return state;
+			const tabs = home.group.tabIds.filter((tabId) => Boolean(state.tiles[tabId]));
+			if (!tabs.length) return state;
+			const activate = home.group.tabIds.includes(home.group.activeTabId)
+				? home.group.activeTabId : tabs[0]!;
+			let columns = removeIdsFromLayout(state, tabs);
+			const column = columns.find((candidate) => candidate.id === neighbour.id);
+			if (!column) return state;
+			const at = direction < 0 ? 0 : column.groups.length;
+			const moved = { ...makeGroup(tabs, home.group.id), activeTabId: activate };
+			column.groups.splice(at, 0, moved);
+			column.heights = splitHeightsAt(column.heights, column.groups.length - 1, at);
+			return {
+				...state,
+				columns: reconcileHeights(state.columns, pruneEmptyGroups(columns)),
+				focusedTileId: activate,
+				activeGroupId: moved.id,
+			};
+		}
+		case "focusStackedWindow": {
+			const { id, direction } = action;
+			if (!id || !state.tiles[id] || (direction !== -1 && direction !== 1)) return state;
+			const home = groupFor(state, id);
+			if (!home) return state;
+			const next = home.column.groups[home.column.groups.indexOf(home.group) + direction];
+			if (!next) return state;
+			const target = next.tabIds.includes(next.activeTabId) ? next.activeTabId : next.tabIds[0]!;
+			return { ...state, focusedTileId: target, activeGroupId: next.id };
+		}
+		case "setGroupHeights": {
+			const at = state.columns.findIndex((column) => column.id === action.columnId);
+			if (at < 0) return state;
+			const heights = clampGroupHeights(action.heights, state.columns[at]!.groups.length);
+			if (!heights || heights.every((value, index) => value === state.columns[at]!.heights?.[index])) return state;
+			const columns = state.columns.slice();
+			columns[at] = { ...columns[at]!, heights };
+			return { ...state, columns };
+		}
 		case "splitTile":
 			return studySpaceReducer(state, { type: "splitTab", id: action.id });
 		case "joinTab": {
@@ -557,7 +807,7 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 				tabIds: [...group.tabIds, id],
 				activeTabId: id,
 			};
-			const pruned = pruneEmptyGroups(columns);
+			const pruned = reconcileHeights(state.columns, pruneEmptyGroups(columns));
 			return { ...state, columns: pruned, activeGroupId: group.id };
 		}
 		case "reorderTab": {
@@ -582,7 +832,7 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 				}
 			}
 			if (!found) return state;
-			return { ...state, columns: pruneEmptyGroups(columns), activeGroupId: toGroupId };
+			return { ...state, columns: reconcileHeights(state.columns, pruneEmptyGroups(columns)), activeGroupId: toGroupId };
 		}
 		case "splitTab": {
 			const { id } = action;
@@ -600,15 +850,14 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 			}
 			const fresh = makeColumn(nextColumnId(columns), columns, [id]);
 			columns.splice(at, 0, fresh);
-			const pruned = pruneEmptyGroups(columns);
+			const pruned = reconcileHeights(state.columns, pruneEmptyGroups(columns));
 			return { ...state, columns: pruned, activeGroupId: fresh.groups[0]!.id };
 		}
 		case "setActiveTab": {
 			const { groupId, tabId } = action;
 			if (!groupId || !tabId || !state.tiles[tabId]) return state;
 			const home = groupById(state, groupId);
-			if (!home) return state;
-			if (!home.tabIds.includes(tabId)) return state;
+			if (!home || !home.tabIds.includes(tabId)) return state;
 			const changed = home.activeTabId !== tabId;
 			const columns = state.columns.map((column) => ({
 				...column,
@@ -660,7 +909,9 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 			const split = clampSplit(action.split);
 			if (state.columns[at]!.split === split) return state;
 			const columns = state.columns.slice();
-			columns[at] = { ...columns[at]!, split };
+			// A keyboard/legacy split supersedes persisted pixel heights.
+			const { heights: _heights, ...column } = columns[at]!;
+			columns[at] = { ...column, split };
 			return { ...state, columns };
 		}
 		case "moveColumn": {
@@ -781,7 +1032,7 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 				columns.splice(at, 0, fresh);
 				return {
 					...state,
-					columns: pruneEmptyGroups(columns),
+					columns: reconcileHeights(state.columns, pruneEmptyGroups(columns)),
 					focusedTileId: activate,
 					activeGroupId: fresh.groups[0]!.id,
 				};
@@ -791,14 +1042,18 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 				const ci = columns.findIndex((column) => column.id === target.columnId);
 				if (ci < 0) return state;
 				const column = columns[ci]!;
+				// T154 — a column holds at most three windows. A fourth stack
+				// drop is a no-op, never a silent tab join.
+				if (column.groups.length >= MAX_GROUPS_PER_COLUMN) return state;
 				const surviving = column.groups.findIndex((group) => group.id === target.groupId);
 				const base = surviving >= 0 ? surviving : destGroupIndex;
 				const at = clamp(target.edge === "top" ? base : base + 1, 0, column.groups.length);
 				const group = { ...makeGroup(tabs, nextGroupId(column.groups)), activeTabId: activate };
 				column.groups.splice(at, 0, group);
+				column.heights = splitHeightsAt(column.heights, column.groups.length - 1, at);
 				return {
 					...state,
-					columns: pruneEmptyGroups(columns),
+					columns: reconcileHeights(state.columns, pruneEmptyGroups(columns)),
 					focusedTileId: activate,
 					activeGroupId: group.id,
 				};
@@ -830,7 +1085,7 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 			};
 			return {
 				...state,
-				columns: pruneEmptyGroups(columns),
+				columns: reconcileHeights(state.columns, pruneEmptyGroups(columns)),
 				focusedTileId: activate,
 				activeGroupId: destGroupId,
 			};
@@ -862,6 +1117,7 @@ export function serializeStudySpace(state: StudySpaceState): string {
 				activeTabId: group.activeTabId,
 			})),
 			split: column.split,
+			...(Array.isArray(column.heights) ? { heights: [...column.heights] } : {}),
 			...(isFiniteNumber(column.pxWidth) ? { pxWidth: column.pxWidth } : {}),
 		})),
 		tiles,
@@ -905,8 +1161,6 @@ function parseGroups(value: unknown, usedIds: Set<string>, tiles: Record<string,
  * widths become `full`, bad splits are clamped, tiles in no column are moved
  * into the last group, and references to missing tiles are dropped. Legacy
  * `{tileIds:[…]}` records migrate to groups (1 tile → 1 group, 2 → 2 groups).
- * Tiles carried by a persisted floating window migrate to a new column at the
- * end, so removing floating mode never loses a tile.
  */
 export function parseStudySpace(raw: string | null | undefined): StudySpaceState {
 	const fallback = emptyStudySpace();
@@ -971,11 +1225,15 @@ export function parseStudySpace(raw: string | null | undefined): StudySpaceState
 				groups.push(makeGroup([candidate], id));
 			}
 		}
+		const heights = clampGroupHeights(record.heights, groups.length);
 		columns.push({
 			id: record.id,
 			width: isColumnWidth(record.width) ? record.width : "full",
 			groups,
 			split: isFiniteNumber(record.split) ? clampSplit(record.split) : 0.5,
+			// Only persist a complete, floored height set for a stacked column.
+			...(heights && heights.length === groups.length && groups.length > 0 && heights.every((value) => value >= GROUP_MIN_HEIGHT)
+				? { heights } : {}),
 			...(isFiniteNumber(record.pxWidth) && record.pxWidth >= COLUMN_MIN_WIDTH
 				? { pxWidth: record.pxWidth } : {}),
 		});
@@ -983,9 +1241,12 @@ export function parseStudySpace(raw: string | null | undefined): StudySpaceState
 	if (columns.length === 0) columns.push(makeColumn("col-1", columns));
 
 	// --- legacy floating tiles: collect every tile a persisted float carried.
-	// Frames are gone, but no tile may be lost: they are appended as a new
+	// Frames are gone, but no tile may be lost: they are appended as one new
 	// column at the strip end below. Frames/z/origin need not be valid.
 	const carriedIds: string[] = [];
+	// A multi-tab float remembers which of its tabs was showing. Keep it so the
+	// migrated group renders the same window the user had focused.
+	const floatActiveTabIds: string[] = [];
 	const rawFloating = asRecord(root.floating);
 	if (rawFloating) {
 		const seen = new Set<string>();
@@ -997,6 +1258,7 @@ export function parseStudySpace(raw: string | null | undefined): StudySpaceState
 				seen.add(candidate);
 				carriedIds.push(candidate);
 			}
+			if (record && typeof record.activeTabId === "string") floatActiveTabIds.push(record.activeTabId);
 		}
 	}
 	const carried = new Set(carriedIds);
@@ -1029,7 +1291,18 @@ export function parseStudySpace(raw: string | null | undefined): StudySpaceState
 	// Every tile that was floating lands in ONE new column at the end. An id
 	// already docked (a corrupt record) stays where it is rather than doubling.
 	const migrated = carriedIds.filter((id) => !placed.has(id));
-	if (migrated.length) columns.push(makeColumn(nextColumnId(columns), columns, migrated));
+	if (migrated.length) {
+		const column = makeColumn(nextColumnId(columns), columns, migrated);
+		// The strip renders group.activeTabId, so the window the float showed
+		// must stay active — in a pre-T155 record it matches focusedTileId.
+		// An invalid activeTabId falls back to the first carried id in makeGroup.
+		const focusedId = typeof root.focusedTileId === "string" ? root.focusedTileId : null;
+		const active = focusedId && floatActiveTabIds.includes(focusedId) && migrated.includes(focusedId)
+			? focusedId
+			: floatActiveTabIds.find((id) => migrated.includes(id));
+		if (active) column.groups[0]!.activeTabId = active;
+		columns.push(column);
+	}
 
 	const focused = typeof root.focusedTileId === "string" && tiles[root.focusedTileId]
 		? root.focusedTileId

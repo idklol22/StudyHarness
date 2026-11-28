@@ -67,7 +67,7 @@ export interface TileWindowProps {
 
 const MENU_ITEMS = [
 	{ label: "Move to new column", action: "new" },
-	{ label: "Stack with previous", action: "stack" },
+	{ label: "Stack below previous window", action: "stack" },
 	{ label: "Cycle width", action: "width" },
 	{ label: "Close", action: "close" },
 ] as const;
@@ -224,7 +224,6 @@ export function TileWindow({
 
 	const showTabs = Boolean(tabs && tabs.length > 1);
 	return (
-		<>
 		<article
 			data-testid={`tile-${tile.id}`}
 			data-tile-id={tile.id}
@@ -342,6 +341,5 @@ export function TileWindow({
 				{Body ? <Body {...bodyProps} /> : null}
 			</div>
 		</article>
-	</>
 	);
 }

@@ -580,7 +580,9 @@ export function StudySpace() {
 	const onOpenTile = useCallback((ref: TileRef, opts?: OpenTileOptions) => {
 		const current = stateRef.current;
 		if (opts?.stackOn) {
-			dispatch({ type: "stackTile", id: ref.id, ontoId: opts.stackOn });
+			// T154 — a stack is a real vertical window below the named tile,
+			// never the legacy tab-join alias.
+			dispatch({ type: "stackWindow", id: ref.id, ontoId: opts.stackOn, edge: "bottom" });
 			return;
 		}
 		const columnId = typeof opts?.column === "number" ? current.columns[opts.column]?.id : undefined;

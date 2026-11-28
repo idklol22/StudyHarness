@@ -57,7 +57,6 @@ const DRAG_THRESHOLD = 5;
 const GAP = 12;
 const FALLBACK_TILE_WIDTH = 480;
 const FALLBACK_TILE_HEIGHT = 400;
-
 const finite = (value: number, fallback: number): number =>
 	Number.isFinite(value) && value > 0 ? value : fallback;
 
