@@ -217,6 +217,13 @@ export function KeyboardShortcuts() {
 function CheatSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
 	const headingId = useId();
 	const { rows: pluginRows } = usePluginShortcutRows();
+	// Review 1 — one chord, one row: the study-space key map is the single
+	// source for Workspace rows. A registry row whose EFFECTIVE binding has
+	// been claimed by a gallery def is dropped instead of printed twice with
+	// two different action names (both sides are override-aware).
+	const claimedBindings = new Set(STUDY_SPACE_SHORTCUTS
+		.filter((def) => def.claim)
+		.map((def) => bindingForShortcut(def.id)));
 	const scopes = CHEAT_SHEET_SCOPES;
 	const scopeLabels: Record<(typeof scopes)[number], string> = {
 		global: "Global",
@@ -240,7 +247,8 @@ function CheatSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
 					<span className="text-xs text-muted-foreground">Esc to close</span>
 				</div>
 				{scopes.map((scope) => {
-					const actions = KEYBOARD_ACTIONS.filter((a) => a.scope === scope);
+					const actions = KEYBOARD_ACTIONS.filter((a) => a.scope === scope
+						&& !(scope === "workspace" && claimedBindings.has(bindingForAction(a.id))));
 					if (actions.length === 0) return null;
 					return (
 						<div key={scope} className="mb-4">
@@ -249,7 +257,7 @@ function CheatSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
 							</div>
 							<div className="flex flex-col gap-1">
 								{actions.map((a) => (
-									<div key={a.id} className="flex items-center justify-between gap-4 text-sm">
+									<div key={a.id} data-testid={`kbd-${a.id}`} className="flex items-center justify-between gap-4 text-sm">
 										<span className="text-muted-foreground">{a.label}</span>
 										<kbd className="rounded-md border border-border bg-background px-1.5 py-0.5 font-mono text-xs text-card-foreground">
 											{formatBinding(bindingForAction(a.id))}

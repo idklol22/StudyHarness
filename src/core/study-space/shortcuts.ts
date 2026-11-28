@@ -507,8 +507,8 @@ export const STUDY_SPACE_SHORTCUTS: readonly StudySpaceShortcutDef[] = [
 	{ id: "ws-join-right", binding: "mod+alt+shift+arrowright", label: "Join tab right", description: "Move the focused tab into the window on its right.", group: "Tabs", claim: true, diagram: { before: TWO_COLS, after: [box(2, 2, 96, 96)] } },
 	{ id: "ws-split-out", binding: "mod+alt+shift+arrowdown", label: "Split tab out", description: "Pull the focused tab into a new column beside its window.", group: "Tabs", claim: true, diagram: { before: ONE, after: TWO_COLS } },
 	// --- Windows ---
-	{ id: "ws-stack-above", binding: "mod+alt+arrowup", label: "Stack above", description: "Add the focused tab as a window above in this column.", group: "Windows", claim: true, diagram: { before: ONE, after: TWO_ROWS } },
-	{ id: "ws-stack-below", binding: "mod+alt+arrowdown", label: "Stack below", description: "Add the focused tab as a window below in this column.", group: "Windows", claim: true, diagram: { before: ONE, after: TWO_ROWS } },
+	{ id: "ws-stack-above", binding: "mod+alt+arrowup", label: "Stack above", description: "Stack the window above in this column; moves a quartered window up instead.", group: "Windows", claim: true, diagram: { before: ONE, after: TWO_ROWS } },
+	{ id: "ws-stack-below", binding: "mod+alt+arrowdown", label: "Stack below", description: "Stack the window below in this column; moves a quartered window down instead.", group: "Windows", claim: true, diagram: { before: ONE, after: TWO_ROWS } },
 	{ id: "ws-gather", binding: "mod+alt+g", label: "Gather all tabs", description: "Collect every tab on the strip into the focused window.", group: "Windows", claim: true, diagram: { before: TWO_COLS, after: ONE } },
 	{ id: "ws-spread", binding: "mod+alt+shift+g", label: "Spread tabs out", description: "Give every tab of the focused window its own column.", group: "Windows", claim: true, diagram: { before: ONE, after: TWO_COLS } },
 	{ id: "ws-fullscreen", binding: "mod+alt+f", label: "Fullscreen window", description: "Fill the Workspace with one window; Esc exits.", group: "Windows", claim: true, diagram: { before: TWO_COLS, after: ONE } },
@@ -518,10 +518,10 @@ export const STUDY_SPACE_SHORTCUTS: readonly StudySpaceShortcutDef[] = [
 	{ id: "ws-quarter-2", binding: "mod+alt+2", label: "Top-right quarter", description: "Move the window to the top-right quarter.", group: "Tiling", claim: true, diagram: { before: ONE, after: QUARTER(1, 0) } },
 	{ id: "ws-quarter-3", binding: "mod+alt+3", label: "Bottom-left quarter", description: "Move the window to the bottom-left quarter.", group: "Tiling", claim: true, diagram: { before: ONE, after: QUARTER(0, 1) } },
 	{ id: "ws-quarter-4", binding: "mod+alt+4", label: "Bottom-right quarter", description: "Move the window to the bottom-right quarter.", group: "Tiling", claim: true, diagram: { before: ONE, after: QUARTER(1, 1) } },
-	{ id: "ws-quarter-left", binding: "mod+alt+arrowleft", label: "Quarter left", description: "Move a quartered window to the adjacent left quarter.", group: "Tiling", claim: true, diagram: { before: QUARTER(1, 0), after: QUARTER(0, 0) } },
-	{ id: "ws-quarter-right", binding: "mod+alt+arrowright", label: "Quarter right", description: "Move a quartered window to the adjacent right quarter.", group: "Tiling", claim: true, diagram: { before: QUARTER(0, 0), after: QUARTER(1, 0) } },
-	{ id: "ws-quarter-up", binding: "mod+alt+shift+pageup", label: "Quarter up", description: "Move a quartered window to the quarter above.", group: "Tiling", claim: true, diagram: { before: QUARTER(0, 1), after: QUARTER(0, 0) } },
-	{ id: "ws-quarter-down", binding: "mod+alt+shift+pagedown", label: "Quarter down", description: "Move a quartered window to the quarter below.", group: "Tiling", claim: true, diagram: { before: QUARTER(0, 0), after: QUARTER(0, 1) } },
+	{ id: "ws-quarter-left", binding: "mod+alt+arrowleft", label: "Quarter left", description: "Move a quartered window left; the chord snaps instead outside a quarter.", group: "Tiling", claim: true, diagram: { before: QUARTER(1, 0), after: QUARTER(0, 0) } },
+	{ id: "ws-quarter-right", binding: "mod+alt+arrowright", label: "Quarter right", description: "Move a quartered window right; the chord snaps instead outside a quarter.", group: "Tiling", claim: true, diagram: { before: QUARTER(0, 0), after: QUARTER(1, 0) } },
+	{ id: "ws-quarter-up", binding: "mod+alt+shift+pageup", label: "Quarter up", description: "Move a quartered window up; the up arrow stacks instead.", group: "Tiling", claim: true, diagram: { before: QUARTER(0, 1), after: QUARTER(0, 0) } },
+	{ id: "ws-quarter-down", binding: "mod+alt+shift+pagedown", label: "Quarter down", description: "Move a quartered window down; the down arrow stacks instead.", group: "Tiling", claim: true, diagram: { before: QUARTER(0, 0), after: QUARTER(0, 1) } },
 	{ id: "ws-width-prev", binding: "mod+alt+bracketleft", label: "Narrower column", description: "Cycle the column width back: full → 2/3 → 1/2 → 1/3.", group: "Tiling", claim: true, diagram: { before: [box(2, 2, 90, 96)], after: [box(2, 2, 55, 96), box(60, 2, 38, 96)] } },
 	{ id: "ws-width-next", binding: "mod+alt+bracketright", label: "Wider column", description: "Cycle the column width forward: 1/3 → 1/2 → 2/3 → full.", group: "Tiling", claim: true, diagram: { before: [box(2, 2, 40, 96), box(46, 2, 52, 96)], after: [box(2, 2, 70, 96), box(76, 2, 22, 96)] } },
 	{ id: "ws-overview", binding: "mod+alt+o", label: "Overview", description: "Show every window as a zoomed-out card.", group: "Tiling", legacy: true, diagram: { before: TWO_COLS, after: [box(2, 30, 28, 40), box(36, 30, 28, 40), box(70, 30, 28, 40)] } },
@@ -698,13 +698,21 @@ export function widthStepAction(state: StudySpaceState, direction: -1 | 1): Stud
 export function fullscreenAction(state: StudySpaceState): StudySpaceAction | null {
 	if (state.fullscreenTileId) return { type: "setFullscreen", id: null };
 	const id = state.focusedTileId;
-	return id && state.tiles[id] ? { type: "setFullscreen", id } : null;
+	// Only a docked window can fill the strip: the fullscreen VIEW has no float
+	// frame to resize, so a floating tile would stay a small floating tile with
+	// the chrome hidden (review 4). The ⋯ item is hidden for the same reason.
+	return id && state.tiles[id] && !state.floating[id] ? { type: "setFullscreen", id } : null;
 }
 
 /** The single resolution used by the gallery, the capture listener and tests. */
 export function studySpaceShortcutAction(
 	id: ShortcutId, state: StudySpaceState,
 ): StudySpaceAction | null {
+	// ONE resolution for the chord listener AND a gallery card click: a
+	// contextually claimed action (left/right quarter move) is a no-op in both
+	// paths while its chord still belongs to the legacy snap handler.
+	const def = STUDY_SPACE_SHORTCUTS.find((candidate) => candidate.id === id);
+	if (def?.claim && !shouldClaimStudySpaceShortcut(id, state)) return null;
 	switch (id) {
 		case "ws-join-left": return joinNeighbourAction(state, -1);
 		case "ws-join-right": return joinNeighbourAction(state, 1);

@@ -11,6 +11,7 @@ import {
 	appShortcutConflicts,
 	bindingForShortcut,
 	eventBinding,
+	formatKeycap,
 	loadShortcutOverrides,
 	resetShortcutOverrides,
 	saveShortcutOverrides,
@@ -21,6 +22,7 @@ import {
 	type ShortcutId,
 	type StudySpaceShortcutOverrides,
 } from "@/src/core";
+import { setShortcutRecording } from "./shortcut-capture.ts";
 import styles from "./study-space.module.css";
 
 export interface ShortcutGalleryProps {
@@ -29,14 +31,6 @@ export interface ShortcutGalleryProps {
 	/** Clicking a card runs its action on the focused window. */
 	onRun: (id: ShortcutId) => void;
 }
-
-const capLabel = (part: string): string => {
-	if (part === "mod") return "Ctrl/⌘";
-	if (part === "alt") return "Alt/⌥";
-	if (part === "shift") return "Shift";
-	if (part === "slash") return "/";
-	return part.toUpperCase();
-};
 
 function Diagram({ boxes }: { boxes: readonly ShortcutDiagramBox[] }) {
 	return (
@@ -61,16 +55,24 @@ export function ShortcutGallery({ open, onClose, onRun }: ShortcutGalleryProps) 
 		setQuery("");
 		setConflict("");
 		setListening(null);
+		setShortcutRecording(false);
 	}, [open]);
+
+	// Never leave the shell muted if the overlay unmounts mid-recording.
+	useEffect(() => () => setShortcutRecording(false), []);
 
 	// Rebinding listens on the window in capture phase, so the global shortcut
 	// dispatcher never fires while a new combo is being recorded.
 	useEffect(() => {
 		if (!listening) return;
+		// The shell's capture listener registered first; this flag makes it
+		// stand down so the old chord cannot fire while we record (review 2).
+		setShortcutRecording(true);
 		const onKeyDown = (event: KeyboardEvent) => {
 			if (event.key === "Escape") {
 				event.preventDefault();
 				event.stopPropagation();
+				setShortcutRecording(false);
 				setListening(null);
 				setConflict("");
 				return;
@@ -85,6 +87,7 @@ export function ShortcutGallery({ open, onClose, onRun }: ShortcutGalleryProps) 
 			];
 			if (clashes.length) {
 				setConflict(`Already used by ${clashes.join(", ")}. Choose another combination.`);
+				setShortcutRecording(false);
 				setListening(null);
 				return;
 			}
@@ -92,10 +95,14 @@ export function ShortcutGallery({ open, onClose, onRun }: ShortcutGalleryProps) 
 			saveShortcutOverrides(next);
 			setOverrides(next);
 			setConflict("");
+			setShortcutRecording(false);
 			setListening(null);
 		};
 		window.addEventListener("keydown", onKeyDown, true);
-		return () => window.removeEventListener("keydown", onKeyDown, true);
+		return () => {
+			window.removeEventListener("keydown", onKeyDown, true);
+			setShortcutRecording(false);
+		};
 	}, [listening, overrides]);
 
 	// The overlay itself claims Esc; it never reaches the global abort/dismiss
@@ -127,6 +134,9 @@ export function ShortcutGallery({ open, onClose, onRun }: ShortcutGalleryProps) 
 
 	const change = (id: ShortcutId) => {
 		setConflict("");
+		// Set synchronously: the shell's capture listener may see a keypress
+		// before React flushes the effect that also sets this flag.
+		setShortcutRecording(listening !== id);
 		setListening(listening === id ? null : id);
 	};
 	const resetOne = (id: ShortcutId) => {
@@ -174,7 +184,7 @@ export function ShortcutGallery({ open, onClose, onRun }: ShortcutGalleryProps) 
 												<span className={styles.shortcutKeys}>
 													{binding.split("+").map((part, index) => (
 														<kbd key={index} data-testid="shortcut-keycap" className={styles.shortcutKeycap}>
-															{capLabel(part)}
+															{formatKeycap(part)}
 														</kbd>
 													))}
 												</span>
@@ -186,20 +196,27 @@ export function ShortcutGallery({ open, onClose, onRun }: ShortcutGalleryProps) 
 													<Diagram boxes={def.diagram.after} />
 												</span>
 											</button>
-											<span className={styles.shortcutCardActions}>
-												<button type="button" className={styles.shortcutChange}
-													data-testid={`shortcut-change-${def.id}`}
-													aria-label={`Change ${def.label} shortcut`}
-													onClick={() => change(def.id)}>
-													{listening === def.id ? "Press keys…" : "Change"}
-												</button>
-												{overrides[def.id] && (
+											{/* Review 3 — legacy ids read their binding from the app
+											    registry; writing a gallery override was a silent no-op.
+											    Point to the registry's own settings editor instead. */}
+											{def.legacy ? (
+												<span className={styles.shortcutLegacyHint}>Change in Settings → Keyboard</span>
+											) : (
+												<span className={styles.shortcutCardActions}>
 													<button type="button" className={styles.shortcutChange}
-														data-testid={`shortcut-reset-${def.id}`}
-														aria-label={`Reset ${def.label} shortcut`}
-														onClick={() => resetOne(def.id)}>Reset</button>
-												)}
-											</span>
+														data-testid={`shortcut-change-${def.id}`}
+														aria-label={`Change ${def.label} shortcut`}
+														onClick={() => change(def.id)}>
+														{listening === def.id ? "Press keys…" : "Change"}
+													</button>
+													{overrides[def.id] && (
+														<button type="button" className={styles.shortcutChange}
+															data-testid={`shortcut-reset-${def.id}`}
+															aria-label={`Reset ${def.label} shortcut`}
+															onClick={() => resetOne(def.id)}>Reset</button>
+													)}
+												</span>
+											)}
 										</div>
 									);
 								})}

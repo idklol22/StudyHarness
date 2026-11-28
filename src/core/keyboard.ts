@@ -411,6 +411,16 @@ export function formatBinding(binding: string): string {
 	return glyphs.join("") + keyGlyph;
 }
 
+/** ONE keycap glyph from the same vocabulary `formatBinding` uses, so the
+ *  gallery's individual <kbd> badges and the cheat sheet's combined binding
+ *  never disagree (e.g. "arrowleft" → "←", "bracketleft" → "["). */
+export function formatKeycap(part: string): string {
+	if (part === "mod") return MOD_GLYPH.replace(/\+$/, "");
+	if (part === "alt") return ALT_GLYPH.replace(/\+$/, "");
+	if (part === "shift") return SHIFT_GLYPH.replace(/\+$/, "");
+	return KEY_GLYPH[part] ?? part.toUpperCase();
+}
+
 /** 1-based focus order for `ws-focus-N`: docked slots left→right, top→bottom
  *  with each stack's active tab first, then floating windows in zOrder (or
  *  the floating record's key order when no zOrder exists). Pure. */

@@ -107,12 +107,21 @@ export const floatResizeTestId = (edge: FloatEdge, tileId: string): string => `f
 /** A tab-drag past this distance leaves the group as a float. */
 const DRAG_THRESHOLD = 5;
 
-const MENU_ITEMS = [
+type TileMenuItem =
+	| { label: string; action: "new" | "stack" | "width" | "close" }
+	| { label: string; action: "shortcut"; id: ShortcutId };
+
+/** Older window controls stay at the top level (they are not all aliases of
+ *  the new chords — "Stack below previous window" targets a different column). */
+const WINDOW_MENU_ITEMS: readonly TileMenuItem[] = [
 	{ label: "Move to new column", action: "new" },
 	{ label: "Stack below previous window", action: "stack" },
 	{ label: "Cycle width", action: "width" },
-	{ label: "Close", action: "close" },
-	// T158 — one menu item per tiling shortcut (same ids as the gallery).
+];
+
+/** Review 8 — the tiling shortcuts live in their own submenu instead of
+ *  crowding the ⋯ list. Same ids as the gallery, one resolution path. */
+const TILING_MENU_ITEMS: readonly TileMenuItem[] = [
 	{ label: "Join tab left", action: "shortcut", id: "ws-join-left" },
 	{ label: "Join tab right", action: "shortcut", id: "ws-join-right" },
 	{ label: "Split tab out", action: "shortcut", id: "ws-split-out" },
@@ -131,7 +140,7 @@ const MENU_ITEMS = [
 	{ label: "Narrower column", action: "shortcut", id: "ws-width-prev" },
 	{ label: "Wider column", action: "shortcut", id: "ws-width-next" },
 	{ label: "Fullscreen window", action: "shortcut", id: "ws-fullscreen" },
-] as const;
+];
 
 /** One Chrome-style tab: icon + truncated title + close ×, with middle-click
  *  close. Docked tabs hand their pointerdown to the one pointer drag system
@@ -258,6 +267,7 @@ export function TileWindow({
 	onRaisePointerDown,
 }: TileWindowProps) {
 	const [menuOpen, setMenuOpen] = useState(false);
+	const [tilingOpen, setTilingOpen] = useState(false);
 	const menuRoot = useRef<HTMLDivElement | null>(null);
 	const tabGesture = useRef<{ id: string; pointerId: number; x: number; y: number; started: boolean } | null>(null);
 	/** Set by the native dragstart/drop path so the pointerup cannot ALSO float. */
@@ -289,13 +299,17 @@ export function TileWindow({
 	useEffect(() => {
 		if (!menuOpen) return;
 		const dismissOutside = (event: PointerEvent) => {
-			if (!menuRoot.current?.contains(event.target as Node)) setMenuOpen(false);
+			if (!menuRoot.current?.contains(event.target as Node)) {
+				setMenuOpen(false);
+				setTilingOpen(false);
+			}
 		};
 		const dismissEsc = (event: KeyboardEvent) => {
 			if (event.key === "Escape") {
 				event.preventDefault();
 				event.stopPropagation();
 				setMenuOpen(false);
+				setTilingOpen(false);
 			}
 		};
 		document.addEventListener("pointerdown", dismissOutside);
@@ -316,14 +330,28 @@ export function TileWindow({
 		...(subject ? { subject } : {}),
 	};
 
-	const runMenu = (item: (typeof MENU_ITEMS)[number]) => {
+	const runMenu = (item: TileMenuItem) => {
 		setMenuOpen(false);
+		setTilingOpen(false);
 		if (item.action === "shortcut") onRunShortcut?.(item.id);
 		else if (item.action === "new") onMoveNewColumn();
 		else if (item.action === "stack") onStackPrevious();
 		else if (item.action === "width") onCycleWidth();
 		else onClose();
 	};
+
+	const renderItem = (item: TileMenuItem) => (
+		<button
+			key={"id" in item ? item.id : item.label}
+			type="button"
+			role="menuitem"
+			className={styles.menuItem}
+			data-testid={`tile-menu-${"id" in item ? item.id : item.action}-${tile.id}`}
+			onClick={() => runMenu(item)}
+		>
+			{item.label}
+		</button>
+	);
 
 	const handleProps = (edge: FloatEdge) => ({
 		role: "separator" as const,
@@ -452,17 +480,30 @@ export function TileWindow({
 					</button>
 					{menuOpen && (
 						<div className={styles.menu} role="menu" aria-label="Tile options">
-							{MENU_ITEMS.map((item) => (
-								<button
-									key={"id" in item ? item.id : item.label}
-									type="button"
-									role="menuitem"
-									className={styles.menuItem}
-									onClick={() => runMenu(item)}
-								>
-									{item.label}
-								</button>
-							))}
+							{/* Review 8 — floats only get Close: every tiling action
+							    is guarded to docked windows and would be inert. */}
+							{!floating && WINDOW_MENU_ITEMS.map(renderItem)}
+							{!floating && (
+								<div className={styles.menuSubmenu}>
+									<button
+										type="button"
+										role="menuitem"
+										aria-haspopup="menu"
+										aria-expanded={tilingOpen}
+										className={styles.menuItem}
+										data-testid={`tiling-menu-${tile.id}`}
+										onClick={() => setTilingOpen((open) => !open)}
+									>
+										Tiling ▸
+									</button>
+									{tilingOpen && (
+										<div className={styles.menuSubmenuItems} role="menu" aria-label="Tiling shortcuts">
+											{TILING_MENU_ITEMS.map(renderItem)}
+										</div>
+									)}
+								</div>
+							)}
+							{renderItem({ label: "Close", action: "close" })}
 						</div>
 					)}
 				</div>

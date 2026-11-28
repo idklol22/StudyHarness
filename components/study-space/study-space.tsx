@@ -60,6 +60,7 @@ import { TileStrip } from "./tile-strip.tsx";
 import type { DragDescriptor } from "./tile-strip.tsx";
 import { Overview } from "./overview.tsx";
 import { ShortcutGallery } from "./shortcut-gallery.tsx";
+import { isShortcutRecording } from "./shortcut-capture.ts";
 import "./tiles/placeholder-tile.tsx";
 // T129 — the Markdown note tile replaces the "note" placeholder. Imported last
 // so last-registration-wins hands the kind to this renderer in every bundle.
@@ -108,18 +109,24 @@ export function handleStudySpaceKeyDown(
 	event: KeyboardEvent,
 	current: StudySpaceState,
 	dispatch: (action: StudySpaceAction) => void,
-	options: { galleryOpen?: boolean; onGalleryToggle?: () => void } = {},
+	options: { galleryOpen?: boolean; onGalleryToggle?: () => void; recording?: boolean } = {},
 ): void {
-	if (isTypingTarget(event.target)) return;
-	const mod = event.ctrlKey || event.metaKey;
-	const key = event.key.toLowerCase();
-	// T158 — Esc leaves fullscreen; the gallery owns its own Esc when open.
+	// Review 2 — while the gallery records a new combo its own window capture
+	// listener owns every chord. The shell registered first, so without this
+	// flag it would claim the OLD action before the gallery can stopPropagation.
+	if (options.recording) return;
+	// Review 5 — fullscreen Esc is handled BEFORE the typing guard: inside a
+	// fullscreen note/chat the focus is a textarea/contenteditable, which used
+	// to swallow Escape entirely. The gallery still owns Esc while it is open.
 	if (event.key === "Escape" && current.fullscreenTileId && !options.galleryOpen) {
 		event.preventDefault();
 		event.stopPropagation();
 		dispatch({ type: "setFullscreen", id: null });
 		return;
 	}
+	if (isTypingTarget(event.target)) return;
+	const mod = event.ctrlKey || event.metaKey;
+	const key = event.key.toLowerCase();
 	// The study space CLAIMS its own tiling chords in capture phase, so the
 	// global registry never sees them. Legacy bindings elsewhere stay intact.
 	const shortcutId = studySpaceShortcutForBinding(eventBinding(event));
@@ -303,7 +310,7 @@ export function StudySpaceView({
 	// window's group/column from a copy. Exiting simply drops the copy, so the
 	// original layout (widths, heights, tabs, scroll position) is restored.
 	const fullscreenId = state.fullscreenTileId && state.tiles[state.fullscreenTileId]
-		? state.fullscreenTileId : null;
+		&& !state.floating[state.fullscreenTileId] ? state.fullscreenTileId : null;
 	const visibleState: StudySpaceState = fullscreenId
 		? {
 			...state,
@@ -511,6 +518,7 @@ export function StudySpace() {
 		const onKeyDown = (event: KeyboardEvent) => handleStudySpaceKeyDown(event, stateRef.current, dispatch, {
 			galleryOpen: galleryOpenRef.current,
 			onGalleryToggle: () => setGalleryOpen((open) => !open),
+			recording: isShortcutRecording(),
 		});
 		window.addEventListener("keydown", onKeyDown, true);
 		return () => window.removeEventListener("keydown", onKeyDown, true);

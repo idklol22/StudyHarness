@@ -31,6 +31,7 @@ import {
 	type StudySpaceState,
 	type TileRef,
 } from "../src/core/study-space/layout.ts";
+import { formatKeycap } from "../src/core/keyboard.ts";
 
 const tile = (id: string): TileRef => ({ id, kind: "pdf", subjectId: "s1", title: `Tile ${id}` });
 const col = (id: string, tabIds: string[][], width: Column["width"] = "full"): Column => ({
@@ -222,5 +223,40 @@ describe("T158 — custom bindings", () => {
 		assert.ok(appShortcutConflicts("mod+alt+f", "ws-fullscreen").includes("ws-toggle-float"),
 			"rebinds must warn that the legacy full-ish chord belongs to float/dock");
 		assert.equal(studySpaceShortcutAction("ws-gallery", state([col("col-1", [["a"]])], "a")), null);
+	});
+});
+
+describe("T158 review fixes — pure regressions", () => {
+	it("review 4 — fullscreen refuses a floating tile, still toggles a docked one", () => {
+		let s = state([col("col-1", [["a"]])], "a");
+		s = studySpaceReducer(s, { type: "floatTile", id: "a" });
+		assert.equal(fullscreenAction(s), null, "a float has no full-size frame to fill the strip");
+		const docked = studySpaceReducer(s, { type: "dockTile", id: "a", columnId: "col-1", index: 0 });
+		assert.deepEqual(fullscreenAction(docked), { type: "setFullscreen", id: "a" });
+	});
+
+	it("review 6 — a card click resolves exactly like its contextual chord", () => {
+		const s = state([col("col-1", [["a"]])], "a");
+		// Outside a quarter the left/right chord belongs to the legacy snap
+		// handler, so both paths must no-op (never silently fall back to tl).
+		assert.equal(studySpaceShortcutAction("ws-quarter-left", s), null);
+		assert.equal(studySpaceShortcutAction("ws-quarter-right", s), null);
+		const quartered = run(s, quarterAction(s, "br"));
+		assert.deepEqual(studySpaceShortcutAction("ws-quarter-left", quartered),
+			{ type: "setQuarter", id: "a", quadrant: "bl" });
+		assert.deepEqual(studySpaceShortcutAction("ws-quarter-right", quartered),
+			{ type: "setQuarter", id: "a", quadrant: "br" });
+		// Up/down keep the documented contextual behaviour on their own chords.
+		assert.deepEqual(studySpaceShortcutAction("ws-stack-above", quartered),
+			{ type: "setQuarter", id: "a", quadrant: "tr" });
+		assert.deepEqual(studySpaceShortcutAction("ws-stack-below", quartered),
+			{ type: "setQuarter", id: "a", quadrant: "br" });
+	});
+
+	it("review 7 — keycaps use the cheat sheet's glyph vocabulary", () => {
+		assert.equal(formatKeycap("arrowleft"), "←");
+		assert.equal(formatKeycap("bracketleft"), "[");
+		assert.equal(formatKeycap("pagedown"), "PAGEDOWN");
+		assert.ok(/^(Ctrl|⌘)$/.test(formatKeycap("mod")));
 	});
 });
