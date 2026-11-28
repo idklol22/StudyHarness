@@ -14,6 +14,7 @@
  */
 import { useEffect, useRef } from "react";
 import { useAppearance } from "@/components/settings/appearance";
+import { subscribePowerState } from "@/components/power-mode";
 import { effectiveTune, hexToRgb, isExtraScene, SCENE_CONFIG, type ExtraScene, type ThemeScene } from "@/src/core";
 import { makeCyberPainter } from "./theme-scenes/cyber.ts";
 import { makeDrivePainter } from "./theme-scenes/drive.ts";
@@ -185,9 +186,17 @@ export function ThemeScene() {
 			: scene === "clouds" ? cloudPainter(g, ink, bg)
 			: swirlPainter(g, ink, bg);
 		const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-		let raf = 0, last = 0, lowBattery = false, disposed = false;
+		let raf = 0, rafIsTimer = false, last = 0, lowBattery = false, onBattery = false, disposed = false;
 		const fpsGap = cfg?.frameGapMs ?? (scene === "dust" || scene === "smoke" ? 33 : 80);
 		const still = () => !animate || reduced.matches || lowBattery || lowPowerNow();
+		// On mains power the scene keeps moving while the window is hidden/unfocused (owner ask); browsers stop rAF
+		// in hidden pages, so a timer drives it then. On battery it pauses while hidden, as before.
+		const paused = () => document.hidden && onBattery;
+		const schedule = () => {
+			rafIsTimer = document.hidden;
+			raf = rafIsTimer ? window.setTimeout(() => loop(performance.now()), fpsGap) : requestAnimationFrame(loop);
+		};
+		const cancel = () => { if (raf) { if (rafIsTimer) clearTimeout(raf); else cancelAnimationFrame(raf); } raf = 0; };
 		const size = () => {
 			const k = cfg?.scale ?? SCALE[scene as Exclude<ThemeScene, ExtraScene>];
 			const w = Math.max(1, Math.ceil(window.innerWidth / k)), h = Math.max(1, Math.ceil(window.innerHeight / k));
@@ -196,12 +205,14 @@ export function ThemeScene() {
 		};
 		const loop = (now: number) => {
 			raf = 0;
-			if (disposed || document.hidden || still()) return;
+			if (disposed || paused() || still()) return;
 			if (now - last >= fpsGap) { last = now; painter.frame(now); }
-			raf = requestAnimationFrame(loop);
+			schedule();
 		};
-		const run = () => { if (!raf && !document.hidden && !still()) raf = requestAnimationFrame(loop); };
-		const onVisible = () => { if (!document.hidden) run(); };
+		const run = () => { if (!raf && !paused() && !still()) schedule(); };
+		// Re-arm on every change: a pending rAF never fires once hidden, and a pending timer is too slow once visible.
+		const onVisible = () => { cancel(); run(); };
+		const offPower = subscribePowerState((state) => { onBattery = state === "battery"; run(); });
 		const onResize = () => { size(); run(); };
 		const onMotion = () => { painter.frame(performance.now()); run(); };
 		(navigator as Navigator & { getBattery?: () => Promise<{ charging: boolean; level: number; addEventListener: (e: string, f: () => void) => void }> })
@@ -215,7 +226,7 @@ export function ThemeScene() {
 		reduced.addEventListener("change", onMotion);
 		return () => {
 			disposed = true;
-			if (raf) cancelAnimationFrame(raf);
+			cancel(); offPower();
 			window.removeEventListener("resize", onResize);
 			document.removeEventListener("visibilitychange", onVisible);
 			reduced.removeEventListener("change", onMotion);

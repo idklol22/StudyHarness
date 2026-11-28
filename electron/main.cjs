@@ -236,11 +236,19 @@ function writePowerState(state) {
 
 /** Update the snapshot, push to every window (a closing one can throw), and
  *  persist it. Last event wins on rapid AC↔battery flips. */
+/** Owner ask: on mains power, animations (theme scene, graph rotation) keep
+ *  running while the window is unfocused, covered or minimized, so Chromium's
+ *  background throttling is off; on battery it is on, to save power. */
+function applyBackgroundThrottling(win) {
+	try { win.webContents.setBackgroundThrottling(powerState === "battery"); }
+	catch { /* destroyed window or older Electron */ }
+}
+
 function publishPowerState(state) {
 	const changed = powerState !== state;
 	powerState = state;
 	for (const win of BrowserWindow.getAllWindows()) {
-		try { win.webContents.send("lh:power-state", state); }
+		try { win.webContents.send("lh:power-state", state); applyBackgroundThrottling(win); }
 		catch { /* window destroyed mid-broadcast */ }
 	}
 	writePowerState(state);
@@ -407,6 +415,7 @@ function createWindow(url) {
 	});
 
 	trustedAppWindows.add(win);
+	applyBackgroundThrottling(win);
 	win.once("closed", () => trustedAppWindows.delete(win));
 	const allowedOrigin = () => new URL(url).origin;
 	// Deny-by-default; the ONLY grants are media (mic/STT groundwork) and

@@ -247,7 +247,8 @@ export class Graph3DRenderer {
 		this.controls.addEventListener("end", controlsEnd);
 		this.controls.addEventListener("change", controlsChange);
 		this.cleanup.push(() => { this.controls.removeEventListener("start", controlsStart); this.controls.removeEventListener("end", controlsEnd); this.controls.removeEventListener("change", controlsChange); });
-		const onVisibility = () => { if (!document.hidden) this.kick(); };
+		// Re-arm on every change: a pending rAF never fires once the page is hidden, and a pending timer is too slow once visible.
+		const onVisibility = () => { if (!document.hidden || this.powerState !== "battery") { this.cancelFrame(); this.kick(); } };
 		document.addEventListener("visibilitychange", onVisibility); this.cleanup.push(() => document.removeEventListener("visibilitychange", onVisibility));
 		// Both call sites (graph view + study/knowledge-3d) get power awareness
 		// from here; destroy() runs the unsubscribe with the rest of cleanup.
@@ -406,7 +407,7 @@ export class Graph3DRenderer {
 	destroy(): void {
 		if (this.destroyed) return;
 		this.destroyed = true;
-		if (this.raf !== null) cancelAnimationFrame(this.raf);
+		this.cancelFrame();
 		for (const fn of this.cleanup) fn();
 		this.resizeObserver.disconnect(); this.controls.dispose();
 		this.disposeMeshes();
@@ -1092,11 +1093,23 @@ export class Graph3DRenderer {
 
 	// ── Loop ─────────────────────────────────────────────────────────────────────
 
-	private kick(): void { if (this.raf === null && !this.destroyed) this.raf = requestAnimationFrame((t) => this.frame(t)); }
+	// On mains power the graph keeps animating while the window is hidden/unfocused (owner ask): browsers stop rAF
+	// in hidden pages, so a ~30 fps timer drives frames then. On battery it pauses and resumes on visibilitychange.
+	private rafIsTimer = false;
+	private kick(): void {
+		if (this.raf !== null || this.destroyed) return;
+		this.rafIsTimer = document.hidden;
+		this.raf = this.rafIsTimer ? window.setTimeout(() => this.frame(performance.now()), 33) : requestAnimationFrame((t) => this.frame(t));
+	}
+	private cancelFrame(): void {
+		if (this.raf === null) return;
+		if (this.rafIsTimer) clearTimeout(this.raf); else cancelAnimationFrame(this.raf);
+		this.raf = null;
+	}
 
 	private frame(now: number): void {
 		this.raf = null; if (this.destroyed) return;
-		if (document.hidden) return; // resumes on visibilitychange
+		if (document.hidden && this.powerState === "battery") return; // resumes on visibilitychange
 		let again = false;
 
 		// Centre toggle (T112): re-place the layout and re-frame the camera in the SAME frame. Waiting for

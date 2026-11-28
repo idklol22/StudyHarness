@@ -1518,8 +1518,12 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 						return <Fragment key={column.id}>
 							<div data-testid={`workspace-column-${column.id}`}
 								data-files-strip={strip ? "true" : undefined}
-								style={{ width, minWidth: strip ? FILE_COLUMN_MIN_WIDTH : MIN_WINDOW_WIDTH, flex: "0 0 auto" }}
-								className="flex flex-col gap-1.5 overflow-y-auto">
+								style={{ width, minWidth: strip ? FILE_COLUMN_MIN_WIDTH : MIN_WINDOW_WIDTH, flex: "0 0 auto", ...(strip && index === layout.columns.length - 1 ? { position: "sticky", right: 12 } : null) }}
+								className={cn("flex flex-col gap-1.5 overflow-y-auto",
+									// The files strip is last in a sideways-scrolling row, so wide
+									// columns used to push it off-screen. Pinned to the right edge
+									// (left of the trailing handle), opaque over columns beneath it.
+									strip && index === layout.columns.length - 1 && "z-20 bg-background shadow-[-8px_0_12px_-8px_rgba(0,0,0,0.5)]")}>
 								{slots.map((slot, at) => dockedSlot(slot, column, at))}
 								{drag?.insert?.columnId === column.id && drag.insert.index === slots.length && <InsertionLine />}
 							</div>
@@ -1537,7 +1541,7 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 						<div role="separator" aria-label="Resize right column"
 							data-testid="workspace-trailing-divider"
 							onPointerDown={startColumnResize(layout.columns.length - 1, true)}
-							className={cn("relative z-10 w-1.5 shrink-0 cursor-col-resize bg-border hover:bg-[var(--lh-border-strong)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lh-focus)]",
+							className={cn("sticky right-0 z-20 w-1.5 shrink-0 cursor-col-resize bg-border hover:bg-[var(--lh-border-strong)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lh-focus)]",
 								resizingHandle === "trailing" && "bg-[var(--lh-border-strong)]")} />
 					)}
 					{drag?.preview && (
