@@ -848,6 +848,10 @@ export function MarkdownEditor({
 		<div
 			className={`${styles.editor} ${compact ? styles.compact : ""}`}
 			data-testid="note-editor"
+			data-lh-note-editor
+			/* Tile drags are armed only from a tab or a title-bar grip; the
+			 * document-level listener uses this marker as a second guard. */
+			data-dnd-no-drag
 			onPointerDown={stopPointer}
 			onKeyDown={(event) => {
 				if (event.key !== "Escape") return;
@@ -888,7 +892,18 @@ export function MarkdownEditor({
 				})}
 			</div>
 
-			<div className={styles.blocks}>
+			<div
+				className={styles.blocks}
+				onClick={(event) => {
+					// An empty note's sole block renders no Markdown, so it has no
+					// hit area of its own. Clicks that land on the container (or on
+					// the pointer-transparent placeholder) focus its first editable
+					// block. In a non-empty note the empty space below the last
+					// block is left alone — jumping back to block 0 there would
+					// yank the caret to the top of the document.
+					if (empty && event.target === event.currentTarget) focusBlock(0);
+				}}
+			>
 				<div className={`${styles.placeholder} ${empty ? "" : styles.placeholderHidden}`} data-testid="note-placeholder">{PLACEHOLDER}</div>
 				{blocks.map((block, index) => {
 					const list = isList(block);
