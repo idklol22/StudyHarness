@@ -271,7 +271,15 @@ export function MarkdownCode(props: ComponentProps<"code"> & ExtraProps) {
 	const fallback = (
 		<div className="group/md relative" data-testid="md-code">
 			{!displayOnly && <CopyCorner className="absolute top-1.5 right-2 z-10" getText={() => source} label="Copy code" />}
+			{/* Key the highlighter on its SOURCE only. Streamdown's internal
+			 * HighlightedCodeBlockBody has no cancellation guard: a late
+			 * callback from retired code would otherwise paint stale tokens
+			 * into the live block once HostMarkdown stops remounting the whole
+			 * tree on every keystroke. Remounting JUST the CodeBlock (not the
+			 * surrounding wrapper/CopyCorner) retires that callback while
+			 * leaving the streamdown tree and copy state mounted. */}
 			<CodeBlock
+				key={source}
 				code={source}
 				language={language}
 				className={className}

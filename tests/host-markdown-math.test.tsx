@@ -20,14 +20,19 @@ const annotations = (doc: Document) => [...doc.querySelectorAll("annotation")].m
 function displayOnly(doc: Document) {
   assert.equal(doc.querySelector("button,details,summary,input,[role='button'],[data-plugin-renderer]"), null);
 }
-it("plugin Markdown matches native question presentation for the exact overescaped determinant and all four normally escaped options", () => {
+it("notes render source verbatim (no tool-math recovery); chat tool content still recovers the exact determinant", () => {
+  // FIX A: repairMathForDisplay is a TOOL-CONTENT presentation concern.
+  // HostMarkdown renders saved note / imported .md source WYSIWYG, so the
+  // doubled backslashes stay doubled there (KaTeX shows its error) while
+  // ToolContentResponse in chat still heals them. This test intentionally
+  // replaces the old one that required both paths to rewrite the source.
   const source = [determinant, ...options].join("\n\n");
   const host = render(source), native = render(source, false);
   assert.equal(native.querySelectorAll(".katex").length, 5);
-  assert.equal(host.querySelectorAll(".katex").length, 5);
-  assert.equal(host.querySelector(".katex-error"), null);
-  assert.deepEqual(annotations(host), annotations(native));
-  assert.equal(annotations(host)[0], String.raw`\det\begin{pmatrix} 1-\lambda & 2 \\ 3 & 4-\lambda \end{pmatrix}`);
+  assert.equal(native.querySelector(".katex-error"), null);
+  assert.equal(annotations(native)[0], String.raw`\det\begin{pmatrix} 1-\lambda & 2 \\ 3 & 4-\lambda \end{pmatrix}`);
+  assert.ok(host.body.textContent?.includes("Expand the determinant"), "the note text is present verbatim");
+  assert.notDeepEqual(annotations(host), annotations(native), "note source is NOT rewritten like chat tool content");
   displayOnly(host);
 });
 it("valid matrix rows, inline/display math and literal code retain the existing shared Markdown behavior", () => {
