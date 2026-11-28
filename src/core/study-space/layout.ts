@@ -12,6 +12,7 @@
 import { isTileKind, type TileKind, type TileRef, type VisibleContextEntry } from "./kinds.ts";
 import { absorbEmptyColumns } from "./fill.ts";
 import { overviewDropAction, type OverviewDrop } from "./overview.ts";
+import type { DropAction } from "./dnd.ts";
 
 export type { OpenTileOptions, StudySpaceApi, TileComponentProps, TileKind, TileRef, VisibleContextEntry } from "./kinds.ts";
 
@@ -165,7 +166,8 @@ export type StudySpaceAction =
 	| { type: "setFilesWidth"; width: number }
 	| { type: "toggleFilesCollapsed" }
 	| { type: "setOverview"; open: boolean }
-	| { type: "overviewDrop"; id: string; drop: OverviewDrop };
+	| { type: "overviewDrop"; id: string; drop: OverviewDrop }
+	| DropAction;
 
 /** Storage seam — localStorage by default, injectable in tests. */
 export type StudySpaceStorage = Pick<Storage, "getItem" | "setItem">;
@@ -1054,6 +1056,114 @@ export function studySpaceReducer(state: StudySpaceState, action: StudySpaceActi
 			return { ...state, overviewOpen: action.open };
 		case "overviewDrop":
 			return studySpaceReducer(state, overviewDropAction(state, action.id, action.drop));
+		case "drop": {
+			const { source, target } = action;
+			if (target.kind === "none") return state;
+
+			// Resolve the travelling tabs and the tab that takes focus. A window
+			// carries its whole group; its active tab is the one being dropped.
+			let tabs: string[];
+			let activate: string;
+			if (source.kind === "tab") {
+				if (!source.tabId || !state.tiles[source.tabId]) return state;
+				tabs = [source.tabId];
+				activate = source.tabId;
+			} else {
+				const group = groupById(state, source.groupId);
+				if (!group) return state;
+				tabs = group.tabIds.filter((tabId) => Boolean(state.tiles[tabId]));
+				if (!tabs.length) return state;
+				activate = group.tabIds.includes(group.activeTabId) ? group.activeTabId : tabs[0]!;
+				// A window cannot join its own group via its tab bar or centre.
+				if ((target.kind === "tabbar" || target.kind === "center") && target.groupId === group.id) return state;
+			}
+
+			// Capture destination coordinates BEFORE lifting the source out: its
+			// group (and maybe its whole column) can disappear in the process.
+			let destColumnId: string | undefined;
+			let destGroupId: string | undefined;
+			let destGroupIndex = -1;
+			if (target.kind === "tabbar" || target.kind === "center") {
+				for (let ci = 0; ci < state.columns.length; ci++) {
+					const gi = state.columns[ci]!.groups.findIndex((group) => group.id === target.groupId);
+					if (gi >= 0) {
+						destColumnId = state.columns[ci]!.id;
+						destGroupId = target.groupId;
+						destGroupIndex = gi;
+						break;
+					}
+				}
+				if (!destColumnId) return state;
+			} else if (target.kind === "stack") {
+				const column = state.columns.find((candidate) => candidate.id === target.columnId);
+				if (!column) return state;
+				destColumnId = column.id;
+				destGroupIndex = column.groups.findIndex((group) => group.id === target.groupId);
+				if (destGroupIndex < 0) return state;
+			} else if (!isFiniteNumber(target.columnIndex)) {
+				return state;
+			}
+
+			// Lift the source tabs out of EVERY group first. The empty source
+			// group (and column) is then pruned by the existing fill rules.
+			let columns = removeIdsFromLayout(state, tabs);
+
+			if (target.kind === "gap") {
+				const at = clamp(Math.trunc(target.columnIndex), 0, columns.length);
+				const fresh = makeColumn(nextColumnId(columns), columns, tabs);
+				columns.splice(at, 0, fresh);
+				return {
+					...state,
+					columns: pruneEmptyGroups(columns),
+					focusedTileId: activate,
+					activeGroupId: fresh.groups[0]!.id,
+				};
+			}
+
+			if (target.kind === "stack") {
+				const ci = columns.findIndex((column) => column.id === target.columnId);
+				if (ci < 0) return state;
+				const column = columns[ci]!;
+				const surviving = column.groups.findIndex((group) => group.id === target.groupId);
+				const base = surviving >= 0 ? surviving : destGroupIndex;
+				const at = clamp(target.edge === "top" ? base : base + 1, 0, column.groups.length);
+				const group = makeGroup(tabs, nextGroupId(column.groups));
+				column.groups.splice(at, 0, group);
+				return {
+					...state,
+					columns: pruneEmptyGroups(columns),
+					focusedTileId: activate,
+					activeGroupId: group.id,
+				};
+			}
+
+			// Tab bar / centre: join the destination group.
+			const ci = columns.findIndex((column) => column.id === destColumnId);
+			if (ci < 0) return state;
+			let gi = columns[ci]!.groups.findIndex((group) => group.id === destGroupId);
+			if (gi < 0) {
+				// The destination was the source group and emptied out: restore
+				// it in its original slot instead of dropping the tabs entirely.
+				const group = makeGroup(tabs, destGroupId!);
+				columns[ci]!.groups.splice(clamp(destGroupIndex, 0, columns[ci]!.groups.length), 0, group);
+				gi = columns[ci]!.groups.indexOf(group);
+			}
+			const group = columns[ci]!.groups[gi]!;
+			const at = target.kind === "tabbar" && isFiniteNumber(target.index)
+				? clamp(Math.trunc(target.index), 0, group.tabIds.length)
+				: group.tabIds.length;
+			columns[ci]!.groups[gi] = {
+				...group,
+				tabIds: [...group.tabIds.slice(0, at), ...tabs, ...group.tabIds.slice(at)],
+				activeTabId: activate,
+			};
+			return {
+				...state,
+				columns: pruneEmptyGroups(columns),
+				focusedTileId: activate,
+				activeGroupId: destGroupId,
+			};
+		}
 		default:
 			return state;
 	}
