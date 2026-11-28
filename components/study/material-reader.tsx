@@ -13,22 +13,11 @@ import { PdfReader } from "./pdf-reader";
 import { NoteContent } from "./note-content";
 import { AudioPlayer } from "./audio-player";
 import { ImageViewer } from "./image-viewer";
-import { materialTitle, mediaType, noteMediaUrl, resolveWikiLink, type Library, type Material, type NoteMediaInfo, type NoteMediaLookup, type NoteMediaValue, type WikiCandidate } from "@/src/core";
+import { materialTitle, mediaType, noteMediaUrl, noteSaveDecision, resolveWikiLink, type Library, type Material, type NoteMediaInfo, type NoteMediaLookup, type NoteMediaValue, type WikiCandidate } from "@/src/core";
+import { loadNoteText } from "@/lib/note-text";
 import { MarkdownEditor, type SaveStatus } from "@/components/study-space/tiles/note-editor";
 
 const backHref = (subjectId: string) => `/subjects/${encodeURIComponent(subjectId)}#files`;
-
-/** Fetch every virtual page of a text material and join them in order. */
-async function loadNoteText(material: Material): Promise<string> {
-	const parts: string[] = [];
-	for (let page = 1; page <= Math.max(1, material.pageCount || 1); page++) {
-		const response = await fetch(`/api/study/pages/${encodeURIComponent(material.id)}/${page}?format=text`);
-		if (!response.ok) throw new Error("Could not load this note.");
-		const data = await response.json() as { text?: string };
-		parts.push(data.text ?? "");
-	}
-	return parts.join("\n");
-}
 
 /** Library-backed lookup: a token is media only when this subject owns that sha. */
 function mediaLookupFor(library: Library, subjectId: string): NoteMediaLookup {
@@ -67,8 +56,16 @@ function NoteView({ subjectId, material, text, library, lookup, onText }: {
 	const [editing, setEditing] = useState(false);
 	const [draft, setDraft] = useState(text);
 	const [status, setStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+	const [notice, setNotice] = useState("");
+	const [undo, setUndo] = useState<{ label?: string; onClick(): void } | undefined>();
+	const [loadState, setLoadState] = useState<"loading" | "ready">("loading");
 	const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const saveRef = useRef<() => void>(() => {});
+	const saveValueRef = useRef<(value: string) => void>(() => {});
+	/** Last on-disk text and the text at the start of this edit session. */
+	const savedRef = useRef(text);
+	const baselineRef = useRef(text);
+	const clearedRef = useRef(false);
 	const candidates = useMemo<WikiCandidate[]>(
 		() => library.materials
 			.filter((item) => item.scope.subjectId === subjectId)
@@ -82,7 +79,10 @@ function NoteView({ subjectId, material, text, library, lookup, onText }: {
 		window.location.assign(`/subjects/${encodeURIComponent(target.subjectId)}/read/${encodeURIComponent(target.materialId)}${suffix}`);
 	}, [candidates]);
 
-	useEffect(() => { if (!editing) setDraft(text); }, [editing, text]);
+	useEffect(() => {
+		if (editing) setLoadState("ready");
+		else { setLoadState("loading"); setDraft(text); savedRef.current = text; }
+	}, [editing, text]);
 	useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
 	useEffect(() => {
 		if (!editing) return;
@@ -95,6 +95,19 @@ function NoteView({ subjectId, material, text, library, lookup, onText }: {
 
 	const save = useCallback(async (value: string, finish: boolean) => {
 		if (timer.current) { clearTimeout(timer.current); timer.current = null; }
+		const decision = noteSaveDecision({
+			loadState,
+			saved: savedRef.current,
+			next: value,
+			explicitClear: clearedRef.current,
+		});
+		clearedRef.current = false;
+		if (!decision.save) {
+			setStatus("idle");
+			if (decision.reason === "empty-overwrite") setNotice("Blank note was not saved — select all and delete to clear it.");
+			if (finish) setEditing(false);
+			return;
+		}
 		setStatus("saving");
 		try {
 			const response = await fetch(`/api/study/materials/${encodeURIComponent(material.id)}/text`, {
@@ -103,13 +116,19 @@ function NoteView({ subjectId, material, text, library, lookup, onText }: {
 				body: JSON.stringify({ text: value }),
 			});
 			if (!response.ok) throw new Error("Could not save this note.");
+			savedRef.current = value;
 			onText(value);
 			setStatus("saved");
+			const previous = decision.undo;
+			setUndo(previous === undefined ? undefined : {
+				label: "Undo clear",
+				onClick: () => { if (previous !== undefined) { setDraft(previous); saveValueRef.current(previous); } },
+			});
 			if (finish) setEditing(false);
 		} catch {
 			setStatus("error");
 		}
-	}, [material.id, onText]);
+	}, [loadState, material.id, onText]);
 
 	// Autosave 600 ms after typing stops. The status line keeps its height so
 	// saving never shifts the rendered column.
@@ -123,11 +142,14 @@ function NoteView({ subjectId, material, text, library, lookup, onText }: {
 	const cancel = useCallback(() => {
 		if (timer.current) { clearTimeout(timer.current); timer.current = null; }
 		// Undo anything autosaved while editing, then return to the rendered view.
-		if (draft !== text) void save(text, true);
+		const baseline = baselineRef.current;
+		setUndo(undefined);
+		if (draft !== baseline || savedRef.current !== baseline) void save(baseline, true);
 		else setEditing(false);
-	}, [draft, text, save]);
+	}, [draft, save]);
 
 	saveRef.current = () => { void save(draft, true); };
+	saveValueRef.current = (value: string) => { void save(value, false); };
 
 	/** Reader image paste: upload into the subject's library storage. */
 	const onImagePaste = useCallback(async (file: File): Promise<string | null> => {
@@ -167,7 +189,7 @@ function NoteView({ subjectId, material, text, library, lookup, onText }: {
 				<button
 					type="button"
 					data-testid="note-edit"
-					onClick={() => { setDraft(text); setEditing(true); }}
+					onClick={() => { baselineRef.current = text; setDraft(text); setUndo(undefined); setNotice(""); setEditing(true); }}
 					className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
 				>Edit</button>
 			)}
@@ -182,12 +204,14 @@ function NoteView({ subjectId, material, text, library, lookup, onText }: {
 					<div className="h-full" onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); cancel(); } }}>
 						<MarkdownEditor
 							value={draft}
-							onChange={setDraft}
+							onChange={(value, meta) => { setDraft(value); clearedRef.current = meta?.cleared ?? false; }}
 							subjectId={subjectId}
 							onWikiLink={onNavigate}
 							onImagePaste={onImagePaste}
 							library={candidates}
 							status={status}
+							notice={notice}
+							undo={undo}
 							onSave={() => { void save(draft, true); }}
 						/>
 					</div>
