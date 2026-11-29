@@ -5,8 +5,31 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
+/** Boot-time native chrome projection of core's BUILTIN_THEMES. The shell
+ *  cannot import TS from its CJS bundle, so this map is a copy — keep it
+ *  pinned to the catalog in tests/appearance-chrome.test.ts (a stale entry
+ *  paints the wrong title bar and window flash until the renderer reports). */
 const PRESET_APPEARANCE = {
-	default: { mode: "dark", background: "#0a0a0a" },
+	default: { mode: "dark", background: "#050505" },
+	midnight: { mode: "dark", background: "#060606" },
+	smoke: { mode: "dark", background: "#060606" },
+	graphite: { mode: "dark", background: "#1c1d20" },
+	contrast: { mode: "dark", background: "#000000" },
+	red: { mode: "dark", background: "#0b0707" },
+	orange: { mode: "dark", background: "#0b0805" },
+	ember: { mode: "dark", background: "#140a07" },
+	emerald: { mode: "dark", background: "#04110c" },
+	ocean: { mode: "dark", background: "#041218" },
+	sapphire: { mode: "dark", background: "#070b1a" },
+	citrus: { mode: "dark", background: "#0e1206" },
+	blue: { mode: "light", background: "#f5f8fe" },
+	nimbus: { mode: "dark", background: "#05060f" },
+	uzumaki: { mode: "dark", background: "#0b0b0a" },
+	grove: { mode: "dark", background: "#030814" },
+	cyberpunk: { mode: "dark", background: "#070414" },
+	"neon-drive": { mode: "dark", background: "#0b0420" },
+	"game-of-life": { mode: "dark", background: "#04070e" },
+	"cozy-room": { mode: "dark", background: "#110b13" },
 	"default-light": { mode: "light", background: "#fafafa" },
 	"catppuccin-latte": { mode: "light", background: "#eff1f5" },
 	"catppuccin-frappe": { mode: "dark", background: "#303446" },
@@ -74,7 +97,7 @@ function luminance(hex) {
 /** Title-bar glyph contrast follows the actual final background, including
  * overrides that do not match the selected theme's dark/light label. */
 function chromeColors(appearance) {
-	const color = appearance.background ?? (appearance.mode === "light" ? "#f5f5f3" : "#0a0a0a");
+	const color = appearance.background ?? (appearance.mode === "light" ? "#f5f5f3" : "#050505");
 	const bg = luminance(color);
 	const contrast = ink => (Math.max(bg, luminance(ink)) + 0.05) / (Math.min(bg, luminance(ink)) + 0.05);
 	return { color, symbolColor: contrast("#e5e5e5") > contrast("#1a1a1a") ? "#e5e5e5" : "#1a1a1a" };
