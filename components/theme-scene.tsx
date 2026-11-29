@@ -209,17 +209,32 @@ export function ThemeScene() {
 			if (now - last >= fpsGap) { last = now; painter.frame(now); }
 			schedule();
 		};
-		const run = () => { if (!raf && !paused() && !still()) schedule(); };
+		// Battery pushes can arrive after this effect has been replaced (the
+		// theme changed) or the scene unmounted. Guard the re-arm as well as
+		// the frame: a late push must never start a fresh animation loop.
+		const run = () => { if (!disposed && !raf && !paused() && !still()) schedule(); };
 		// Re-arm on every change: a pending rAF never fires once hidden, and a pending timer is too slow once visible.
 		const onVisible = () => { cancel(); run(); };
 		const offPower = subscribePowerState((state) => { onBattery = state === "battery"; run(); });
 		const onResize = () => { size(); run(); };
 		const onMotion = () => { painter.frame(performance.now()); run(); };
-		(navigator as Navigator & { getBattery?: () => Promise<{ charging: boolean; level: number; addEventListener: (e: string, f: () => void) => void }> })
-			.getBattery?.().then((b) => {
-				const upd = () => { lowBattery = !b.charging && b.level <= 0.2; run(); };
-				b.addEventListener("levelchange", upd); b.addEventListener("chargingchange", upd); upd();
-			}).catch(() => {});
+		// The Battery API has no subscription lifetime of its own: hold the
+		// listener pair so a theme switch can detach them. Without this each
+		// scene instance leaks two listeners and keeps calling into a retired
+		// painter on every level/charging change.
+		let battery: { removeEventListener?: (e: string, f: () => void) => void } | null = null;
+		let batteryListener: (() => void) | null = null;
+		(navigator as Navigator & { getBattery?: () => Promise<{
+			charging: boolean; level: number;
+			addEventListener: (e: string, f: () => void) => void;
+			removeEventListener?: (e: string, f: () => void) => void;
+		}> }).getBattery?.().then((b) => {
+			if (disposed) return;
+			battery = b;
+			const upd = () => { lowBattery = !b.charging && b.level <= 0.2; run(); };
+			batteryListener = upd;
+			b.addEventListener("levelchange", upd); b.addEventListener("chargingchange", upd); upd();
+		}).catch(() => {});
 		size(); run();
 		window.addEventListener("resize", onResize);
 		document.addEventListener("visibilitychange", onVisible);
@@ -227,6 +242,10 @@ export function ThemeScene() {
 		return () => {
 			disposed = true;
 			cancel(); offPower();
+			if (battery && batteryListener) {
+				battery.removeEventListener?.("levelchange", batteryListener);
+				battery.removeEventListener?.("chargingchange", batteryListener);
+			}
 			window.removeEventListener("resize", onResize);
 			document.removeEventListener("visibilitychange", onVisible);
 			reduced.removeEventListener("change", onMotion);

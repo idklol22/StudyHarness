@@ -236,6 +236,13 @@ export function SidebarToggle() {
 	const { open, toggle } = useSidebar();
 	return (
 		<span
+			// A collapsed slot is 0px wide, but its button is still in the DOM.
+			// `inert` removes that focusable-but-unseeable control from the
+			// accessibility tree and keyboard/programmatic focus alike; an
+			// aria-hidden button left focusable is an ARIA violation (and the
+			// browser keeps it in the tab sequence in browsers without the
+			// app's global Tab handler).
+			inert={open}
 			className={cn(
 				"sidebar-motion lh-no-drag relative flex h-9 shrink-0 overflow-hidden duration-200",
 				open ? "w-0 -mr-3" : "w-9 mr-0 lh-closed-toggle",
@@ -246,7 +253,6 @@ export function SidebarToggle() {
 				variant="ghost"
 				size="icon"
 				aria-label="Open sidebar"
-				aria-hidden={open}
 				tabIndex={open ? -1 : 0}
 				onClick={toggle}
 				className={cn("sidebar-motion duration-200", open ? "pointer-events-none opacity-0" : "opacity-100")}
@@ -762,6 +768,12 @@ function SessionsSidebar() {
 	return (
 		<aside
 			className={cn("sidebar-motion shrink-0 overflow-hidden duration-200", open ? "w-72" : "w-0")}
+			// Closed = clipped to zero width. `inert` makes that promise real:
+			// the session rows, menus and settings button stop being reachable
+			// by focus/AT while the drawer is shut (aria-hidden alone leaves
+			// them focusable), and focus is dropped when it closes on the
+			// button the user just clicked.
+			inert={!open}
 			aria-hidden={!open}
 		>
 			<div data-lh-glass className="flex h-full w-72 flex-col border-r bg-background">

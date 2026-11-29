@@ -174,6 +174,30 @@ it("does not remount the streamdown tree when only the snapshot text changes", a
 	} finally { await f.close(); }
 });
 
+it("rechecks a display image's load state when the snapshot's src changes in place", async () => {
+	const f = await fixture();
+	try {
+		await f.render(<HostMarkdown text="![note](/api/study/note-image/broken)" />);
+		const image = document.querySelector<HTMLImageElement>("img[data-streamdown='image']")!;
+		assert.ok(image, "the same-origin image rendered");
+		Object.defineProperty(image, "complete", { configurable: true, value: true });
+		Object.defineProperty(image, "naturalWidth", { configurable: true, value: 0 });
+		const error = new window.Event("error", { bubbles: true });
+		await act(async () => { image.dispatchEvent(error); });
+		assert.ok(document.querySelector("[data-streamdown='image-fallback']"), "broken image shows the fallback");
+
+		// The source changed while the streamdown tree stayed mounted. A
+		// cached result may never fire load/error again, so the effect must
+		// re-evaluate on src and clear (or re-raise) the stale fallback.
+		assert.equal(document.querySelector("img[data-streamdown='image']"), image, "no remount");
+		Object.defineProperty(image, "naturalWidth", { configurable: true, value: 100 });
+		await f.render(<HostMarkdown text="![note](/api/study/note-image/fixed)" />);
+		assert.equal(image.getAttribute("src"), "/api/study/note-image/fixed");
+		assert.equal(document.querySelector("[data-streamdown='image-fallback']"), null, "valid replacement clears the fallback");
+		noControls(document);
+	} finally { await f.close(); }
+});
+
 it("display-only newlines soft-wrap while chat keeps hard breaks", () => {
 	// FIX A: remark-breaks belongs to chat streaming, not notes/.md files.
 	const chat = renderToStaticMarkup(<MessageResponse mode="static">{"line one\nline two"}</MessageResponse>);

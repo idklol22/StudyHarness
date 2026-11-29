@@ -9,8 +9,42 @@ import { useEffect, useState } from "react";
 import { MenuShell } from "@/components/menu-shell";
 import type { ModelCatalogEntry } from "@/src/core";
 import type { AgentSettings, SmallTasksSettings } from "@/src/core";
-import type { UsageReport, UsageTotals } from "@/src/core/usage";
 import { prettyModel } from "@/components/usage-format";
+
+/**
+ * The browser shell may only import the pure core barrel, so the Usage API's
+ * JSON shape is described here rather than reaching into `src/core/usage`
+ * (eslint's import law; see docs/architecture.md). These are read-only views
+ * of the same report the server aggregates — no behavior is duplicated.
+ */
+interface UsageTotals {
+	calls: number;
+	input: number;
+	output: number;
+	cacheRead: number;
+	cacheWrite: number;
+	costUsd: number;
+}
+interface UsageReport {
+	days: number;
+	total: UsageTotals;
+	byTask: Array<{ key: string } & UsageTotals>;
+	byModel: Array<{ key: string } & UsageTotals>;
+	byDay: Array<{ key: string } & UsageTotals>;
+	background: UsageTotals;
+	interactive: UsageTotals;
+	topCalls: Array<{
+		ts: number;
+		task: string;
+		background: boolean;
+		model: string;
+		input: number;
+		output: number;
+		cacheRead: number;
+		cacheWrite: number;
+		costUsd?: number;
+	}>;
+}
 import { SettingsGroup, SettingsMenuTrigger, SettingsRow, Toggle } from "./controls.tsx";
 import { ModelMenuList } from "./model-menu";
 

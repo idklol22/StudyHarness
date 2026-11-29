@@ -12,9 +12,13 @@ import { cn } from "@/lib/utils";
 function StaticMarkdownImage({ className, src, alt, node, onLoad, onError, ...props }: ComponentProps<"img"> & ExtraProps) {
 	const image = useRef<HTMLImageElement>(null);
 	const [failed, setFailed] = useState(false);
+	// Notes and imported files update in place (no key={text}), so the same
+	// <img> can be handed a different src. Recheck its load state per src:
+	// a cached failure on the new URL must show the fallback, and a valid
+	// replacement must clear the old one even when no load/error event fires.
 	useEffect(() => {
 		if (image.current?.complete) setFailed(image.current.naturalWidth === 0);
-	}, []);
+	}, [src]);
 	const fallback = failed && props.width == null && props.height == null;
 	if (!src) return null;
 	return (
