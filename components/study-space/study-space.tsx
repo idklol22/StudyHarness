@@ -626,6 +626,13 @@ export function StudySpaceView({
 		if (!pane) return;
 		const onWheel = (event: WheelEvent) => {
 			if (!event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+			// A pinch over a tile is that tile's own zoom (PDF/page/chat), not a
+			// request to change the whole workspace zoom stage.
+			const target = event.target as Element | null;
+			if (target?.closest("[data-tile-id], [data-tile-scroll], [data-testid='tile-chat'], canvas")) {
+				pinchAccumulator.current = 0;
+				return;
+			}
 			const step = zoomStepFromPinch(event.deltaY, event.deltaMode, pinchAccumulator.current);
 			pinchAccumulator.current = step.acc;
 			if (!step.fired) return;
