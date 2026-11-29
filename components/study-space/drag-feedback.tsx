@@ -7,7 +7,7 @@
  */
 import { useEffect, type CSSProperties, type ReactNode } from "react";
 import { GripVerticalIcon } from "lucide-react";
-import { GAP_EXPANDED, type DndColumn, type Rect } from "@/src/core";
+import { clampDragLabel, GAP_EXPANDED, type DndColumn, type Rect } from "@/src/core";
 import type { DragSnapshot } from "./use-workspace-drag.tsx";
 import styles from "./study-space.module.css";
 
@@ -113,13 +113,17 @@ export function DragFeedback({ drag, title = "", icon, tabCount = 0 }: DragFeedb
 	const ghostLabel = source.kind === "window"
 		? `${tabCount} ${tabCount === 1 ? "tab" : "tabs"}`
 		: title;
+	const viewport = typeof window !== "undefined"
+		? { width: window.innerWidth, height: window.innerHeight }
+		: { width: 0, height: 0 };
+	const ghostAt = clampDragLabel(pointer, { width: 240, height: 30 }, viewport);
 
 	return (
 		<div className={styles.dragLayer} data-testid="dnd-feedback" aria-hidden="true">
 			<div
 				className={styles.dndGhost}
 				data-testid="dnd-ghost"
-				style={{ left: pointer.x + 12, top: pointer.y + 12 }}
+				style={{ left: ghostAt.x, top: ghostAt.y }}
 			>
 				<span className={styles.dndGhostIcon}>{icon ?? <GripVerticalIcon size={14} />}</span>
 				<span>{ghostLabel}</span>

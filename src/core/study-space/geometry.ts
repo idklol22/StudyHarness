@@ -26,6 +26,33 @@ export interface Point {
 	y: number;
 }
 
+/**
+ * Keep a floating drag label inside the viewport. `anchor` is the pointer (or
+ * already-offset point) in viewport coordinates, `size` is an upper bound for
+ * the label and `offset` is the gap from the pointer. Pure so the strip, the
+ * overview and the workflow switcher clamp identically, and tests can pin the
+ * rule without a DOM. A missing viewport (test shims / SSR) falls back to the
+ * raw offset position — never NaN coordinates.
+ */
+export function clampDragLabel(
+	anchor: Point,
+	size: { width: number; height: number },
+	viewport: { width: number; height: number },
+	offset = 12,
+): Point {
+	const px = Number.isFinite(anchor.x) ? anchor.x : 0;
+	const py = Number.isFinite(anchor.y) ? anchor.y : 0;
+	const vw = Number.isFinite(viewport.width) && viewport.width > 0 ? viewport.width : 0;
+	const vh = Number.isFinite(viewport.height) && viewport.height > 0 ? viewport.height : 0;
+	if (!vw || !vh) return { x: px + offset, y: py + offset };
+	const w = Number.isFinite(size.width) && size.width > 0 ? size.width : 0;
+	const h = Number.isFinite(size.height) && size.height > 0 ? size.height : 0;
+	return {
+		x: Math.max(8, Math.min(px + offset, Math.max(8, vw - w - 8))),
+		y: Math.max(8, Math.min(py + offset, Math.max(8, vh - h - 8))),
+	};
+}
+
 /** A viewport-space rectangle, the plain shape of `Element.getBoundingClientRect()`. */
 export interface Rect {
 	left: number;

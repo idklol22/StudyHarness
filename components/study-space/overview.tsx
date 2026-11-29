@@ -11,6 +11,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, CSSProperties } from "react";
 import {
+	clampDragLabel,
 	fillStripWidths,
 	FALLBACK_STRIP_WIDTH,
 	OVERVIEW_CARD_HEIGHT,
@@ -206,6 +207,12 @@ export function Overview({ state, onDispatch, stripPaneRef, stripWidth: measured
 			cards: boxes.filter((box) => (box.rowId ?? rows[0]!.id) === row.id),
 		}))
 		.filter((band) => band.cards.length > 0);
+	const viewport = typeof window !== "undefined"
+		? { width: window.innerWidth, height: window.innerHeight }
+		: { width: 0, height: 0 };
+	// drag.x/y already include the 12px pointer offset, so clamp with no extra
+	// offset; the label can never hang off the right/bottom of the screen.
+	const ghostAt = drag ? clampDragLabel({ x: drag.x, y: drag.y }, { width: 180, height: 28 }, viewport, 0) : null;
 	const contentStyle: CSSProperties = {
 		display: "flex",
 		flexDirection: "column",
@@ -230,6 +237,11 @@ export function Overview({ state, onDispatch, stripPaneRef, stripWidth: measured
 			}}
 		>
 			<div ref={surfaceRef} className={styles.overviewSurface}>
+				{rowBands.length === 0 ? (
+					<div className={styles.overviewEmptyStage} data-testid="study-overview-empty">
+						<p className={styles.overviewEmpty}>No open windows yet. Close this view to open a file.</p>
+					</div>
+				) : (
 				<div className={styles.overviewContent} style={contentStyle}>
 					{rowBands.map((band) => (
 					<div
@@ -309,9 +321,10 @@ export function Overview({ state, onDispatch, stripPaneRef, stripWidth: measured
 						/>
 					)}
 				</div>
+				)}
 			</div>
-			{drag && (
-				<div className={styles.overviewGhost} style={{ left: drag.x, top: drag.y }} aria-hidden="true">
+			{drag && ghostAt && (
+				<div className={styles.overviewGhost} style={{ left: ghostAt.x, top: ghostAt.y }} aria-hidden="true">
 					{drag.title}
 				</div>
 			)}

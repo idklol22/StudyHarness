@@ -7,7 +7,7 @@
  * All layout decisions stay in the parent strip; this component only reports
  * pointer events and asks for the reducer actions it needs.
  */
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type MouseEvent as ReactMouseEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
 	FileTextIcon,
 	GripVerticalIcon,
@@ -140,8 +140,13 @@ function TabButton({
 			data-tab-id={id}
 			data-dnd-tab
 			data-tab-index={index}
+			id={`tab-${id}`}
 			role="tab"
 			aria-selected={active}
+			/* Roving tabindex: only the active tab is in the tab order; the
+			 * arrow keys below move between them (WAI-ARIA tablist pattern). */
+			tabIndex={active ? 0 : -1}
+			aria-controls={active ? `tabpanel-${info.id}` : undefined}
 			title={info.title}
 			draggable={nativeDrag !== false}
 			onDragStart={(event) => {
@@ -219,6 +224,7 @@ function TileWindowImpl({
 	const [menuOpen, setMenuOpen] = useState(false);
 	const [tilingOpen, setTilingOpen] = useState(false);
 	const menuRoot = useRef<HTMLDivElement | null>(null);
+	const tabStripRef = useRef<HTMLDivElement | null>(null);
 	useEffect(() => {
 		if (!menuOpen) return;
 		const dismissOutside = (event: PointerEvent) => {
@@ -282,6 +288,29 @@ function TileWindowImpl({
 		</button>
 	);
 
+	/** Arrow/Home/End walk the tab strip and move DOM focus with the active tab.
+	 *  This is the keyboard half of the roving tabindex set on each TabButton. */
+	const onTabStripKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+		if (!tabs || tabs.length < 2) return;
+		const key = event.key;
+		if (key !== "ArrowLeft" && key !== "ArrowRight" && key !== "Home" && key !== "End") return;
+		const fromTab = (event.target as Element | null)?.getAttribute?.("data-tab-id") ?? activeTabId;
+		const from = tabs.findIndex((tab) => tab.id === fromTab);
+		if (from < 0) return;
+		event.preventDefault();
+		event.stopPropagation();
+		const next = key === "Home" ? 0
+			: key === "End" ? tabs.length - 1
+			: key === "ArrowLeft" ? (from - 1 + tabs.length) % tabs.length
+			: (from + 1) % tabs.length;
+		const id = tabs[next]!.id;
+		onSetActiveTab?.(id);
+		const focusTab = () => tabStripRef.current?.querySelector<HTMLElement>(`[data-tab-id="${id}"]`)?.focus?.();
+		// DOM shims used by the UI tests have no rAF; focus synchronously there.
+		if (typeof requestAnimationFrame === "function") requestAnimationFrame(focusTab);
+		else focusTab();
+	};
+
 	const showTabs = Boolean(tabs && tabs.length > 1);
 	return (
 		<article
@@ -295,12 +324,14 @@ function TileWindowImpl({
 		>
 			{showTabs && (
 				<div
+					ref={tabStripRef}
 					className={styles.tabStrip}
 					role="tablist"
 					aria-label="Open tabs"
 					data-tab-bar-id={groupId ?? tile.id}
 					data-dnd-tabbar
 					data-group-id={groupId ?? tile.id}
+					onKeyDown={onTabStripKeyDown}
 					onDragOver={(event) => { if (nativeDrag !== false && onTabDockOn) event.preventDefault(); }}
 					onDrop={(event) => {
 						if (nativeDrag === false || !onTabDockOn) return;
@@ -410,7 +441,14 @@ function TileWindowImpl({
 					<XIcon size={14} aria-hidden="true" />
 				</button>
 			</div>
-			<div className={styles.tileBody} data-dnd-tile-body data-tile-scroll>
+			<div
+				className={styles.tileBody}
+				data-dnd-tile-body
+				data-tile-scroll
+				role="tabpanel"
+				id={`tabpanel-${activeTabId ?? tile.id}`}
+				aria-labelledby={showTabs ? `tab-${activeTabId ?? tile.id}` : undefined}
+			>
 				{Body ? <Body {...bodyProps} /> : null}
 			</div>
 		</article>

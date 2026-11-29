@@ -11,6 +11,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import {
+	clampDragLabel,
 	fillStripWidths,
 	overviewBoxes,
 	overviewScale,
@@ -194,6 +195,12 @@ export function WorkflowSwitcher({ state, onDispatch }: WorkflowSwitcherProps) {
 		setDrag(null);
 	};
 
+	const viewport = typeof window !== "undefined"
+		? { width: window.innerWidth, height: window.innerHeight }
+		: { width: 0, height: 0 };
+	// drag.x/y already carry the 12px pointer offset; clamp with no extra offset.
+	const ghostAt = drag ? clampDragLabel({ x: drag.x, y: drag.y }, { width: 180, height: 28 }, viewport, 0) : null;
+
 	// Only the last REMAINING workflow is undeletable (workflowReducer rule).
 	// A card being last in the list says nothing about the others: with three
 	// workflows every card, including the third, may be deleted.
@@ -330,8 +337,8 @@ export function WorkflowSwitcher({ state, onDispatch }: WorkflowSwitcherProps) {
 					+ New workflow
 				</button>
 			</div>
-			{drag && (
-				<div className={styles.overviewGhost} style={{ left: drag.x, top: drag.y }} aria-hidden="true">
+			{drag && ghostAt && (
+				<div className={styles.overviewGhost} style={{ left: ghostAt.x, top: ghostAt.y }} aria-hidden="true">
 					{drag.title}
 				</div>
 			)}

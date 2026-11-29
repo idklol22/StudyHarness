@@ -498,8 +498,14 @@
 }
 
 .columnResizeHandle:hover::after,
-.columnResizeHandle:active::after {
+.columnResizeHandle:active::after,
+.columnResizeHandle:focus-visible::after {
 	background: var(--color-accent);
+}
+
+.columnResizeHandle:focus-visible {
+	outline: 2px solid var(--color-ring);
+	outline-offset: -2px;
 }
 
 /* Left-edge mirror of the handle above: same 5px hit strip and accent
@@ -533,6 +539,11 @@
 	background: var(--color-border);
 	cursor: row-resize;
 	touch-action: none;
+}
+
+.splitDivider:focus-visible {
+	outline: 2px solid var(--color-ring);
+	outline-offset: -2px;
 }
 
 /* 1px visual line centred inside the 6px hit area. */
@@ -592,7 +603,9 @@
 
 .tab {
 	display: flex;
-	min-width: 0;
+	/* Keep a minimum hit/target width so a group with many tabs stays usable:
+	   the strip scrolls horizontally instead of crushing titles to nothing. */
+	min-width: 56px;
 	max-width: 180px;
 	flex: 1 1 0;
 	align-items: center;
@@ -603,6 +616,11 @@
 	cursor: pointer;
 	font-size: 11px;
 	user-select: none;
+}
+
+.tab:focus-visible {
+	outline: 2px solid var(--color-ring);
+	outline-offset: -2px;
 }
 
 .tab:last-child {
@@ -852,6 +870,14 @@
 	color: var(--color-accent);
 }
 
+/* The tab-bar drop layer groups viewport-fixed children; it must never take
+   pointer events away from the gesture that is still live. */
+.dndTabbar {
+	position: fixed;
+	inset: 0;
+	pointer-events: none;
+}
+
 .dndTabbarTint {
 	position: fixed;
 	background: color-mix(in srgb, var(--color-accent) 14%, transparent);
@@ -924,6 +950,9 @@
 	pointer-events: none;
 }
 
+/* use-workspace-drag marks the source with `data-drag-source`; keep both
+   spellings so a stale caller cannot leave a full-opacity dragged tab. */
+:global([data-drag-source="tab"]),
 :global([data-dnd-source="tab"]) {
 	opacity: .4;
 }
@@ -1151,9 +1180,18 @@
 	pointer-events: none;
 }
 
+.overviewEmptyStage {
+	display: flex;
+	width: 100%;
+	height: 100%;
+	align-items: center;
+	justify-content: center;
+}
+
 .overviewEmpty {
 	margin: 0;
 	font-size: 13px;
+	text-align: center;
 	color: var(--color-muted-foreground);
 }
 
@@ -1440,18 +1478,26 @@
 }
 
 .dividerPanel:hover,
-.dividerPanel:active {
+.dividerPanel:active,
+.dividerPanel:focus-visible {
 	background: var(--color-border-strong);
+}
+
+.dividerPanel:focus-visible {
+	outline: 2px solid var(--color-ring);
+	outline-offset: -2px;
 }
 
 /* ---- Narrow: the panel overlays the tile strip instead of splitting it ---- */
 @media (max-width: 719px) {
+	/* A lifted pane paints at z-index 20 (set inline by the strip). The rail
+	   must stay above it so expanding Files never leaves it covered. */
 	.expanded {
 		position: absolute;
 		top: 0;
 		bottom: 0;
 		left: 0;
-		z-index: 20;
+		z-index: 30;
 		width: min(var(--files-width, 280px), 85vw);
 		max-width: none;
 	}
@@ -1461,7 +1507,7 @@
 		top: 0;
 		bottom: 0;
 		left: 0;
-		z-index: 20;
+		z-index: 30;
 	}
 
 	.dividerPanel {

@@ -599,15 +599,11 @@
 }
 
 .wikiName {
+	min-width: 0;
 	overflow: hidden;
 	font-size: 12px;
 	text-overflow: ellipsis;
 	white-space: nowrap;
-	color: var(--color-foreground);
-}
-
-.wikiName {
-	font-size: 12px;
 	color: var(--color-foreground);
 }
 
@@ -968,6 +964,11 @@
 	display: flex;
 	flex-direction: column;
 	gap: 4px;
+	/* Backlinks/attachments/history can be long: scroll inside the panel
+	   instead of overflowing a short tile (the editor itself clips). */
+	max-height: min(45%, 320px);
+	overflow-y: auto;
+	scrollbar-width: thin;
 	margin: 4px 8px;
 	padding: 8px;
 	border: 1px solid var(--color-border);
