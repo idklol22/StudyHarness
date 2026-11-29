@@ -86,13 +86,15 @@ export function FilesPanel({ library, state, onOpenFile, onOpenChat, notes, user
 		() => filterFiles(groupFilesBySubject(library), state.query),
 		[library, state.query],
 	);
-	const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+	// FIX FILES-TREE — subjects start collapsed. Only the ones the learner opens
+	// are expanded; topics are no longer rendered as tree branches.
+	const [expandedSubjects, setExpandedSubjects] = useState<Set<string>>(() => new Set());
 	const [noteQuery, setNoteQuery] = useState("");
 	const [templateMenu, setTemplateMenu] = useState<string | null>(null);
 	const drag = useRef<{ startX: number; startWidth: number } | null>(null);
 	const searching = state.query.trim() !== "";
-	const expanded = (key: string) => searching || !collapsed.has(key);
-	const toggle = (key: string) => setCollapsed((old) => {
+	const expanded = (key: string) => searching || expandedSubjects.has(key);
+	const toggle = (key: string) => setExpandedSubjects((old) => {
 		const next = new Set(old);
 		if (next.has(key)) next.delete(key); else next.add(key);
 		return next;
@@ -235,15 +237,17 @@ export function FilesPanel({ library, state, onOpenFile, onOpenChat, notes, user
 				) : (
 					groups.map((group) => {
 						const subjectKey = `subject:${group.subjectId}`;
-						const topics = library.topics.filter((topic) => topic.subjectId === group.subjectId);
-						const topicFiles = new Map<string, FileEntry[]>();
-						const looseFiles: FileEntry[] = [];
-						for (const entry of group.files) {
-							const topicId = library.materials.find((material) => material.id === entry.id)?.scope.topicId;
-							if (topicId && topics.some((topic) => topic.id === topicId)) {
-								topicFiles.set(topicId, [...(topicFiles.get(topicId) ?? []), entry]);
-							} else looseFiles.push(entry);
-						}
+						// FIX FILES-TREE — topics are hidden here. A PDF linked to
+						// several topics has several library records with one sha256;
+						// show it once under the subject instead of one row per topic.
+						const seen = new Set<string>();
+						const files = group.files.filter((entry) => {
+							const sha = library.materials.find((material) => material.id === entry.id)?.sha256;
+							const key = sha ?? entry.id;
+							if (seen.has(key)) return false;
+							seen.add(key);
+							return true;
+						});
 						return (
 							<section key={group.subjectId} className={styles.folder} aria-label={group.name}>
 								<div className={styles.subject}>
@@ -264,7 +268,7 @@ export function FilesPanel({ library, state, onOpenFile, onOpenChat, notes, user
 									<span className={styles.subjectName}>{group.name}</span>
 									{state.currentSubjectId === group.subjectId && <span className={styles.currentChip}>Current</span>}
 									{state.currentTag && <span className={styles.currentChip}>{state.currentTag}</span>}
-									<span className={styles.count}>{group.files.length}</span>
+									<span className={styles.count}>{files.length}</span>
 									<button
 										type="button"
 										className={noteStyles.newNoteButton}
@@ -315,25 +319,7 @@ export function FilesPanel({ library, state, onOpenFile, onOpenChat, notes, user
 								</div>
 								{expanded(subjectKey) && (
 									<div className={styles.treeChildren}>
-										{topics.map((topic) => {
-											const topicKey = `topic:${topic.id}`;
-											const files = topicFiles.get(topic.id) ?? [];
-											if (searching && !files.length) return null;
-											return (
-												<div key={topic.id} className={styles.topic}>
-													<button type="button" className={styles.topicRow} data-testid="topic-node"
-														aria-label={`Toggle ${topic.name}`} aria-expanded={expanded(topicKey)}
-														onClick={() => toggle(topicKey)}>
-														{expanded(topicKey) ? <ChevronDownIcon size={11} aria-hidden="true" /> : <ChevronRightIcon size={11} aria-hidden="true" />}
-														<LayersIcon size={12} className={styles.fileIcon} aria-hidden="true" />
-														<span className={styles.topicName}>{topic.name}</span>
-														<span className={styles.count}>{files.length}</span>
-													</button>
-													{expanded(topicKey) && files.map(fileRow)}
-												</div>
-											);
-										})}
-										{looseFiles.map(fileRow)}
+										{files.map(fileRow)}
 									</div>
 								)}
 							</section>

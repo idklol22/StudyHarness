@@ -62,19 +62,33 @@ function state(overrides: Partial<FilesPanelState> = {}): FilesPanelState {
 }
 
 describe("Files panel explorer tree (SSR)", () => {
-	it("renders subjects, topics and notes as a tree with current-subject chips", () => {
+	it("shows only subject names by default, with no topic branches", () => {
 		const html = renderToStaticMarkup(createElement(FilesPanel, {
 			library, state: state({ currentSubjectId: "s1", currentTag: "exam" }),
 			onOpenFile: () => {}, notes, userTemplates: [custom],
 		}));
 		assert.match(html, /aria-label="Toggle Maths"/);
-		assert.match(html, /data-testid="topic-node"/);
-		assert.match(html, /Linear algebra/);
-		assert.match(html, /Vectors/);
+		assert.doesNotMatch(html, /data-testid="topic-node"/);
+		assert.doesNotMatch(html, /Linear algebra/);
+		assert.doesNotMatch(html, /title="Vectors"/);
 		assert.match(html, /Current/);
 		assert.match(html, /exam/);
 		assert.match(html, /aria-label="Search notes"/);
 		assert.match(html, /data-testid="new-note-template"/);
+	});
+
+	it("shows a PDF shared by two topics once under its subject", () => {
+		const shared = { ...material("m1", "Vectors.pdf", "t1"), id: "m1b", sha256: "a".repeat(64) };
+		const first = { ...material("m1", "Vectors.pdf", "t1"), sha256: "a".repeat(64) };
+		const sharedLibrary: Library = {
+			...library,
+			materials: [first, shared, material("m2", "Notes.md")],
+		};
+		const html = renderToStaticMarkup(createElement(FilesPanel, {
+			library: sharedLibrary, state: { ...state(), query: "Vectors" }, onOpenFile: () => {},
+		}));
+		const rows = html.match(/title="Vectors\.pdf"/g) ?? [];
+		assert.equal(rows.length, 1, "one row despite two topic records");
 	});
 
 	it("keeps the collapsed rail when the panel is collapsed", () => {
@@ -130,10 +144,12 @@ describe("Files panel interactions (mounted)", () => {
 		act(() => { target.dispatchEvent(new dom.window.Event("click", { bubbles: true, cancelable: true })); });
 	}
 
-	it("collapses a subject's topic and file rows", () => {
+	it("starts collapsed and expands a subject to its files, with no topic rows", () => {
 		mount();
+		assert.equal(document.querySelector('button[title="Vectors"]'), null, "files are hidden until the subject is opened");
 		click(find('[aria-label="Toggle Maths"]'));
-		assert.equal(document.querySelector('[data-testid="topic-node"]'), null);
+		assert.ok(document.querySelector('button[title="Vectors"]'), "the subject's files load on click");
+		assert.equal(document.querySelector('[data-testid="topic-node"]'), null, "topics are never rendered");
 	});
 
 	it("offers built-in and user templates and calls the creation callback", () => {
