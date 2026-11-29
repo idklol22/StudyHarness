@@ -59,6 +59,9 @@ it("navigating to another month keeps the Today target and highlight on the real
 	const realToday = localDateISO();
 	const nextMonth = firstDayOfAdjacentMonth(realToday, 1);
 	const requested: string[] = [];
+	// The rail also fetches /api/today/widget-pictures (no date); only count the
+	// dated Today requests when asserting which day was loaded.
+	const lastDateRequest = () => requested.filter(Boolean).at(-1);
 	const originalFetch = globalThis.fetch;
 	globalThis.fetch = (async (input: RequestInfo | URL) => {
 		const date = new URL(String(input), "http://localhost").searchParams.get("date") ?? "";
@@ -89,7 +92,7 @@ it("navigating to another month keeps the Today target and highlight on the real
 
 		await click('[aria-label="Next month"]');
 
-		assert.equal(requested.at(-1), nextMonth);
+		assert.equal(lastDateRequest(), nextMonth);
 		assert.equal(monthLabel(), titleOf(nextMonth));
 		assert.equal(isSelected(nextMonth), true);
 		assert.equal(isSelected(realToday), false);
@@ -101,7 +104,7 @@ it("navigating to another month keeps the Today target and highlight on the real
 
 		await click('[aria-label="Today"]');
 
-		assert.equal(requested.at(-1), realToday, "Today reselects the real current day, not the viewed one");
+		assert.equal(lastDateRequest(), realToday, "Today reselects the real current day, not the viewed one");
 		assert.equal(monthLabel(), titleOf(realToday));
 		assert.equal(isSelected(realToday), true);
 		assert.equal(isTodayCell(cellFor(realToday)), true);

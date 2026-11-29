@@ -171,7 +171,7 @@ export function CloudsWidget() {
 		<div
 			ref={host}
 			tabIndex={0}
-			role="img"
+			role="button"
 			aria-label="Clouds: click or press Enter for a gust"
 			className="absolute inset-0 min-h-0 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
 			onPointerDown={gust}

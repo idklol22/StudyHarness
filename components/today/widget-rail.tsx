@@ -77,6 +77,11 @@ const LABEL = "truncate text-[11px] font-semibold uppercase tracking-[.08em] tex
 const VALUE = "truncate text-[24px] font-semibold leading-none";
 const MUTED = "text-muted-foreground";
 
+/** A finished focus timer starts a fresh session; a paused one resumes. */
+export function focusStartSeconds(seconds: number): number {
+	return seconds > 0 ? seconds : FOCUS_START;
+}
+
 /** Edit-mode thresholds: a long press, a tile drag and the corner resize. */
 const LONG_PRESS_MS = 550;
 const LONG_PRESS_MOVE = 3;
@@ -348,7 +353,7 @@ function FocusTile() {
 	return (
 		<div className="min-w-0 min-h-0 flex flex-col gap-1">
 			<span className={LABEL}>Focus</span>
-			<span data-testid="focus-timer" aria-live="off" className="text-[28px] font-semibold leading-none tabular-nums">
+			<span data-testid="focus-timer" role="timer" aria-live="off" className="text-[28px] font-semibold leading-none tabular-nums">
 				{formatTimer(seconds)}
 			</span>
 			<div className="mt-auto flex items-center gap-2">
@@ -358,7 +363,10 @@ function FocusTile() {
 					aria-label={running ? "Pause focus timer" : "Start focus timer"}
 					onClick={() => {
 						if (running) { setRunning(false); return; }
-						deadlineRef.current = Date.now() + seconds * 1000;
+						// At 00:00 Start is a fresh session, not a dead button.
+						const remaining = focusStartSeconds(seconds);
+						if (remaining !== seconds) setSeconds(remaining);
+						deadlineRef.current = Date.now() + remaining * 1000;
 						setRunning(true);
 					}}
 					className={`${GHOST} w-auto min-w-[24px] px-1 text-[10px] font-semibold`}
@@ -1339,6 +1347,7 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 						<button
 							type="button"
 							data-testid="widget-picker-close"
+							autoFocus={hiddenWidgets.length === 0}
 							aria-label="Close widget picker"
 							className={`${GHOST} ${styles.pickerClose ?? ""}`}
 							onClick={closePicker}

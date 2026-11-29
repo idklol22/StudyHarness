@@ -27,6 +27,14 @@
 	min-width: 0;
 }
 
+/* A short window can make the 6x7 month grid plus Coming up taller than the
+   slot. The grid itself hides overflow, so the calendar owns its scrollbar
+   instead of clipping the last row. */
+.calendar {
+	min-height: 0;
+	overflow-y: auto;
+}
+
 .tasks {
 	display: flex;
 	min-height: 0;

@@ -45,6 +45,10 @@ export function RainWidget({ date }: { date: string }) {
 	/** The painter reads live data without re-subscribing the shared hook. */
 	const state = useRef<{ days: Day[]; ready: boolean }>({ days: [], ready: false });
 	const visible = useRef(false);
+	/** The five-minute refresh has no AbortController; keep a generation so a
+	 *  response for a previously selected day cannot overwrite current data. */
+	const dateRef = useRef(date);
+	dateRef.current = date;
 	const [counts, setCounts] = useState<Record<string, number> | null>(null);
 
 	const days = useMemo(() => weekdayRainCounts(date, counts ?? {}), [date, counts]);
@@ -61,7 +65,9 @@ export function RainWidget({ date }: { date: string }) {
 			});
 			if (!response.ok) return;
 			const next = readCounts(await response.json());
-			if (next) setCounts(next); // a failure keeps the last good counts
+			// A late response from the previous date must never replace this day's
+			// counts; a failure still keeps the last good counts for the date.
+			if (next && dateRef.current === date) setCounts(next);
 		} catch {
 			// Offline / aborted: keep the last good counts, or stay unknown.
 		}

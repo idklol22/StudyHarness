@@ -25,6 +25,12 @@ describe("Today task list height", () => {
 		assert.match(rule(".taskList"), /overflow-y:\s*auto/);
 	});
 
+	it("keeps the calendar reachable when the month grid is taller than the slot", () => {
+		const calendar = rule(".calendar");
+		assert.match(calendar, /min-height:\s*0/);
+		assert.match(calendar, /overflow-y:\s*auto/);
+	});
+
 	it("lets the stacked one-column main grid scroll the page", () => {
 		// The grid class is on <main> itself, so a descendant `... .grid`
 		// selector never matches and the stacked content would be clipped.

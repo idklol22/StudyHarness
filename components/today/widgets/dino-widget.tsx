@@ -9,7 +9,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import styles from "../widget-rail.module.css";
-import { cssVar, parseCssColor, shouldAnimate, type Rgb } from "./shared";
+import { cssVar, isLowPower, parseCssColor, shouldAnimate, type Rgb } from "./shared";
 
 /** A row of '#' ink pixels; rows may be short and are padded to the sprite width. */
 type Bitmap = readonly string[];
@@ -146,6 +146,18 @@ type Game = {
 	cacti: Cactus[];
 	frame: number;
 };
+
+/** One gate for both the rAF loop and input: never start a game that cannot
+ *  move (low power, reduced motion, hidden tab or an offscreen tile). */
+export function dinoCanAnimate(state: Game): boolean {
+	const nav = typeof navigator === "undefined" ? null : navigator as Navigator & { deviceMemory?: number };
+	return shouldAnimate({
+		visible: state.visible,
+		tabHidden: state.tabHidden,
+		reducedMotion: state.reduced,
+		lowPower: isLowPower(nav),
+	});
+}
 
 function readBest(): number {
 	try {
@@ -288,14 +300,7 @@ export function DinoWidget() {
 	const sync = useCallback((): void => {
 		const state = game.current;
 		const alive = state.mode === "running" && !state.paused;
-		const nav = typeof navigator === "undefined" ? null : navigator as Navigator & { deviceMemory?: number };
-		const lowPower = !!nav && ((nav.hardwareConcurrency ?? 8) <= 2 || (nav.deviceMemory ?? 8) <= 2);
-		const animate = alive && shouldAnimate({
-			visible: state.visible,
-			tabHidden: state.tabHidden,
-			reducedMotion: state.reduced,
-			lowPower,
-		});
+		const animate = alive && dinoCanAnimate(state);
 		if (animate) {
 			if (!raf.current) {
 				last.current = 0;
@@ -376,8 +381,9 @@ export function DinoWidget() {
 
 	const jump = useCallback((): void => {
 		const state = game.current;
-		// Reduced motion has no animation loop; never show a frozen "running" game.
-		if (state.reduced) return;
+		// No animation means no game: low-power and reduced-motion tiles would
+		// otherwise show a frozen "running" score that never changes.
+		if (!dinoCanAnimate(state)) return;
 		if (state.mode === "idle" || state.mode === "over") {
 			state.mode = "running";
 			const buffer = canvas.current;
@@ -463,7 +469,7 @@ export function DinoWidget() {
 	}, [colors, paint, resize, sync]);
 
 	const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
-		if (event.key !== " " && event.key !== "Spacebar" && event.key !== "ArrowUp") return;
+		if (event.key !== " " && event.key !== "Spacebar" && event.key !== "ArrowUp" && event.key !== "Enter") return;
 		// Modified combinations belong to their own shortcuts, not the game.
 		if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
 		// The game only responds when it itself owns focus, never from a nested input.
@@ -476,7 +482,7 @@ export function DinoWidget() {
 	};
 
 	const onKeyUp = (event: React.KeyboardEvent<HTMLDivElement>): void => {
-		if (event.key !== " " && event.key !== "Spacebar" && event.key !== "ArrowUp") return;
+		if (event.key !== " " && event.key !== "Spacebar" && event.key !== "ArrowUp" && event.key !== "Enter") return;
 		event.stopPropagation();
 		game.current.held = false;
 	};
@@ -504,7 +510,7 @@ export function DinoWidget() {
 			ref={host}
 			tabIndex={0}
 			role="button"
-			aria-label="Dino game — Space or Arrow Up to jump, tap to start"
+			aria-label="Dino game — Space, Enter or Arrow Up to jump, tap to start"
 			onKeyDown={onKeyDown}
 			onKeyUp={onKeyUp}
 			onPointerDown={onPointerDown}

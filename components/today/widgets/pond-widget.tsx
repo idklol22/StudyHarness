@@ -161,8 +161,8 @@ export function PondWidget({ date }: { date: string }) {
 		<div
 			ref={host}
 			tabIndex={0}
-			role="img"
-			aria-label={`Water clock, ${time}`}
+			role="button"
+			aria-label={`Water clock, ${time}. Press to make a ripple.`}
 			onClick={(event) => clickAt(event.clientX, event.clientY)}
 			onKeyDown={(event) => {
 				if (event.key !== "Enter" && event.key !== " ") return;
