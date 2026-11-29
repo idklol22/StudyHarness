@@ -239,6 +239,7 @@ export function FilesTable({
 			meta.date ? cardDate(meta.date) : "",
 			isPlannerNote(m) ? plannerBadge(m) : meta.kind ? KIND_LABELS[meta.kind] : "",
 			isPlannerNote(m) ? "" : `${m.pageCount} pp`,
+			m.digest?.status === "failed" ? "Topics pending: retry" : "",
 		].filter(Boolean).join(" · ");
 	};
 
@@ -281,6 +282,7 @@ export function FilesTable({
 				{!m.scope.topicId && <button type="button" data-testid="file-action-put-in-topic" onClick={() => { setMenuFor(null); setPlacing({ id: m.id, mode: "move" }); }} className="flex items-center gap-1.5 rounded px-2 py-1.5 text-left hover:bg-accent"><FolderInputIcon className="size-3" />Put in topic</button>}
 				<button type="button" data-testid="file-action-also-in-topic" onClick={() => { setMenuFor(null); setPlacing({ id: m.id, mode: "link" }); }} className="flex items-center gap-1.5 rounded px-2 py-1.5 text-left hover:bg-accent"><CopyPlusIcon className="size-3" />Also in topic</button>
 				{!m.scope.topicId && !pending && <button type="button" data-testid="file-action-find-topics" onClick={() => actAndClose(m.id, { action: "understand-material", id: m.id }, `Understanding ${m.fileName} — watch the activity panel; suggested topics will appear here.`)} className="flex items-center gap-1.5 rounded px-2 py-1.5 text-left hover:bg-accent"><SparklesIcon className="size-3" />Find topics</button>}
+				{m.digest?.status === "failed" && <button type="button" data-testid="file-action-retry-topics" onClick={() => actAndClose(m.id, { action: "understand-material", id: m.id }, "Looking for topics again — watch the activity panel.")} className="flex items-center gap-1.5 rounded px-2 py-1.5 text-left text-warning hover:bg-accent"><SparklesIcon className="size-3" />Topics pending: retry</button>}
 				<button type="button" data-testid="file-action-remove" onClick={() => actAndClose(m.id, { action: "remove-material", id: m.id })} className="flex items-center gap-1.5 rounded px-2 py-1.5 text-left text-destructive hover:bg-accent"><Trash2Icon className="size-3" />Remove</button>
 			</>
 		);
@@ -425,6 +427,7 @@ export function FilesTable({
 												<FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
 												<Link href={readerHref(m)} data-testid="open-file" title="View pages" className="min-w-0 truncate text-left hover:underline">{m.fileName}</Link>
 											</div>
+											{m.digest?.status === "failed" && <span data-testid="topics-pending" className="mt-0.5 block pl-5 text-[11px] text-warning">Topics pending: retry</span>}
 											{topicPage && otherTopicsOf(library, m.id).length > 0 && (
 												<div className="mt-0.5 flex flex-wrap items-center gap-1 pl-5 text-[11px] text-muted-foreground">
 													Also in:{otherTopicsOf(library, m.id).map((t) => <Link key={t.topicId} href={`/subjects/${subjectId}/${t.topicId}`} className="rounded-full border px-1.5 py-0.5 hover:bg-accent">{t.name}</Link>)}

@@ -31,6 +31,8 @@ export interface SubjectFileCard {
 	description: string;
 	state: string;
 	tone: FileCardState["tone"];
+	/** T159: the topic digest failed; show "Topics pending: retry" with a Retry action. */
+	retryTopics?: boolean;
 	ratio: number;
 	pp: string;
 	topicName: string;
@@ -148,6 +150,7 @@ export function subjectFileCards(library: Library, files: readonly Material[], p
 				: ideaSentence(ideasFor(m.scope.subjectId), m.id, topicName || undefined),
 			state: state.label,
 			tone: state.tone,
+			retryTopics: m.digest?.status === "failed",
 			ratio: media || isNote ? 1 : Math.min(1, readPages / Math.max(1, pageCount)),
 			pp: media ? media.dateLabel : isNote ? `${pageCount} page${pageCount === 1 ? "" : "s"}` : `${readPages} / ${pageCount} pp`,
 			topicName,

@@ -14,7 +14,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
 	addMaterial, createSubject, createTopic, setColor, setField, deleteSubject, deleteTopic, moveMaterial, removeMaterial, renameSubject,
-	renameTopic, setContext, setMaterialMeta, type Library, type Material, type StudyScope, type Removal,
+	renameTopic, setContext, setMaterialMeta, type Library, type Material, type MaterialDigest, type StudyScope, type Removal,
 } from "../core/study/model.ts";
 import { type MediaExtension } from "../core/study/media.ts";
 import { readMaterialMeta } from "../core/study/lecture-meta.ts";
@@ -233,6 +233,12 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 		moveMaterial: (id: string, scope: StudyScope) => guard(() => change((lib) => ({ library: moveMaterial(lib, id, scope), result: undefined }))),
 		/** Save a material's editable lecture details (validated in the pure core). */
 		setMaterialMeta: (id: string, meta: unknown) => guard(() => change((lib) => ({ library: setMaterialMeta(lib, id, readMaterialMeta(meta)), result: undefined }))),
+		/** T159: record a background topic digest's outcome; a missing file is a no-op. */
+		setDigestStatus: (id: string, status: MaterialDigest["status"], error?: string) => guard(() => change((lib) => {
+			if (!lib.materials.some((x) => x.id === id)) return { library: lib, result: undefined };
+			const digest: MaterialDigest = { status, at: new Date().toISOString(), ...(error ? { error: String(error).slice(0, 500) } : {}) };
+			return { library: { ...lib, materials: lib.materials.map((x) => x.id === id ? { ...x, digest } : x) }, result: undefined };
+		})),
 
 		/**
 		 * FIX B1 — create a note in ONE call: name + subject + text together, no

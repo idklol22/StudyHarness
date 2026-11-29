@@ -70,6 +70,14 @@ export interface SuggestedTopic {
 }
 export interface Suggestion { id: string; materialId: string; createdAt: string; topics: SuggestedTopic[] }
 
+/** T159: outcome of a file's background topic digest, so failures can be retried in the UI. */
+export interface MaterialDigest {
+	status: "pending" | "done" | "failed";
+	at: string;
+	/** The model/fallback error, when the topic finder had to fall back or failed. */
+	error?: string;
+}
+
 /** One uploaded PDF, attached to a scope. `sha256` names the managed copy and its page memory. */
 export interface Material {
 	id: string;
@@ -85,6 +93,8 @@ export interface Material {
 	meta?: { lecture?: number; date?: string /* YYYY-MM-DD */; kind?: "slides" | "handwritten" | "assignment" | "other"; title?: string; /** Set on notes handed over by the Planner or migrated from a rich notebook (read-only here). */ source?: "planner" | "notes"; /** Planner notes: was the task finished when the note was sent? */ finished?: boolean; /** Rich notebook this note was migrated from (source: "notes"). */ notebookId?: string };
 	/** The part of the file this scope uses (a file shared by two topics covers different pages in each). */
 	pages?: { from: number; to: number };
+	/** T159: last background topic-digest outcome; absent on files added before the status existed. */
+	digest?: MaterialDigest;
 	/**
 	 * Legacy metadata of a filed image/audio material: stored on materials created
 	 * by the removed Phone feature so their subject-scoped media links keep working.
