@@ -41,6 +41,7 @@ import {
 import { headingAnchor } from "@/src/core/study-space/wiki-links.ts";
 import {
 	MarkdownEditor,
+	type NoteAttachment,
 	type SaveStatus,
 	type WikiCandidate,
 } from "./note-editor.tsx";
@@ -145,6 +146,18 @@ function NoteTileSurface({ tile, setState, openTile, subject, library }: TileCom
 	const [notice, setNotice] = useState("");
 	const [undo, setUndo] = useState<{ label?: string; onClick(): void } | undefined>();
 	const [dialog, setDialog] = useState<SaveDialog | undefined>();
+	/** FIX B2 — all note images stored on this device, for the attachment picker. */
+	const [attachments, setAttachments] = useState<NoteAttachment[]>([]);
+	useEffect(() => {
+		let cancelled = false;
+		void fetch("/api/note-attachments", { cache: "no-store" })
+			.then((response) => response.ok ? response.json() : { attachments: [] })
+			.then((data: { attachments?: NoteAttachment[] }) => {
+				if (!cancelled) setAttachments(Array.isArray(data.attachments) ? data.attachments : []);
+			})
+			.catch(() => { /* session uploads still work without the folder listing */ });
+		return () => { cancelled = true; };
+	}, []);
 	const stateFileId = typeof tile.state?.fileId === "string" ? tile.state.fileId : undefined;
 	const tileFileId = typeof tile.fileId === "string" ? tile.fileId : undefined;
 	const draftStore = useMemo(() => noteDraftStore(), []);
@@ -492,6 +505,7 @@ function NoteTileSurface({ tile, setState, openTile, subject, library }: TileCom
 				noteId={sourceRef.current ?? tile.fileId}
 				wikiCandidates={candidates}
 				onImagePaste={onImagePaste}
+				attachments={attachments}
 				library={candidates}
 				status={status}
 				notice={notice}

@@ -72,7 +72,7 @@ import { useServerEvent } from "@/components/server-events";
 import { clearOpeningPrompt } from "@/components/opening-prompt";
 import { SessionStarter } from "@/components/start-session";
 import { FILES_DEFAULT_WIDTH, FilesPanel, type FilesPanelState } from "./files-panel";
-import type { NoteDocument } from "@/src/core/study-space/note-search.ts";
+import type { NoteDocument, NoteSearchResult } from "@/src/core/study-space/note-search.ts";
 import type { NoteTemplate } from "@/src/core/study-space/note-templates.ts";
 import { isMarkdownMaterial, loadNoteText } from "@/lib/note-text.ts";
 import { StudySpaceProvider } from "./tile-registry.tsx";
@@ -409,6 +409,7 @@ export interface StudySpaceViewProps {
 	/** FIX B2 — note search / backlinks data. */
 	notes?: NoteDocument[];
 	userTemplates?: NoteTemplate[];
+	onNoteSearch?: (query: string) => Promise<NoteSearchResult[]>;
 	/** Opens a Workspace chat tile; the subject is only a tile hint, never a
 	 *  placement — the chat infers its own subject from the open tiles + query. */
 	onOpenChat: (subjectId: string | undefined, opts?: OpenChatOptions) => void;
@@ -443,6 +444,7 @@ export function StudySpaceView({
 	onNewNote,
 	notes,
 	userTemplates,
+	onNoteSearch,
 	onOpenChat,
 	onAddChat,
 	onFollowUp,
@@ -691,7 +693,7 @@ export function StudySpaceView({
 			<div className={fullscreenId ? styles.fullscreenBody : `flex min-h-0 flex-1 ${styles.body}`}>
 				{!fullscreenId && (
 					<FilesPanel library={library} state={filesPanel} onOpenFile={onOpenFile} onOpenChat={onOpenChat}
-						notes={notes} userTemplates={userTemplates} />
+						notes={notes} userTemplates={userTemplates} onNoteSearch={onNoteSearch} />
 				)}
 				<div ref={stripPaneRef} className={styles.stripPane}>
 					<StudySpaceProvider value={api}>
@@ -814,6 +816,28 @@ export function StudySpace() {
 		});
 		return () => { cancelled = true; };
 	}, [library]);
+	/** FIX B2 — user templates from the persistent templates folder. */
+	const [userTemplates, setUserTemplates] = useState<NoteTemplate[]>([]);
+	useEffect(() => {
+		let cancelled = false;
+		void fetch("/api/note-templates", { cache: "no-store" })
+			.then((response) => response.ok ? response.json() : { templates: [] })
+			.then((data: { templates?: NoteTemplate[] }) => {
+				if (!cancelled) setUserTemplates(Array.isArray(data.templates) ? data.templates : []);
+			})
+			.catch(() => { /* built-in templates still work offline */ });
+		return () => { cancelled = true; };
+	}, []);
+	const onNoteSearch = useCallback(async (query: string): Promise<NoteSearchResult[]> => {
+		try {
+			const response = await fetch(`/api/note-search?q=${encodeURIComponent(query)}`, { cache: "no-store" });
+			if (!response.ok) return [];
+			const data = await response.json() as { results?: NoteSearchResult[] };
+			return Array.isArray(data.results) ? data.results : [];
+		} catch {
+			return [];
+		}
+	}, []);
 	/** The active workflow's grid — every tile/column handler works on this. */
 	const gridOf = useCallback(() => activeWorkflow(stateRef.current).grid, []);
 
@@ -1241,6 +1265,8 @@ export function StudySpace() {
 			onOpenFile={onOpenFile}
 			onNewNote={onNewNote}
 			notes={noteDocs}
+			userTemplates={userTemplates}
+			onNoteSearch={onNoteSearch}
 			onOpenChat={onOpenChat}
 			onAddChat={onAddChat}
 			onFollowUp={onFollowUp}

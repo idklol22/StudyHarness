@@ -5,7 +5,7 @@
  * arrives as a prop; the connected StudySpace owns persistence and fetching.
  * Subject folders come from the pure helpers in `@/src/core`.
  */
-import { useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import {
 	ChevronDownIcon,
 	ChevronRightIcon,
@@ -30,7 +30,7 @@ import {
 	type OnOpenFile,
 } from "@/src/core";
 import { subjectColorCss } from "@/components/study/subject-color";
-import { searchNotes, type NoteDocument } from "@/src/core/study-space/note-search.ts";
+import { searchNotes, type NoteDocument, type NoteSearchResult } from "@/src/core/study-space/note-search.ts";
 import { BUILTIN_TEMPLATES, renderTemplate, type NoteTemplate } from "@/src/core/study-space/note-templates.ts";
 import styles from "./study-space.module.css";
 import noteStyles from "./tiles/note-tile.module.css";
@@ -77,9 +77,11 @@ export interface FilesPanelProps {
 	notes?: NoteDocument[];
 	/** FIX B2 — user templates from the caller's templates folder. */
 	userTemplates?: NoteTemplate[];
+	/** FIX B2 — optional server-side note search; falls back to local `notes`. */
+	onNoteSearch?: (query: string) => Promise<NoteSearchResult[]>;
 }
 
-export function FilesPanel({ library, state, onOpenFile, onOpenChat, notes, userTemplates }: FilesPanelProps) {
+export function FilesPanel({ library, state, onOpenFile, onOpenChat, notes, userTemplates, onNoteSearch }: FilesPanelProps) {
 	const groups = useMemo(
 		() => filterFiles(groupFilesBySubject(library), state.query),
 		[library, state.query],
@@ -95,7 +97,17 @@ export function FilesPanel({ library, state, onOpenFile, onOpenChat, notes, user
 		if (next.has(key)) next.delete(key); else next.add(key);
 		return next;
 	});
-	const results = useMemo(() => searchNotes(notes ?? [], noteQuery), [notes, noteQuery]);
+	const [remoteResults, setRemoteResults] = useState<NoteSearchResult[] | null>(null);
+	useEffect(() => {
+		const query = noteQuery.trim();
+		if (!query || !onNoteSearch) { setRemoteResults(null); return; }
+		let cancelled = false;
+		void onNoteSearch(query)
+			.then((rows) => { if (!cancelled) setRemoteResults(rows); })
+			.catch(() => { if (!cancelled) setRemoteResults(null); });
+		return () => { cancelled = true; };
+	}, [noteQuery, onNoteSearch]);
+	const results = useMemo(() => remoteResults ?? searchNotes(notes ?? [], noteQuery), [remoteResults, notes, noteQuery]);
 	const templates = useMemo(() => [...BUILTIN_TEMPLATES, ...(userTemplates ?? [])], [userTemplates]);
 
 	const fileRow = (entry: FileEntry) => (

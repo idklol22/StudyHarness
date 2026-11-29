@@ -141,6 +141,21 @@ export function createStudyStore(root: string, announce: () => void = () => {}, 
 			catch { return []; }
 		},
 		deleteNote(fileName: string): void { fs.rmSync(this.notePath(fileName), { force: true }); },
+		/** User templates live in `<notes>/templates/` so they never appear as notes. */
+		templatesDir(): string { return path.join(notesDir, "templates"); },
+		templatePath(fileName: string): string {
+			if (typeof fileName !== "string" || !/^[^\\/:*?"<>|\u0000-\u001f]{1,130}\.md$/i.test(fileName)
+				|| fileName.includes("..") || fileName.startsWith(".")) throw new Error("Invalid template file name.");
+			return path.join(this.templatesDir(), fileName);
+		},
+		templateNames(): string[] {
+			try { return fs.readdirSync(this.templatesDir()).filter((name) => /\.md$/i.test(name)).sort(); }
+			catch { return []; }
+		},
+		readTemplate(fileName: string): string {
+			try { return fs.readFileSync(this.templatePath(fileName), "utf8"); }
+			catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return ""; throw error; }
+		},
 		/**
 		 * Compat/migration: every note material already in the library gets a real
 		 * `.md` file in the one notes folder. Idempotent — an existing file is never
@@ -178,6 +193,13 @@ export function createStudyStore(root: string, announce: () => void = () => {}, 
 			if (sha256Of(bytes) !== hash) throw new Error("Image contents do not match their hash.");
 			writeBytesAtomic(file, bytes);
 			return true;
+		},
+		/** All stored note images (by content hash), for the attachment picker. */
+		noteImageNames(): string[] {
+			try {
+				return fs.readdirSync(dir("note-images"))
+					.filter((name) => /^[a-f0-9]{64}\.[a-z0-9]+$/i.test(name)).sort();
+			} catch { return []; }
 		},
 		/** Read by hash alone: probe the supported extensions so the URL needs no extension. */
 		readNoteImage: (hash: string, exts: readonly string[]): { bytes: Buffer; ext: string } | null => {

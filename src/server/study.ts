@@ -20,6 +20,9 @@ import { type MediaExtension } from "../core/study/media.ts";
 import { readMaterialMeta } from "../core/study/lecture-meta.ts";
 import { replaceMaterialText } from "../core/study/note-file.ts";
 import { noteFileName, parseNoteFile, sanitizeNoteName, serializeNoteFile, uniqueNoteFileName, type NoteFileMeta } from "../core/study-space/note-save.ts";
+import { parseFrontmatter, stripFrontmatter } from "../core/study-space/frontmatter.ts";
+import { searchNotes, type NoteDocument } from "../core/study-space/note-search.ts";
+import type { NoteTemplate } from "../core/study-space/note-templates.ts";
 import { addDeadline, editDeadline, removeDeadline, toggleDeadline, type NewDeadline } from "../core/study/deadlines.ts";
 import { lookup, recordBatch, recordPages, type MaterialMemory } from "../core/study/material-memory.ts";
 import { isTextName, textOutline, textPages } from "../core/study/text-material.ts";
@@ -43,6 +46,12 @@ export const NOTE_IMAGE_MIME: Record<string, string> = {
 const NOTE_IMAGE_EXT: Record<string, string> = Object.fromEntries(
 	Object.entries(NOTE_IMAGE_MIME).map(([mime, ext]) => [ext, mime]),
 );
+
+/** A note whose stored blob is missing still appears in search with empty text. */
+function readSafeNoteText(store: StudyStore, material: Material): string {
+	try { return store.readText(material.sha256); }
+	catch { return ""; }
+}
 const PDF_MAGIC = Buffer.from("%PDF-");
 
 export interface StudyPdf {
@@ -267,6 +276,42 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 		/** Resolved folder and current file names, for the save dialog and Settings. */
 		noteFolder(): { path: string; files: string[] } {
 			return { path: store.notesDir(), files: store.noteNames() };
+		},
+
+		/** FIX B2 — every stored note image, for the editor's attachment picker. */
+		noteAttachments(): { name: string; url: string }[] {
+			return store.noteImageNames().map((file) => ({
+				name: file,
+				url: `/api/study/note-image/${file.replace(/\.[a-z0-9]+$/i, "")}`,
+			}));
+		},
+
+		/** FIX B2 — user templates from `<notes>/templates/*.md`, merged by the UI with built-ins. */
+		userTemplates(): NoteTemplate[] {
+			return store.templateNames().map((file) => {
+				const text = store.readTemplate(file);
+				const parsed = parseFrontmatter(text);
+				const id = file.replace(/\.md$/i, "");
+			return {
+					id,
+					label: String(parsed.frontmatter.title ?? parsed.frontmatter.label ?? id),
+					description: String(parsed.frontmatter.description ?? "Your template"),
+					markdown: stripFrontmatter(text),
+				};
+			});
+		},
+
+		/** FIX B2 — server-side note search over the filed Markdown notes. */
+		noteSearch(query: string) {
+			const docs: NoteDocument[] = store.readLibrary().materials
+				.filter((material) => /\.md$/i.test(material.fileName))
+				.map((material) => ({
+					id: material.id,
+					title: String(material.meta?.title ?? "") || material.fileName.replace(/\.md$/i, ""),
+					subjectId: material.scope.subjectId,
+					text: readSafeNoteText(store, material),
+				}));
+			return searchNotes(docs, query);
 		},
 
 		/**
