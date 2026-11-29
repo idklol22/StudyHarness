@@ -10,6 +10,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createContext, runInContext } from "node:vm";
 import { describe, it } from "node:test";
+import { setImmediate as turn } from "node:timers/promises";
 
 const mainFile = fileURLToPath(new URL("../electron/main.cjs", import.meta.url));
 const mainSource = readFileSync(mainFile, "utf8");
@@ -18,7 +19,7 @@ const appUrl = "http://127.0.0.1:9000";
 
 type OpenHandler = (details: { url: string }) => { action: string };
 
-function appWindow() {
+function appWindow(openFails = false) {
 	const opened: string[] = [];
 	const logged: string[] = [];
 	let openHandler: OpenHandler | undefined;
@@ -43,7 +44,7 @@ function appWindow() {
 		Menu: { buildFromTemplate: (value: unknown) => value, setApplicationMenu() {} },
 		ipcMain: { on() {}, handle() {} },
 		session: { defaultSession: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} } },
-		shell: { openExternal: async (target: string) => { opened.push(target); } },
+		shell: { openExternal: async (target: string) => { opened.push(target); if (openFails) throw new Error("no OS handler"); } },
 	};
 	const context = createContext({
 		require: (id: string) => {
@@ -104,5 +105,15 @@ describe("links leaving the app window", () => {
 		assert.equal(lines.length, 1);
 		assert.match(lines[0]!, /scheme smb:/);
 		assert.ok(!lines[0]!.includes("attacker.example"));
+	});
+
+	it("an OS handler rejection is logged by scheme without the URL or an unhandled rejection", async () => {
+		const w = appWindow(true);
+		assert.equal(w.openWindow("https://example.com/paper?token=secret").action, "deny");
+		await turn();
+		const lines = w.logged.filter((line) => line.includes("external link could not be opened"));
+		assert.equal(lines.length, 1);
+		assert.match(lines[0]!, /scheme https:/);
+		assert.ok(!lines[0]!.includes("token=secret"));
 	});
 });
