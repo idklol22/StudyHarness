@@ -48,6 +48,20 @@ function rememberedPage(materialId: string): number {
 	} catch { return 1; }
 }
 
+/**
+ * Walk the pages in order and collect matches. A failed page read rejects, so
+ * the reader can show a search error instead of swallowing it in the background.
+ */
+export async function searchPageNumbers(total: number, query: string, loadText: (n: number) => Promise<string>): Promise<number[]> {
+	const needle = query.trim().toLowerCase();
+	const matches: number[] = [];
+	for (let n = 1; n <= total; n++) {
+		const text = await loadText(n);
+		if (text.toLowerCase().includes(needle)) matches.push(n);
+	}
+	return matches;
+}
+
 /** A selection only becomes a pending "Ask about this" when it starts in THIS reader's pages. */
 function selectionRangeIn(host: HTMLElement | null): Range | null {
 	const selection = typeof window === "undefined" ? null : window.getSelection();
@@ -252,6 +266,7 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 	const [current, setCurrent] = useState(() => startPage && startPage > 0 ? Math.floor(startPage) : rememberedPage(materialId));
 	const [pageInput, setPageInput] = useState(String(current));
 	const [searchQuery, setSearchQuery] = useState("");
+	const [searchError, setSearchError] = useState("");
 	const [searchMatches, setSearchMatches] = useState<number[]>([]);
 	const [searchIndex, setSearchIndex] = useState(0);
 	const [searched, setSearched] = useState(false);
@@ -490,9 +505,9 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 			return;
 		}
 		setSearching(true);
+		setSearchError("");
 		try {
-			const matches: number[] = [];
-			for (let n = 1; n <= total; n++) {
+			const matches = await searchPageNumbers(total, query, async (n) => {
 				let text = textCache.current.get(n);
 				if (text === undefined) {
 					if (doc) {
@@ -501,18 +516,24 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 						text = content.items.map((item) => "str" in item ? String(item.str) : "").join(" ");
 					} else if (isText) {
 						const response = await fetch(`/api/study/pages/${encodeURIComponent(materialId)}/${n}?format=text`);
+						if (!response.ok) throw new Error("Could not search this page.");
 						const data = await response.json() as { text?: string };
 						text = data.text ?? "";
-					} else break;
+					} else return ""; // PDF text is still loading; leave the old "no matches" behaviour.
 					textCache.current.set(n, text);
 				}
-				if (text.toLowerCase().includes(query)) matches.push(n);
-			}
+				return text;
+			});
 			lastQuery.current = query;
 			setSearchMatches(matches);
 			setSearchIndex(0);
 			setSearched(true);
 			if (matches[0]) goToPage(matches[0]);
+		} catch {
+			// A failed page fetch used to leave an unhandled rejection and no UI.
+			setSearchMatches([]);
+			setSearched(true);
+			setSearchError("Search failed. Try again.");
 		} finally { setSearching(false); }
 	}, [doc, goToPage, isText, materialId, searchIndex, searchMatches.length, searchQuery, total]);
 
@@ -712,6 +733,8 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 
 	const back = backHref ?? "/";
 	const shownError = error ?? (library && !material ? "That file no longer exists." : null);
+	// Distinguish a genuinely empty file from a PDF whose pages are still loading.
+	const noPages = isText ? Boolean(material) && total === 0 : Boolean(doc) && pdfTotal === 0;
 	const showSnip = Boolean(compact && onSnip && !isText && !shownError && ready && total > 0);
 	const thumbWidth = 130;
 
@@ -840,12 +863,13 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 								aria-label="Search pages"
 								data-testid="reader-search"
 								value={searchQuery}
-								onChange={(e) => { setSearchQuery(e.target.value); setSearched(false); setSearchMatches([]); lastQuery.current = ""; }}
+								onChange={(e) => { setSearchQuery(e.target.value); setSearched(false); setSearchMatches([]); setSearchError(""); lastQuery.current = ""; }}
 								onKeyDown={(e) => { if (e.key === "Enter") void runSearch(); }}
 								placeholder="Search"
 								className={`${compact ? "h-6 w-20" : "h-8 w-28"} bg-transparent text-xs outline-none placeholder:text-muted-foreground`}
 							/>
 						</label>
+						{searchError && <span role="alert" className="text-xs text-destructive" data-testid="reader-search-error">{searchError}</span>}
 						{searched && <span className="tabular-nums text-muted-foreground" data-testid="reader-search-results">{searching ? "Searching…" : `${searchMatches.length ? searchIndex + 1 : 0} of ${searchMatches.length} pages`}</span>}
 						<button type="button" aria-label={railOpen ? "Hide thumbnails" : "Show thumbnails"} data-testid="reader-toggle-thumbnails" onClick={() => setRailOpen((open) => !open)} className="rounded border border-border p-1 text-muted-foreground hover:bg-accent hover:text-foreground"><PanelLeftIcon className="size-3.5" /></button>
 					</div>
@@ -862,6 +886,8 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 					<p className="text-muted-foreground">{shownError}</p>
 					<Link href={back} className="rounded-md border border-border px-3 py-1.5 hover:bg-accent">Back</Link>
 				</div>
+			) : noPages ? (
+				<div className="flex min-h-0 flex-1 items-center justify-center text-sm text-muted-foreground">This file has no pages.</div>
 			) : !ready ? (
 				<div className="flex min-h-0 flex-1 items-center justify-center text-sm text-muted-foreground">Loading…</div>
 			) : (
