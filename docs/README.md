@@ -3,7 +3,8 @@
 ## User guides
 
 - [Getting started](getting-started.md) — connections, models, sessions, dictation, files, and notes imports.
-- [Keyboard shortcuts](keyboard.md) — defaults, rebinding, and navigation.
+- [Workspace: tiling, tabs and notes](workspace.md) — panes, tabs, scaling, quarter presets, and the Markdown note flow.
+- [Keyboard shortcuts](keyboard.md) — defaults, rebinding, navigation, and the Hyprland-style tiling map.
 - [Claude Code](claude-code.md) — use an installed CLI and troubleshoot its connection.
 - [Custom and local models](custom-providers.md) — configure an OpenAI-compatible endpoint.
 - [Context, caching, and costs](compaction-accounting.md) — understand the session meters and advanced cache preferences.
