@@ -46,16 +46,36 @@ export function TodayScreen({
 	const [pickedDate, setPickedDate] = useState<string | null>(null);
 	const [reloadKey, setReloadKey] = useState(0);
 	const [state, setState] = useState<FetchState>({ data: null, loading: true, error: null });
+	/** Monotonic request id: an aborted fetch can still resolve (a mocked or
+	 *  non-cancellable transport), so a late response must not overwrite the
+	 *  newest date's data. */
+	const requestRef = useRef(0);
 	const [newChatOpen, setNewChatOpen] = useState(false);
 	/** T70 — the grid, not the viewport, owns the column widths. 1160 is the
 	 *  pre-measure three-column default; the effect replaces it on first paint. */
 	const gridRef = useRef<HTMLElement>(null);
 	const [layout, setLayout] = useState(() => todayLayout(1160));
 	const selected = pickedDate ?? date;
+	/** Only data for the *requested* date may paint. On a date change the
+	 *  response is still in flight, so the calendar renders a data-free skeleton
+	 *  for the new month and the other slots wait — no stale month or tasks. */
+	const dataForDate = state.data && state.data.date === date ? state.data : null;
+	const awaitingDate = !dataForDate && !state.error;
+	const skeletonMonth = {
+		year: Number(date.slice(0, 4)),
+		month: Number(date.slice(5, 7)),
+		marks: {},
+		counts: {},
+	};
 	const onSelect = useCallback((next: string) => {
+		// The API echoes the *requested* date. Keeping the previous response on
+		// screen while the new one loads would paint last month's calendar and
+		// tasks under the new heading. A failed load still keeps the last good
+		// data for the *same* date; a date change is a new view, not a refetch.
+		if (next !== date) setState({ data: null, loading: true, error: null });
 		setPickedDate(next);
 		setDate(next);
-	}, []);
+	}, [date]);
 
 	/** T65's quiet-refetch seam: writes merge into `data` themselves, then
 	 *  call this — loading never clears what is already on screen. */
@@ -87,6 +107,7 @@ export function TodayScreen({
 
 	useEffect(() => {
 		const controller = new AbortController();
+		const requestId = ++requestRef.current;
 		let live = true;
 		setState((previous) => ({ ...previous, loading: true, error: null }));
 		fetch(`/api/today?date=${encodeURIComponent(date)}`, { cache: "no-store", signal: controller.signal })
@@ -95,10 +116,10 @@ export function TodayScreen({
 				return (await response.json()) as TodayResponse;
 			})
 			.then((data) => {
-				if (live) setState({ data, loading: false, error: null });
+				if (live && requestId === requestRef.current) setState({ data, loading: false, error: null });
 			})
 			.catch((error: unknown) => {
-				if (!live) return;
+				if (!live || requestId !== requestRef.current) return;
 				setState((previous) => ({
 					...previous,
 					loading: false,
@@ -171,46 +192,47 @@ export function TodayScreen({
 				className={styles.grid}
 				style={{ "--today-columns": layout.gridTemplateColumns, "--today-rail": `${layout.railWidth}px`, "--today-gap": `${layout.gap}px` } as React.CSSProperties}
 			>
-				<section className={`${styles.calendar} ${styles.rise}`} data-testid="today-calendar-slot">
-					{state.data ? (
-						<CalendarCard
-							month={state.data.month}
-							comingUp={state.data.comingUp}
-							selected={selected}
-							today={today}
-							onSelect={onSelect}
-						/>
-					) : state.error ? (
-						<p className="text-[13px] text-muted-foreground">{state.error}</p>
+				<section className={`${styles.calendar} ${styles.rise}`} data-testid="today-calendar-slot" aria-busy={awaitingDate}>
+					{dataForDate || !state.error ? (
+						<>
+							<CalendarCard
+								month={dataForDate?.month ?? skeletonMonth}
+								comingUp={dataForDate?.comingUp ?? []}
+								selected={selected}
+								today={today}
+								onSelect={onSelect}
+							/>
+							{awaitingDate && <p role="status" className="sr-only">Loading…</p>}
+						</>
 					) : (
-						<p className="text-[13px] text-muted-foreground">Loading…</p>
+						<p role="alert" className="text-[13px] text-muted-foreground">{state.error}</p>
 					)}
 				</section>
-				<section className={`${styles.tasks} ${styles.rise}`} style={{ "--rise-delay": "50ms" } as React.CSSProperties} data-testid="today-tasks-slot">
-					{state.data ? (
+				<section className={`${styles.tasks} ${styles.rise}`} style={{ "--rise-delay": "50ms" } as React.CSSProperties} data-testid="today-tasks-slot" aria-busy={awaitingDate}>
+					{dataForDate ? (
 						<TasksCard
 							date={date}
 							today={today}
-							groups={state.data.groups}
-							synced={state.data.synced}
-							total={countTasks(state.data.groups)}
-							done={countDone(state.data.groups)}
+							groups={dataForDate.groups}
+							synced={dataForDate.synced}
+							total={countTasks(dataForDate.groups)}
+							done={countDone(dataForDate.groups)}
 							onAdded={onAdded}
 							onPatched={onPatched}
 						/>
 					) : state.error ? (
-						<p className="text-[13px] text-muted-foreground">{state.error}</p>
+						<p role="alert" className="text-[13px] text-muted-foreground">{state.error}</p>
 					) : (
-						<p className="text-[13px] text-muted-foreground">Loading…</p>
+						<p role="status" className="text-[13px] text-muted-foreground">Loading…</p>
 					)}
 				</section>
-				<section className={`${styles.rail} ${styles.rise} ${layout.railBelow ? styles.railBelow : ""}`} style={{ "--rise-delay": "100ms" } as React.CSSProperties} data-testid="today-rail-slot">
-					{state.data ? (
-						<WidgetRail date={date} widgets={state.data.widgets} width={layout.railWidth} />
+				<section className={`${styles.rail} ${styles.rise} ${layout.railBelow ? styles.railBelow : ""}`} style={{ "--rise-delay": "100ms" } as React.CSSProperties} data-testid="today-rail-slot" aria-busy={awaitingDate}>
+					{dataForDate ? (
+						<WidgetRail date={date} widgets={dataForDate.widgets} width={layout.railWidth} />
 					) : state.error ? (
-						<p className="text-[13px] text-muted-foreground">{state.error}</p>
+						<p role="alert" className="text-[13px] text-muted-foreground">{state.error}</p>
 					) : (
-						<p className="text-[13px] text-muted-foreground">Loading…</p>
+						<p role="status" className="text-[13px] text-muted-foreground">Loading…</p>
 					)}
 				</section>
 			</main>
