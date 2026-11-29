@@ -5,6 +5,7 @@
  * reducer action it returns; the two tile-creation chords return `null`
  * because they run the shell's async creation flows instead.
  */
+import { WORKSPACE_SHORTCUTS } from "./shortcut-map.ts";
 import {
 	COLUMN_FRACTIONS,
 	COLUMN_MIN_WIDTH,
@@ -345,6 +346,8 @@ export function centeredFloatRect(view: FloatRect, size: { width: number; height
 /** Ids owned by the study-space gallery (legacy ids live in `KeyAction`). */
 export type StudySpaceShortcutId =
 	| "ws-merge-nearest"
+	| "ws-move-left" | "ws-move-right" | "ws-move-up" | "ws-move-down"
+	| "ws-grow-left" | "ws-grow-right" | "ws-grow-up" | "ws-grow-down"
 	| "ws-join-left" | "ws-join-right" | "ws-split-out"
 	| "ws-stack-above" | "ws-stack-below"
 	| "ws-gather" | "ws-spread"
@@ -393,7 +396,7 @@ export const STUDY_SPACE_SHORTCUTS: readonly StudySpaceShortcutDef[] = [
 	{ id: "ws-next-tab", binding: "alt+bracketright", label: "Next tab", description: "Cycle to the tab on the right.", group: "Tabs", legacy: true, diagram: { before: [box(2, 2, 50, 96), box(52, 2, 46, 96)], after: [box(2, 2, 50, 96), box(52, 2, 46, 96)] } },
 	{ id: "ws-join-left", binding: "mod+alt+shift+arrowleft", label: "Join tab left", description: "Move the focused tab into the window on its left.", group: "Tabs", claim: true, diagram: { before: TWO_COLS, after: [box(2, 2, 96, 96)] } },
 	{ id: "ws-join-right", binding: "mod+alt+shift+arrowright", label: "Join tab right", description: "Move the focused tab into the window on its right.", group: "Tabs", claim: true, diagram: { before: TWO_COLS, after: [box(2, 2, 96, 96)] } },
-	{ id: "ws-split-out", binding: "mod+alt+shift+arrowdown", label: "Split tab out", description: "Pull the focused tab into a new column beside its window.", group: "Tabs", claim: true, diagram: { before: ONE, after: TWO_COLS } },
+	{ id: "ws-split-out", binding: "alt+shift+s", label: "Split tab out", description: "Pull the focused tab into a new column beside its window.", group: "Tabs", claim: true, diagram: { before: ONE, after: TWO_COLS } },
 	// --- Windows ---
 	{ id: "ws-stack-above", binding: "mod+alt+arrowup", label: "Stack above", description: "Stack the window above in this column; moves a quartered window up instead.", group: "Windows", claim: true, diagram: { before: ONE, after: TWO_ROWS } },
 	{ id: "ws-stack-below", binding: "mod+alt+arrowdown", label: "Stack below", description: "Stack the window below in this column; moves a quartered window down instead.", group: "Windows", claim: true, diagram: { before: ONE, after: TWO_ROWS } },
@@ -639,22 +642,46 @@ export function cheatSheetWorkspaceRows(
 ): CheatSheetRow[] {
 	const rows: CheatSheetRow[] = [];
 	const indexByBinding = new Map<string, number>();
+	// FIX SHORTCUTS — the canonical map is display authority: the helper shows
+	// exactly the bindings the shell actually resolves, with one row per chord.
+	const canonicalLabels: Record<string, string> = {
+		"ws-merge-nearest": "Merge into nearest",
+		"ws-split-out": "Split tab out",
+		"ws-prev-tab": "Previous tab",
+		"ws-next-tab": "Next tab",
+		"ws-move-left": "Move left / swap window",
+		"ws-move-right": "Move right / swap window",
+		"ws-move-up": "Move up",
+		"ws-move-down": "Move down",
+		"ws-quarter-1": "Top-left quarter",
+		"ws-quarter-2": "Top-right quarter",
+		"ws-quarter-3": "Bottom-left quarter",
+		"ws-quarter-4": "Bottom-right quarter",
+		"ws-grow-left": "Grow toward left",
+		"ws-grow-right": "Grow toward right",
+		"ws-grow-up": "Grow upward",
+		"ws-grow-down": "Grow downward",
+		"ws-fullscreen": "Fullscreen",
+		"ws-overview": "Overview",
+		"ws-new-chat": "New chat tile",
+		"ws-new-note": "New note tile",
+		"ws-close": "Close focused tile",
+	};
+	for (const def of WORKSPACE_SHORTCUTS) {
+		indexByBinding.set(def.binding, rows.length);
+		rows.push({ id: def.id as ShortcutId, label: canonicalLabels[def.id] ?? def.id, binding: def.binding, source: "gallery" });
+	}
 	for (const def of KEYBOARD_ACTIONS) {
 		if (def.scope !== "workspace" || def.displayOnly) continue;
 		const binding = bindingForAction(def.id);
-		if (!binding) continue;
+		if (!binding || indexByBinding.has(binding)) continue;
 		indexByBinding.set(binding, rows.length);
 		rows.push({ id: def.id, label: def.label, binding, source: "registry" });
 	}
 	for (const def of STUDY_SPACE_SHORTCUTS) {
-		if (def.legacy) continue; // the registry row already renders this id
+		if (def.legacy) continue; // the canonical/registry row already renders this id
 		const binding = bindingForShortcut(def.id, galleryOverrides);
-		if (!binding) continue;
-		const existing = indexByBinding.get(binding);
-		if (existing !== undefined) {
-			if (def.claim) rows[existing] = { id: def.id, label: def.label, binding, source: "gallery" };
-			continue;
-		}
+		if (!binding || indexByBinding.has(binding)) continue;
 		indexByBinding.set(binding, rows.length);
 		rows.push({ id: def.id, label: def.label, binding, source: "gallery" });
 	}

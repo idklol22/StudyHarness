@@ -88,7 +88,7 @@ describe("T158 — key map", () => {
 		const expected: Record<string, string> = {
 			"mod+alt+shift+arrowleft": "ws-join-left",
 			"mod+alt+shift+arrowright": "ws-join-right",
-			"mod+alt+shift+arrowdown": "ws-split-out",
+			"alt+shift+s": "ws-split-out",
 			"mod+alt+arrowdown": "ws-stack-below",
 			"mod+alt+arrowup": "ws-stack-above",
 			"mod+alt+g": "ws-gather",

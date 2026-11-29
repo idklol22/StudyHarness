@@ -100,11 +100,11 @@ describe("T158 review 1 — cheat sheet rows come from the one key map", () => {
 			assert.equal(document.querySelector('[data-testid="kbd-ws-snap-left"]'), null);
 			assert.equal(document.querySelector('[data-testid="kbd-ws-focus-1"]'), null);
 			assert.equal(document.querySelector('[data-testid="kbd-ws-toggle-float"]'), null);
-			assert.ok(document.querySelector('[data-testid="kbd-studyspace-ws-quarter-left"]'));
+			assert.ok(document.querySelector('[data-testid="kbd-studyspace-ws-move-left"]'));
 			assert.ok(document.querySelector('[data-testid="kbd-studyspace-ws-fullscreen"]'));
-			// Unclaimed registry rows and legacy ids stay visible.
+			// Unclaimed registry rows and canonical rows stay visible.
 			assert.ok(document.querySelector('[data-testid="kbd-ws-focus-5"]'));
-			assert.ok(document.querySelector('[data-testid="kbd-ws-prev-tab"]'));
+			assert.ok(document.querySelector('[data-testid="kbd-studyspace-ws-prev-tab"]'));
 		} finally {
 			await act(async () => { root!.unmount(); });
 		}

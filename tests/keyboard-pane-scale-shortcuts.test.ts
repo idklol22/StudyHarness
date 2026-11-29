@@ -152,23 +152,23 @@ describe("FIX D — pane action contract", () => {
 });
 
 describe("FIX D — cheat sheet merge and paging row", () => {
-	it("prints one row per binding and lets the claimed gallery label win", () => {
+	it("prints one row per binding and lets the canonical map win", () => {
 		const rows = cheatSheetWorkspaceRows();
 		const bindings = rows.map((row) => row.binding);
 		assert.equal(new Set(bindings).size, bindings.length, "no duplicate chords");
 		const snap = rows.find((row) => row.id === "ws-snap-left");
-		assert.equal(snap, undefined, "claimed chord drops the registry row");
-		const quarter = rows.find((row) => row.id === "ws-quarter-left");
-		assert.equal(quarter?.label, "Quarter left");
-		assert.equal(quarter?.source, "gallery");
+		assert.equal(snap, undefined, "the canonical move row replaces the old snap row");
+		const move = rows.find((row) => row.id === "ws-move-left");
+		assert.equal(move?.label, "Move left / swap window");
+		assert.equal(move?.binding, "mod+alt+arrowleft");
 		assert.ok(rows.find((row) => row.id === "ws-scale-up"));
 		assert.ok(rows.find((row) => row.id === "ws-focus-5"), "unclaimed registry rows stay visible");
 	});
 
-	it("a gallery override that moves a claimed chord retires the old row", () => {
+	it("gallery overrides cannot make the helper disagree with the canonical map", () => {
 		const rows = cheatSheetWorkspaceRows({ "ws-quarter-left": "mod+alt+z" });
-		assert.equal(rows.some((row) => row.id === "ws-snap-left"), true, "original chord is unclaimed again");
-		assert.equal(rows.find((row) => row.id === "ws-quarter-left")?.binding, "mod+alt+z");
+		assert.equal(rows.some((row) => row.id === "ws-snap-left"), false);
+		assert.equal(rows.find((row) => row.id === "ws-move-left")?.binding, "mod+alt+arrowleft");
 		assert.equal(new Set(rows.map((row) => row.binding)).size, rows.length);
 	});
 
