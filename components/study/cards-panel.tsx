@@ -92,7 +92,7 @@ export function CardsPanel({ subjectId, topicId }: { subjectId: string; topicId?
 							{data.cards.filter((c) => c.group === g.group).map((c) => (
 								<li key={c.id} className="group flex items-start gap-2 border-b px-3 py-2 text-sm last:border-b-0">
 									<div className="min-w-0 flex-1"><div><RichText text={c.q} /></div><div className="text-muted-foreground"><RichText text={c.a} /></div></div>
-									<button type="button" aria-label="Remove card" title="Remove" className="opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100" onClick={() => void act({ action: "remove", id: c.id })}><Trash2Icon className="size-3.5" /></button>
+									<button type="button" aria-label="Remove card" title="Remove" className="opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100 max-sm:opacity-100" onClick={() => void act({ action: "remove", id: c.id })}><Trash2Icon className="size-3.5" /></button>
 								</li>
 							))}
 						</ul>
