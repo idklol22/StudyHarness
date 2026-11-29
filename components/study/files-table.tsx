@@ -193,7 +193,26 @@ export function FilesTable({
 	useEffect(() => { void load(); }, [load]);
 	useServerEvent("sources-changed", () => { void load(); });
 
-	const coverage = coverageByFile(files, notebooks);
+	// The inline ⋯ menu is small and easy to lose: dismiss it on outside click
+	// or Escape, so a stale menu cannot cover another row's controls.
+	useEffect(() => {
+		if (!menuFor) return;
+		const onPointerDown = (event: PointerEvent) => {
+			const target = event.target as Element | null;
+			if (target?.closest('[data-testid="file-menu"], [data-testid="file-menu-items"]')) return;
+			setMenuFor(null);
+		};
+		const onKeyDown = (event: KeyboardEvent) => { if (event.key === "Escape") setMenuFor(null); };
+		document.addEventListener("pointerdown", onPointerDown);
+		document.addEventListener("keydown", onKeyDown);
+		return () => {
+			document.removeEventListener("pointerdown", onPointerDown);
+			document.removeEventListener("keydown", onKeyDown);
+		};
+	}, [menuFor]);
+
+	// A stable Map keeps the row memo useful; a fresh one every render defeats it.
+	const coverage = useMemo(() => coverageByFile(files, notebooks), [files, notebooks]);
 	const rows = useMemo<FileRow[]>(() => files.map((m) => {
 		const cov = coverage.get(m.id);
 		const usable = (m.pages?.to ?? m.pageCount) - (m.pages?.from ?? 1) + 1;
@@ -449,7 +468,8 @@ export function FilesTable({
 				</div>
 			)}
 
-			{placing && <div className="mt-2"><PutInTopic library={library} subjectId={subjectId} materialId={placing.id} act={act} mode={placing.mode} onDone={() => setPlacing(null)} /></div>}
+			{/* Remount per file: the topic/idea draft must not leak into the next file's form. */}
+			{placing && <div className="mt-2"><PutInTopic key={placing.id} library={library} subjectId={subjectId} materialId={placing.id} act={act} mode={placing.mode} onDone={() => setPlacing(null)} /></div>}
 		</div>
 	);
 }

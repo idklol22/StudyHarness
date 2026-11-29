@@ -26,6 +26,7 @@ import { useServerEvent } from "@/components/server-events";
 import { CardsPanel } from "./cards-panel";
 import { SubjectProgressCard } from "./subject-progress-card";
 import { SubjectPageLeftColumn } from "./subject-page-layout";
+import { RenameField } from "./rename-field";
 
 const SUBJECT_TAB_IDS: readonly string[] = ["files", "flashcards", "chats"];
 
@@ -44,7 +45,6 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 	const [message, setMessage] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [renaming, setRenaming] = useState(false);
-	const [nameDraft, setNameDraft] = useState("");
 	const [dragging, setDragging] = useState(false);
 	const [menuOpen, setMenuOpen] = useState(false);
 	const [activeTab, setActiveTab] = useState(() => tabFromHash(typeof window === "undefined" ? "" : window.location.hash, SUBJECT_TAB_IDS, "files"));
@@ -176,11 +176,13 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 				<div className="flex min-w-0 flex-1 items-center gap-2">
 					<div className="min-w-0 flex-1">
 						{renaming ? (
-							<form onSubmit={(e) => { e.preventDefault(); void run({ action: "rename-subject", id: subject.id, name: nameDraft }, () => setRenaming(false)); }}>
-								<input autoFocus value={nameDraft} onChange={(e) => setNameDraft(e.target.value)} onBlur={() => setRenaming(false)} onKeyDown={(e) => { if (e.key === "Escape") setRenaming(false); }} aria-label="Name" maxLength={120} className="w-full bg-transparent font-title text-xl tracking-tight outline-none" />
-							</form>
+							<RenameField
+								title={title}
+								onCommit={(name) => { void run({ action: "rename-subject", id: subject.id, name }, () => setRenaming(false)); }}
+								onCancel={() => setRenaming(false)}
+							/>
 						) : (
-							<h1 className="truncate font-title text-xl tracking-tight"><button type="button" onClick={() => { setNameDraft(title); setRenaming(true); }} title="Rename" className="max-w-full truncate rounded-md px-1.5 -mx-1.5 text-left hover:bg-accent">{title}</button></h1>
+							<h1 className="truncate font-title text-xl tracking-tight"><button type="button" onClick={() => setRenaming(true)} title="Rename" className="max-w-full truncate rounded-md px-1.5 -mx-1.5 text-left hover:bg-accent">{title}</button></h1>
 						)}
 					</div>
 					<SubjectColor subjectId={subjectId} color={subject.color} name={subject.name} onChanged={() => { void load(); }} />

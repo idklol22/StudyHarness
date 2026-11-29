@@ -19,6 +19,12 @@ import { MarkdownEditor, type SaveStatus } from "@/components/study-space/tiles/
 
 const backHref = (subjectId: string) => `/subjects/${encodeURIComponent(subjectId)}#files`;
 
+/** A hand-edited library can carry a bad timestamp; never render "Invalid Date". */
+const recordedOn = (iso: string): string => {
+	const d = new Date(iso);
+	return Number.isNaN(d.getTime()) ? "Date unknown" : d.toLocaleDateString();
+};
+
 /** Library-backed lookup: a token is media only when this subject owns that sha. */
 function mediaLookupFor(library: Library, subjectId: string): NoteMediaLookup {
 	const bySha = new Map<string, NoteMediaInfo>();
@@ -93,14 +99,6 @@ function NoteView({ subjectId, material, text, library, lookup, onText }: {
 		}
 	}, [editing, text]);
 	useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
-	useEffect(() => {
-		if (!editing) return;
-		const onKey = (event: KeyboardEvent) => {
-			if (event.key === "Escape") { event.preventDefault(); cancel(); }
-		};
-		window.addEventListener("keydown", onKey);
-		return () => window.removeEventListener("keydown", onKey);
-	}, [editing]);
 
 	/** Restore the last non-empty text after a clear, from either edit or read view. */
 	const undoClear = useCallback(() => {
@@ -233,7 +231,7 @@ function NoteView({ subjectId, material, text, library, lookup, onText }: {
 			<TopBar>{toolbar}</TopBar>
 			<div className="min-h-0 flex-1 overflow-y-auto">
 				{editing ? (
-					<div className="h-full" onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); cancel(); } }}>
+					<div className="h-full">
 						<MarkdownEditor
 							value={draft}
 							onChange={(value, meta) => { setDraft(value); clearedRef.current = meta?.cleared ?? false; }}
@@ -301,7 +299,15 @@ export function MaterialReader({ subjectId, materialId, startPage }: { subjectId
 			<button type="button" onClick={load} data-testid="reader-retry" className="rounded-md border border-border px-3 py-1.5 hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">Retry</button>
 		</div>
 	);
-	if (!library || !material) return <div className="flex h-dvh items-center justify-center text-sm text-muted-foreground">Loading…</div>;
+	if (!library) return <div className="flex h-dvh items-center justify-center text-sm text-muted-foreground">Loading…</div>;
+	// A stale reader URL (deleted file, wrong subject) must end in a real state,
+	// not an endless "Loading…" with no way out.
+	if (!material) return (
+		<div className="flex h-dvh flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
+			<p>That file no longer exists.</p>
+			<Link href={backHref(subjectId)} className="rounded-md border border-border px-3 py-1.5 hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">Back to subject</Link>
+		</div>
+	);
 
 	// Filed image: open the viewer directly (a reader page with a single image).
 	if (material.phone && mediaType(material.fileName, material.phone.mime) === "image") {
@@ -333,7 +339,7 @@ export function MaterialReader({ subjectId, materialId, startPage }: { subjectId
 				<div className="flex min-h-0 flex-1 items-start justify-center overflow-y-auto px-5 py-8">
 					<div className="w-full max-w-[640px] rounded-[10px] border border-border bg-card p-5" data-testid="audio-card">
 						<h2 className="truncate text-[15px] font-semibold">{materialTitle(material)}</h2>
-						<p className="mb-4 text-xs text-muted-foreground">{new Date(material.phone.sentAt).toLocaleDateString()}</p>
+						<p className="mb-4 text-xs text-muted-foreground">{recordedOn(material.phone.sentAt)}</p>
 						<AudioPlayer
 							wide
 							name={materialTitle(material)}

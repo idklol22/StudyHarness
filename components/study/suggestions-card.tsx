@@ -126,7 +126,7 @@ export function IdeasSection({ library, subjectId, topicId, chatTitles, act }: {
 							<>
 								<div className="flex items-start gap-2">
 									<div className="min-w-0 flex-1 font-medium">{i.name}</div>
-									<button type="button" aria-label={`Edit ${i.name}`} onClick={() => { setEditing(i.id); setDraft({ name: i.name, summary: i.summary }); }} className="rounded p-1 text-muted-foreground opacity-0 hover:bg-accent group-hover:opacity-100 focus-visible:opacity-100"><PencilIcon className="size-3.5" /></button>
+									<button type="button" aria-label={`Edit ${i.name}`} onClick={() => { setEditing(i.id); setDraft({ name: i.name, summary: i.summary }); }} className="rounded p-1 text-muted-foreground opacity-0 hover:bg-accent group-hover:opacity-100 focus-visible:opacity-100 max-sm:opacity-100"><PencilIcon className="size-3.5" /></button>
 									<button type="button" aria-label={`Remove ${i.name}`} onClick={() => void act({ action: "remove-idea", ...scope, id: i.id })} className="rounded p-1 text-muted-foreground opacity-0 hover:bg-accent hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100"><Trash2Icon className="size-3.5" /></button>
 								</div>
 								{i.summary && <div className="text-xs text-muted-foreground">{i.summary}</div>}

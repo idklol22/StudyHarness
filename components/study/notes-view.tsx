@@ -138,6 +138,7 @@ export function NotePageView({ page, number, notebook, scale, tool, handlers, im
 				{layer?.stickies.map((s) => (
 					<button key={s.id} type="button" title="Click to remove" onClick={() => handlers?.onRemoveSticky(page.id, s.id)} style={{ position: "absolute", left: s.x, top: s.y, maxWidth: 200, background: "var(--lh-np-sticky2-bg)", padding: "8px 10px", fontSize: 16, lineHeight: "21px", textAlign: "left", color: "var(--lh-np-sticky2-fg)", boxShadow: "2px 3px 6px rgba(0,0,0,.18)", cursor: handlers ? "pointer" : "default" }}>{s.text}</button>
 				))}
+				{/* An interrupted gesture (touch scroll, lost capture) must not leave a stuck stroke. */}
 				<svg
 					width={PAGE_W} height={PAGE_H} viewBox={`0 0 ${PAGE_W} ${PAGE_H}`}
 					style={{ position: "absolute", inset: 0, pointerEvents: handlers && (drawingTool || tool === "sticky") ? "auto" : "none", cursor: tool === "sticky" ? "copy" : drawingTool ? "crosshair" : "default" }}
@@ -151,6 +152,8 @@ export function NotePageView({ page, number, notebook, scale, tool, handlers, im
 					}}
 					onPointerMove={(e) => { if (drawing) setDrawing((d) => (d ? [...d, at(e)] : d)); }}
 					onPointerUp={() => { if (drawing && handlers && drawing.length > 0) handlers.onStroke(page.id, { tool: tool as "pen" | "highlighter", color, width, points: drawing }); setDrawing(null); }}
+					onPointerCancel={() => setDrawing(null)}
+					onLostPointerCapture={() => setDrawing(null)}
 				>
 					{layer?.strokes.map((s, i) => <path key={i} d={path(s.points)} stroke={inkOf(s.color)} strokeWidth={s.width} opacity={s.tool === "highlighter" ? 0.4 : 1} />)}
 					{drawing && <path d={path(drawing)} stroke={inkOf(color)} strokeWidth={width} opacity={tool === "highlighter" ? 0.4 : 1} />}
@@ -337,12 +340,17 @@ export function NotesPanel({ subjectId, topicId, label, files = [], chats = [] }
 					: book.pages.map((p, i) => <NotePageView key={p.id} page={p} number={i + 1} notebook={book} scale={scale} tool={tool} handlers={handlers} imageUrl={pageImageUrl} />)}
 			</div>
 			{stickyDraft && (
-				<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" data-testid="sticky-note-form">
+				<div role="dialog" aria-modal="true" aria-labelledby="sticky-note-title" className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" data-testid="sticky-note-form">
 					<form
 						className="flex w-full max-w-sm flex-col gap-3 rounded-lg border bg-card p-4 shadow-lg"
 						onSubmit={(event) => { event.preventDefault(); saveSticky(); }}
+						onKeyDown={(event) => {
+							if (event.key !== "Escape") return;
+							event.preventDefault();
+							setStickyDraft(null); setStickyText(""); setTool("view");
+						}}
 					>
-						<label htmlFor="sticky-note-input" className="text-xs font-medium uppercase tracking-widest text-muted-foreground">Sticky note</label>
+						<label id="sticky-note-title" htmlFor="sticky-note-input" className="text-xs font-medium uppercase tracking-widest text-muted-foreground">Sticky note</label>
 						<textarea
 							id="sticky-note-input"
 							data-testid="sticky-note-input"
