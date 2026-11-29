@@ -11,28 +11,6 @@ import { clampPixelRatio, defaultPixelRatio } from "@/components/graph-resolutio
 
 export const TUNING_KEY = "lh.knowledge.tuning.v1";
 
-export function readTuning(): GraphTuning {
-	try {
-		const raw = JSON.parse(localStorage.getItem(TUNING_KEY) ?? "null") as Partial<GraphTuning> | null;
-		if (!raw || typeof raw !== "object") return { ...DEFAULT_TUNING, pixelRatio: defaultPixelRatio(window.devicePixelRatio || 1) };
-		const out = { ...DEFAULT_TUNING };
-		// pixelRatio is handled here, outside the generic copy loop: an absent (or non-finite) value gets
-		// the device default, a finite one is clamped. The loop would otherwise overwrite it with the raw
-		// value or fill DEFAULT_TUNING.pixelRatio (1) instead of the device default.
-		const stored = raw.pixelRatio;
-		out.pixelRatio = typeof stored === "number" && Number.isFinite(stored)
-			? clampPixelRatio(stored)
-			: defaultPixelRatio(window.devicePixelRatio || 1);
-		for (const k of Object.keys(DEFAULT_TUNING) as Array<keyof GraphTuning>) {
-			if (k === "pixelRatio") continue;
-			const v = raw[k];
-			if (typeof v === typeof DEFAULT_TUNING[k] && (typeof v !== "number" || Number.isFinite(v))) (out as Record<string, unknown>)[k] = v;
-		}
-		return out;
-	} catch { return { ...DEFAULT_TUNING }; }
-}
-export function saveTuning(t: GraphTuning): void { try { localStorage.setItem(TUNING_KEY, JSON.stringify(t)); } catch { /* best-effort */ } }
-
 type NumberKey = { [K in keyof GraphTuning]: GraphTuning[K] extends number ? K : never }[keyof GraphTuning];
 const SLIDERS: Array<{ group: string; rows: Array<{ key: NumberKey; label: string; min: number; max: number; step: number; show?: (v: number) => string }> }> = [
 	{ group: "Layout", rows: [
@@ -57,10 +35,42 @@ const SLIDERS: Array<{ group: string; rows: Array<{ key: NumberKey; label: strin
 	] },
 ];
 
+/** A saved slider value outside its own range would pin the input off-scale. */
+const LIMITS = new Map<NumberKey, { min: number; max: number }>(
+	SLIDERS.flatMap((group) => group.rows.map((row) => [row.key, { min: row.min, max: row.max }] as const)),
+);
+
+export function readTuning(): GraphTuning {
+	try {
+		const raw = JSON.parse(localStorage.getItem(TUNING_KEY) ?? "null") as Partial<GraphTuning> | null;
+		if (!raw || typeof raw !== "object") return { ...DEFAULT_TUNING, pixelRatio: defaultPixelRatio(window.devicePixelRatio || 1) };
+		const out = { ...DEFAULT_TUNING };
+		// pixelRatio is handled here, outside the generic copy loop: an absent (or non-finite) value gets
+		// the device default, a finite one is clamped. The loop would otherwise overwrite it with the raw
+		// value or fill DEFAULT_TUNING.pixelRatio (1) instead of the device default.
+		const stored = raw.pixelRatio;
+		out.pixelRatio = typeof stored === "number" && Number.isFinite(stored)
+			? clampPixelRatio(stored)
+			: defaultPixelRatio(window.devicePixelRatio || 1);
+		for (const k of Object.keys(DEFAULT_TUNING) as Array<keyof GraphTuning>) {
+			if (k === "pixelRatio") continue;
+			const v = raw[k];
+			if (typeof v !== typeof DEFAULT_TUNING[k]) continue;
+			if (typeof v === "number") {
+				if (!Number.isFinite(v)) continue;
+				const range = LIMITS.get(k as NumberKey);
+				(out as Record<string, unknown>)[k] = range ? Math.min(range.max, Math.max(range.min, v)) : v;
+			} else (out as Record<string, unknown>)[k] = v;
+		}
+		return out;
+	} catch { return { ...DEFAULT_TUNING }; }
+}
+export function saveTuning(t: GraphTuning): void { try { localStorage.setItem(TUNING_KEY, JSON.stringify(t)); } catch { /* best-effort */ } }
+
 export function GraphTuningPanel({ tuning, onChange, onClose }: { tuning: GraphTuning; onChange: (t: GraphTuning) => void; onClose: () => void }) {
 	const set = (patch: Partial<GraphTuning>) => onChange({ ...tuning, ...patch });
 	return (
-		<div className="w-64 rounded-xl border bg-card/95 p-3 text-xs shadow-lg backdrop-blur" data-testid="graph-tuning">
+		<div className="w-64 max-w-[calc(100vw-2rem)] rounded-xl border bg-card/95 p-3 text-xs shadow-lg backdrop-blur" data-testid="graph-tuning">
 			<div className="mb-2 flex items-center justify-between">
 				<span className="font-medium">View settings</span>
 				<span className="flex items-center gap-1">
