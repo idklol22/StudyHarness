@@ -1,6 +1,7 @@
 # Tauri port — desktop parity matrix (T4 audit)
 
-Audit date: 2026-11-30. Branch: `tauri-port` (baseline `ae5b4b97`).
+Audit date: 2026-11-30. Integration follow-up: 2026-11-30.
+Branch: `tauri-port` (baseline `ae5b4b97`).
 Sources of truth: `AGENTS.md`, `electron/main.cjs`, `electron/preload.cjs`,
 the other `electron/*.cjs` helpers, and **every** `window.lh` call site in
 `components/`, `scripts/`, and `tests/`.
@@ -23,21 +24,26 @@ The worktree changed during this audit. Final observed state:
   commands (`lh_*`) plus 6 events (`lh:*`), and guards injection on
   `__TAURI_INTERNALS__.invoke`. Rows below marked **IMPL (T2)** are verified by
   `tests/tauri-bridge-contract.test.ts`.
-- **T1 native shell is still a stub** — `src-tauri/src/lib.rs` contains only
-  `// LearnHarness Tauri shell — modules are added in the implementation step.`
-  and `src-tauri/src/main.rs` is `fn main() {}`. `Cargo.toml` declares the
-  intended plugins (`dialog`, `shell`, `deep-link`) and crates (`screenshots`,
-  `image`), but **no command or event is registered yet**. All native rows
-  remain **GAP**; the two Rust-side tests are skipped with that explicit reason.
+- **T1 native shell has landed** — `src-tauri/src/lib.rs` registers the `lh_*`
+  command set, spawns the bundled Next server on a free loopback port, installs
+  the menu/deep-link/power handlers and emits desktop events; `commands.rs`,
+  `server.rs`, `appearance.rs`, `power.rs`, `screen.rs`, `state.rs` and
+  `menu.rs` hold the implementations. The command/event contract tests
+  (`tests/tauri-bridge-contract.test.ts`) now run instead of skipping. Native
+  capabilities that are stubbed or web-only (updates, login item, OAuth stores)
+  are still marked **GAP** in the rows below.
 - T2 delegates `chatgpt` / `subscriptions` to the existing **web** transports
   (`subscriptionTransport: "web"`), so no duplicate native OAuth/SDK was added.
   That preserves the bridge shape but is a functional deviation from Electron's
   main-process credential stores — called out as **GAP (web-only)** below.
 
-No source owned by T1/T2/T3 was edited by this audit. `tests/tauri-bridge-contract.test.ts`
-and `tests/tauri-browser-mode.test.tsx` re-check both halves automatically:
+The integration follow-up reconciled bridge/Rust event names, added the
+desktop API header wrapper, synced `package-lock.json` with `package.json`,
+and tightened the contract tests. `tests/tauri-bridge-contract.test.ts` and
+`tests/tauri-browser-mode.test.tsx` re-check both halves automatically:
 Electron-side assertions always run; Tauri-side assertions are skipped only if
-source is absent, and the Rust assertions currently skip on the stub.
+source is absent, and the Rust assertions now enforce the registered commands
+and canonical `lh:*` emit names.
 
 ## 1. The `window.lh` bridge contract (21 members)
 
@@ -89,21 +95,28 @@ T2 maps this contract to 12 Rust commands (`lh_platform`, `lh_expand_window`,
 `lh_get_zoom`, `lh_choose_attachment_folder`, `lh_capture_screen`,
 `lh_set_appearance`, `lh_get_power_state`, `lh_get_update_state`,
 `lh_check_for_updates`, `lh_install_update`, `lh_get_open_at_login`,
-`lh_set_open_at_login`) and 6 events (`lh:zoom`, `lh:power-state`,
+`lh_set_open_at_login`) and listens to 6 events (`lh:zoom`, `lh:power-state`,
 `lh:update-status`, `lh:open-settings`, `lh:chatgpt:changed`,
-`lh:subscriptions:changed`). The remaining Electron channels are server-side
-controls that stay behind the web transports in the Tauri port.
+`lh:subscriptions:changed`). T1 additionally registers native-only commands
+(`lh_set_zoom`, `lh_on_open_settings`, `lh_take_open_settings`,
+`lh_get_path_for_file`, `lh_desktop_api_headers`, `lh_chatgpt_control`,
+`lh_subscriptions_control`). Rust emits the four desktop events in canonical
+colon form; the bridge still accepts the old hyphen spelling as an alias.
+`lh:chatgpt:changed` / `lh:subscriptions:changed` are Electron main-process
+pushes; the Tauri web transports do not emit them (parity gap). The remaining
+Electron channels are server-side controls that stay behind the web transports.
 
 ## 2. Shell capabilities behind the bridge
 
-T2 supplies the renderer-side command/event mapping for every row; T1's native
-side has not landed, so the shell behaviour itself is still missing. Statuses
-below describe the **native** capability.
+T2 supplies the renderer-side command/event mapping for every row; T1 supplies
+the native command implementations and event emitters. Some native behaviours
+are still stubbed or web-only. Statuses below describe the **native**
+capability.
 
 | Capability | Electron behaviour | Tauri requirement | Tauri status |
 | --- | --- | --- | --- |
 | Server launch | Spawns `server/standalone/server.js` via `process.execPath` + `ELECTRON_RUN_AS_NODE=1`; unpacked `extraResources`; loopback port; env `LH_DATA_DIR`, `LH_AUTH_FILE`, `LH_DESKTOP_SERVER`, `LH_DESKTOP_API_SECRET`; 150×200ms readiness poll with abort; stdout/stderr → `userData/logs/main.log`; SIGTERM→SIGKILL; cleanup on `before-quit`/`exit`/`SIGHUP` | Sidecar or equivalent child; same env contract; readiness, log and teardown guarantees | **GAP** |
-| Desktop API capability | `session.webRequest.onBeforeSendHeaders` injects `x-learnharness-desktop` only for owned main-frame `/api` requests at the exact app origin; strips it on every redirect/other origin | Intercept webview requests or proxy locally with the same fail-closed rule | **GAP** |
+| Desktop API capability | `session.webRequest.onBeforeSendHeaders` injects `x-learnharness-desktop` only for owned main-frame `/api` requests at the exact app origin; strips it on every redirect/other origin | `lh_desktop_api_headers` command + Tauri-only `fetch`/`XHR` wrapper (see §2a) | **IMPL (T1 + T2)** for initial requests; **GAP** for post-redirect revalidation |
 | Data/state dirs | `userData/LearnHarness` (`-dev` suffix for `LH_DEV_URL`), `auth.json` (0600, server-managed), `data/`, `logs/`, `chatgpt-credentials.json` | App data dir + per-mode separation; credentials never in renderer | **GAP** |
 | Single instance | `requestSingleInstanceLock` + `second-instance` → `focusOrReopenWindow` | Single-instance plugin and focus/reopen on second launch | **GAP** |
 | Window chrome | 1440×900, min 640×600, hidden title bar, macOS traffic lights `{x:16,y:22.5}`, Win/Linux title-bar overlay, background colour before first paint, `ready-to-show`, appearance repaint, platform gutter | Equivalent window options/appearance API; preserve 640/928 layout contract | **GAP** |
@@ -123,6 +136,48 @@ below describe the **native** capability.
 | Dev shell | `LH_DEV_URL` short-circuits spawn, separate userData, dev-server readiness, `--lh-web-subscriptions` transport, one-use browser action opener | Equivalent dev launch path with web subscription transport | **GAP** |
 | Open-settings navigation | Menu "Check for Updates…" opens Settings → General, buffered in preload until React subscribes | Native menu action → buffered bridge push | **GAP** |
 | Crash policy | `uncaughtException` logs and continues; updater/permission failures are log lines, never boot-breaking | Match log-and-continue posture | **GAP** |
+
+### 2a. Desktop API header injection — IMPLEMENTED
+
+The Rust shell starts the Next server with a random `LH_DESKTOP_API_SECRET`
+and rejects same-origin `/api` requests that lack `x-learnharness-desktop`.
+The Tauri port reproduces Electron's injection in two parts:
+
+- **Rust** (`commands.rs::lh_desktop_api_headers`): takes the absolute request
+  URL and returns a header map only when the URL parses, has no embedded
+  credentials, is at the exact app origin and has path `/api` or `/api/*`.
+  Anything else returns `{}`, so the renderer never learns the secret for an
+  off-origin URL. The command is registered in `lib.rs`'s `generate_handler!`.
+- **Renderer** (`lib/tauri-bridge.ts::installDesktopApiFetch`): called only
+  from `installTauriBridge`, which itself is gated on
+  `__TAURI_INTERNALS__.invoke`. It captures the original `fetch` once, resolves
+  each request URL against `window.location.origin` (renderer call sites use
+  relative `/api/...` paths), calls `invoke("lh_desktop_api_headers", { url })`
+  once per request, merges the returned headers into a `Headers` object while
+  preserving both `Request` and `init` headers (the Rust-supplied value wins),
+  then calls the captured original directly — never `window.fetch` — so there
+  is no recursion. Installation is idempotent per window; an IPC failure
+  simply sends the request without the header. Browser builds keep their
+  original `fetch`.
+
+**XMLHttpRequest status — IMPLEMENTED with a timing caveat.** The same
+installer wraps `XMLHttpRequest.prototype.open`/`setRequestHeader`/`send`:
+`open` records the absolute URL, `setRequestHeader` remembers caller-set names,
+and `send` is deferred until the IPC result arrives so the capability header
+can be committed through the original `setRequestHeader` before the headers
+are frozen. A caller-supplied copy of the header is not duplicated. Because
+IPC is asynchronous, `send()` is scheduled a tick later than in a plain
+browser and `readystatechange`/`load` events shift by that round-trip; callers
+that depend on fully synchronous `send` semantics need review. A call made
+before `open` (or an XHR from a different realm) bypasses the wrapper and gets
+no header, which fails closed.
+
+**Remaining gap:** the wrapper sees only the URL passed to `fetch`/`XHR`.
+Redirects followed internally by the webview are not re-submitted to Rust, so
+there is no per-hop revalidation like Electron's `onBeforeSendHeaders` strip
+rule. The Rust guard still limits *initial* injection to the exact app origin;
+verify webview redirect header behaviour before treating cross-origin
+redirects as safe.
 
 ## 3. Browser mode is bridge-free
 
@@ -155,24 +210,34 @@ unsubscribe).
   nested `chatgpt`/`subscriptions` shapes from the core contracts, and the 20
   IPC channel names from the Electron sources and the `Window` type
   declaration; asserts the Tauri bridge exposes the same keys and is gated on
-  a Tauri runtime. Two Rust tests skip on the current `lib.rs` stub and will
-  enforce command/event registration when T1 lands it.
+  a Tauri runtime. The runtime-guard check inspects only the two renderer
+  bridge files; Rust command registration and canonical `lh:*` emits are now
+  enforced across the Rust sources.
 - `tests/tauri-browser-mode.test.tsx` — asserts a clean browser window has no
   bridge, that screen capture/power fallbacks work without one, and that the
   bridge path (push + snapshot + unsubscribe) still wins when present.
+- `tests/tauri-bridge.test.ts` — adds six focused desktop-API tests with a
+  mocked `invoke`: relative-URL resolution, header merge/override, no-op when
+  no header is granted, IPC failure tolerance, no wrapping outside Tauri, and
+  XHR `open`/`setRequestHeader`/`send` injection.
 
-Result at audit time: **15 passed, 2 skipped, 0 failed**.
+Result after the integration pass (targeted Tauri suites): **38 passed, 0
+skipped, 0 failed**. After `npm install` refreshed `node_modules`,
+`npm run typecheck` exits 0 with no diagnostics (the earlier `plugins/*`
+errors came from the stale junction). `rustup run stable-x86_64-pc-windows-gnu
+cargo check --target x86_64-pc-windows-gnu` passes.
 
 ## 5. Gaps handed to the parent
 
-1. **T1 native shell is a stub.** `src-tauri/src/lib.rs` has no commands/events;
-   `src-tauri/src/main.rs` is empty. All rows in section 2 remain GAP: server
-   launch/sidecar, desktop-API secret injection, data dirs, single instance,
-   window chrome, security guards/trusted sender, native menu, zoom ladder,
-   appearance sync, power monitor, updater, login item, attachment picker,
-   screenshot, native ChatGPT/subscription credentials, browser-service helper,
-   dev shell, menu→settings navigation, crash policy. The two Rust tests in
-   `tests/tauri-bridge-contract.test.ts` are the acceptance gate.
+1. **T1 native shell has landed, but native parity is incomplete.** The
+   command/event registration tests now pass; the behaviours still marked GAP
+   in section 2 are: data dirs, single instance, full window chrome, security
+   guards/trusted sender, native menu, zoom ladder fidelity, appearance sync,
+   complete power/persistence semantics, updater, login item, screenshot
+   fidelity and native ChatGPT/subscription credentials. Server launch,
+   desktop-API header injection, attachment picker, menu→settings navigation
+   and the navigation guard have Rust implementations; the rows below still
+   mark the remaining Electron-parity details as GAP.
 2. **T2 web-only deviation.** `subscriptionTransport` is always `"web"` and
    `chatgpt`/`subscriptions` delegate to HTTP transports, unlike Electron's
    main-process OAuth/SDK and credential stores. The bridge *shape* matches,
@@ -180,11 +245,23 @@ Result at audit time: **15 passed, 2 skipped, 0 failed**.
 3. **`getPathForFile` is not equivalent.** T2 forwards `file.path` only when a
    webview supplies it; Tauri webviews generally do not, so path attachments
    will be skipped. Needs a native file/drop path solution.
-4. The repo has **no vitest dependency or config** (`package.json` uses
+4. **Desktop API header injection is not redirect-aware.** The Rust guard
+   validates the URL supplied by the wrapper once per request; webview-internal
+   redirects are not re-submitted for a fresh decision. Electron strips the
+   header on every redirect/other origin. XHR injection also defers `send()`
+   by one IPC round-trip and only covers instances created from the wrapped
+   `XMLHttpRequest` prototype (see §2a).
+5. The repo has **no vitest dependency or config** (`package.json` uses
    `tsx --test tests/*.test.ts*`). T4 tests use `node:test`, which is the
    harness that actually runs here; they are structured as pure contract
    checks so they can also be ported if T1/T2 add vitest.
-5. `npm run typecheck` already fails on this baseline with pre-existing
-   `plugins/*` errors (`learnharness-plugin-api` and `@codemirror/*` modules
-   are generated by `npm run plugins:build-core`/`plugins:setup`). None of the
-   reported errors come from the new T4 files.
+6. `package-lock.json` was out of sync with `package.json` (the Tauri
+   dependencies were missing). `npm install` added `@tauri-apps/api` and
+   `@tauri-apps/cli` at the pinned `2.13.0`; it also replaced the worktree's
+   `node_modules` junction with a real directory (1178 packages). Only the
+   lockfile changed among tracked files.
+7. `npm run typecheck` initially failed with pre-existing `plugins/*` errors
+   (`learnharness-plugin-api` and `@codemirror/*` are generated by
+   `npm run plugins:build-core`/`plugins:setup`); after `npm install` replaced
+   the stale `node_modules` junction, resolution found the generated SDKs and
+   the typecheck is clean. Keep this under observation in fresh checkouts.

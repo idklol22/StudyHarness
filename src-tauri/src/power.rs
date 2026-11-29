@@ -116,7 +116,7 @@ pub fn spawn_monitor(app: AppHandle, state: AppState) {
         let dir = lock(&state.data_dir).clone();
         write_snapshot(dir.as_ref(), &next);
         if previous != next {
-            let _ = app.emit("lh-power-state", next);
+            let _ = app.emit("lh:power-state", next);
         }
         thread::sleep(Duration::from_secs(30));
     });
@@ -129,6 +129,6 @@ pub fn initialize(app: &AppHandle, state: &AppState) {
     let dir = lock(&state.data_dir).clone();
     write_snapshot(dir.as_ref(), &next);
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.emit("lh-power-state", next);
+        let _ = window.emit("lh:power-state", next);
     }
 }

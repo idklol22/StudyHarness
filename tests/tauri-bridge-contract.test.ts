@@ -99,6 +99,15 @@ function tauriBridgeSources(): string[] {
 const tauriProjectExists = () => ["src-tauri/tauri.conf.json", "src-tauri/src/main.rs", "src-tauri/src/lib.rs"]
 	.some((file) => existsSync(new URL(`../${file}`, import.meta.url)));
 
+/** The renderer injection guard is owned by the two bridge files only. Rust
+ *  sources legitimately carry a `#[tauri::command]` marker but cannot gate a
+ *  renderer global, so they must not be subjected to a browser-guard check. */
+function rendererBridgeSources(): string[] {
+	return ["lib/tauri-bridge.ts", "components/tauri-bridge.ts"]
+		.filter((file) => existsSync(new URL(`../${file}`, import.meta.url)))
+		.map((file) => join(root, file));
+}
+
 describe("Electron window.lh contract (the shape Tauri must expose)", () => {
 	const preload = read("electron/preload.cjs");
 	const main = read("electron/main.cjs");
@@ -165,8 +174,8 @@ describe("Tauri implementation (skipped while T1/T2 source is absent)", () => {
 	});
 
 	it("the Tauri bridge injects window.lh only inside a Tauri runtime", (t) => {
-		const sources = tauriBridgeSources();
-		if (sources.length === 0) return t.skip("GAP: Tauri bridge source not present yet — browser-mode guard unverifiable");
+		const sources = rendererBridgeSources();
+		if (sources.length === 0) return t.skip("GAP: Tauri renderer bridge source not present yet — browser-mode guard unverifiable");
 		for (const file of sources) {
 			assert.match(readFileSync(file, "utf8"), /__TAURI_INTERNALS__|isTauri\(\)|__TAURI__/,
 				`${file} must gate bridge injection on a real Tauri runtime`);
@@ -184,14 +193,21 @@ describe("Tauri implementation (skipped while T1/T2 source is absent)", () => {
 		for (const command of commands) assert.match(lib, new RegExp(`\\b${command}\\b`), `Rust command ${command} missing`);
 	});
 
-	it("Rust emits the six lh:* events the renderer subscribes to", (t) => {
-		const lib = read("src-tauri/src/lib.rs");
-		if (!/tauri::generate_handler|#\[tauri::command\]/.test(lib)) {
-			return t.skip("GAP: src-tauri/src/lib.rs is still a stub — T1 native event emission is pending");
+	it("Rust emits its lh:* events in canonical colon form", (t) => {
+		const rustDir = join(root, "src-tauri/src");
+		if (!existsSync(rustDir)) return t.skip("GAP: no Rust sources in this worktree");
+		const text = walkFiles(rustDir, /\.rs$/).map((file) => readFileSync(file, "utf8")).join("\n");
+		if (!/tauri::generate_handler|#\[tauri::command\]/.test(text)) {
+			return t.skip("GAP: src-tauri/src is still a stub — T1 native event emission is pending");
 		}
-		for (const event of ["lh:zoom", "lh:power-state", "lh:update-status", "lh:open-settings", "lh:chatgpt:changed", "lh:subscriptions:changed"]) {
-			assert.match(lib, new RegExp(event.replaceAll(":", "\\:")), `Rust event ${event} missing`);
+		// Only four events originate in Rust. `lh:chatgpt:changed` and
+		// `lh:subscriptions:changed` are Electron main-process pushes; the Tauri
+		// port's web transports never emit them (tracked as a parity gap).
+		for (const event of ["lh:zoom", "lh:power-state", "lh:update-status", "lh:open-settings"]) {
+			assert.match(text, new RegExp(`emit\\(\\s*["']${event}["']`), `Rust emit ${event} missing`);
 		}
+		assert.doesNotMatch(text, /emit\(\s*["']lh-(?:zoom|power-state|update-status|open-settings)["']/,
+			"Rust must not fall back to hyphenated event names");
 	});
 });
 

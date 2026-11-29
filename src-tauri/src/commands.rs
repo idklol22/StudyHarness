@@ -1,7 +1,7 @@
 //! The `window.lh` surface, exposed as `lh_*` Tauri commands.
 //!
 //! Events pushed to the renderer (subscribe with `@tauri-apps/api/event`):
-//! `lh-zoom`, `lh-power-state`, `lh-update-status`, `lh-open-settings`.
+//! `lh:zoom`, `lh:power-state`, `lh:update-status`, `lh:open-settings`.
 //! Getters cover the first-paint race for each of them.
 
 use std::collections::HashMap;
@@ -71,7 +71,7 @@ pub fn lh_set_zoom(
         .set_zoom(factor)
         .map_err(|e| format!("cannot apply zoom: {e}"))?;
     *lock(&state.zoom) = factor;
-    let _ = window.emit("lh-zoom", factor);
+    let _ = window.emit("lh:zoom", factor);
     Ok(factor)
 }
 
@@ -79,7 +79,7 @@ pub(crate) fn apply_zoom(app: &AppHandle, factor: f64) {
     let factor = factor.clamp(0.75, 2.0);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.set_zoom(factor);
-        let _ = window.emit("lh-zoom", factor);
+        let _ = window.emit("lh:zoom", factor);
     }
     let state = app.state::<AppState>();
     *lock(&state.zoom) = factor;
@@ -114,11 +114,11 @@ pub(crate) fn remember_open_settings(state: &AppState, section: Option<String>) 
 pub(crate) fn emit_open_settings(app: &AppHandle, section: Option<String>) {
     let section = section.unwrap_or_else(|| "general".into());
     remember_open_settings(&app.state::<AppState>(), Some(section.clone()));
-    let _ = app.emit("lh-open-settings", section);
+    let _ = app.emit("lh:open-settings", section);
 }
 
 /// Menu / deep-link entry point. The renderer subscribes with
-/// `listen("lh-open-settings", e => cb(e.payload))`.
+/// `listen("lh:open-settings", e => cb(e.payload))`.
 #[tauri::command]
 pub fn lh_on_open_settings(app: AppHandle, section: Option<String>) {
     emit_open_settings(&app, section);
@@ -202,7 +202,7 @@ pub fn lh_get_update_state(state: State<'_, AppState>) -> UpdateState {
 #[tauri::command]
 pub fn lh_check_for_updates(app: AppHandle, state: State<'_, AppState>) -> UpdateState {
     let snapshot = bump_update(&state, "disabled", None);
-    let _ = app.emit("lh-update-status", snapshot.clone());
+    let _ = app.emit("lh:update-status", snapshot.clone());
     snapshot
 }
 
@@ -212,7 +212,7 @@ pub fn lh_install_update(app: AppHandle, state: State<'_, AppState>) -> UpdateSt
     // not kill the server or restart into an unchanged binary.
     eprintln!("[lh] update install requested but no Tauri updater is configured");
     let snapshot = bump_update(&state, "disabled", None);
-    let _ = app.emit("lh-update-status", snapshot.clone());
+    let _ = app.emit("lh:update-status", snapshot.clone());
     snapshot
 }
 

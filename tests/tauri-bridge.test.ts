@@ -10,10 +10,12 @@ import {
 	eventAliases,
 	filePathFor,
 	installTauriBridge,
+	installDesktopApiFetch,
 	isTauriWindow,
 	resolveBrowserAction,
 	type LhWindowLike,
 	type TauriInternalsLike,
+	type TauriInvoke,
 } from "../lib/tauri-bridge.ts";
 
 /** Let the async `listen` IPC promises settle before asserting. */
@@ -283,6 +285,124 @@ describe("pure bridge mapping", () => {
 		assert.equal(filePathFor({ path: "/notes/a.pdf" } as unknown as File), "/notes/a.pdf");
 		assert.throws(() => filePathFor({ name: "/not/a/path.pdf" } as unknown as File), /No native file path/);
 		assert.throws(() => filePathFor({ path: "" } as unknown as File), /No native file path/);
+	});
+});
+
+describe("desktop API header injection", () => {
+	const ORIGIN = "http://127.0.0.1:43123";
+	const HEADER = "x-learnharness-desktop";
+
+	function fetchFixture() {
+		const seen: Array<{ input: RequestInfo | URL; init?: RequestInit; receiver: unknown }> = [];
+		const replies = new Map<string, Record<string, string>>();
+		const calls: Call[] = [];
+		const originalFetch = async function (this: unknown, input: RequestInfo | URL, init?: RequestInit) {
+			seen.push({ input, init, receiver: this });
+			return { ok: true } as Response;
+		} as typeof globalThis.fetch;
+		const invoke: TauriInvoke = async <T,>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
+			calls.push({ cmd, args });
+			return (replies.get(String(args?.url)) ?? {}) as T;
+		};
+		const win: LhWindowLike = { fetch: originalFetch, location: { origin: ORIGIN } };
+		return { win, seen, replies, calls, invoke, originalFetch };
+	}
+
+	it("injects the Rust header into relative /api fetches without wrapping twice", async () => {
+		const f = fetchFixture();
+		f.replies.set(`${ORIGIN}/api/chats`, { [HEADER]: "secret-123" });
+		assert.equal(installDesktopApiFetch(f.win, f.invoke), true);
+		const wrapped = f.win.fetch;
+		assert.notEqual(wrapped, f.originalFetch);
+		assert.equal(installDesktopApiFetch(f.win, f.invoke), false);
+		assert.equal(f.win.fetch, wrapped, "installation is idempotent per window");
+
+		await f.win.fetch!("/api/chats", { method: "POST", headers: { "x-test": "1" } });
+		assert.deepEqual(f.calls, [{ cmd: "lh_desktop_api_headers", args: { url: `${ORIGIN}/api/chats` } }]);
+		assert.equal(f.seen.length, 1, "the captured original fetch is called once — no recursion");
+		assert.equal(f.seen[0]!.input, "/api/chats", "the original RequestInfo is passed through");
+		assert.equal(f.seen[0]!.init?.method, "POST");
+		const headers = new Headers(f.seen[0]!.init?.headers);
+		assert.equal(headers.get("x-test"), "1");
+		assert.equal(headers.get(HEADER), "secret-123");
+	});
+
+	it("preserves Request and init headers, with Rust's header winning", async () => {
+		const f = fetchFixture();
+		f.replies.set(`${ORIGIN}/api/graph`, { [HEADER]: "from-rust" });
+		installDesktopApiFetch(f.win, f.invoke);
+		const request = new Request(`${ORIGIN}/api/graph`, {
+			headers: { "x-app": "app", [HEADER]: "spoofed" },
+		});
+		await f.win.fetch!(request, { headers: { "x-init": "init" } });
+		const headers = new Headers(f.seen[0]!.init?.headers);
+		assert.equal(headers.get("x-app"), "app");
+		assert.equal(headers.get("x-init"), "init");
+		assert.equal(headers.get(HEADER), "from-rust");
+		assert.equal(f.seen[0]!.input, request, "the Request itself is reused, not cloned");
+	});
+
+	it("passes requests through unchanged when Rust grants no header", async () => {
+		const f = fetchFixture();
+		installDesktopApiFetch(f.win, f.invoke);
+		const init: RequestInit = { method: "GET", headers: { "x-only": "mine" } };
+		await f.win.fetch!("https://other.example/api/secret", init);
+		assert.equal(f.seen[0]!.init, init, "no new Headers object when there is nothing to inject");
+		assert.equal(f.seen.length, 1);
+	});
+
+	it("still sends when the desktop API command is unavailable", async () => {
+		const f = fetchFixture();
+		installDesktopApiFetch(f.win, async () => { throw new Error("command missing"); });
+		await f.win.fetch!("/api/chats");
+		assert.equal(f.seen.length, 1, "IPC failure never breaks application traffic");
+	});
+
+	it("does not wrap fetch when the installer runs outside Tauri", () => {
+		const { originalFetch } = fetchFixture();
+		const browser: LhWindowLike = { fetch: originalFetch, navigator: { platform: "Win32" } };
+		assert.equal(installTauriBridge(browser, webDeps()), false);
+		assert.equal(browser.fetch, originalFetch, "browser builds keep their original fetch");
+	});
+
+	it("injects into XMLHttpRequest via open/setRequestHeader/send", async () => {
+		const calls: Call[] = [];
+		const invoke: TauriInvoke = async <T,>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
+			calls.push({ cmd, args });
+			return { [HEADER]: "secret-123" } as T;
+		};
+		class FakeXhr {
+			events: string[] = [];
+			open() { this.events.push("open"); }
+			setRequestHeader(name: string, value: string) { this.events.push(`header:${name}:${value}`); }
+			send(body?: unknown) { this.events.push(`send:${String(body)}`); }
+		}
+		const win: LhWindowLike = {
+			fetch: (async () => ({ ok: true }) as Response) as typeof globalThis.fetch,
+			location: { origin: ORIGIN },
+			XMLHttpRequest: FakeXhr as unknown as typeof globalThis.XMLHttpRequest,
+		};
+		assert.equal(installDesktopApiFetch(win, invoke), true);
+		const xhr = new FakeXhr() as unknown as XMLHttpRequest;
+		xhr.open("GET", "/api/graph");
+		xhr.send(null);
+		const callerSet = new FakeXhr() as unknown as XMLHttpRequest;
+		callerSet.open("GET", "/api/graph");
+		callerSet.setRequestHeader(HEADER, "caller-value");
+		callerSet.send(null);
+		await flush();
+		await flush();
+
+		assert.deepEqual(calls, [
+			{ cmd: "lh_desktop_api_headers", args: { url: `${ORIGIN}/api/graph` } },
+			{ cmd: "lh_desktop_api_headers", args: { url: `${ORIGIN}/api/graph` } },
+		]);
+		assert.deepEqual((xhr as unknown as FakeXhr).events, [
+			"open", `header:${HEADER}:secret-123`, "send:null",
+		], "the header is committed before send");
+		assert.deepEqual((callerSet as unknown as FakeXhr).events, [
+			"open", `header:${HEADER}:caller-value`, "send:null",
+		], "a caller-set capability header is never duplicated");
 	});
 });
 

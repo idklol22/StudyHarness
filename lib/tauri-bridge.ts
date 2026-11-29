@@ -16,8 +16,10 @@
  * the app's callbacks, matching Electron's preload (`ipcRenderer.on`).
  *
  * Everything here is side-effect free except `installTauriBridge`, which
- * installs `window.lh` ONLY when the Tauri global is present. Browser builds
- * never get a bridge.
+ * installs `window.lh` ONLY when the Tauri global is present. It also wraps
+ * `fetch`/`XMLHttpRequest` at that point so same-origin `/api` requests carry
+ * the server's random desktop capability header. Browser builds never get a
+ * bridge and never get a wrapped network API.
  */
 import type { ChatGPTControlBridge, NativeSubscriptionControlBridge, PowerState, ThemeMode } from "@/src/core";
 import type { UpdateState } from "@/components/settings/update-settings.tsx";
@@ -57,6 +59,8 @@ export interface LhWindowLike {
 		userAgentData?: { platform?: string };
 	};
 	location?: { origin?: string };
+	fetch?: typeof globalThis.fetch;
+	XMLHttpRequest?: typeof globalThis.XMLHttpRequest;
 }
 
 export type LhBridge = NonNullable<Window["lh"]>;
@@ -84,6 +88,10 @@ export const LH_COMMANDS = Object.freeze({
 	setOpenAtLogin: "lh_set_open_at_login",
 	openSubscriptionBrowser: "lh_open_subscription_browser",
 } as const);
+
+/** Internal transport command, not a `window.lh` member. Rust returns the
+ *  desktop capability header only for same-origin `/api` URLs. */
+const DESKTOP_API_HEADERS_COMMAND = "lh_desktop_api_headers";
 
 /** Event names mirror Electron's preload channels. Tauri allows letters,
  *  digits, `-`, `/`, `:` and `_` in event names, so these are valid as-is.
@@ -158,6 +166,132 @@ export function createTauriListen(
 			void invoke("plugin:event|unlisten", { event, eventId }).catch(() => {});
 		});
 	};
+}
+
+export type DesktopApiHeaders = Readonly<Record<string, string>>;
+
+function isRequestLike(input: RequestInfo | URL): input is Request {
+	return typeof input !== "string" && "url" in input && "headers" in input;
+}
+
+/**
+ * Rust parses the URL with `tauri::Url`, so relative `/api/...` paths (used by
+ * nearly every renderer call site) must be resolved against the app origin
+ * before the IPC call. An unparsable URL stays unparsable and gets no secret.
+ */
+function desktopApiUrl(input: RequestInfo | URL, win: LhWindowLike): string {
+	const raw = typeof input === "string" ? input : isRequestLike(input) ? input.url : String(input);
+	try {
+		return new URL(raw, win.location?.origin).toString();
+	} catch {
+		return raw; // Fail closed: Rust withholds the header for this value.
+	}
+}
+
+/** The Rust command returns a JSON object of string headers (empty when the
+ *  URL is outside the same-origin `/api` surface). Ignore anything else. */
+function normalizeDesktopApiHeaders(raw: unknown): DesktopApiHeaders {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+	const headers: Record<string, string> = {};
+	for (const [name, value] of Object.entries(raw)) {
+		if (typeof value === "string") headers[name] = value;
+	}
+	return headers;
+}
+
+/** Exactly one IPC call per request. A build without the command still works —
+ *  it simply sends unauthenticated requests instead of breaking all traffic. */
+function desktopApiHeadersFor(invoke: TauriInvoke, url: string): Promise<DesktopApiHeaders> {
+	return Promise.resolve()
+		.then(() => invoke<unknown>(DESKTOP_API_HEADERS_COMMAND, { url }))
+		.then(normalizeDesktopApiHeaders)
+		.catch(() => ({}));
+}
+
+const wrappedFetchWindows = new WeakSet<object>();
+const patchedXhrPrototypes = new WeakSet<object>();
+
+/**
+ * Install the desktop capability header injection. Called only from
+ * `installTauriBridge`, i.e. only when the Tauri IPC global is present.
+ *
+ * The original `fetch` is captured once and invoked directly on the original
+ * receiver, so the wrapper never calls itself. Both existing request headers
+ * (from a `Request` and from `init`) are preserved, and the desktop header
+ * returned by Rust wins — Rust, not the renderer, decides whether the URL is
+ * allowed to receive the secret.
+ */
+export function installDesktopApiFetch(win: LhWindowLike, invoke: TauriInvoke): boolean {
+	if (wrappedFetchWindows.has(win) || typeof win.fetch !== "function") return false;
+	const originalFetch = win.fetch;
+	wrappedFetchWindows.add(win);
+
+	const wrappedFetch: typeof globalThis.fetch = function (this: unknown, input, init) {
+		const url = desktopApiUrl(input, win);
+		return desktopApiHeadersFor(invoke, url).then((headers) => {
+			if (Object.keys(headers).length === 0) return originalFetch.call(this, input, init);
+			const merged = new Headers(isRequestLike(input) ? input.headers : undefined);
+			if (init?.headers) {
+				new Headers(init.headers).forEach((value, name) => merged.set(name, value));
+			}
+			for (const [name, value] of Object.entries(headers)) merged.set(name, value);
+			// Passing the original input plus an `init` keeps the body, signal,
+			// mode and all other fetch options intact (no Request re-cloning).
+			return originalFetch.call(this, input, { ...init, headers: merged });
+		});
+	};
+	win.fetch = wrappedFetch;
+
+	installDesktopApiXhr(win, invoke);
+	return true;
+}
+
+interface XhrState {
+	url: string;
+	callerHeaders: Set<string>;
+}
+const xhrStates = new WeakMap<XMLHttpRequest, XhrState>();
+
+/**
+ * `XMLHttpRequest` has no asynchronous header hook: `setRequestHeader` is
+ * synchronous and headers are committed by `send`. Mirror Electron's
+ * `onBeforeSendHeaders` by recording the URL in `open`, remembering headers
+ * the app set itself, and deferring `send` until the IPC result is available.
+ * `send` still returns void to callers in practice; the Promise here is an
+ * implementation detail. A caller-supplied copy of the capability header is
+ * never duplicated/overridden.
+ */
+function installDesktopApiXhr(win: LhWindowLike, invoke: TauriInvoke): void {
+	const ctor = win.XMLHttpRequest;
+	if (!ctor || patchedXhrPrototypes.has(ctor.prototype)) return;
+	const proto = ctor.prototype;
+	patchedXhrPrototypes.add(proto);
+	const originalOpen = proto.open;
+	const originalSetHeader = proto.setRequestHeader;
+	const originalSend = proto.send;
+
+	proto.open = function (this: XMLHttpRequest, method: string, url: string | URL, ...rest: unknown[]) {
+		xhrStates.set(this, { url: desktopApiUrl(url, win), callerHeaders: new Set() });
+		return (originalOpen as unknown as (...args: unknown[]) => void).call(this, method, url, ...rest);
+	} as typeof proto.open;
+
+	proto.setRequestHeader = function (this: XMLHttpRequest, name: string, value: string) {
+		xhrStates.get(this)?.callerHeaders.add(name.toLowerCase());
+		return originalSetHeader.call(this, name, value);
+	} as typeof proto.setRequestHeader;
+
+	proto.send = function (this: XMLHttpRequest, body?: Document | XMLHttpRequestBodyInit | null) {
+		const state = xhrStates.get(this);
+		if (!state) return originalSend.call(this, body);
+		return desktopApiHeadersFor(invoke, state.url).then((headers) => {
+			for (const [name, value] of Object.entries(headers)) {
+				if (!state.callerHeaders.has(name.toLowerCase())) {
+					originalSetHeader.call(this, name, value);
+				}
+			}
+			return originalSend.call(this, body);
+		});
+	} as typeof proto.send;
 }
 
 /**
@@ -301,6 +435,11 @@ export function installTauriBridge(
 		...deps,
 	});
 	win.lh = bridge;
+
+	// The server rejects same-origin /api requests without the capability
+	// header. Install here — the one Tauri-only path — so browser builds keep
+	// their original fetch/XHR untouched.
+	installDesktopApiFetch(win, invoke);
 
 	// `platform` is needed synchronously by the shell chrome; refine the
 	// navigator guess from Rust. A build without lh_platform just keeps it.

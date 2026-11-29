@@ -103,8 +103,8 @@ pub fn run() {
             power::spawn_monitor(app.handle().clone(), state.clone());
 
             // Pushes for the first paint; getters cover listeners attaching late.
-            let _ = window.emit("lh-zoom", 1.0_f64);
-            let _ = window.emit("lh-update-status", lock(&state.update).clone());
+            let _ = window.emit("lh:zoom", 1.0_f64);
+            let _ = window.emit("lh:update-status", lock(&state.update).clone());
             Ok(())
         })
         .build(context)
