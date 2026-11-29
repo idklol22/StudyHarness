@@ -28,6 +28,7 @@ let suggestTopics: SuggestTopics;
 let studyStore: typeof import("../src/store/study.ts").studyStore;
 let study: typeof import("../src/server/study-runtime.ts").study;
 let digestMaterial: typeof import("../src/server/study-digest-job.ts").digestMaterial;
+let redigestPendingMaterials: typeof import("../src/server/study-digest-job.ts").redigestPendingMaterials;
 let emptyLibrary: typeof import("../src/core/study/model.ts").emptyLibrary;
 let createSubject: typeof import("../src/core/study/model.ts").createSubject;
 let addMaterial: typeof import("../src/core/study/model.ts").addMaterial;
@@ -38,7 +39,7 @@ before(async () => {
 	({ suggestTopics } = await import("../src/agent/subagents/study-workers.ts"));
 	({ studyStore } = await import("../src/store/study.ts"));
 	({ study } = await import("../src/server/study-runtime.ts"));
-	({ digestMaterial } = await import("../src/server/study-digest-job.ts"));
+	({ digestMaterial, redigestPendingMaterials } = await import("../src/server/study-digest-job.ts"));
 	({ emptyLibrary, createSubject, addMaterial } = await import("../src/core/study/model.ts"));
 	({ emptyMemory, recordBatch } = await import("../src/core/study/material-memory.ts"));
 });
@@ -192,5 +193,26 @@ describe("digest job records failures and re-runs on retry (T159)", () => {
 		digestMaterial(material.id, { engineFor: () => fixed.engine });
 		await settle(() => study.library().materials.find((m) => m.id === material.id)?.digest?.status === "done");
 		assert.equal(study.library().materials.find((m) => m.id === material.id)!.digest?.error, undefined);
+	});
+
+	it("startup re-digests stale pending files but leaves a fresh digest running", async () => {
+		const subject = createSubject(emptyLibrary(), "Operating systems");
+		const old = addMaterial(subject.library, {
+			sha256: "c".repeat(64), fileName: "interrupted.pdf", pageCount: 6, bytes: 10,
+			scope: { subjectId: subject.subject.id }, kind: "text",
+		}).material;
+		const fresh = addMaterial(subject.library, {
+			sha256: "d".repeat(64), fileName: "just-started.pdf", pageCount: 6, bytes: 10,
+			scope: { subjectId: subject.subject.id }, kind: "text",
+		}).material;
+		const interrupted = { ...old, digest: { status: "pending" as const, at: new Date(Date.now() - 60 * 60 * 1000).toISOString() } };
+		const running = { ...fresh, digest: { status: "pending" as const, at: new Date().toISOString() } };
+		studyStore.writeLibrary({ ...subject.library, materials: [interrupted, running] });
+		const worker = fauxEngine([toolStep("submit_topics", SUBMIT), toolStep("submit_context", { context: "Updated." })]);
+
+		redigestPendingMaterials({ engineFor: () => worker.engine });
+		await settle(() => study.library().materials.find((m) => m.id === interrupted.id)?.digest?.status === "done");
+		assert.ok(worker.calls() >= 1, "the interrupted digest was re-run on startup");
+		assert.equal(study.library().materials.find((m) => m.id === running.id)?.digest?.status, "pending", "a fresh digest keeps its grace period");
 	});
 });

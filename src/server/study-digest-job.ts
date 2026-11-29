@@ -24,6 +24,8 @@ import { study } from "./study-runtime.ts";
 const TEXT_BATCH = 40;
 /** The cheap model reads a compact outline of the text layer (~3k tokens), never the whole file. */
 export const DIGEST_OUTLINE_CHARS = 12000;
+/** A `pending` digest older than this was interrupted by a reload/hot-reload and can be re-run. */
+export const STALE_DIGEST_MS = 5 * 60 * 1000;
 const running = new Set<string>();
 
 /** The whole-document outline from the file's memory (page texts, else the skim's summaries). */
@@ -117,10 +119,11 @@ export function digestMaterial(materialId: string, deps: StudyDeps, chatId?: str
 }
 
 /**
- * T159 — one-off startup sweep for files added before digest statuses existed:
- * they have no topics because the topic finder never submitted. Re-digest only
- * those (no status, no suggestion and no ideas), so a successful or dismissed
- * digest is never repeated. Safe to call on every boot; each file keeps its
+ * T159 — startup sweep for files that have no topics:
+ *  - files added before digest statuses existed (no status, suggestion or ideas), and
+ *  - files left `pending` by an interrupted reload/hot-reload (older than the grace period).
+ * A fresh `pending` digest is still running and is left alone; a successful or
+ * dismissed digest is never repeated. Safe on every boot; each file keeps its
  * own "running" guard.
  */
 export function redigestPendingMaterials(deps: StudyDeps): void {
@@ -129,8 +132,11 @@ export function redigestPendingMaterials(deps: StudyDeps): void {
 	const withIdeas = new Set(
 		lib.materials.flatMap((m) => ideasOf(lib, m.scope).flatMap((i) => i.files.map((f) => f.materialId))),
 	);
+	const now = Date.now();
 	for (const m of lib.materials) {
-		if (!m.digest && !suggested.has(m.id) && !withIdeas.has(m.id)) digestMaterial(m.id, deps);
+		const started = m.digest?.status === "pending" ? Date.parse(m.digest.at) : Number.NaN;
+		const stale = m.digest?.status === "pending" && (!Number.isFinite(started) || now - started > STALE_DIGEST_MS);
+		if (stale || (!m.digest && !suggested.has(m.id) && !withIdeas.has(m.id))) digestMaterial(m.id, deps);
 	}
 }
 
