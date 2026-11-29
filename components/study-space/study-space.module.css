@@ -592,7 +592,9 @@
 
 .tab {
 	display: flex;
-	min-width: 0;
+	/* Keep a minimum hit/target width so a group with many tabs stays usable:
+	   the strip scrolls horizontally instead of crushing titles to nothing. */
+	min-width: 56px;
 	max-width: 180px;
 	flex: 1 1 0;
 	align-items: center;
@@ -603,6 +605,11 @@
 	cursor: pointer;
 	font-size: 11px;
 	user-select: none;
+}
+
+.tab:focus-visible {
+	outline: 2px solid var(--color-ring);
+	outline-offset: -2px;
 }
 
 .tab:last-child {

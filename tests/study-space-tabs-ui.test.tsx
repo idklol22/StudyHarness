@@ -137,6 +137,59 @@ it("clicking tab 2 asks for setActiveTab, middle-click asks for close, and a bod
 	}
 });
 
+function keyEvent(key: string): Event {
+	const event = new dom.window.Event("keydown", { bubbles: true, cancelable: true });
+	Object.defineProperty(event, "key", { value: key });
+	return event;
+}
+
+it("tabs are keyboard operable with a roving tabindex and an associated panel", async () => {
+	const host = dom.document.createElement("div");
+	dom.document.body.append(host);
+	const root: Root = createRoot(host as unknown as HTMLElement);
+	const actions: string[] = [];
+	try {
+		await act(async () => {
+			root.render(React.createElement(TileWindow, {
+				tile: tile("a", "Paper A"),
+				focused: true,
+				tabs: [tile("a", "Paper A"), tile("b", "Paper B"), tile("c", "Paper C")],
+				activeTabId: "a",
+				onSetActiveTab: (id: string) => actions.push(`setActiveTab:${id}`),
+				onCloseTab: () => {},
+				onReorderTab: () => {},
+				onFocus: () => {},
+				onClose: () => {},
+				onCycleWidth: () => {},
+				onMoveNewColumn: () => {},
+				onStackPrevious: () => {},
+				onSetState: () => {},
+				onOpenTile: () => {},
+				onTitlePointerDown: () => {},
+				onTitlePointerMove: () => {},
+				onTitlePointerUp: () => {},
+			}));
+		});
+		const tabA = dom.document.querySelector<HTMLElement>('[data-testid="tab-a"]')!;
+		const tabB = dom.document.querySelector<HTMLElement>('[data-testid="tab-b"]')!;
+		assert.equal(tabA.getAttribute("tabindex"), "0", "the active tab is in the tab order");
+		assert.equal(tabB.getAttribute("tabindex"), "-1", "inactive tabs are reached with arrow keys");
+		assert.equal(tabA.getAttribute("aria-controls"), "tabpanel-a");
+		const panel = dom.document.querySelector<HTMLElement>("[role='tabpanel']")!;
+		assert.equal(panel.getAttribute("role"), "tabpanel");
+		assert.equal(panel.id, "tabpanel-a");
+
+		await act(async () => { tabA.dispatchEvent(keyEvent("ArrowRight")); });
+		await act(async () => { tabA.dispatchEvent(keyEvent("End")); });
+		await act(async () => { tabA.dispatchEvent(keyEvent("ArrowLeft")); });
+		assert.deepEqual(actions, ["setActiveTab:b", "setActiveTab:c", "setActiveTab:c"],
+			"Right steps forward, End jumps to the last tab, Left wraps around");
+	} finally {
+		await act(async () => root.unmount());
+		host.remove();
+	}
+});
+
 it("setActiveTab never reorders or removes tabs", () => {
 	let state = emptyStudySpace();
 	state = studySpaceReducer(state, { type: "open", tile: tile("a", "Paper A") });
