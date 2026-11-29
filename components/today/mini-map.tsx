@@ -26,6 +26,7 @@ function truncate(label: string): string {
 export function MiniMap() {
 	const [graph, setGraph] = useState<KnowledgeGraphData | null>(null);
 	const [size, setSize] = useState({ width: 0, height: 0 });
+	const [themeVersion, setThemeVersion] = useState(0);
 	const holder = useRef<HTMLDivElement>(null);
 	const canvas = useRef<HTMLCanvasElement>(null);
 
@@ -58,6 +59,14 @@ export function MiniMap() {
 		if (typeof ResizeObserver === "undefined") return;
 		const observer = new ResizeObserver(measure);
 		observer.observe(element);
+		return () => observer.disconnect();
+	}, []);
+
+	// Theme tokens are read at paint time; repaint when <html> theme attributes change.
+	useEffect(() => {
+		if (typeof MutationObserver === "undefined" || typeof document === "undefined") return;
+		const observer = new MutationObserver(() => setThemeVersion((version) => version + 1));
+		observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style", "data-theme"] });
 		return () => observer.disconnect();
 	}, []);
 
@@ -121,7 +130,7 @@ export function MiniMap() {
 			context.strokeText(text, x, y, 2 * hx);
 			context.fillText(text, x, y, 2 * hx);
 		}
-	}, [graph, size.width, size.height]);
+	}, [graph, size.width, size.height, themeVersion]);
 
 	return (
 		<div ref={holder} data-testid="mini-map" className={`${styles.miniMap} flex items-center justify-center`}>

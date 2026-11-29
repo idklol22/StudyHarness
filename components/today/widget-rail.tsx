@@ -329,11 +329,15 @@ function PictureTile({ name, label, editing, onAspect }: {
 function FocusTile() {
 	const [seconds, setSeconds] = useState(FOCUS_START);
 	const [running, setRunning] = useState(false);
+	const deadlineRef = useRef(0);
 
-	// Exactly one interval while running; the second effect clears it at zero.
+	// Poll a wall-clock deadline instead of counting ticks: background tabs
+	// throttle intervals, and tick-counting drifted the timer badly.
 	useEffect(() => {
 		if (!running) return;
-		const id = window.setInterval(() => setSeconds((value) => Math.max(0, value - 1)), 1000);
+		const tick = (): void => setSeconds(Math.max(0, Math.ceil((deadlineRef.current - Date.now()) / 1000)));
+		tick();
+		const id = window.setInterval(tick, 250);
 		return () => window.clearInterval(id);
 	}, [running]);
 
@@ -344,7 +348,7 @@ function FocusTile() {
 	return (
 		<div className="min-w-0 min-h-0 flex flex-col gap-1">
 			<span className={LABEL}>Focus</span>
-			<span data-testid="focus-timer" className="text-[28px] font-semibold leading-none tabular-nums">
+			<span data-testid="focus-timer" aria-live="off" className="text-[28px] font-semibold leading-none tabular-nums">
 				{formatTimer(seconds)}
 			</span>
 			<div className="mt-auto flex items-center gap-2">
@@ -352,7 +356,11 @@ function FocusTile() {
 					type="button"
 					data-testid="focus-toggle"
 					aria-label={running ? "Pause focus timer" : "Start focus timer"}
-					onClick={() => setRunning((value) => !value)}
+					onClick={() => {
+						if (running) { setRunning(false); return; }
+						deadlineRef.current = Date.now() + seconds * 1000;
+						setRunning(true);
+					}}
 					className={`${GHOST} w-auto min-w-[24px] px-1 text-[10px] font-semibold`}
 				>
 					{running ? "Pause" : "Start"}
@@ -360,7 +368,7 @@ function FocusTile() {
 				<button
 					type="button"
 					data-testid="focus-reset"
-					onClick={() => { setRunning(false); setSeconds(FOCUS_START); }}
+					onClick={() => { setRunning(false); deadlineRef.current = 0; setSeconds(FOCUS_START); }}
 					className="text-[11px] text-muted-foreground cursor-pointer hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
 				>
 					Reset
@@ -390,6 +398,13 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 	const editingRef = useRef(false);
 	editingRef.current = editing;
 	const [pickerPage, setPickerPage] = useState<PageId | null>(null);
+	const pickerRef = useRef<HTMLDivElement | null>(null);
+	const pickerTriggerRef = useRef<HTMLButtonElement | null>(null);
+	/** One close path so focus always returns to the trigger that opened it. */
+	const closePicker = useCallback(() => {
+		setPickerPage(null);
+		pickerTriggerRef.current?.focus();
+	}, []);
 	const [previewSizes, setPreviewSizes] = useState<Partial<Record<WidgetId, WidgetSize>>>({});
 	const [ghost, setGhost] = useState<{ id: WidgetId; x: number; y: number } | null>(null);
 	const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
@@ -507,6 +522,7 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 	const goTo = useCallback((next: number): void => {
 		const target = clampPage(next);
 		if (!pageAllowed(target)) return;
+		if (target !== pageRef.current) closePicker();
 		clearPending(); // a new command supersedes any scroll still in flight
 		if (target !== pageRef.current) {
 			pendingRef.current = target;
@@ -516,7 +532,7 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 		pageRef.current = target;
 		commitPage(target);
 		scrollToPage(target, true);
-	}, [clearPending, commitPage, finishScroll, pageAllowed, scrollToPage]);
+	}, [clearPending, closePicker, commitPage, finishScroll, pageAllowed, scrollToPage]);
 
 	const clearDrag = useCallback((swallow: boolean): void => {
 		dragRef.current = null;
@@ -820,21 +836,36 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 	useEffect(() => {
 		if (!editing && !pickerPage) return;
 		const onKey = (event: KeyboardEvent): void => {
-			if (event.key !== "Escape") return;
-			if (tileDragRef.current) { cancelTileDrag(); return; }
+			if (event.key !== "Escape" || event.defaultPrevented) return;
+			// A surfaced layer owns this Escape first; never act on the same key.
+			if (tileDragRef.current) { event.preventDefault(); cancelTileDrag(); return; }
 			const resize = resizeRef.current;
 			if (resize) {
+				event.preventDefault();
 				resizeRef.current = null;
 				releasePointerCapture(resize);
 				clearPreview(resize.id);
 				return;
 			}
-			if (pickerPage) { setPickerPage(null); return; }
+			if (pickerPage) { event.preventDefault(); event.stopPropagation(); closePicker(); return; }
 			exitEdit();
 		};
 		window.addEventListener("keydown", onKey);
 		return () => window.removeEventListener("keydown", onKey);
-	}, [cancelTileDrag, clearPreview, editing, exitEdit, pickerPage]);
+	}, [cancelTileDrag, clearPreview, closePicker, editing, exitEdit, pickerPage]);
+
+	// The picker is a dialog: a pointer press anywhere outside it closes it.
+	useEffect(() => {
+		if (!pickerPage) return;
+		const onPointerDown = (event: PointerEvent) => {
+			const target = event.target as Node | null;
+			if (target && pickerRef.current?.contains(target)) return;
+			if (target && pickerTriggerRef.current?.contains(target)) return;
+			closePicker();
+		};
+		window.addEventListener("pointerdown", onPointerDown, true);
+		return () => window.removeEventListener("pointerdown", onPointerDown, true);
+	}, [closePicker, pickerPage]);
 
 	useEffect(() => () => {
 		if (pendingTimeoutRef.current !== null) window.clearTimeout(pendingTimeoutRef.current);
@@ -986,7 +1017,7 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 	const pickWidget = (id: WidgetId): void => {
 		if (!pickerPage) return;
 		dispatch({ type: "toggle", id, page: pickerPage });
-		setPickerPage(null);
+		closePicker();
 		setPageState(pickerPage === "more" ? 1 : 0, false);
 	};
 
@@ -1277,9 +1308,12 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 							{layout.pages[tilePage].map((id) => renderTile(id, tilePage))}
 							{editing && (
 								<button
+									ref={pickerPage === tilePage ? pickerTriggerRef : undefined}
 									type="button"
 									data-testid={tilePage === "study" ? "widget-add-study" : "widget-add-more"}
 									data-widget-add=""
+									aria-haspopup="dialog"
+									aria-expanded={pickerPage === tilePage}
 									className={styles.addTile ?? ""}
 									onClick={() => { cancelLongPress(false); setPickerPage(tilePage); }}
 								>
@@ -1299,7 +1333,7 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 			</div>
 
 			{pickerPage && (
-				<div data-testid="widget-picker" role="dialog" aria-label="Add a widget" className={styles.picker ?? ""}>
+				<div ref={pickerRef} data-testid="widget-picker" role="dialog" aria-modal="true" aria-label="Add a widget" className={styles.picker ?? ""}>
 					<div className="flex items-center justify-between gap-2">
 						<span className={LABEL}>Add widget</span>
 						<button
@@ -1307,7 +1341,7 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 							data-testid="widget-picker-close"
 							aria-label="Close widget picker"
 							className={`${GHOST} ${styles.pickerClose ?? ""}`}
-							onClick={() => setPickerPage(null)}
+							onClick={closePicker}
 						>
 							×
 						</button>
@@ -1315,10 +1349,11 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 					{hiddenWidgets.length === 0 ? (
 						<p className="min-w-0 text-[11px] text-muted-foreground">Every widget is already on your rail.</p>
 					) : (
-						hiddenWidgets.map((meta) => (
+						hiddenWidgets.map((meta, index) => (
 							<button
 								key={meta.id}
 								type="button"
+								autoFocus={index === 0}
 								data-testid={`widget-pick-${meta.id}`}
 								className={styles.pickerCard ?? ""}
 								onClick={() => pickWidget(meta.id)}

@@ -200,7 +200,9 @@ export function DinoWidget() {
 		vy: 0,
 		held: false,
 		paused: false,
-		visible: false,
+		// Without IntersectionObserver there is no visibility callback, so the
+		// game must assume it is visible or input would do nothing forever.
+		visible: typeof IntersectionObserver === "undefined",
 		tabHidden: typeof document !== "undefined" && document.hidden,
 		reduced: false,
 		distance: 0,
@@ -212,6 +214,7 @@ export function DinoWidget() {
 	const [mode, setMode] = useState<Mode>("idle");
 	const [score, setScore] = useState(0);
 	const [best, setBest] = useState(0);
+	const [reduced, setReduced] = useState(false);
 
 	const bestRef = useRef(0);
 	bestRef.current = best;
@@ -284,11 +287,13 @@ export function DinoWidget() {
 	const sync = useCallback((): void => {
 		const state = game.current;
 		const alive = state.mode === "running" && !state.paused;
+		const nav = typeof navigator === "undefined" ? null : navigator as Navigator & { deviceMemory?: number };
+		const lowPower = !!nav && ((nav.hardwareConcurrency ?? 8) <= 2 || (nav.deviceMemory ?? 8) <= 2);
 		const animate = alive && shouldAnimate({
 			visible: state.visible,
 			tabHidden: state.tabHidden,
 			reducedMotion: state.reduced,
-			lowPower: false,
+			lowPower,
 		});
 		if (animate) {
 			if (!raf.current) {
@@ -370,6 +375,8 @@ export function DinoWidget() {
 
 	const jump = useCallback((): void => {
 		const state = game.current;
+		// Reduced motion has no animation loop; never show a frozen "running" game.
+		if (state.reduced) return;
 		if (state.mode === "idle" || state.mode === "over") {
 			state.mode = "running";
 			const buffer = canvas.current;
@@ -403,13 +410,19 @@ export function DinoWidget() {
 		const media = typeof window !== "undefined" && typeof window.matchMedia === "function"
 			? window.matchMedia("(prefers-reduced-motion: reduce)")
 			: null;
-		const onMotion = (): void => { state.reduced = !!media?.matches; sync(); };
+		const onMotion = (): void => {
+			state.reduced = !!media?.matches;
+			setReduced(state.reduced);
+			if (state.reduced) setMode("idle");
+			sync();
+		};
 		const onVisibility = (): void => { state.tabHidden = document.hidden; sync(); };
 		const onFocus = (): void => { state.paused = false; sync(); };
 		const onBlur = (): void => { state.paused = true; state.held = false; sync(); };
 		const onEnter = (): void => { state.paused = false; sync(); };
 		const onLeave = (): void => { state.paused = true; state.held = false; sync(); };
 		state.reduced = !!media?.matches;
+		setReduced(state.reduced);
 		state.tabHidden = typeof document !== "undefined" && document.hidden;
 
 		const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => { resize(); sync(); });
@@ -450,22 +463,28 @@ export function DinoWidget() {
 
 	const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
 		if (event.key !== " " && event.key !== "Spacebar" && event.key !== "ArrowUp") return;
+		// Modified combinations belong to their own shortcuts, not the game.
+		if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
 		// The game only responds when it itself owns focus, never from a nested input.
 		if (event.target !== event.currentTarget) return;
 		if (typeof document !== "undefined" && document.activeElement !== host.current) return;
 		event.preventDefault();
+		event.stopPropagation(); // never let arrow keys flip the rail's page
+		if (event.repeat) return;
 		game.current.held = true;
 		jump();
 	};
 
 	const onKeyUp = (event: React.KeyboardEvent<HTMLDivElement>): void => {
 		if (event.key !== " " && event.key !== "Spacebar" && event.key !== "ArrowUp") return;
+		event.stopPropagation();
 		game.current.held = false;
 	};
 
 	const onPointerDown = (event: React.PointerEvent<HTMLDivElement>): void => {
 		// A tap must not also start the rail's page drag or long press.
 		event.stopPropagation();
+		if (event.button !== 0) return;
 		game.current.held = true;
 		game.current.paused = false;
 		jump();
@@ -473,19 +492,21 @@ export function DinoWidget() {
 
 	const onPointerUp = (): void => { game.current.held = false; };
 
-	const label = mode === "over" ? "GAME OVER" : mode === "idle" ? "SPACE OR TAP TO START" : "";
+	const label = reduced ? "MOTION REDUCED"
+		: mode === "over" ? "GAME OVER"
+			: mode === "idle" ? "SPACE OR TAP TO START" : "";
 
 	return (
 		<div
 			ref={host}
 			tabIndex={0}
 			role="button"
-			aria-label="Dino game"
+			aria-label="Dino game — Space or Arrow Up to jump, tap to start"
 			onKeyDown={onKeyDown}
 			onKeyUp={onKeyUp}
 			onPointerDown={onPointerDown}
 			onPointerUp={onPointerUp}
-			className="absolute inset-0 min-w-0 min-h-0 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+			className="absolute inset-0 min-w-0 min-h-0 cursor-pointer overflow-hidden focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
 		>
 			<canvas ref={canvas} aria-hidden="true" className={`${styles.dinoCanvas ?? ""} absolute inset-0 block size-full`} />
 			<div className="pointer-events-none absolute right-2 top-2 flex flex-col items-end gap-0.5 text-right">
