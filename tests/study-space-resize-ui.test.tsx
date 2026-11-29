@@ -113,6 +113,46 @@ async function renderStrip(state: StudySpaceState) {
 	};
 }
 
+function keyEvent(key: string): Event {
+	const event = new dom.window.Event("keydown", { bubbles: true, cancelable: true });
+	Object.defineProperty(event, "key", { value: key });
+	return event;
+}
+
+it("column separators are keyboard-operable and expose their current width", async () => {
+	const base = emptyStudySpace();
+	const state: StudySpaceState = {
+		...base,
+		columns: [{ id: "col-1", width: "full", split: 0.5, pxWidth: 400,
+			groups: [{ id: "g-1", tabIds: ["a"], activeTabId: "a" }] }],
+		tiles: { a: tile("a") },
+		focusedTileId: "a",
+	};
+	const { actions, unmount } = await renderStrip(state);
+	try {
+		const right = dom.document.querySelector<HTMLElement>('[data-testid="column-resize-col-1"]')!;
+		const left = dom.document.querySelector<HTMLElement>('[data-testid="column-resize-left-col-1"]')!;
+		for (const handle of [right, left]) {
+			assert.equal(handle.getAttribute("tabindex"), "0", "the separator is in the tab order");
+			assert.equal(handle.getAttribute("aria-valuenow"), "400", "its current width is exposed");
+		}
+		await act(async () => {
+			right.dispatchEvent(keyEvent("ArrowRight"));
+			right.dispatchEvent(keyEvent("ArrowLeft"));
+		});
+		const widths = actions.filter((a): a is Extract<StudySpaceAction, { type: "setColumnPxWidth" }> =>
+			a.type === "setColumnPxWidth");
+		assert.deepEqual(widths.map((a) => a.width), [410, 390]);
+
+		await act(async () => { left.dispatchEvent(keyEvent("ArrowLeft")); });
+		const afterLeft = actions.filter((a): a is Extract<StudySpaceAction, { type: "setColumnPxWidth" }> =>
+			a.type === "setColumnPxWidth");
+		assert.equal(afterLeft.at(-1)?.width, 410, "the left handle grows toward the left");
+	} finally {
+		await unmount();
+	}
+});
+
 it("dragging a column's right-edge handle dispatches an exact, clamped px width", async () => {
 	const base = emptyStudySpace(); // one empty col-1 column
 	// A tile must exist anywhere in the map for the strip to render columns at

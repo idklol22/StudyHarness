@@ -5,7 +5,7 @@
  * arrives as a prop; the connected StudySpace owns persistence and fetching.
  * Subject folders come from the pure helpers in `@/src/core`.
  */
-import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
 	ChevronDownIcon,
 	ChevronRightIcon,
@@ -148,6 +148,16 @@ export function FilesPanel({ library, state, onOpenFile, onOpenChat, notes, user
 	const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
 		drag.current = null;
 		if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+	};
+
+	/** The panel divider is a real separator: Arrow keys resize it by 10px,
+	 *  clamped to the same limits as the pointer gesture. */
+	const onResizeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+		if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+		event.preventDefault();
+		event.stopPropagation();
+		const delta = event.key === "ArrowRight" ? 10 : -10;
+		state.onResize(Math.max(FILES_MIN_WIDTH, Math.min(FILES_MAX_WIDTH, state.width + delta)));
 	};
 
 	if (state.collapsed) {
@@ -333,10 +343,15 @@ export function FilesPanel({ library, state, onOpenFile, onOpenChat, notes, user
 				role="separator"
 				aria-orientation="vertical"
 				aria-label="Resize files panel"
+				aria-valuemin={FILES_MIN_WIDTH}
+				aria-valuemax={FILES_MAX_WIDTH}
+				aria-valuenow={state.width}
+				tabIndex={0}
 				onPointerDown={onPointerDown}
 				onPointerMove={onPointerMove}
 				onPointerUp={onPointerUp}
 				onPointerCancel={onPointerUp}
+				onKeyDown={onResizeKeyDown}
 				onDoubleClick={state.onResetWidth}
 			/>
 		</aside>

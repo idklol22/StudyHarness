@@ -114,6 +114,9 @@ interface ColumnResizeGesture {
 /** Arrow keys on a stacked-window divider trade 10px per press — fine enough
  * to nudge a window, coarse enough to reach any height in a few presses. */
 const SPLIT_KEY_STEP = 10;
+/** Same step for the vertical column separators (keyboard equivalent of the
+ *  exact-pixel pointer resize). */
+const COLUMN_KEY_STEP = 10;
 
 const hasPointerCapture = (target: EventTarget | null, pointerId: number): boolean =>
 	Boolean(target && typeof (target as Element).hasPointerCapture === "function"
@@ -437,6 +440,28 @@ function RowStrip({
 	// 02-T141 — the resolved widths are the single source of truth for CSS:
 	// they fill this row's strip exactly (or scroll at the 240px floor).
 	const filledWidths = fillStripWidths(columns, stripWidth, 12);
+
+	/** ArrowLeft/Right on a column separator nudge its width by 10px. The
+	 *  reducer clamps at the 240px floor, so this matches the pointer gesture
+	 *  without needing to trade pixels with a neighbour. */
+	const onColumnResizeKeyDown = (
+		event: ReactKeyboardEvent<HTMLDivElement>, column: Column, index: number, side: "left" | "right",
+	) => {
+		const grow = side === "right" ? "ArrowRight" : "ArrowLeft";
+		const shrink = side === "right" ? "ArrowLeft" : "ArrowRight";
+		if (event.key !== grow && event.key !== shrink) return;
+		event.preventDefault();
+		event.stopPropagation();
+		const current = typeof column.pxWidth === "number" && Number.isFinite(column.pxWidth)
+			? column.pxWidth : (filledWidths[index] ?? COLUMN_MIN_WIDTH);
+		onDispatch({ type: "setColumnPxWidth", columnId: column.id, width: current + (event.key === grow ? COLUMN_KEY_STEP : -COLUMN_KEY_STEP) });
+	};
+
+	const columnNow = (column: Column, index: number): number => Math.round(
+		typeof column.pxWidth === "number" && Number.isFinite(column.pxWidth)
+			? column.pxWidth : (filledWidths[index] ?? COLUMN_MIN_WIDTH),
+	);
+
 	// With up to three stacked groups at 240px each the content is taller than
 	// a ~280px grid row. The strip owns that overflow vertically (see `.strip`),
 	// so every window stays reachable while horizontal paging still works here.
@@ -589,10 +614,14 @@ function RowStrip({
 								role="separator"
 								aria-orientation="vertical"
 								aria-label={`Resize column ${column.id} from its left edge`}
+								aria-valuemin={COLUMN_MIN_WIDTH}
+								aria-valuenow={columnNow(column, index)}
+								tabIndex={0}
 								onPointerDown={(event) => onColumnResizeDown(event, column, index, "left")}
 								onPointerMove={onColumnResizeMove}
 								onPointerUp={onColumnResizeUp}
 								onPointerCancel={onColumnResizeUp}
+								onKeyDown={(event) => onColumnResizeKeyDown(event, column, index, "left")}
 							/>
 							<div
 								className={styles.columnResizeHandle}
@@ -601,10 +630,14 @@ function RowStrip({
 								role="separator"
 								aria-orientation="vertical"
 								aria-label={`Resize column ${column.id}`}
+								aria-valuemin={COLUMN_MIN_WIDTH}
+								aria-valuenow={columnNow(column, index)}
+								tabIndex={0}
 								onPointerDown={(event) => onColumnResizeDown(event, column, index, "right")}
 								onPointerMove={onColumnResizeMove}
 								onPointerUp={onColumnResizeUp}
 								onPointerCancel={onColumnResizeUp}
+								onKeyDown={(event) => onColumnResizeKeyDown(event, column, index, "right")}
 							/>
 						</section>
 					);

@@ -498,8 +498,14 @@
 }
 
 .columnResizeHandle:hover::after,
-.columnResizeHandle:active::after {
+.columnResizeHandle:active::after,
+.columnResizeHandle:focus-visible::after {
 	background: var(--color-accent);
+}
+
+.columnResizeHandle:focus-visible {
+	outline: 2px solid var(--color-ring);
+	outline-offset: -2px;
 }
 
 /* Left-edge mirror of the handle above: same 5px hit strip and accent
@@ -533,6 +539,11 @@
 	background: var(--color-border);
 	cursor: row-resize;
 	touch-action: none;
+}
+
+.splitDivider:focus-visible {
+	outline: 2px solid var(--color-ring);
+	outline-offset: -2px;
 }
 
 /* 1px visual line centred inside the 6px hit area. */
@@ -1467,8 +1478,14 @@
 }
 
 .dividerPanel:hover,
-.dividerPanel:active {
+.dividerPanel:active,
+.dividerPanel:focus-visible {
 	background: var(--color-border-strong);
+}
+
+.dividerPanel:focus-visible {
+	outline: 2px solid var(--color-ring);
+	outline-offset: -2px;
 }
 
 /* ---- Narrow: the panel overlays the tile strip instead of splitting it ---- */
