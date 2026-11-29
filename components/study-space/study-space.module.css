@@ -1490,12 +1490,14 @@
 
 /* ---- Narrow: the panel overlays the tile strip instead of splitting it ---- */
 @media (max-width: 719px) {
+	/* A lifted pane paints at z-index 20 (set inline by the strip). The rail
+	   must stay above it so expanding Files never leaves it covered. */
 	.expanded {
 		position: absolute;
 		top: 0;
 		bottom: 0;
 		left: 0;
-		z-index: 20;
+		z-index: 30;
 		width: min(var(--files-width, 280px), 85vw);
 		max-width: none;
 	}
@@ -1505,7 +1507,7 @@
 		top: 0;
 		bottom: 0;
 		left: 0;
-		z-index: 20;
+		z-index: 30;
 	}
 
 	.dividerPanel {
