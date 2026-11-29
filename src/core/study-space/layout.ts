@@ -283,7 +283,7 @@ export type StudySpaceAction =
 	/** FIX C — put the saved pre-quarter layout back (no-op without a snapshot). */
 	| { type: "restoreQuarter" }
 	/** Set the focused pane's scale exactly (`tabbed` clears the pane view). */
-	| { type: "setPaneScale"; mode: PaneScale }
+	| { type: "setPaneScale"; mode: PaneScale; anchor?: PaneAnchor }
 	| { type: "resizePane"; direction: "left" | "right" | "up" | "down" }
 	/** Cycle tabbed → quarter → half → full → tabbed (delta -1 walks back). */
 	| { type: "cyclePaneScale"; delta: -1 | 1 }
@@ -1459,6 +1459,9 @@ function reduce(state: StudySpaceState, action: StudySpaceAction): StudySpaceSta
 		case "setPaneScale": {
 			if (!PANE_SCALE_CYCLE.includes(action.mode)) return state;
 			const next = paneForScale(state, action.mode);
+			if (next && action.anchor && paneAnchorsForScale(action.mode).includes(action.anchor)) {
+				next.anchor = action.anchor;
+			}
 			if (next === null) {
 				if (!state.pane) return state;
 				return { ...state, pane: null };

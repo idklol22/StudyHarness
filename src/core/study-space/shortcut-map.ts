@@ -101,7 +101,7 @@ export function resolveWorkspaceShortcut(
 		case "scale-up":
 			return def.arg ? { type: "resizePane", direction: def.arg as "left" | "right" | "up" | "down" } : null;
 		case "quarter":
-			return def.arg ? { type: "setPaneScale", mode: "quarter" } : null;
+			return def.arg ? { type: "setPaneScale", mode: "quarter", anchor: def.arg as "top-left" | "top-right" | "bottom-left" | "bottom-right" } : null;
 		case "fullscreen": return id ? { type: "setFullscreen", id } : null;
 		case "overview": return { type: "setOverview", open: true };
 		case "new-chat": case "new-note": return null; // async shell flow
