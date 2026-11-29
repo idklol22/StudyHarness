@@ -22,7 +22,7 @@ import type { PaneScale } from "./layout.ts";
 
 export type WorkspaceIntent =
 	| "merge" | "split" | "prev-tab" | "next-tab"
-	| "move" | "unstack" | "scale-up" | "quarter" | "fullscreen"
+	| "move" | "unstack" | "scale-up" | "quarter" | "restore" | "fullscreen"
 	| "overview" | "new-chat" | "new-note" | "close";
 
 export interface ShortcutContext {
@@ -54,6 +54,7 @@ export const WORKSPACE_SHORTCUTS: readonly ShortcutDef[] = [
 	{ id: "ws-move-up", binding: "mod+alt+arrowup", intent: "move", arg: "up" },
 	{ id: "ws-move-down", binding: "mod+alt+arrowdown", intent: "move", arg: "down" },
 	{ id: "ws-unstack-right", binding: "alt+shift+arrowright", intent: "unstack" },
+	{ id: "ws-restore-layout", binding: "alt+shift+q", intent: "restore" },
 	{ id: "ws-quarter-1", binding: "mod+alt+1", intent: "quarter", arg: "top-left" },
 	{ id: "ws-quarter-2", binding: "mod+alt+2", intent: "quarter", arg: "top-right" },
 	{ id: "ws-quarter-3", binding: "mod+alt+3", intent: "quarter", arg: "bottom-left" },
@@ -76,6 +77,8 @@ export function resolveWorkspaceShortcut(
 	facts: {
 		focusedId: string | null;
 		nearestId?: string | null;
+		/** Current real quarter of the focused tile, if it is quartered. */
+		quarter?: "tl" | "tr" | "bl" | "br" | null;
 	},
 ): StudySpaceAction | null {
 	const def = WORKSPACE_SHORTCUTS.find((entry) => entry.binding === binding);
@@ -91,8 +94,14 @@ export function resolveWorkspaceShortcut(
 		case "next-tab": return id ? { type: "moveFocus", direction: 1 } : null;
 		case "move": {
 			if (!id) return null;
-			if (context.scale === "quarter" || context.scale === "half") {
-				return { type: "movePane", direction: def.arg === "left" || def.arg === "up" ? -1 : 1 };
+			// A real quarter is tiled into the layout: arrows move it between
+			// quarters, never lift it into a floating overlay.
+			if (facts.quarter) {
+				const row = facts.quarter[0] === "t" ? "t" : "b";
+				const side = facts.quarter[1] === "l" ? "l" : "r";
+				const nextSide = def.arg === "left" ? "l" : def.arg === "right" ? "r" : side;
+				const nextRow = def.arg === "up" ? "t" : def.arg === "down" ? "b" : row;
+				return { type: "setQuarter", id, quadrant: `${nextRow}${nextSide}` as "tl" | "tr" | "bl" | "br" };
 			}
 			if (def.arg === "left" || def.arg === "right") {
 				return { type: "swapWithNeighbour", id, direction: def.arg === "left" ? -1 : 1 };
@@ -103,8 +112,15 @@ export function resolveWorkspaceShortcut(
 			return id ? { type: "unstackToSide", id } : null;
 		case "scale-up":
 			return def.arg ? { type: "resizePane", direction: def.arg as "left" | "right" | "up" | "down" } : null;
-		case "quarter":
-			return def.arg ? { type: "setPaneScale", mode: "quarter", anchor: def.arg as "top-left" | "top-right" | "bottom-left" | "bottom-right" } : null;
+		case "quarter": {
+			// Real tile: rearrange the document into a half-width column and a
+			// top/bottom group, with a snapshot for restore. Not an overlay.
+			const quadrant = def.arg === "top-left" ? "tl" : def.arg === "top-right" ? "tr"
+				: def.arg === "bottom-left" ? "bl" : def.arg === "bottom-right" ? "br" : null;
+			return id && quadrant ? { type: "setQuarter", id, quadrant } : null;
+		}
+		case "restore":
+			return { type: "restoreQuarter" };
 		case "fullscreen": return id ? { type: "setFullscreen", id } : null;
 		case "overview": return { type: "setOverview", open: true };
 		case "new-chat": case "new-note": return null; // async shell flow

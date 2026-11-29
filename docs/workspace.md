@@ -37,9 +37,12 @@ OS-level meta key is involved.
 
 ## Scaling and position
 
-- **Ctrl+Alt+1 / 2 / 3 / 4** place the focused window in the top-left,
-  top-right, bottom-left or bottom-right quarter.
-- **Ctrl+Alt+Arrows** move a quartered/half pane to the adjacent quarter/edge.
+- **Ctrl+Alt+1 / 2 / 3 / 4** tile the focused window into the top-left,
+  top-right, bottom-left or bottom-right quarter of the real layout. It does
+  not float a pane over the existing windows — other quarters remain tiled and
+  can be quartered and moved too.
+- **Ctrl+Alt+Arrows** move a quartered window to the adjacent quarter.
+- **Alt+Shift+Q** restores the layout from before quartering.
 - **Ctrl+Shift+Arrows** grow one step: quarter → half → full. The arrow picks
   the side the grown pane hugs. It does nothing while the window is tabbed.
 - **Ctrl+Alt+F** toggles fullscreen; **Esc** exits it.

@@ -181,6 +181,7 @@ function resolveCanonicalShortcut(event: KeyboardEvent, grid: StudySpaceState): 
 	}, {
 		focusedId,
 		nearestId: merge && "ontoId" in merge ? merge.ontoId : null,
+		quarter: focusedId && grid.quarter?.tileId === focusedId ? grid.quarter.quadrant : null,
 	});
 }
 

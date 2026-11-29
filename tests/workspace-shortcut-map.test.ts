@@ -86,12 +86,11 @@ describe("canonical shortcut map", () => {
 		}
 	});
 
-	it("move chords become pane moves in quarter and half", () => {
-		for (const scale of ["quarter", "half"] as const) {
-			for (const def of WORKSPACE_SHORTCUTS.filter((d) => d.intent === "move")) {
-				const action = resolveWorkspaceShortcut(def.binding, { scale, focused: true, typing: false }, facts);
-				assert.equal(action?.type, "movePane");
-			}
+	it("move chords move a real quarter to the adjacent quarter", () => {
+		const withQuarter = { ...facts, quarter: "tl" as const };
+		for (const def of WORKSPACE_SHORTCUTS.filter((d) => d.intent === "move")) {
+			const action = resolveWorkspaceShortcut(def.binding, { scale: "quarter", focused: true, typing: false }, withQuarter);
+			assert.equal(action?.type, "setQuarter");
 		}
 	});
 
@@ -106,5 +105,23 @@ describe("canonical shortcut map", () => {
 		const quarters = WORKSPACE_SHORTCUTS.filter((d) => d.intent === "quarter");
 		assert.equal(quarters.length, 4);
 		assert.deepEqual(quarters.map((d) => d.arg), ["top-left", "top-right", "bottom-left", "bottom-right"]);
+	});
+
+	it("quarter presets tile the document instead of floating an overlay", () => {
+		const action = resolveWorkspaceShortcut("mod+alt+1", { scale: "tabbed", focused: true, typing: false }, facts);
+		assert.deepEqual(action, { type: "setQuarter", id: "a", quadrant: "tl" });
+	});
+
+	it("arrows move a real quarter to the adjacent quarter", () => {
+		const withQuarter = { ...facts, quarter: "tl" as const };
+		assert.deepEqual(resolveWorkspaceShortcut("mod+alt+arrowright", { scale: "quarter", focused: true, typing: false }, withQuarter),
+			{ type: "setQuarter", id: "a", quadrant: "tr" });
+		assert.deepEqual(resolveWorkspaceShortcut("mod+alt+arrowdown", { scale: "quarter", focused: true, typing: false }, withQuarter),
+			{ type: "setQuarter", id: "a", quadrant: "bl" });
+	});
+
+	it("restore returns the pre-quarter layout", () => {
+		assert.deepEqual(resolveWorkspaceShortcut("alt+shift+q", { scale: "quarter", focused: true, typing: false }, { ...facts, quarter: "tl" }),
+			{ type: "restoreQuarter" });
 	});
 });

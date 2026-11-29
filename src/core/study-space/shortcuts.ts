@@ -347,6 +347,7 @@ export function centeredFloatRect(view: FloatRect, size: { width: number; height
 export type StudySpaceShortcutId =
 	| "ws-merge-nearest"
 	| "ws-move-left" | "ws-move-right" | "ws-move-up" | "ws-move-down" | "ws-unstack-right"
+	| "ws-restore-layout"
 	| "ws-grow-left" | "ws-grow-right" | "ws-grow-up" | "ws-grow-down"
 	| "ws-join-left" | "ws-join-right" | "ws-split-out"
 	| "ws-stack-above" | "ws-stack-below"
@@ -410,6 +411,7 @@ export const STUDY_SPACE_SHORTCUTS: readonly StudySpaceShortcutDef[] = [
 	{ id: "ws-quarter-2", binding: "mod+alt+2", label: "Top-right quarter", description: "Move the window to the top-right quarter.", group: "Tiling", claim: true, diagram: { before: ONE, after: QUARTER(1, 0) } },
 	{ id: "ws-quarter-3", binding: "mod+alt+3", label: "Bottom-left quarter", description: "Move the window to the bottom-left quarter.", group: "Tiling", claim: true, diagram: { before: ONE, after: QUARTER(0, 1) } },
 	{ id: "ws-quarter-4", binding: "mod+alt+4", label: "Bottom-right quarter", description: "Move the window to the bottom-right quarter.", group: "Tiling", claim: true, diagram: { before: ONE, after: QUARTER(1, 1) } },
+	{ id: "ws-restore-layout", binding: "alt+shift+q", label: "Restore layout before quarter", description: "Put the layout back the way it was before quartering.", group: "Tiling", claim: true, diagram: { before: QUARTER(0, 0), after: ONE } },
 	{ id: "ws-quarter-left", binding: "mod+alt+arrowleft", label: "Move left / swap window", description: "Swap with the window on the left; moves a quartered pane left instead.", group: "Tiling", claim: true, diagram: { before: QUARTER(1, 0), after: QUARTER(0, 0) } },
 	{ id: "ws-quarter-right", binding: "mod+alt+arrowright", label: "Move right / swap window", description: "Swap with the window on the right; moves a quartered pane right instead.", group: "Tiling", claim: true, diagram: { before: QUARTER(0, 0), after: QUARTER(1, 0) } },
 	{ id: "ws-quarter-up", binding: "mod+alt+shift+pageup", label: "Quarter up", description: "Move a quartered window up; the up arrow stacks instead.", group: "Tiling", claim: true, diagram: { before: QUARTER(0, 1), after: QUARTER(0, 0) } },
@@ -655,6 +657,7 @@ export function cheatSheetWorkspaceRows(
 		"ws-move-up": "Move up",
 		"ws-move-down": "Move down",
 		"ws-unstack-right": "Move stacked windows side by side",
+		"ws-restore-layout": "Restore layout before quarter",
 		"ws-quarter-1": "Top-left quarter",
 		"ws-quarter-2": "Top-right quarter",
 		"ws-quarter-3": "Bottom-left quarter",

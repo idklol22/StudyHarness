@@ -18,7 +18,8 @@ reliably: Ctrl/⌘, Alt, Shift and the arrow keys. No OS-level meta key is bound
 | Toggle fullscreen | **Ctrl+Alt+F** |
 | Merge focused into nearest (group/tab) | **Alt+M** |
 | Split focused tab out | **Alt+Shift+S** |
-| Quarter presets (TL/TR/BL/BR) | **Ctrl+Alt+1..4** |
+| Quarter presets — real tiled quarters | **Ctrl+Alt+1..4** |
+| Restore layout before quartering | **Alt+Shift+Q** |
 | Close focused window | **Ctrl+Alt+W** |
 | Searchable shortcut cheat sheet | **?** |
 
