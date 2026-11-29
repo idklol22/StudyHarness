@@ -4,6 +4,28 @@
 either modifier on every platform. Press **?** outside a text field for the
 in-app cheat sheet. See [Getting started](getting-started.md) for setup.
 
+## Workspace / tiling (Hyprland-style semantics)
+
+The app mirrors the *meaning* of common Hyprland keybinds but keeps modifiers the
+browser and Electron can reliably own — the OS steals most `Super` chords before
+a web app sees them.
+
+| Hyprland | In-app | Action |
+|---|---|---|
+| Super + Arrows | Arrows | Change focus between windows |
+| Super + Ctrl + Arrows | **Ctrl+Alt+Arrows** | Move/swap the active window |
+| Super + Shift + Arrows | **Ctrl+Shift+Arrows** | Resize (quarter → half → full) |
+| Super + Shift + F | **Ctrl+Alt+F** | Toggle fullscreen |
+| Super + G | **Alt+M** | Merge focused into nearest (group/tab) |
+| Super + Shift + I | **Alt+Shift+S** | Split focused tab out |
+| Super + [0-9] | **Ctrl+Alt+1..4** | Quarter presets (TL/TR/BL/BR) |
+| Super + Q | **Ctrl+Alt+W** | Close focused window |
+| Super + Shift + K | **?** | Searchable shortcut cheat sheet |
+
+`Ctrl+Alt+Left/Right` swaps with the neighbouring column one step per press;
+`Ctrl+Alt+Up/Down` moves within the column (and at the edge into the adjacent
+column). A pane must be quartered or half for `Ctrl+Shift+Arrows` to resize it.
+
 ## Default key map
 
 | Action | Binding |

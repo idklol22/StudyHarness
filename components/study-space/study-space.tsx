@@ -268,6 +268,20 @@ export function handleWorkflowKeyDown(
 	if (claimRegistryWorkspaceShortcut(event)) return;
 	const key = typeof event.key === "string" ? event.key.toLowerCase() : "";
 	const mod = event.ctrlKey || event.metaKey;
+	// Hyprland-style: plain arrows move focus between windows, as long as the
+	// event did not originate inside a tile that owns arrow keys (PDF/chat).
+	if (current.zoom === "grid" && !mod && !event.altKey && !event.shiftKey
+		&& !(event.target as Element | null)?.closest("[data-tile-id], [data-tile-scroll]")) {
+		const focusKey = gridKeyFor(key, false);
+		if (focusKey) {
+			event.preventDefault();
+			event.stopPropagation();
+			dispatch({ type: "grid", action: focusKey.axis === "row"
+				? { type: "moveFocusRow", direction: focusKey.direction }
+				: { type: "moveFocus", direction: focusKey.direction } });
+			return;
+		}
+	}
 	if (current.zoom === "overview" && !mod && !event.altKey && !event.shiftKey) {
 		const overviewKey = gridKeyFor(key, false);
 		if (overviewKey) {
@@ -386,6 +400,18 @@ export function handleStudySpaceKeyDown(
 	if (move) { event.preventDefault(); event.stopPropagation(); dispatch(move); return; }
 	const mod = event.ctrlKey || event.metaKey;
 	const key = event.key.toLowerCase();
+	if (!current.overviewOpen && !mod && !event.altKey && !event.shiftKey
+		&& !(event.target as Element | null)?.closest("[data-tile-id], [data-tile-scroll]")) {
+		const focusKey = gridKeyFor(key, false);
+		if (focusKey) {
+			event.preventDefault();
+			event.stopPropagation();
+			dispatch(focusKey.axis === "row"
+				? { type: "moveFocusRow", direction: focusKey.direction }
+				: { type: "moveFocus", direction: focusKey.direction });
+			return;
+		}
+	}
 	// The study space CLAIMS its own tiling chords in capture phase, so the
 	// global registry never sees them. Legacy bindings elsewhere stay intact.
 	const shortcutId = studySpaceShortcutForBinding(eventBinding(event));
