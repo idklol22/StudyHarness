@@ -107,8 +107,11 @@ export function AudioPlayer({ src, name, durationSec, transcript, wide = false, 
 		if (typeof window === "undefined") return;
 		const el = audio.current;
 		if (!el || typeof el.play !== "function") return;
+		// The same button is Pause while playing: play() alone could never stop it.
+		if (!el.paused) { el.pause(); setPlaying(false); return; }
 		const played = el.play();
 		if (played && typeof played.then === "function") void played.then(() => setPlaying(true)).catch(() => setPlaying(false));
+		else setPlaying(true);
 	}, []);
 
 	const seek = useCallback((to: number) => {
@@ -193,6 +196,7 @@ export function AudioPlayer({ src, name, durationSec, transcript, wide = false, 
 				}}
 				onTimeUpdate={(event) => setTime(event.currentTarget.currentTime)}
 				onEnded={() => setPlaying(false)}
+				onPause={() => setPlaying(false)}
 			>
 				<source src={src} />
 			</audio>
