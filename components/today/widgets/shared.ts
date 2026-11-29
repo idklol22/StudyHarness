@@ -61,11 +61,15 @@ export type AnimatedCanvas = {
 	canAnimate: boolean;
 };
 
-const lowPowerNow = (): boolean => {
-	if (typeof navigator === "undefined") return false;
-	const nav = navigator as Navigator & { deviceMemory?: number };
+/** Pure hardware gate, shared with the dino game so a tile can never start a
+ *  loop it refuses to animate (a frozen "running" state). */
+export function isLowPower(nav: { hardwareConcurrency?: number; deviceMemory?: number } | null | undefined): boolean {
+	if (!nav) return false;
 	return (nav.hardwareConcurrency ?? 8) <= 2 || (nav.deviceMemory ?? 8) <= 2;
-};
+}
+
+const lowPowerNow = (): boolean =>
+	isLowPower(typeof navigator === "undefined" ? null : navigator as Navigator & { deviceMemory?: number });
 
 export function useAnimatedCanvas(
 	hostRef: RefObject<HTMLElement | null>,
