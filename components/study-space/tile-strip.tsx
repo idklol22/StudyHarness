@@ -659,16 +659,17 @@ export function TileStrip(props: TileStripProps) {
 							// OWN strip instead of inheriting row 0's 280px squeeze.
 							stripWidth={index === 0 ? props.stripWidth : undefined}
 						/>
-						<button
-							type="button"
-							className={styles.removeRowButton}
-							aria-label={`Remove row ${index + 1}`}
-							title={`Remove row ${index + 1}`}
-							disabled={rows.length === 1 || hasTiles}
-							onClick={() => onDispatch({ type: "removeRow", rowId: row.id })}
-						>
-							×
-						</button>
+						{rows.length > 1 && !hasTiles && (
+							<button
+								type="button"
+								className={styles.removeRowButton}
+								aria-label={`Remove row ${index + 1}`}
+								title={`Remove row ${index + 1}`}
+								onClick={() => onDispatch({ type: "removeRow", rowId: row.id })}
+							>
+								×
+							</button>
+						)}
 					</div>
 				);
 			})}

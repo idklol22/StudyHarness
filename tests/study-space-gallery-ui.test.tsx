@@ -50,6 +50,7 @@ Object.assign(globalThis, {
 	HTMLElement: win.HTMLElement,
 	Node: win.Node,
 	Event: win.Event,
+	CustomEvent: win.CustomEvent,
 	IS_REACT_ACT_ENVIRONMENT: true,
 });
 
@@ -96,6 +97,22 @@ function ShellHarness({ onAction }: { onAction: (action: StudySpaceAction) => vo
 }
 
 describe("T158 — shortcut gallery UI (linkedom)", () => {
+	it("claims Ctrl+Alt+N in capture and emits the new-chat workspace event", () => {
+		let seen = "";
+		const eventName = "lh:kbd-ws-new-chat";
+		const listener = () => { seen = eventName; };
+		window.addEventListener(eventName, listener);
+		try {
+			// Windows reports ñ for Ctrl+Alt+N; the physical KeyN code resolves it.
+			const event = keyEvent({ key: "ñ", code: "KeyN", ctrlKey: true, altKey: true });
+			handleStudySpaceKeyDown(event as KeyboardEvent, state, () => undefined);
+			assert.equal(seen, eventName, "the chord reaches the mounted surface");
+			assert.equal(event.defaultPrevented, true, "the chord is claimed once in capture");
+		} finally {
+			window.removeEventListener(eventName, listener);
+		}
+	});
+
 	it("renders grouped cards with keycaps and before/after diagrams", async () => {
 		const host = document.createElement("div");
 		document.body.appendChild(host);

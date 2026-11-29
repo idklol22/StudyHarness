@@ -8,6 +8,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+	actionForBinding,
 	ASK_ABOUT_EVENT,
 	blocksToMarkdown,
 	FOLLOW_UP_MAX_DEPTH,
@@ -17,6 +18,7 @@ import {
 	gridKeyFor,
 	kbdEventForAction,
 	KEYBOARD_ACTIONS,
+	isTypingSafeWorkspaceBinding,
 	makeTileId,
 	FALLBACK_STRIP_WIDTH,
 	nearestChatTile,
@@ -162,6 +164,24 @@ function handlePaneScaleKeyDown(
 	return true;
 }
 
+/**
+ * FIX SHORTCUTS — claim regular workspace registry chords in the capture layer.
+ * They used to rely solely on the global bubble dispatcher; a surfaced layer or
+ * another capture handler could stop the event and the chord silently died.
+ * Claiming here routes through the same window-event seam the mounted surface
+ * already listens to, so the action is applied exactly once.
+ */
+function claimRegistryWorkspaceShortcut(event: KeyboardEvent): boolean {
+	const binding = eventBinding(event);
+	const action = actionForBinding(binding);
+	if (!action?.startsWith("ws-")) return false;
+	if (isTypingTarget(event.target) && !isTypingSafeWorkspaceBinding(binding, action)) return false;
+	event.preventDefault();
+	event.stopPropagation();
+	window.dispatchEvent(new CustomEvent(kbdEventForAction(action)));
+	return true;
+}
+
 /** The one capture-phase keyboard handler for the v2 root state. */
 export function handleWorkflowKeyDown(
 	event: KeyboardEvent,
@@ -207,6 +227,7 @@ export function handleWorkflowKeyDown(
 		}
 		return;
 	}
+	if (claimRegistryWorkspaceShortcut(event)) return;
 	const key = typeof event.key === "string" ? event.key.toLowerCase() : "";
 	const mod = event.ctrlKey || event.metaKey;
 	if (current.zoom === "overview" && !mod && !event.altKey && !event.shiftKey) {
@@ -329,6 +350,7 @@ export function handleStudySpaceKeyDown(
 		}
 		return;
 	}
+	if (claimRegistryWorkspaceShortcut(event)) return;
 	// While the overview is open, plain arrows walk cards, Enter zooms in and
 	// Delete closes the focused tile. These stay in this ONE capture listener.
 	if (current.overviewOpen && !mod && !event.altKey) {

@@ -118,7 +118,7 @@ function rectOf(el: Element, left: number, top: number, right: number, bottom: n
 }
 
 describe("01-T156 UI: 2D grid of row strips", () => {
-	it("renders one strip per row and a gutter button for each", async () => {
+	it("renders one strip per row and hides the remove button while rows hold tiles", async () => {
 		const view = await render(twoRows());
 		try {
 			assert.equal(dom.document.querySelectorAll('[data-testid="study-grid"]').length, 1);
@@ -126,9 +126,7 @@ describe("01-T156 UI: 2D grid of row strips", () => {
 			assert.deepEqual(strips.map((s) => s.dataset.rowId), ["row-1", "row-2"]);
 			assert.equal(strips[0]!.getAttribute("data-testid"), "study-strip");
 			assert.equal(strips[1]!.getAttribute("data-testid"), "study-strip-row-2");
-			const buttons = [...dom.document.querySelectorAll<HTMLElement>('button[aria-label^="Remove row"]')];
-			assert.equal(buttons.length, 2);
-			assert.ok(buttons.every((b) => b.hasAttribute("disabled")));
+			assert.equal(dom.document.querySelectorAll('button[aria-label^="Remove row"]').length, 0);
 		} finally { await view.unmount(); }
 	});
 
