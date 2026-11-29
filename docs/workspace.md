@@ -18,21 +18,21 @@ stacked windows; each window holds tabs.
 - **Close** the focused window with **Ctrl+Alt+W**. An unsaved note gets an
   in-app name + subject dialog first.
 
-These mirror common Hyprland keybind meanings; the modifiers differ because the
-OS intercepts most `Super` chords before a browser or Electron app sees them.
-`Super` means the Windows key on Windows/Linux and Command (⌘) on macOS.
+The app uses only modifiers a browser/Electron app can receive reliably:
+Ctrl/⌘, Alt, Shift and the arrow keys. The table shows the app bindings — no
+OS-level meta key is involved.
 
-| Hyprland | In-app | Meaning |
-|---|---|---|
-| Super + Arrows | Arrows | Change focus |
-| Super + Ctrl + Arrows | Ctrl+Alt+Arrows | Move/swap active window |
-| Super + Shift + Arrows | Ctrl+Shift+Arrows | Resize (quarter → half → full) |
-| Super + Shift + F | Ctrl+Alt+F | Toggle fullscreen |
-| Super + G | Alt+M | Merge into nearest |
-| Super + Shift + I | Alt+Shift+S | Split tab out |
-| Super + [0-9] | Ctrl+Alt+1..4 | Quarter presets |
-| Super + Q | Ctrl+Alt+W | Close window |
-| Super + Shift + K | ? | Shortcut cheat sheet |
+| What you want to do | Binding |
+|---|---|
+| Change focus | Arrows |
+| Move/swap the active window | Ctrl+Alt+Arrows |
+| Resize (quarter → half → full) | Ctrl+Shift+Arrows |
+| Toggle fullscreen | Ctrl+Alt+F |
+| Merge into nearest (make a tab) | Alt+M |
+| Split tab out | Alt+Shift+S |
+| Quarter presets | Ctrl+Alt+1..4 |
+| Close window | Ctrl+Alt+W |
+| Shortcut cheat sheet | ? |
 
 ## Scaling and position
 
