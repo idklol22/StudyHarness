@@ -5,6 +5,7 @@ import {
 	absorbEmptyColumns,
 	FALLBACK_STRIP_WIDTH,
 	fillStripWidths,
+	widthFromFreePointer,
 	widthFromLeftPointer,
 	widthFromPointer,
 } from "../src/core/study-space/fill.ts";
@@ -79,17 +80,18 @@ describe("fillStripWidths", () => {
 		assert.deepEqual(fillStripWidths([col("a", ["1"])], 800, 12), [800]);
 	});
 
-	it("grows under-filled columns proportionally by pxWidth across three columns", () => {
-		// targets 300/300/300 + 2*12 gaps = 936 < 1200; grow by ratio 1:1:1.
+	it("respects dragged pxWidths exactly instead of growing to fill the strip", () => {
+		// FIX QRESIZE: once a divider has been dragged, pxWidth is authoritative.
 		const widths = fillStripWidths([
 			col("a", ["1"], { pxWidth: 300 }),
 			col("b", ["2"], { pxWidth: 300 }),
 			col("c", ["3"], { pxWidth: 300 }),
 		], 1200);
-		assert.equal(widths.reduce((sum, w) => sum + w, 0) + 12 * 2, 1200);
-		assert.deepEqual(widths, [392, 392, 392]);
-		// Proportion check: all three equal within a pixel.
-		assert.ok(Math.max(...widths) - Math.min(...widths) <= 1);
+		assert.deepEqual(widths, [300, 300, 300]);
+	});
+
+	it("a dragged lone column keeps its exact width", () => {
+		assert.deepEqual(fillStripWidths([col("a", ["1"], { pxWidth: 500 })], 1200), [500]);
 	});
 
 	it("grows preset columns by their fractions when no pxWidth is set", () => {
@@ -181,6 +183,19 @@ describe("widthFromPointer", () => {
 		const result = widthFromPointer(Number.NaN, Number.NaN, Number.NaN, Number.NaN);
 		assert.ok(Number.isFinite(result.width) && result.width >= 240);
 		assert.ok(Number.isFinite(result.neighbourWidth) && result.neighbourWidth >= 240);
+	});
+});
+
+describe("widthFromFreePointer", () => {
+	it("follows the pointer with no partner to trade with", () => {
+		assert.equal(widthFromFreePointer(500, 100, 160), 560);
+		assert.equal(widthFromFreePointer(500, 100, 40), 440);
+	});
+
+	it("never drops below the 240px floor and tolerates non-finite input", () => {
+		assert.equal(widthFromFreePointer(500, 100, -1000), 240);
+		const value = widthFromFreePointer(Number.NaN, Number.NaN, Number.NaN);
+		assert.ok(Number.isFinite(value) && value >= 240);
 	});
 });
 

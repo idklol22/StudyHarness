@@ -7,7 +7,7 @@
  * All layout decisions stay in the parent strip; this component only reports
  * pointer events and asks for the reducer actions it needs.
  */
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type MouseEvent as ReactMouseEvent } from "react";
 import {
 	FileTextIcon,
 	GripVerticalIcon,
@@ -208,7 +208,7 @@ function TabButton({
 	);
 }
 
-export function TileWindow({
+function TileWindowImpl({
 	tile, focused, floating, subject, library, tabs, activeTabId, groupId,
 	onSetActiveTab, onCloseTab, onTabDockOn,
 	onWorkspaceTabDown, onWorkspaceWindowDown, nativeDrag,
@@ -245,13 +245,19 @@ export function TileWindow({
 
 	const Icon = kindIcon(tile.kind);
 	const Body = tileComponent(tile.kind);
-	const bodyProps: TileComponentProps = {
+	// PERF — stable props for the renderer: a shell re-render (focus, resize,
+	// files query) no longer forces every tile body to rebuild its closures.
+	const setStateForTile = useCallback(
+		(partial: Record<string, unknown>) => onSetState(tile.id, partial),
+		[onSetState, tile.id],
+	);
+	const bodyProps = useMemo<TileComponentProps>(() => ({
 		tile,
 		focused,
-		setState: (partial) => onSetState(tile.id, partial),
+		setState: setStateForTile,
 		openTile: onOpenTile,
 		...(subject ? { subject } : {}),
-	};
+	}), [tile, focused, setStateForTile, onOpenTile, subject]);
 
 	const runMenu = (item: TileMenuItem) => {
 		setMenuOpen(false);
@@ -410,3 +416,5 @@ export function TileWindow({
 		</article>
 	);
 }
+
+export const TileWindow = memo(TileWindowImpl);

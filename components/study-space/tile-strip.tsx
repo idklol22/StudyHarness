@@ -28,6 +28,7 @@ import {
 	rowsOf,
 	scrollLeftForDrag,
 	stackBelowPreviousAction,
+	widthFromFreePointer,
 	widthFromLeftPointer,
 	widthFromPointer,
 	type Column,
@@ -386,13 +387,21 @@ function RowStrip({
 		if (!gesture || gesture.pointerId !== event.pointerId || !(event.buttons & 1)) return;
 		event.stopPropagation();
 		if (gesture.side === "right") {
+			if (!gesture.neighbourId) {
+				// FIX QRESIZE — the last column has no partner: it follows the
+				// pointer with only the 240px floor, instead of pair-trade maths
+				// with a fabricated 0-width neighbour (which snapped the width).
+				onDispatch({
+					type: "setColumnPxWidth", columnId: gesture.columnId,
+					width: widthFromFreePointer(gesture.startPx, gesture.startX, event.clientX),
+				});
+				return;
+			}
 			const { width, neighbourWidth } = widthFromPointer(
 				gesture.startPx, gesture.startX, event.clientX, gesture.neighbourStartPx,
 			);
 			onDispatch({ type: "setColumnPxWidth", columnId: gesture.columnId, width });
-			if (gesture.neighbourId) {
-				onDispatch({ type: "setColumnPxWidth", columnId: gesture.neighbourId, width: neighbourWidth });
-			}
+			onDispatch({ type: "setColumnPxWidth", columnId: gesture.neighbourId, width: neighbourWidth });
 			return;
 		}
 		if (gesture.neighbourId) {
@@ -405,12 +414,9 @@ function RowStrip({
 		} else {
 			// The first column has no neighbour to trade with: only the floor
 			// applies, so dragging left widens it and lets the strip scroll.
-			const origin = Number.isFinite(gesture.startX) ? gesture.startX : 0;
-			const pointer = Number.isFinite(event.clientX) ? event.clientX : origin;
-			const start = Number.isFinite(gesture.startPx) ? gesture.startPx : COLUMN_MIN_WIDTH;
 			onDispatch({
 				type: "setColumnPxWidth", columnId: gesture.columnId,
-				width: Math.max(COLUMN_MIN_WIDTH, start - (pointer - origin)),
+				width: widthFromFreePointer(gesture.startPx, event.clientX, gesture.startX),
 			});
 		}
 	};
@@ -447,7 +453,6 @@ function RowStrip({
 			data-strip-width={stripWidth}
 			data-vertical-scroll={verticalScroll ? "true" : undefined}
 			data-dnd-strip
-			style={{ "--strip-width": `${stripWidth}px` } as React.CSSProperties}
 			onScroll={dnd.remeasure}
 			onPointerDown={onBackgroundPointerDown}
 			onPointerMove={onStripPointerMove}
@@ -468,8 +473,8 @@ function RowStrip({
 							data-column-id={column.id}
 							data-dnd-column
 							data-dnd-column-index={index}
-							// fillStripWidths is authoritative: it reconciles the persisted
-							// pxWidth targets with "always fill the visible strip".
+							// fillStripWidths is authoritative: a dragged pxWidth is kept
+							// exactly; only preset widths fill the visible strip.
 							style={{ flex }}
 						>
 							{groups.map((group, groupIndex) => {

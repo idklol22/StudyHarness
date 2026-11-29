@@ -6,7 +6,7 @@
  * scrolling tile strip. All layout rules live in the pure core module; this
  * file only wires library data, browser state, persistence and shortcuts.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
 	ASK_ABOUT_EVENT,
 	blocksToMarkdown,
@@ -35,7 +35,6 @@ import {
 	studySpaceShortcutForBinding,
 	shouldClaimStudySpaceShortcut,
 	visibleContext,
-	workspaceActionForBinding,
 	writeStudySpace,
 	activeWorkflow,
 	readWorkflowState,
@@ -488,14 +487,22 @@ export function StudySpaceView({
 		};
 		window.dispatchEvent(new CustomEvent(NOTE_SAVE_REQUEST_EVENT, { detail: { tileId: id, done } }));
 	}, [grid.tiles, grid.columns, onDispatch]);
-	const api: StudySpaceApi = {
-		tiles: readingOrder(grid).map((id) => grid.tiles[id]!).filter((tile): tile is TileRef => Boolean(tile)),
+	// PERF — a stable api object identity: every useStudySpace() consumer used to
+	// re-render on ANY shell state change (focus, drag, resize, files query).
+	const orderedTiles = useMemo(
+		() => readingOrder(grid).map((id) => grid.tiles[id]!).filter((tile): tile is TileRef => Boolean(tile)),
+		[grid],
+	);
+	const focusTile = useCallback((id: string) => onDispatch({ type: "focus", id }), [onDispatch]);
+	const contextOf = useCallback(() => visibleContext(grid), [grid]);
+	const api = useMemo<StudySpaceApi>(() => ({
+		tiles: orderedTiles,
 		openTile: onOpenTile,
 		closeTile: requestCloseTile,
-		focusTile: (id) => onDispatch({ type: "focus", id }),
-		visibleContext: () => visibleContext(grid),
+		focusTile,
+		visibleContext: contextOf,
 		followUp: onFollowUp,
-	};
+	}), [orderedTiles, onOpenTile, requestCloseTile, focusTile, contextOf, onFollowUp]);
 	const stripPaneRef = useRef<HTMLDivElement | null>(null);
 	// 02-T141 — one authoritative visible-strip width, shared by the strip and
 	// the overview so their column widths (fillStripWidths) always agree.

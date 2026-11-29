@@ -6,8 +6,12 @@
  * pixel width is handed to a surviving neighbour. The remaining columns are
  * then sized so their widths plus the gaps exactly fill the visible strip —
  * an under-filled strip is grown proportionally, an overflowing one keeps
- * every column at its natural width and scrolls horizontally. Resizing never
- * shrinks a column just to make the strip fit.
+ * every column at its natural width and scrolls horizontally.
+ *
+ * FIX QRESIZE — once ANY column has an exact `pxWidth` (i.e. the learner dragged
+ * a divider), exact widths are authoritative: no column is grown or shrunk to
+ * fill the strip. This keeps a dragged window at the size it was set to; any
+ * leftover space is simply empty and the strip scrolls on overflow.
  */
 import { COLUMN_FRACTIONS, COLUMN_MIN_WIDTH, columnTileIds, type Column } from "./layout.ts";
 
@@ -130,32 +134,41 @@ export function fillStripWidths(
 	if (n === 0) return [];
 	const spacing = isFiniteNumber(gap) ? gap : 12;
 	const width = isFiniteNumber(stripWidth) ? stripWidth : FALLBACK_STRIP_WIDTH;
-	// A single column fills the visible strip; the 240px floor wins on a
-	// hypothetically tiny strip, which then scrolls.
-	if (n === 1) return [Math.max(COLUMN_MIN_WIDTH, width)];
+	const exact = columns.map((column) =>
+		isFiniteNumber(column.pxWidth) ? Math.max(COLUMN_MIN_WIDTH, column.pxWidth) : null,
+	);
+	const hasExact = exact.some((value) => value !== null);
+	// A single column fills the visible strip only while it has no dragged width.
+	if (n === 1) return [exact[0] ?? Math.max(COLUMN_MIN_WIDTH, width)];
 
 	const available = width - spacing * (n - 1);
 	const fractions = columns.map((column) => {
 		const fraction = COLUMN_FRACTIONS[column.width] ?? 1;
 		return isFiniteNumber(fraction) && fraction > 0 ? fraction : 1;
 	});
-	const exact = columns.map((column) =>
-		isFiniteNumber(column.pxWidth) ? Math.max(COLUMN_MIN_WIDTH, column.pxWidth) : null,
-	);
 	const natural = columns.map((_, index) =>
 		Math.max(COLUMN_MIN_WIDTH, exact[index] ?? available * fractions[index]!),
 	);
-	const total = natural.reduce((sum: number, value) => sum + value, 0);
+	if (hasExact) return natural;
 
-	if (total <= available + 1e-9) {
-		// Under-filled: grow every column proportionally to its persisted exact
-		// width (when set) or its preset fraction.
-		return distribute(available, columns.map((_, index) => exact[index] ?? fractions[index]!));
-	}
+	const total = natural.reduce((sum: number, value) => sum + value, 0);
+	if (total <= available + 1e-9) return distribute(available, fractions);
 
 	// Overflow: nobody gives up a pixel. Every column keeps its natural width
 	// (already floored at 240px) and the strip scrolls horizontally.
 	return natural;
+}
+
+/**
+ * FIX QRESIZE — free-edge drag: a column with no neighbour on that side simply
+ * follows the pointer, floored at 240px. There is no partner to trade with, so
+ * the pair-trade maths must NOT be used (it clamps to startWidth - 240).
+ */
+export function widthFromFreePointer(startWidth: number, startX: number, clientX: number): number {
+	const from = isFiniteNumber(startWidth) ? startWidth : COLUMN_MIN_WIDTH;
+	const origin = isFiniteNumber(startX) ? startX : 0;
+	const pointer = isFiniteNumber(clientX) ? clientX : origin;
+	return Math.max(COLUMN_MIN_WIDTH, from + (pointer - origin));
 }
 
 /**
