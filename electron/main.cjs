@@ -137,11 +137,9 @@ if (process.argv.includes("--browser-service")) {
 		app.quit();
 	} else {
 		app.on("second-instance", () => {
-			const win = BrowserWindow.getAllWindows()[0];
-			if (win) {
-				if (win.isMinimized()) win.restore();
-				win.focus();
-			}
+			// macOS may be resident with zero windows; focusOrReopenWindow
+			// always leaves a usable window for the second launch.
+			focusOrReopenWindow();
 		});
 		main();
 	}
@@ -289,6 +287,13 @@ function startServer(port) {
 		const fwd = (buf) => buf.toString().trimEnd().split("\n").forEach((l) => l && log(`server: ${l}`));
 		child.stdout.on("data", fwd);
 		child.stderr.on("data", fwd);
+		// Without an 'error' listener Node throws an uncaught exception when a
+		// spawn fails (missing/corrupt standalone bundle). Clear the slot so
+		// the readiness poll fails fast instead of spinning for 30 seconds.
+		child.on("error", (err) => {
+			log(`server process error: ${err?.message ?? err}`);
+			serverProcess = null;
+		});
 		child.on("exit", (code, signal) => {
 			log(`server exited (code=${code} signal=${signal})`);
 			serverProcess = null;
@@ -303,20 +308,38 @@ function startServer(port) {
 	});
 }
 
-/** No "ready" event exists — poll until the server answers (docs-confirmed). */
-function waitUntilUp(url, tries = 150) {
+/** No "ready" event exists — poll until the server answers (docs-confirmed).
+ *  A dead child or an application quit ends the poll immediately; a bare
+ *  timeout after 30s of futile retries is neither actionable nor quiet. */
+function waitUntilUp(url, { tries = 150, signal, serverAlive } = {}) {
 	return new Promise((resolve, reject) => {
+		let settled = false;
+		let activeRequest;
+		const finish = (error) => {
+			if (settled) return;
+			settled = true;
+			signal?.removeEventListener("abort", abort);
+			activeRequest?.destroy();
+			if (error) reject(error);
+			else resolve(true);
+		};
+		const abort = () => finish(signal.reason instanceof Error ? signal.reason : new Error("Server startup cancelled by application quit"));
 		const attempt = (n) => {
-			const req = http.get(url, (res) => {
+			if (settled) return;
+			if (signal?.aborted) return abort();
+			if (serverAlive && !serverAlive()) return finish(new Error(`server exited before answering on ${url}`));
+			activeRequest = http.get(url, (res) => {
 				res.resume();
-				resolve(res.statusCode !== undefined);
+				finish();
 			});
-			req.on("error", () => {
-				if (n <= 0) reject(new Error(`server never answered on ${url}`));
+			activeRequest.on("error", () => {
+				if (n <= 0) finish(new Error(`server never answered on ${url}`));
 				else setTimeout(() => attempt(n - 1), 200);
 			});
 		};
-		attempt(tries);
+		signal?.addEventListener("abort", abort, { once: true });
+		if (signal?.aborted) abort();
+		else attempt(tries);
 	});
 }
 
@@ -347,10 +370,46 @@ function openExternalLink(target) {
 		scheme = new URL(target).protocol;
 	} catch { /* logged below */ }
 	if (EXTERNAL_LINK_SCHEMES.has(scheme)) {
-		void shell.openExternal(target);
+		// A failed OS handler is a log line, never an unhandled rejection in
+		// the shell's console. The target stays out of the log (it can carry
+		// query-string tokens); the scheme is enough to recognize the class.
+		try {
+			Promise.resolve(shell.openExternal(target)).catch(() => log(`external link could not be opened (scheme ${scheme.slice(0, 40)})`));
+		} catch {
+			log(`external link could not be opened (scheme ${scheme.slice(0, 40)})`);
+		}
 		return;
 	}
 	log(`external link blocked (scheme ${scheme.slice(0, 40)})`);
+}
+
+/** Second launch (and any OS "open" invocation routed through second-instance)
+ *  plus every menu action must land in a usable window. macOS stays resident
+ *  after the last window closes, so there may be nothing to focus — reopen
+ *  in that case rather than silently dropping the request. */
+function focusOrReopenWindow() {
+	let win;
+	try {
+		win = BrowserWindow.getAllWindows()[0] ?? reopenWindow?.();
+	} catch {
+		win = null;
+	}
+	if (!win) return null;
+	try {
+		if (win.isMinimized()) win.restore();
+		win.focus();
+	} catch { /* window closed mid-activation */ }
+	return win;
+}
+
+/** Every mutating renderer IPC goes through this check. Preload scripts run
+ *  in IFRAMES too, so channel names alone are not a trust boundary: require
+ *  the owned window's main frame at the exact application origin. */
+function trustedDesktopSender(event, origin) {
+	try {
+		const win = BrowserWindow.fromWebContents(event.sender);
+		return !!win && trustedAppWindows.has(win) && trustedSender(event, origin, BrowserWindow);
+	} catch { return false; }
 }
 
 /** Security posture (all defaults asserted explicitly; the guards are the
@@ -627,10 +686,8 @@ function setupAutoUpdater() {
  * request until React subscribes, including when all macOS windows closed. */
 function checkForUpdatesFromMenu() {
 	try {
-		const win = BrowserWindow.getAllWindows()[0] ?? reopenWindow?.();
+		const win = focusOrReopenWindow();
 		if (win) {
-			if (win.isMinimized()) win.restore();
-			win.focus();
 			const openSettings = () => {
 				try { win.webContents.send("lh:open-settings", "general"); } catch { /* window closed */ }
 			};
@@ -644,6 +701,7 @@ function checkForUpdatesFromMenu() {
 }
 
 function zoomStep(win, dir) {
+	if (!win) return; // macOS can be resident with no window; the menu reopens one.
 	const current = win.webContents.getZoomFactor();
 	const next =
 		dir > 0
@@ -653,6 +711,7 @@ function zoomStep(win, dir) {
 }
 
 function applyZoom(win, factor) {
+	if (!win) return; // no window to zoom (menu reopen may have failed)
 	factor = Math.min(2, Math.max(0.75, factor)); // ladder clamps; ⌘0 = 1
 	win.webContents.setZoomFactor(factor);
 	win.webContents.send("lh:zoom", factor);
@@ -689,17 +748,17 @@ function installMenu() {
 				{
 					label: "Actual Size",
 					accelerator: "CommandOrControl+0",
-					click: () => applyZoom(BrowserWindow.getAllWindows()[0], 1),
+					click: () => applyZoom(focusOrReopenWindow(), 1),
 				},
 				{
 					label: "Zoom In",
 					accelerator: "CommandOrControl+Plus",
-					click: () => zoomStep(BrowserWindow.getAllWindows()[0], +1),
+					click: () => zoomStep(focusOrReopenWindow(), +1),
 				},
 				{
 					label: "Zoom Out",
 					accelerator: "CommandOrControl+-",
-					click: () => zoomStep(BrowserWindow.getAllWindows()[0], -1),
+					click: () => zoomStep(focusOrReopenWindow(), -1),
 				},
 				{ type: "separator" },
 				{ role: "togglefullscreen" },
@@ -780,9 +839,25 @@ async function main() {
 		await subscriptions.ready;
 		log(`starting server: ${serverEntry()}`);
 		log(`data dir: ${DATA_DIR()}${fs.existsSync(AUTH_FILE()) ? " · auth.json: present" : " · auth.json: ABSENT (no BYOK keys yet)"}`);
-		await startServer(new URL(url).port);
-		await waitUntilUp(url);
-		log(`server up: ${url}`);
+		// Same cancellation contract as the dev path: a quit during startup
+		// must stop the poll (and its timers), not race a late window.
+		const startup = new AbortController();
+		const cancelStartup = () => startup.abort(new Error("Startup cancelled by application quit"));
+		app.once("before-quit", cancelStartup);
+		try {
+			await startServer(new URL(url).port);
+			await waitUntilUp(url, { signal: startup.signal, serverAlive: () => serverProcess !== null });
+			if (startup.signal.aborted) return;
+			log(`server up: ${url}`);
+		} catch (error) {
+			if (!startup.signal.aborted) {
+				log(`server startup failed: ${error?.message ?? error}`);
+				app.exit(1);
+			}
+			return;
+		} finally {
+			app.removeListener("before-quit", cancelStartup);
+		}
 	} else {
 		log(`dev mode: ${devUrl} — waiting for server`);
 		const { waitForDevServer } = require("./dev-server-readiness.cjs");
@@ -807,13 +882,13 @@ async function main() {
 	// Renderer controls contain no token/URL/code operation. The separate server
 	// child is the only recipient of credential leases over inherited IPC.
 	ipcMain.handle("lh:chatgpt:control", async (event, command) => {
-		if (!trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, new URL(url).origin, BrowserWindow)) return { error: "Untrusted desktop request." };
+		if (!trustedDesktopSender(event, new URL(url).origin)) return { error: "Untrusted desktop request." };
 		if (!chatgpt || !serverProcess?.connected) return { available: false, pending: false, activeId: null, accounts: [], error: "ChatGPT sign-in requires the desktop app's private server connection. Browser-only and externally launched development servers keep API-key connections." };
 		return chatGPTControl(command, chatgpt);
 	});
 
 	ipcMain.handle("lh:subscriptions:control", async (event, command) => {
-		if (!trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, new URL(url).origin, BrowserWindow)) throw new Error("Untrusted desktop request.");
+		if (!trustedDesktopSender(event, new URL(url).origin)) throw new Error("Untrusted desktop request.");
 		if (!subscriptions || !serverProcess?.connected) {
 			if (command?.op === "status") return [];
 			throw new Error("Subscription sign-in requires the desktop app's private server connection.");
@@ -824,7 +899,7 @@ async function main() {
 	// The dev shell has no browser tabs. Only a one-use action on its own
 	// Next server may be resolved here; never accept an arbitrary external URL.
 	ipcMain.handle("lh:subscriptions:web-browser", async (event, action) => {
-		if (!devUrl || !trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, new URL(url).origin, BrowserWindow)) throw new Error("Untrusted development request.");
+		if (!devUrl || !trustedDesktopSender(event, new URL(url).origin)) throw new Error("Untrusted development request.");
 		await openWebSubscriptionBrowser(action, new URL(url).origin, { openExternal: (target) => shell.openExternal(target) });
 	});
 
@@ -836,7 +911,7 @@ async function main() {
 	// PNG data URL. No filesystem path or arbitrary source crosses the bridge;
 	// the renderer crops the frame and keeps only the chosen region.
 	ipcMain.handle("lh:capture-screen", async (event) => {
-		if (!trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, new URL(url).origin, BrowserWindow)) throw new Error("Untrusted desktop request.");
+		if (!trustedDesktopSender(event, new URL(url).origin)) throw new Error("Untrusted desktop request.");
 		const display = screen.getPrimaryDisplay();
 		const size = {
 			width: Math.max(1, Math.round(display.size.width * display.scaleFactor)),
@@ -854,11 +929,11 @@ async function main() {
 	// (Task Manager can change it behind our back), so there is no mirror in
 	// settings.json. Never touch it at boot — that is the user's OS choice.
 	ipcMain.handle("lh:login-item:get", (event) => {
-		if (!trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, new URL(url).origin, BrowserWindow)) throw new Error("Untrusted desktop request.");
+		if (!trustedDesktopSender(event, new URL(url).origin)) throw new Error("Untrusted desktop request.");
 		return process.platform === "linux" ? false : app.getLoginItemSettings().openAtLogin;
 	});
 	ipcMain.handle("lh:login-item:set", (event, enabled) => {
-		if (!trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, new URL(url).origin, BrowserWindow)) throw new Error("Untrusted desktop request.");
+		if (!trustedDesktopSender(event, new URL(url).origin)) throw new Error("Untrusted desktop request.");
 		if (typeof enabled !== "boolean") throw new Error("Invalid login-item setting.");
 		if (process.platform === "linux") return false;
 		app.setLoginItemSettings({ openAtLogin: enabled });
@@ -871,13 +946,21 @@ async function main() {
 	// interval fire after it below. setupAutoUpdater's contract: failures
 	// are log lines — this can never block boot.
 	setupAutoUpdater();
-	ipcMain.on("lh:update-install", () => installUpdateNow());
+	// Preload runs in every frame, including cross-origin iframes. Only the
+	// app window's own main frame may kill the server and quit-and-install.
+	ipcMain.on("lh:update-install", (event) => {
+		if (!trustedDesktopSender(event, new URL(url).origin)) {
+			log("update install rejected: untrusted sender");
+			return;
+		}
+		installUpdateNow();
+	});
 	ipcMain.handle("lh:update:get", (event) => {
-		if (!trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, new URL(url).origin, BrowserWindow)) throw new Error("Untrusted desktop request.");
+		if (!trustedDesktopSender(event, new URL(url).origin)) throw new Error("Untrusted desktop request.");
 		return updateState;
 	});
 	ipcMain.handle("lh:update:check", (event) => {
-		if (!trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, new URL(url).origin, BrowserWindow)) throw new Error("Untrusted desktop request.");
+		if (!trustedDesktopSender(event, new URL(url).origin)) throw new Error("Untrusted desktop request.");
 		checkForUpdates({ manual: true });
 	});
 
@@ -891,10 +974,11 @@ async function main() {
 	ipcMain.handle("lh:zoom:get", (event) => BrowserWindow.fromWebContents(event.sender)?.webContents.getZoomFactor() ?? 1);
 	// Power snapshot for a renderer that subscribed after the last push.
 	ipcMain.handle("lh:power:get", (event) => {
-		if (!trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, new URL(url).origin, BrowserWindow)) throw new Error("Untrusted desktop request.");
+		if (!trustedDesktopSender(event, new URL(url).origin)) throw new Error("Untrusted desktop request.");
 		return powerState;
 	});
 	ipcMain.on("lh:expand-window", (event) => {
+		if (!trustedDesktopSender(event, new URL(url).origin)) return;
 		const win = BrowserWindow.fromWebContents(event.sender);
 		if (!win) return;
 		const { x, y, width, height } = win.getBounds();
@@ -904,7 +988,7 @@ async function main() {
 	// The renderer reports every appearance write (and the record on load):
 	// the chrome follows without a restart.
 	ipcMain.on("lh:appearance", (event, next) => {
-		if (!trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, new URL(url).origin, BrowserWindow)) return;
+		if (!trustedDesktopSender(event, new URL(url).origin)) return;
 		appearance = normalizeAppearance(next);
 		nativeTheme.themeSource = themeSourceFor(appearance.mode);
 		for (const win of BrowserWindow.getAllWindows()) applyChrome(win);

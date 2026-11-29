@@ -44,12 +44,13 @@ it("selected custom files resolve before a renderer; missing or malformed files 
 });
 
 it("absent and corrupt records fall back; renderer reports are normalized", () => {
-	assert.deepEqual(readAppearance(data), { mode: "dark", background: "#0a0a0a" });
+	const fallback = DEFAULT_THEME.colors.background;
+	assert.deepEqual(readAppearance(data), { mode: "dark", background: fallback });
 	fs.writeFileSync(path.join(data, "settings.json"), "{");
-	assert.deepEqual(readAppearance(data), { mode: "dark", background: "#0a0a0a" });
+	assert.deepEqual(readAppearance(data), { mode: "dark", background: fallback });
 	for (const theme of [null, [], {}, { toString: null }, 123, true]) {
 		record({ theme });
-		assert.deepEqual(readAppearance(data), { mode: "dark", background: "#0a0a0a" });
+		assert.deepEqual(readAppearance(data), { mode: "dark", background: fallback });
 	}
 	assert.deepEqual(normalizeAppearance({ mode: "light", background: "#fff" }), { mode: "light", background: "#fff" });
 	assert.deepEqual(normalizeAppearance({ mode: "system", background: "white" }), { mode: "dark", background: null });

@@ -21,7 +21,11 @@ export function createElectronFixture({
 	const order: string[] = [];
 	const intervals: { callback: () => void; delay: number }[] = [];
 	const handles = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
+	/** Fire-and-forget IPC ("lh:update-install", "lh:expand-window", …) is
+	 *  registered with ipcMain.on, not handle — capture both in one fixture. */
+	const listeners = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
 	const windows: FakeWindow[] = [];
+	const exits: number[] = [];
 	const loginCalls: object[] = [];
 	const writes: string[] = [];
 	/** T24: power-state signal writes are internal, not user records — kept
@@ -68,7 +72,9 @@ export function createElectronFixture({
 		}
 		isLoadingMainFrame() { return this.loading; }
 		setWindowOpenHandler() {}
-		getZoomFactor() { return 1; }
+		zoom = 1;
+		setZoomFactor(factor: number) { this.zoom = factor; }
+		getZoomFactor() { return this.zoom; }
 	}
 	class FakeWindow extends EventEmitter {
 		webContents = new FakeWebContents();
@@ -80,8 +86,9 @@ export function createElectronFixture({
 		restore() { this.minimized = false; }
 		focus() { this.focused = true; }
 		show() {}
-		getBounds() { return { x: 0, y: 0, width: 1280, height: 800 }; }
-		setBounds() {}
+		bounds = { x: 0, y: 0, width: 1280, height: 800 };
+		getBounds() { return { ...this.bounds }; }
+		setBounds(next: Partial<typeof this.bounds>) { Object.assign(this.bounds, next); }
 		static getAllWindows() {
 			if (enumerationFails) throw new Error("window enumeration failed");
 			return windows;
@@ -96,6 +103,7 @@ export function createElectronFixture({
 		setPath: (_: string, value: string) => { userData = value; },
 		requestSingleInstanceLock: () => false,
 		quit() {},
+		exit: (code: number) => exits.push(code),
 		whenReady: async () => {},
 		getLoginItemSettings: () => ({ openAtLogin }),
 		setLoginItemSettings: (value: object) => {
@@ -111,7 +119,7 @@ export function createElectronFixture({
 			setApplicationMenu: (value: typeof menu) => { menu = value; },
 		},
 		ipcMain: {
-			on() {},
+			on: (channel: string, fn: (event: unknown, ...args: unknown[]) => unknown) => listeners.set(channel, fn),
 			handle: (channel: string, fn: (event: unknown, ...args: unknown[]) => unknown) => handles.set(channel, fn),
 		},
 		nativeTheme: { shouldUseDarkColors: true, themeSource: "system", on() {} },
@@ -152,7 +160,7 @@ export function createElectronFixture({
 	runInContext(mainSource, context, { filename: mainFile });
 	const run = (code: string) => runInContext(code, context);
 	return {
-		run, updater, windows, intervals, handles, settingsReads, order, app,
+		run, updater, windows, intervals, handles, listeners, exits, settingsReads, order, app,
 		loginCalls, writes, powerWrites, logLines, powerMonitor,
 		setSettings: (value: unknown) => { settings = JSON.stringify(value); },
 		setSettingsFailure: (value: string | Error) => { settings = value; },
@@ -164,6 +172,8 @@ export function createElectronFixture({
 			await Promise.resolve(); await Promise.resolve();
 		},
 		menuCheck: () => menu[0]!.submenu!.find(item => item.label === "Check for Updates…")!.click!(),
+		menuClick: (label: string, group = 2) => menu[group]!.submenu!.find(item => item.label === label)!.click!(),
+		fire: (channel: string, event: unknown, ...args: unknown[]) => listeners.get(channel)!(event, ...args),
 		start: async () => { await run("main()"); },
 		event: () => {
 			const sender = windows[0]!.webContents;
