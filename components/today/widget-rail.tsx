@@ -1347,6 +1347,7 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 						<button
 							type="button"
 							data-testid="widget-picker-close"
+							autoFocus={hiddenWidgets.length === 0}
 							aria-label="Close widget picker"
 							className={`${GHOST} ${styles.pickerClose ?? ""}`}
 							onClick={closePicker}

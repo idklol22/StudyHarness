@@ -101,13 +101,23 @@ export function CalendarCard({
 					const isSelected = cell.date === selected;
 					const level = cell.inMonth ? levelOf(cell.date, cell.kinds) : 0;
 					const flags = cell.kinds.filter((kind) => kind !== "task");
+					const planned = counts?.[cell.date] ?? 0;
+					// The visual cues (cream circle, ring, dots, heat shade) need a
+					// text equivalent for screen readers.
+					const description = [
+						cell.date,
+						cell.isToday ? "today" : null,
+						isSelected ? "selected" : null,
+						planned > 0 ? `${planned} planned` : null,
+						...flags,
+					].filter(Boolean).join(", ");
 					return (
 						<button
 							key={cell.date}
 							type="button"
 							data-date={cell.date}
 							data-testid={`calendar-cell-${cell.date}`}
-							aria-label={cell.date}
+							aria-label={description}
 							aria-pressed={isSelected}
 							onClick={() => onSelect(cell.date)}
 							data-level={level}
