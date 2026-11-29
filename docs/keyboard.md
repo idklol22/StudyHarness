@@ -12,7 +12,8 @@ reliably: Ctrl/⌘, Alt, Shift and the arrow keys. No OS-level meta key is bound
 | Action | Binding |
 |---|---|
 | Change focus between windows | Arrows |
-| Move/swap the active window | **Ctrl+Alt+Arrows** |
+| Move/swap whole windows (tabs stay together) | **Ctrl+Alt+Arrows** |
+| Move a vertical stack side by side | **Alt+Shift+Right** |
 | Resize (quarter → half → full) | **Ctrl+Shift+Arrows** |
 | Toggle fullscreen | **Ctrl+Alt+F** |
 | Merge focused into nearest (group/tab) | **Alt+M** |

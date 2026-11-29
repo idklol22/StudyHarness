@@ -54,19 +54,32 @@ describe("Ctrl+Alt+Arrow — context-dependent move", () => {
 });
 
 describe("swapWithNeighbour", () => {
-	it("exchanges the focused tile with the neighbour without merging tabs", () => {
-		const base = grid(["a", "b"]);
+	it("exchanges whole windows, keeping each window's tabs together", () => {
 		const state: StudySpaceState = {
-			...base,
+			...grid(["a", "b", "c"]),
 			columns: [
-				{ id: "col-1", width: "full", groups: [{ id: "g-1", tabIds: ["a"], activeTabId: "a" }], split: 0.5 },
-				{ id: "col-2", width: "full", groups: [{ id: "g-2", tabIds: ["b"], activeTabId: "b" }], split: 0.5 },
+				{ id: "col-1", width: "full", groups: [{ id: "g-1", tabIds: ["a", "b"], activeTabId: "a" }], split: 0.5 },
+				{ id: "col-2", width: "full", groups: [{ id: "g-2", tabIds: ["c"], activeTabId: "c" }], split: 0.5 },
 			],
 		};
 		const next = studySpaceReducer(state, { type: "swapWithNeighbour", id: "a", direction: 1 });
-		assert.deepEqual(next.columns[0]!.groups[0]!.tabIds, ["b"]);
-		assert.deepEqual(next.columns[1]!.groups[0]!.tabIds, ["a"]);
-		assert.equal(next.focusedTileId, "a");
+		assert.deepEqual(next.columns[0]!.groups[0]!.tabIds, ["c"], "the single window moved left");
+		assert.deepEqual(next.columns[1]!.groups[0]!.tabIds, ["a", "b"], "the tabbed window moved right intact");
+	});
+});
+
+describe("unstackToSide", () => {
+	it("turns a vertical stack into side-by-side columns", () => {
+		const state: StudySpaceState = {
+			...grid(["a", "b"]),
+			columns: [{ id: "col-1", width: "full", groups: [
+				{ id: "g-1", tabIds: ["a"], activeTabId: "a" },
+				{ id: "g-2", tabIds: ["b"], activeTabId: "b" },
+			], split: 0.5 }],
+		};
+		const next = studySpaceReducer(state, { type: "unstackToSide", id: "a" });
+		assert.equal(next.columns.length, 2);
+		assert.deepEqual(next.columns.map((column) => column.groups[0]!.tabIds), [["a"], ["b"]]);
 	});
 });
 

@@ -240,6 +240,7 @@ export type StudySpaceAction =
 	 *  neighbouring column. */
 	| { type: "moveWindow"; id: string; direction: -1 | 1 }
 	| { type: "swapWithNeighbour"; id: string; direction: -1 | 1 }
+	| { type: "unstackToSide"; id: string }
 	/** T154 — focus the active tab of the group above/below in this column. */
 	| { type: "focusStackedWindow"; id: string; direction: -1 | 1 }
 	/** T154 — persist divider-dragged pixel heights (each >= 240px). */
@@ -1003,38 +1004,59 @@ function reduce(state: StudySpaceState, action: StudySpaceAction): StudySpaceSta
 			};
 		}
 		case "swapWithNeighbour": {
-			// FIX SHORTCUTS — exchange the focused tile with the active tile of
-			// the adjacent column. Unlike joinNeighbour this never merges tabs.
+			// FIX SHORTCUTS — exchange WHOLE WINDOWS (groups with all their tabs),
+			// not individual tiles. A tabbed window stays tabbed after the swap.
 			const { id, direction } = action;
 			if (!id || !state.tiles[id] || (direction !== -1 && direction !== 1)) return state;
 			const home = groupForTile(state, id);
 			if (!home) return state;
 			const ci = state.columns.indexOf(home.column);
 			const neighbour = state.columns[ci + direction];
-			if (!neighbour) return state;
-			const target = neighbour.groups.find((group) => group.tabIds.some((tabId) => Boolean(state.tiles[tabId])));
-			if (!target) return state;
-			const targetId = target.tabIds.includes(target.activeTabId) ? target.activeTabId : target.tabIds[0]!;
-			if (targetId === id) return state;
+			if (!neighbour || neighbour.groups.length === 0) return state;
+			const gi = home.column.groups.indexOf(home.group);
+			const ti = Math.min(gi, neighbour.groups.length - 1);
+			const target = neighbour.groups[ti]!;
+			if (target.id === home.group.id) return state;
 			const columns = state.columns.map((column) => {
 				if (column.id === home.column.id) return {
 					...column,
-					groups: column.groups.map((group) => group.id !== home.group.id ? group : {
-						...group,
-						tabIds: group.tabIds.map((tabId) => tabId === id ? targetId : tabId),
-						activeTabId: group.activeTabId === id ? targetId : group.activeTabId,
-					}),
+					groups: column.groups.map((group) => group.id === home.group.id ? target : group),
 				};
 				if (column.id === neighbour.id) return {
 					...column,
-					groups: column.groups.map((group) => group.id !== target.id ? group : {
-						...group,
-						tabIds: group.tabIds.map((tabId) => tabId === targetId ? id : tabId),
-						activeTabId: group.activeTabId === targetId ? id : group.activeTabId,
-					}),
+					groups: column.groups.map((group, index) => index === ti ? home.group : group),
 				};
 				return column;
 			});
+			return { ...state, columns, focusedTileId: id, activeGroupId: target.id };
+		}
+		case "unstackToSide": {
+			// Move a vertical stack into side-by-side columns, preserving each
+			// window's tabs. The focused window stays where it is.
+			const id = action.id;
+			if (!id || !state.tiles[id]) return state;
+			const home = groupForTile(state, id);
+			if (!home || home.column.groups.length < 2) return state;
+			const ci = state.columns.indexOf(home.column);
+			const others = home.column.groups.filter((group) => group.id !== home.group.id);
+			const kept: Column = {
+				...home.column,
+				groups: [home.group],
+				...(home.column.heights ? { heights: home.column.heights.slice(0, 1) } : {}),
+			};
+			const additions: Column[] = [];
+			for (const group of others) {
+				additions.push({
+					id: nextColumnId([...state.columns, ...additions]),
+					width: "half",
+					groups: [group],
+					split: 0.5,
+					...(home.column.rowId && home.column.rowId !== BASE_ROW_ID ? { rowId: home.column.rowId } : {}),
+				});
+			}
+			const columns = [
+				...state.columns.slice(0, ci), kept, ...additions, ...state.columns.slice(ci + 1),
+			];
 			return { ...state, columns, focusedTileId: id, activeGroupId: home.group.id };
 		}
 		case "focusStackedWindow": {

@@ -346,7 +346,7 @@ export function centeredFloatRect(view: FloatRect, size: { width: number; height
 /** Ids owned by the study-space gallery (legacy ids live in `KeyAction`). */
 export type StudySpaceShortcutId =
 	| "ws-merge-nearest"
-	| "ws-move-left" | "ws-move-right" | "ws-move-up" | "ws-move-down"
+	| "ws-move-left" | "ws-move-right" | "ws-move-up" | "ws-move-down" | "ws-unstack-right"
 	| "ws-grow-left" | "ws-grow-right" | "ws-grow-up" | "ws-grow-down"
 	| "ws-join-left" | "ws-join-right" | "ws-split-out"
 	| "ws-stack-above" | "ws-stack-below"
@@ -404,6 +404,7 @@ export const STUDY_SPACE_SHORTCUTS: readonly StudySpaceShortcutDef[] = [
 	{ id: "ws-spread", binding: "mod+alt+shift+g", label: "Spread tabs out", description: "Give every tab of the focused window its own column.", group: "Windows", claim: true, diagram: { before: ONE, after: TWO_COLS } },
 	{ id: "ws-fullscreen", binding: "mod+alt+f", label: "Fullscreen window", description: "Fill the Workspace with one window; Esc exits.", group: "Windows", claim: true, diagram: { before: TWO_COLS, after: ONE } },
 	{ id: "ws-close", binding: "mod+alt+w", label: "Close window", description: "Close the focused tab.", group: "Windows", legacy: true, diagram: { before: ONE, after: [] } },
+	{ id: "ws-unstack-right", binding: "alt+shift+arrowright", label: "Move stacked windows side by side", description: "Turn a vertical stack into side-by-side windows, keeping their tabs.", group: "Windows", claim: true, diagram: { before: TWO_ROWS, after: TWO_COLS } },
 	// --- Tiling ---
 	{ id: "ws-quarter-1", binding: "mod+alt+1", label: "Top-left quarter", description: "Move the window to the top-left quarter.", group: "Tiling", claim: true, diagram: { before: ONE, after: QUARTER(0, 0) } },
 	{ id: "ws-quarter-2", binding: "mod+alt+2", label: "Top-right quarter", description: "Move the window to the top-right quarter.", group: "Tiling", claim: true, diagram: { before: ONE, after: QUARTER(1, 0) } },
@@ -653,6 +654,7 @@ export function cheatSheetWorkspaceRows(
 		"ws-move-right": "Move right / swap window",
 		"ws-move-up": "Move up",
 		"ws-move-down": "Move down",
+		"ws-unstack-right": "Move stacked windows side by side",
 		"ws-quarter-1": "Top-left quarter",
 		"ws-quarter-2": "Top-right quarter",
 		"ws-quarter-3": "Bottom-left quarter",

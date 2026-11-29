@@ -25,7 +25,8 @@ OS-level meta key is involved.
 | What you want to do | Binding |
 |---|---|
 | Change focus | Arrows |
-| Move/swap the active window | Ctrl+Alt+Arrows |
+| Move/swap whole windows (tabs stay together) | Ctrl+Alt+Arrows |
+| Move a vertical stack side by side | Alt+Shift+Right |
 | Resize (quarter → half → full) | Ctrl+Shift+Arrows |
 | Toggle fullscreen | Ctrl+Alt+F |
 | Merge into nearest (make a tab) | Alt+M |

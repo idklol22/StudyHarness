@@ -22,7 +22,7 @@ import type { PaneScale } from "./layout.ts";
 
 export type WorkspaceIntent =
 	| "merge" | "split" | "prev-tab" | "next-tab"
-	| "move" | "scale-up" | "quarter" | "fullscreen"
+	| "move" | "unstack" | "scale-up" | "quarter" | "fullscreen"
 	| "overview" | "new-chat" | "new-note" | "close";
 
 export interface ShortcutContext {
@@ -53,6 +53,7 @@ export const WORKSPACE_SHORTCUTS: readonly ShortcutDef[] = [
 	{ id: "ws-move-right", binding: "mod+alt+arrowright", intent: "move", arg: "right" },
 	{ id: "ws-move-up", binding: "mod+alt+arrowup", intent: "move", arg: "up" },
 	{ id: "ws-move-down", binding: "mod+alt+arrowdown", intent: "move", arg: "down" },
+	{ id: "ws-unstack-right", binding: "alt+shift+arrowright", intent: "unstack" },
 	{ id: "ws-quarter-1", binding: "mod+alt+1", intent: "quarter", arg: "top-left" },
 	{ id: "ws-quarter-2", binding: "mod+alt+2", intent: "quarter", arg: "top-right" },
 	{ id: "ws-quarter-3", binding: "mod+alt+3", intent: "quarter", arg: "bottom-left" },
@@ -98,6 +99,8 @@ export function resolveWorkspaceShortcut(
 			}
 			return { type: "moveWindow", id, direction: def.arg === "up" ? -1 : 1 };
 		}
+		case "unstack":
+			return id ? { type: "unstackToSide", id } : null;
 		case "scale-up":
 			return def.arg ? { type: "resizePane", direction: def.arg as "left" | "right" | "up" | "down" } : null;
 		case "quarter":
