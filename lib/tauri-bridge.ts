@@ -64,7 +64,10 @@ export type LhBridge = NonNullable<Window["lh"]>;
 /**
  * The Rust command contract (agent T1, branch tauri-port). Every name follows
  * the `lh_<command>` convention; keep this table in sync with src-tauri.
- * Only `setAppearance` and `setOpenAtLogin` carry arguments (see below).
+ * Argument names mirror the Rust signatures exactly:
+ *   lh_set_appearance(appearance: { mode, background })
+ *   lh_set_open_at_login(enabled: boolean)
+ *   lh_open_subscription_browser(action: string)
  */
 export const LH_COMMANDS = Object.freeze({
 	platform: "lh_platform",
@@ -73,12 +76,13 @@ export const LH_COMMANDS = Object.freeze({
 	chooseAttachmentFolder: "lh_choose_attachment_folder",
 	captureScreen: "lh_capture_screen",
 	setAppearance: "lh_set_appearance",
-	getPowerState: "lh_get_power_state",
+	getPowerState: "lh_power_state",
 	getUpdateState: "lh_get_update_state",
 	checkForUpdates: "lh_check_for_updates",
 	installUpdate: "lh_install_update",
 	getOpenAtLogin: "lh_get_open_at_login",
 	setOpenAtLogin: "lh_set_open_at_login",
+	openSubscriptionBrowser: "lh_open_subscription_browser",
 } as const);
 
 /** Event names mirror Electron's preload channels. Tauri allows letters,
@@ -256,7 +260,7 @@ export function createLhBridge(deps: TauriBridgeDeps): LhBridge {
 		subscriptions,
 		expandWindow: () => { void invoke(LH_COMMANDS.expandWindow).catch(() => {}); },
 		setAppearance: ({ mode, background }: { mode: ThemeMode; background: string }) => {
-			void invoke(LH_COMMANDS.setAppearance, { mode, background }).catch(() => {});
+			void invoke(LH_COMMANDS.setAppearance, { appearance: { mode, background } }).catch(() => {});
 		},
 		onZoom: (cb) => subscribe<number>(LH_EVENTS.zoom, cb),
 		getZoom: () => invoke<number>(LH_COMMANDS.getZoom),
@@ -267,7 +271,7 @@ export function createLhBridge(deps: TauriBridgeDeps): LhBridge {
 		checkForUpdates: () => invoke<void>(LH_COMMANDS.checkForUpdates),
 		installUpdate: () => { void invoke(LH_COMMANDS.installUpdate).catch(() => {}); },
 		getOpenAtLogin: () => invoke<boolean>(LH_COMMANDS.getOpenAtLogin),
-		setOpenAtLogin: (on) => invoke<boolean>(LH_COMMANDS.setOpenAtLogin, { on }),
+		setOpenAtLogin: (on) => invoke<boolean>(LH_COMMANDS.setOpenAtLogin, { enabled: on }),
 		onOpenSettings: (cb) => {
 			settingsListener = cb;
 			if (pendingSection !== null) {

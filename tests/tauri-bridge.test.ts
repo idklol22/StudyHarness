@@ -127,12 +127,13 @@ describe("Tauri command + event contract", () => {
 			chooseAttachmentFolder: "lh_choose_attachment_folder",
 			captureScreen: "lh_capture_screen",
 			setAppearance: "lh_set_appearance",
-			getPowerState: "lh_get_power_state",
+			getPowerState: "lh_power_state",
 			getUpdateState: "lh_get_update_state",
 			checkForUpdates: "lh_check_for_updates",
 			installUpdate: "lh_install_update",
 			getOpenAtLogin: "lh_get_open_at_login",
 			setOpenAtLogin: "lh_set_open_at_login",
+			openSubscriptionBrowser: "lh_open_subscription_browser",
 		});
 	});
 
@@ -181,7 +182,7 @@ describe("pure bridge mapping", () => {
 		f.replies.set("lh_get_zoom", 1.5);
 		f.replies.set("lh_choose_attachment_folder", "/docs");
 		f.replies.set("lh_capture_screen", "data:image/png;base64,AA");
-		f.replies.set("lh_get_power_state", "battery");
+		f.replies.set("lh_power_state", "battery");
 		f.replies.set("lh_get_update_state", { status: "downloaded", version: "1.2.3", revision: 2 });
 		f.replies.set("lh_get_open_at_login", true);
 		f.replies.set("lh_set_open_at_login", false);
@@ -196,10 +197,10 @@ describe("pure bridge mapping", () => {
 
 		assert.deepEqual(f.calls.filter((c) => c.cmd.startsWith("lh_")).map((c) => c.cmd), [
 			"lh_get_zoom", "lh_choose_attachment_folder", "lh_capture_screen",
-			"lh_get_power_state", "lh_get_update_state", "lh_get_open_at_login",
+			"lh_power_state", "lh_get_update_state", "lh_get_open_at_login",
 			"lh_set_open_at_login",
 		]);
-		assert.deepEqual(f.calls.filter((c) => c.cmd.startsWith("lh_")).at(-1)?.args, { on: true });
+		assert.deepEqual(f.calls.filter((c) => c.cmd.startsWith("lh_")).at(-1)?.args, { enabled: true });
 	});
 
 	it("maps fire-and-forget methods without throwing when Rust is absent", async () => {
@@ -213,7 +214,7 @@ describe("pure bridge mapping", () => {
 		assert.deepEqual(commands.map((c) => c.cmd), [
 			"lh_expand_window", "lh_set_appearance", "lh_install_update", "lh_check_for_updates",
 		]);
-		assert.deepEqual(commands[1]?.args, { mode: "light", background: "#eee" });
+		assert.deepEqual(commands[1]?.args, { appearance: { mode: "light", background: "#eee" } });
 		assert.deepEqual(commands[0]?.args, undefined);
 	});
 

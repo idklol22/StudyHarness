@@ -14,7 +14,7 @@
  * SDK work is introduced by the port.
  */
 import { createWebChatGPTBridge, createWebNativeBridge } from "@/components/settings/subscription-client";
-import { installTauriBridge, resolveBrowserAction, type TauriInvoke } from "@/lib/tauri-bridge";
+import { LH_COMMANDS, installTauriBridge, resolveBrowserAction, type TauriInvoke } from "@/lib/tauri-bridge";
 
 if (typeof window !== "undefined") {
 	installTauriBridge(window, {
@@ -26,8 +26,15 @@ if (typeof window !== "undefined") {
 			const invoke = window.__TAURI_INTERNALS__?.invoke as TauriInvoke | undefined;
 			if (invoke) {
 				try {
-					// Tauri's shell plugin opens sign-in in the real OS browser;
-					// window.open is not a reliable external opener in a webview.
+					// T1's native command owns the OS-browser opener and its
+					// own strict action validation; it also carries the app
+					// origin that a bare webview URL would not know about.
+					await invoke(LH_COMMANDS.openSubscriptionBrowser, { action });
+					return;
+				} catch {
+					// Command/capability absent — fall through to the shell plugin.
+				}
+				try {
 					await invoke("plugin:shell|open", { path: url });
 					return;
 				} catch {
