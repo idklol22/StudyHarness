@@ -1,0 +1,312 @@
+/**
+ * Tauri renderer bridge — pure mapping + installer helpers.
+ *
+ * Tauri v2 injects `window.__TAURI_INTERNALS__` into every webview before any
+ * page script runs (crates/tauri/scripts/core.js): `invoke`,
+ * `transformCallback`, `unregisterCallback`. These are the very primitives
+ * `@tauri-apps/api` wraps, so the bridge needs NO npm Tauri dependency: the
+ * browser bundle stays free of a Tauri runtime and this module can be tested
+ * with plain objects (no DOM, no webview).
+ *
+ * Event listeners use the event plugin's own IPC, exactly like
+ * `@tauri-apps/api/event#listen`:
+ *   invoke('plugin:event|listen', { event, target, handler })
+ *   invoke('plugin:event|unlisten', { event, eventId })
+ * The handler receives `{ event, id, payload }`; we hand only `payload` to
+ * the app's callbacks, matching Electron's preload (`ipcRenderer.on`).
+ *
+ * Everything here is side-effect free except `installTauriBridge`, which
+ * installs `window.lh` ONLY when the Tauri global is present. Browser builds
+ * never get a bridge.
+ */
+import type { ChatGPTControlBridge, NativeSubscriptionControlBridge, PowerState, ThemeMode } from "@/src/core";
+import type { UpdateState } from "@/components/settings/update-settings.tsx";
+
+export type TauriInvoke = <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+export type TauriEventCallback<T = unknown> = (payload: T) => void;
+export type TauriListen = <T = unknown>(event: string, cb: TauriEventCallback<T>) => Promise<() => void>;
+
+export interface TauriInternalsLike {
+	invoke?: TauriInvoke;
+	transformCallback?: (callback: (event: unknown) => void, once?: boolean) => number | string;
+	unregisterCallback?: (id: number | string) => void;
+}
+
+declare global {
+	interface Window {
+		/** Tauri v2's IPC bootstrap. Absent in a plain browser and in Electron. */
+		__TAURI_INTERNALS__?: TauriInternalsLike;
+		/** Installed by the Tauri event plugin's init script. */
+		__TAURI_EVENT_PLUGIN_INTERNALS__?: {
+			unregisterListener?: (event: string, id: number) => void;
+		};
+	}
+}
+
+/** The window surface the installer needs; a plain object works in tests.
+ *  `lh`'s shape comes from the single declaration in components/sidebar.tsx —
+ *  this module never redeclares it (that would be a conflicting declaration). */
+export interface LhWindowLike {
+	__TAURI_INTERNALS__?: TauriInternalsLike;
+	__TAURI_EVENT_PLUGIN_INTERNALS__?: Window["__TAURI_EVENT_PLUGIN_INTERNALS__"];
+	lh?: Window["lh"];
+	document?: { documentElement?: { dataset?: Record<string, string | undefined> } };
+	navigator?: {
+		userAgent?: string;
+		platform?: string;
+		userAgentData?: { platform?: string };
+	};
+	location?: { origin?: string };
+}
+
+export type LhBridge = NonNullable<Window["lh"]>;
+
+/**
+ * The Rust command contract (agent T1, branch tauri-port). Every name follows
+ * the `lh_<command>` convention; keep this table in sync with src-tauri.
+ * Only `setAppearance` and `setOpenAtLogin` carry arguments (see below).
+ */
+export const LH_COMMANDS = Object.freeze({
+	platform: "lh_platform",
+	expandWindow: "lh_expand_window",
+	getZoom: "lh_get_zoom",
+	chooseAttachmentFolder: "lh_choose_attachment_folder",
+	captureScreen: "lh_capture_screen",
+	setAppearance: "lh_set_appearance",
+	getPowerState: "lh_get_power_state",
+	getUpdateState: "lh_get_update_state",
+	checkForUpdates: "lh_check_for_updates",
+	installUpdate: "lh_install_update",
+	getOpenAtLogin: "lh_get_open_at_login",
+	setOpenAtLogin: "lh_set_open_at_login",
+} as const);
+
+/** Event names mirror Electron's preload channels. Tauri allows letters,
+ *  digits, `-`, `/`, `:` and `_` in event names, so these are valid as-is.
+ *  `eventAliases()` also listens to the hyphen spelling used by the Rust
+ *  shell, so either emit convention reaches the same callback. */
+export const LH_EVENTS = Object.freeze({
+	zoom: "lh:zoom",
+	powerState: "lh:power-state",
+	updateStatus: "lh:update-status",
+	openSettings: "lh:open-settings",
+	chatgptChanged: "lh:chatgpt:changed",
+	subscriptionsChanged: "lh:subscriptions:changed",
+} as const);
+
+/**
+ * The Electron bridge uses `lh:zoom` while the Rust shell emits e.g.
+ * `lh-power-state`; Tauri accepts both spellings. Listening to both makes the
+ * front end independent of which convention the Rust side settled on.
+ */
+export function eventAliases(event: string): string[] {
+	const hyphen = event.replace(/:/g, "-");
+	return hyphen === event ? [event] : [event, hyphen];
+}
+
+/** Tauri is identified by its IPC bootstrap, never by a user-agent guess. */
+export function isTauriWindow(win: LhWindowLike | null | undefined): boolean {
+	return typeof win?.__TAURI_INTERNALS__ === "object"
+		&& typeof win.__TAURI_INTERNALS__?.invoke === "function";
+}
+
+/**
+ * `window.lh.platform` is read synchronously during React mount, while IPC is
+ * async: derive the Node-style value Electron uses from webview navigator
+ * data, then let the installer refine it from `lh_platform` when available.
+ * Pure — exported for tests.
+ */
+export function detectPlatform(nav?: LhWindowLike["navigator"]): string {
+	const raw = nav?.userAgentData?.platform || nav?.platform || "";
+	if (/mac/i.test(raw)) return "darwin";
+	if (/win/i.test(raw)) return "win32";
+	if (/linux/i.test(raw)) return "linux";
+	if (/android/i.test(raw)) return "android";
+	if (/iphone|ipad|ios/i.test(raw)) return "ios";
+	return "";
+}
+
+/**
+ * Build a Tauri `listen` from the injected webview globals. The event plugin
+ * delivers `{ event, id, payload }`; callers get just the payload, which is
+ * what every existing `window.lh?.on*` consumer expects.
+ */
+export function createTauriListen(
+	internals: TauriInternalsLike,
+	eventInternals?: Window["__TAURI_EVENT_PLUGIN_INTERNALS__"],
+): TauriListen {
+	return <T>(event: string, cb: TauriEventCallback<T>): Promise<() => void> => {
+		const invoke = internals.invoke;
+		const transform = internals.transformCallback;
+		// A webview without the primitives behaves like a browser: no events.
+		if (!invoke || !transform) return Promise.resolve(() => {});
+		return invoke<number>("plugin:event|listen", {
+			event,
+			target: { kind: "Any" },
+			handler: transform((raw: unknown) => {
+				const payload = raw !== null && typeof raw === "object" && "payload" in raw
+					? (raw as { payload: T }).payload
+					: raw as T;
+				cb(payload);
+			}),
+		}).then((eventId) => () => {
+			try { eventInternals?.unregisterListener?.(event, eventId); } catch { /* best effort */ }
+			void invoke("plugin:event|unlisten", { event, eventId }).catch(() => {});
+		});
+	};
+}
+
+/**
+ * Resolve only a same-origin, server-issued subscription sign-in action.
+ * Matches the web transport's own validation to the character; an invalid
+ * action is rejected before it can reach a shell/browser opener.
+ */
+export function resolveBrowserAction(action: string, origin: string): string | null {
+	if (!/^\/api\/subscriptions\/browser\?id=[0-9a-f-]{36}$/.test(action)) return null;
+	try {
+		return new URL(action, origin).toString();
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Tauri webviews do not expose a File's OS backing path (unlike Electron's
+ * webUtils). Return it only when the platform actually supplies one; a throw
+ * makes `pathsForFiles`/the drop zone skip that file instead of inventing a
+ * name, exactly as Electron's empty path is skipped.
+ */
+export function filePathFor(file: File): string {
+	const supplied = (file as File & { path?: unknown }).path;
+	if (typeof supplied === "string" && supplied.length > 0) return supplied;
+	throw new Error("No native file path is available for this file.");
+}
+
+export interface TauriBridgeDeps {
+	invoke: TauriInvoke;
+	listen: TauriListen;
+	/** Synchronous fallback, refined asynchronously by the installer. */
+	platform: string;
+	/** Web transports are the single subscriptions implementation in Tauri. */
+	chatgpt: ChatGPTControlBridge;
+	subscriptions: NativeSubscriptionControlBridge;
+	openSubscriptionBrowser?: (action: string) => Promise<void>;
+}
+
+/**
+ * Pure factory: every method maps to one `lh_*` command or one `lh:*` event.
+ * Fire-and-forget methods swallow IPC failures so a missing Rust command
+ * can never throw into a React effect; value-returning methods reject, which
+ * their callers already handle (`.catch` / try–catch).
+ */
+export function createLhBridge(deps: TauriBridgeDeps): LhBridge {
+	const { invoke, listen, platform } = deps;
+
+	/** Tauri listeners are registered asynchronously; a subscriber may leave
+	 *  before `listen` resolves. Unlisten immediately in that case. Both the
+	 *  colon (Electron-compatible) and hyphen (Rust) event spellings are
+	 *  registered so either `emit` reaches the callback. */
+	const subscribe = <T>(event: string, cb: (payload: T) => void): (() => void) => {
+		const offs: Array<() => void> = [];
+		let disposed = false;
+		for (const name of eventAliases(event)) {
+			void listen<T>(name, (payload) => { if (!disposed) cb(payload); }).then((fn) => {
+				offs.push(fn);
+				if (disposed) fn();
+			}).catch(() => {});
+		}
+		return () => { disposed = true; for (const off of offs) off(); };
+	};
+
+	const chatgpt: ChatGPTControlBridge = {
+		...deps.chatgpt,
+		onChange: (cb) => {
+			const offWeb = deps.chatgpt.onChange(cb);
+			const offNative = subscribe<void>(LH_EVENTS.chatgptChanged, () => cb());
+			return () => { offWeb(); offNative(); };
+		},
+	};
+	const subscriptions: NativeSubscriptionControlBridge = {
+		...deps.subscriptions,
+		onChange: (cb) => {
+			const offWeb = deps.subscriptions.onChange(cb);
+			const offNative = subscribe<void>(LH_EVENTS.subscriptionsChanged, () => cb());
+			return () => { offWeb(); offNative(); };
+		},
+	};
+
+	// Like the preload: buffer menu requests that arrive before React mounts.
+	let pendingSection: string | null = null;
+	let settingsListener: ((section: string) => void) | null = null;
+	for (const name of eventAliases(LH_EVENTS.openSettings)) {
+		void listen<string>(name, (section) => {
+			if (settingsListener) settingsListener(section);
+			else pendingSection = section;
+		}).catch(() => {});
+	}
+
+	return {
+		platform,
+		getPathForFile: filePathFor,
+		chooseAttachmentFolder: () => invoke<string | null>(LH_COMMANDS.chooseAttachmentFolder),
+		captureScreen: () => invoke<string>(LH_COMMANDS.captureScreen),
+		subscriptionTransport: "web",
+		openSubscriptionBrowser: deps.openSubscriptionBrowser,
+		chatgpt,
+		subscriptions,
+		expandWindow: () => { void invoke(LH_COMMANDS.expandWindow).catch(() => {}); },
+		setAppearance: ({ mode, background }: { mode: ThemeMode; background: string }) => {
+			void invoke(LH_COMMANDS.setAppearance, { mode, background }).catch(() => {});
+		},
+		onZoom: (cb) => subscribe<number>(LH_EVENTS.zoom, cb),
+		getZoom: () => invoke<number>(LH_COMMANDS.getZoom),
+		onPowerState: (cb) => subscribe<PowerState>(LH_EVENTS.powerState, cb),
+		getPowerState: () => invoke<PowerState>(LH_COMMANDS.getPowerState),
+		onUpdateStatus: (cb) => subscribe<UpdateState>(LH_EVENTS.updateStatus, cb),
+		getUpdateState: () => invoke<UpdateState>(LH_COMMANDS.getUpdateState),
+		checkForUpdates: () => invoke<void>(LH_COMMANDS.checkForUpdates),
+		installUpdate: () => { void invoke(LH_COMMANDS.installUpdate).catch(() => {}); },
+		getOpenAtLogin: () => invoke<boolean>(LH_COMMANDS.getOpenAtLogin),
+		setOpenAtLogin: (on) => invoke<boolean>(LH_COMMANDS.setOpenAtLogin, { on }),
+		onOpenSettings: (cb) => {
+			settingsListener = cb;
+			if (pendingSection !== null) {
+				const section = pendingSection;
+				pendingSection = null;
+				cb(section);
+			}
+			return () => { if (settingsListener === cb) settingsListener = null; };
+		},
+	};
+}
+
+/** Install once, only under Tauri. An existing bridge (Electron preload, a
+ *  test double, or a second bootstrap) is never overwritten. Returns whether
+ *  a bridge was installed. */
+export function installTauriBridge(
+	win: LhWindowLike,
+	deps: Pick<TauriBridgeDeps, "chatgpt" | "subscriptions" | "openSubscriptionBrowser">,
+): boolean {
+	if (!isTauriWindow(win) || win.lh) return false;
+	const internals = win.__TAURI_INTERNALS__!;
+	const invoke = internals.invoke!;
+	const bridge = createLhBridge({
+		invoke,
+		listen: createTauriListen(internals, win.__TAURI_EVENT_PLUGIN_INTERNALS__),
+		platform: detectPlatform(win.navigator),
+		...deps,
+	});
+	win.lh = bridge;
+
+	// `platform` is needed synchronously by the shell chrome; refine the
+	// navigator guess from Rust. A build without lh_platform just keeps it.
+	void invoke<string>(LH_COMMANDS.platform).then((fromRust) => {
+		if (typeof fromRust === "string" && fromRust.length > 0) {
+			bridge.platform = fromRust;
+			if (win.document?.documentElement?.dataset) {
+				win.document.documentElement.dataset.lhPlatform = fromRust;
+			}
+		}
+	}).catch(() => {});
+	return true;
+}
