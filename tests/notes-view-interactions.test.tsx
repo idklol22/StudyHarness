@@ -84,7 +84,7 @@ describe("notes viewer gestures", () => {
 
 	it("closes the sticky-note dialog on Escape", async () => {
 		const book = appendBlocks(emptyNotebook(), [{ type: "heading", text: "Hello" }], "t").notebook;
-		globals.fetch = async () => ({ ok: true, json: async () => ({ notebook: book, notebooks: [], notebookId: book.id }) }) as Response;
+		globals.fetch = async () => ({ ok: true, json: async () => ({ notebook: book, notebooks: [], notebookId: book.pages[0]!.id }) }) as Response;
 		mount(<ServerEventsProvider connect={() => ({ close() {}, onOpen() {}, onEvent() {} })}>
 			<NotesPanel subjectId="s1" label="Physics" />
 		</ServerEventsProvider>);
