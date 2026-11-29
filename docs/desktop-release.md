@@ -105,7 +105,7 @@ Shell, native-module, packaging/updater, or Electron changes warrant focused pla
 
 ## Updates and website notification
 
-Packaged apps check at startup and every 24 hours by default, download automatically, and install on quit or Restart. **Settings → General** provides release notes, manual checks, status, and Automatic updates. Disabling automatic checks does not cancel downloads/staged installs; manual checks still download updates. Dev builds disable the updater. Errors go to `userData/logs/main.log`; `LH_UPDATE_FEED` is a test-only generic-feed override.
+Packaged apps check at startup and every 24 hours by default, download automatically, and install on quit or Restart. **Settings → General** provides release notes, manual checks, status, and Automatic updates. Disabling automatic checks does not cancel downloads/staged installs; manual checks still download updates. Dev builds disable the updater. Only the app window's own main frame can request an install or a window resize — preload also runs in iframes, so IPC channels alone are not a trust boundary. Errors go to `userData/logs/main.log`; `LH_UPDATE_FEED` is a test-only generic-feed override. A packaged server that fails to spawn or exits before answering now ends startup quickly with a `server startup failed` log line and exit code 1, and quitting during startup cancels the readiness poll. On macOS, a second launch or native menu action with no open window reopens one instead of doing nothing.
 
 Sources: [`electron/main.cjs`](../electron/main.cjs), [`preload.cjs`](../electron/preload.cjs), [`update-settings.tsx`](../components/settings/update-settings.tsx).
 
