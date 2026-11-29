@@ -79,6 +79,8 @@ export function resolveWorkspaceShortcut(
 		nearestId?: string | null;
 		/** Current real quarter of the focused tile, if it is quartered. */
 		quarter?: "tl" | "tr" | "bl" | "br" | null;
+		/** True when the focused tile's column holds more than one stacked window. */
+		stacked?: boolean;
 	},
 ): StudySpaceAction | null {
 	const def = WORKSPACE_SHORTCUTS.find((entry) => entry.binding === binding);
@@ -104,12 +106,17 @@ export function resolveWorkspaceShortcut(
 				return { type: "setQuarter", id, quadrant: `${nextRow}${nextSide}` as "tl" | "tr" | "bl" | "br" };
 			}
 			if (def.arg === "left" || def.arg === "right") {
+				// A top/bottom stack becomes side-by-side tiling in the pressed
+				// direction; otherwise swap whole windows with the neighbour.
+				if (facts.stacked) {
+					return { type: "unstackToSide", id, direction: def.arg === "left" ? -1 : 1 };
+				}
 				return { type: "swapWithNeighbour", id, direction: def.arg === "left" ? -1 : 1 };
 			}
 			return { type: "moveWindow", id, direction: def.arg === "up" ? -1 : 1 };
 		}
 		case "unstack":
-			return id ? { type: "unstackToSide", id } : null;
+			return id ? { type: "unstackToSide", id, direction: 1 } : null;
 		case "scale-up":
 			return def.arg ? { type: "resizePane", direction: def.arg as "left" | "right" | "up" | "down" } : null;
 		case "quarter": {

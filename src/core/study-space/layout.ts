@@ -240,7 +240,7 @@ export type StudySpaceAction =
 	 *  neighbouring column. */
 	| { type: "moveWindow"; id: string; direction: -1 | 1 }
 	| { type: "swapWithNeighbour"; id: string; direction: -1 | 1 }
-	| { type: "unstackToSide"; id: string }
+	| { type: "unstackToSide"; id: string; direction?: -1 | 1 }
 	/** T154 — focus the active tab of the group above/below in this column. */
 	| { type: "focusStackedWindow"; id: string; direction: -1 | 1 }
 	/** T154 — persist divider-dragged pixel heights (each >= 240px). */
@@ -1054,9 +1054,9 @@ function reduce(state: StudySpaceState, action: StudySpaceAction): StudySpaceSta
 					...(home.column.rowId && home.column.rowId !== BASE_ROW_ID ? { rowId: home.column.rowId } : {}),
 				});
 			}
-			const columns = [
-				...state.columns.slice(0, ci), kept, ...additions, ...state.columns.slice(ci + 1),
-			];
+			const columns = action.direction === -1
+				? [...state.columns.slice(0, ci), ...additions, kept, ...state.columns.slice(ci + 1)]
+				: [...state.columns.slice(0, ci), kept, ...additions, ...state.columns.slice(ci + 1)];
 			return { ...state, columns, focusedTileId: id, activeGroupId: home.group.id };
 		}
 		case "focusStackedWindow": {

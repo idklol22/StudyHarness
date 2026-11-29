@@ -120,6 +120,14 @@ describe("canonical shortcut map", () => {
 			{ type: "setQuarter", id: "a", quadrant: "bl" });
 	});
 
+	it("a top/bottom stack unstacks sideways with Ctrl+Alt+Left/Right", () => {
+		const stacked = { ...facts, stacked: true };
+		assert.deepEqual(resolveWorkspaceShortcut("mod+alt+arrowright", { scale: "tabbed", focused: true, typing: false }, stacked),
+			{ type: "unstackToSide", id: "a", direction: 1 });
+		assert.deepEqual(resolveWorkspaceShortcut("mod+alt+arrowleft", { scale: "tabbed", focused: true, typing: false }, stacked),
+			{ type: "unstackToSide", id: "a", direction: -1 });
+	});
+
 	it("restore returns the pre-quarter layout", () => {
 		assert.deepEqual(resolveWorkspaceShortcut("alt+shift+q", { scale: "quarter", focused: true, typing: false }, { ...facts, quarter: "tl" }),
 			{ type: "restoreQuarter" });

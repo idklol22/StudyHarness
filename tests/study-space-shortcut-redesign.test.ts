@@ -69,6 +69,18 @@ describe("swapWithNeighbour", () => {
 });
 
 describe("unstackToSide", () => {
+	it("can place the unstacked windows to the left", () => {
+		const state: StudySpaceState = {
+			...grid(["a", "b"]),
+			columns: [{ id: "col-1", width: "full", groups: [
+				{ id: "g-1", tabIds: ["a"], activeTabId: "a" },
+				{ id: "g-2", tabIds: ["b"], activeTabId: "b" },
+			], split: 0.5 }],
+		};
+		const next = studySpaceReducer(state, { type: "unstackToSide", id: "a", direction: -1 });
+		assert.deepEqual(next.columns.map((column) => column.groups[0]!.tabIds), [["b"], ["a"]]);
+	});
+
 	it("turns a vertical stack into side-by-side columns", () => {
 		const state: StudySpaceState = {
 			...grid(["a", "b"]),
