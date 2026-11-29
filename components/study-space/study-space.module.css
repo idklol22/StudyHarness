@@ -852,6 +852,14 @@
 	color: var(--color-accent);
 }
 
+/* The tab-bar drop layer groups viewport-fixed children; it must never take
+   pointer events away from the gesture that is still live. */
+.dndTabbar {
+	position: fixed;
+	inset: 0;
+	pointer-events: none;
+}
+
 .dndTabbarTint {
 	position: fixed;
 	background: color-mix(in srgb, var(--color-accent) 14%, transparent);
@@ -924,6 +932,9 @@
 	pointer-events: none;
 }
 
+/* use-workspace-drag marks the source with `data-drag-source`; keep both
+   spellings so a stale caller cannot leave a full-opacity dragged tab. */
+:global([data-drag-source="tab"]),
 :global([data-dnd-source="tab"]) {
 	opacity: .4;
 }
