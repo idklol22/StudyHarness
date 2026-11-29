@@ -1,0 +1,34 @@
+[package]
+name = "learnharness"
+version = "0.6.1"
+description = "LearnHarness desktop shell (Tauri v2)"
+authors = ["Amos Blomqvist <255718537+amosblomqvist@users.noreply.github.com>"]
+license = "AGPL-3.0-only"
+repository = "https://github.com/amosblomqvist/learnharness"
+edition = "2021"
+rust-version = "1.90"
+
+[lib]
+name = "learnharness_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-shell = "2"
+tauri-plugin-deep-link = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+getrandom = "0.3"
+base64 = "0.22"
+screenshots = "0.8"
+image = "0.24"
+
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true
+panic = "abort"
