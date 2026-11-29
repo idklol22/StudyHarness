@@ -39,6 +39,7 @@ import {
 	visibleContext,
 	writeStudySpace,
 	activeWorkflow,
+	parseWorkflowState,
 	readWorkflowState,
 	workflowReducer,
 	WORKFLOW_STORAGE_KEY,
@@ -816,7 +817,10 @@ export function StudySpace() {
 
 	// 02-T148 — the root record owns every workflow; the v1 helpers stay intact
 	// inside each `grid`, including the half-width defaults and row layout.
-	const [state, setState] = useState<WorkflowState>(() => readWorkflowState());
+	// FIX HYDRATION — never read localStorage during the first render: the
+	// server has no localStorage, so a saved layout made the client HTML differ.
+	// Start from the canonical empty state and restore after mount.
+	const [state, setState] = useState<WorkflowState>(() => parseWorkflowState(null));
 	const [filter, setFilter] = useState("");
 	const [dragging, setDragging] = useState<DragDescriptor | null>(null);
 	const [pendingColumnId, setPendingColumnId] = useState<string | null>(null);
@@ -827,6 +831,12 @@ export function StudySpace() {
 	const [narrow, setNarrow] = useState(false);
 	const stateRef = useRef(state);
 	stateRef.current = state;
+	// Restore the saved layout only after hydration, never during render.
+	useEffect(() => {
+		if (typeof window === "undefined") return;
+		const saved = readWorkflowState();
+		setState((current) => saved.workflows.length ? saved : current);
+	}, []);
 	/** FIX B2 — load filed `.md` notes once for client-side search/backlinks. */
 	const [noteDocs, setNoteDocs] = useState<NoteDocument[]>([]);
 	useEffect(() => {
