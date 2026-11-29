@@ -239,6 +239,7 @@ export type StudySpaceAction =
 	/** T154 — move a whole window up/down; at the edge, split into the
 	 *  neighbouring column. */
 	| { type: "moveWindow"; id: string; direction: -1 | 1 }
+	| { type: "swapWithNeighbour"; id: string; direction: -1 | 1 }
 	/** T154 — focus the active tab of the group above/below in this column. */
 	| { type: "focusStackedWindow"; id: string; direction: -1 | 1 }
 	/** T154 — persist divider-dragged pixel heights (each >= 240px). */
@@ -1000,6 +1001,41 @@ function reduce(state: StudySpaceState, action: StudySpaceAction): StudySpaceSta
 				focusedTileId: activate,
 				activeGroupId: moved.id,
 			};
+		}
+		case "swapWithNeighbour": {
+			// FIX SHORTCUTS — exchange the focused tile with the active tile of
+			// the adjacent column. Unlike joinNeighbour this never merges tabs.
+			const { id, direction } = action;
+			if (!id || !state.tiles[id] || (direction !== -1 && direction !== 1)) return state;
+			const home = groupForTile(state, id);
+			if (!home) return state;
+			const ci = state.columns.indexOf(home.column);
+			const neighbour = state.columns[ci + direction];
+			if (!neighbour) return state;
+			const target = neighbour.groups.find((group) => group.tabIds.some((tabId) => Boolean(state.tiles[tabId])));
+			if (!target) return state;
+			const targetId = target.tabIds.includes(target.activeTabId) ? target.activeTabId : target.tabIds[0]!;
+			if (targetId === id) return state;
+			const columns = state.columns.map((column) => {
+				if (column.id === home.column.id) return {
+					...column,
+					groups: column.groups.map((group) => group.id !== home.group.id ? group : {
+						...group,
+						tabIds: group.tabIds.map((tabId) => tabId === id ? targetId : tabId),
+						activeTabId: group.activeTabId === id ? targetId : group.activeTabId,
+					}),
+				};
+				if (column.id === neighbour.id) return {
+					...column,
+					groups: column.groups.map((group) => group.id !== target.id ? group : {
+						...group,
+						tabIds: group.tabIds.map((tabId) => tabId === targetId ? id : tabId),
+						activeTabId: group.activeTabId === targetId ? id : group.activeTabId,
+					}),
+				};
+				return column;
+			});
+			return { ...state, columns, focusedTileId: id, activeGroupId: home.group.id };
 		}
 		case "focusStackedWindow": {
 			const { id, direction } = action;

@@ -602,7 +602,8 @@ export function contextMoveAction(
 	const scale = state.pane?.tileId === id ? state.pane.scale : "tabbed";
 	if (scale === "quarter" || scale === "half") return { type: "movePane", direction: axis as -1 | 1 };
 	if (key === "arrowleft" || key === "arrowright") {
-		return { type: "joinNeighbour", id, direction: axis as -1 | 1 };
+		// A pure swap: merge-into-tab has its own single shortcut (Alt+M).
+		return { type: "swapWithNeighbour", id, direction: axis as -1 | 1 };
 	}
 	return { type: "moveWindow", id, direction: axis as -1 | 1 };
 }

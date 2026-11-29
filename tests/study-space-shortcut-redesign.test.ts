@@ -37,10 +37,10 @@ describe("Alt+M — merge focused tile into the nearest one", () => {
 });
 
 describe("Ctrl+Alt+Arrow — context-dependent move", () => {
-	it("moves a tab to the neighbouring column while tabbed", () => {
+	it("swaps with the neighbouring window while tabbed — never merges", () => {
 		const state = grid(["a"]);
 		assert.deepEqual(contextMoveAction(state, key("ArrowRight", { ctrlKey: true, altKey: true })),
-			{ type: "joinNeighbour", id: "a", direction: 1 });
+			{ type: "swapWithNeighbour", id: "a", direction: 1 });
 	});
 
 	it("moves a quartered pane between quarters", () => {
@@ -50,6 +50,23 @@ describe("Ctrl+Alt+Arrow — context-dependent move", () => {
 		};
 		assert.deepEqual(contextMoveAction(state, key("ArrowRight", { ctrlKey: true, altKey: true })),
 			{ type: "movePane", direction: 1 });
+	});
+});
+
+describe("swapWithNeighbour", () => {
+	it("exchanges the focused tile with the neighbour without merging tabs", () => {
+		const base = grid(["a", "b"]);
+		const state: StudySpaceState = {
+			...base,
+			columns: [
+				{ id: "col-1", width: "full", groups: [{ id: "g-1", tabIds: ["a"], activeTabId: "a" }], split: 0.5 },
+				{ id: "col-2", width: "full", groups: [{ id: "g-2", tabIds: ["b"], activeTabId: "b" }], split: 0.5 },
+			],
+		};
+		const next = studySpaceReducer(state, { type: "swapWithNeighbour", id: "a", direction: 1 });
+		assert.deepEqual(next.columns[0]!.groups[0]!.tabIds, ["b"]);
+		assert.deepEqual(next.columns[1]!.groups[0]!.tabIds, ["a"]);
+		assert.equal(next.focusedTileId, "a");
 	});
 });
 

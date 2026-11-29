@@ -49,6 +49,8 @@ import {
 	rowForTile,
 	contextMoveAction,
 	resizePaneActionForEvent,
+	resolveWorkspaceShortcut,
+	mergeNearestAction,
 	eventBinding,
 	paneGeometry,
 	paneKeyActionFor,
@@ -167,6 +169,21 @@ function handlePaneScaleKeyDown(
 	return true;
 }
 
+/** FIX SHORTCUTS — try the one canonical map before any legacy/gallery path. */
+function resolveCanonicalShortcut(event: KeyboardEvent, grid: StudySpaceState): StudySpaceAction | null {
+	const binding = eventBinding(event);
+	const focusedId = grid.focusedTileId;
+	const merge = mergeNearestAction(grid);
+	return resolveWorkspaceShortcut(binding, {
+		scale: grid.pane?.tileId === focusedId ? grid.pane.scale : "tabbed",
+		focused: Boolean(focusedId),
+		typing: isTypingTarget(event.target),
+	}, {
+		focusedId,
+		nearestId: merge && "ontoId" in merge ? merge.ontoId : null,
+	});
+}
+
 /**
  * FIX SHORTCUTS — claim regular workspace registry chords in the capture layer.
  * They used to rely solely on the global bubble dispatcher; a surfaced layer or
@@ -208,8 +225,15 @@ export function handleWorkflowKeyDown(
 		}
 	}
 	if (handlePaneScaleKeyDown(event, (action) => dispatch({ type: "grid", action }))) return;
-	if (isTypingTarget(event.target)) return;
 	const grid = activeWorkflow(current).grid;
+	const canonical = resolveCanonicalShortcut(event, grid);
+	if (canonical && !event.repeat) {
+		event.preventDefault();
+		event.stopPropagation();
+		dispatch({ type: "grid", action: canonical });
+		return;
+	}
+	if (isTypingTarget(event.target)) return;
 	// FIX SHORTCUTS — Ctrl+Alt+Arrow moves, Ctrl+Shift+Arrow resizes. These are
 	// checked before gallery claims so the new scheme owns the chords that used
 	// to switch workflows (Ctrl+Alt+Left/Right).
@@ -348,6 +372,13 @@ export function handleStudySpaceKeyDown(
 		return;
 	}
 	if (handlePaneScaleKeyDown(event, dispatch)) return;
+	const canonical = resolveCanonicalShortcut(event, current);
+	if (canonical && !event.repeat) {
+		event.preventDefault();
+		event.stopPropagation();
+		dispatch(canonical);
+		return;
+	}
 	if (isTypingTarget(event.target)) return;
 	const resize = resizePaneActionForEvent(event);
 	if (resize) { event.preventDefault(); event.stopPropagation(); dispatch(resize); return; }

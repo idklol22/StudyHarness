@@ -203,7 +203,7 @@ describe("02-T148 UI: the v2 shell", () => {
 			stopPropagation() { stopped = true; },
 		} as unknown as KeyboardEvent;
 		shell.handleWorkflowKeyDown(event, state, (action) => { actions.push(action); });
-		assert.deepEqual(actions, [{ type: "grid", action: { type: "joinNeighbour", id: "a", direction: 1 } }]);
+		assert.deepEqual(actions, [{ type: "grid", action: { type: "swapWithNeighbour", id: "a", direction: 1 } }]);
 		assert.equal(prevented, true, "the chord is consumed");
 		assert.equal(stopped, true, "the global ws-snap registry cannot also fire");
 	});

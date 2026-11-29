@@ -12,6 +12,8 @@ export * from "./layout.ts";
 export * from "./fill.ts";
 /** T139 — pure ws-* shortcut mapping and follow-up helpers (re-exported here). */
 export * from "./shortcuts.ts";
+/** FIX SHORTCUTS — the one canonical workspace shortcut map. */
+export * from "./shortcut-map.ts";
 /** T145 — pure wiki-link parsing/resolution for the live-preview note editor. */
 export * from "./wiki-links.ts";
 /** 01-T149 — pure load/empty-overwrite guard shared by note tiles and the reader. */
