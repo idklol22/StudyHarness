@@ -344,6 +344,7 @@ export function centeredFloatRect(view: FloatRect, size: { width: number; height
 
 /** Ids owned by the study-space gallery (legacy ids live in `KeyAction`). */
 export type StudySpaceShortcutId =
+	| "ws-merge-nearest"
 	| "ws-join-left" | "ws-join-right" | "ws-split-out"
 	| "ws-stack-above" | "ws-stack-below"
 	| "ws-gather" | "ws-spread"
@@ -387,6 +388,7 @@ const QUARTER = (col: 0 | 1, row: 0 | 1): ShortcutDiagramBox[] =>
  *  conflict detection. Defaults are all distinct inside this map. */
 export const STUDY_SPACE_SHORTCUTS: readonly StudySpaceShortcutDef[] = [
 	// --- Tabs ---
+	{ id: "ws-merge-nearest", binding: "alt+m", label: "Merge into nearest", description: "Merge the focused window/tab into the nearest one behind it.", group: "Tabs", claim: true, diagram: { before: TWO_COLS, after: [box(2, 2, 96, 96)] } },
 	{ id: "ws-prev-tab", binding: "alt+bracketleft", label: "Previous tab", description: "Cycle to the tab on the left.", group: "Tabs", legacy: true, diagram: { before: [box(2, 2, 50, 96), box(52, 2, 46, 96)], after: [box(2, 2, 50, 96), box(52, 2, 46, 96)] } },
 	{ id: "ws-next-tab", binding: "alt+bracketright", label: "Next tab", description: "Cycle to the tab on the right.", group: "Tabs", legacy: true, diagram: { before: [box(2, 2, 50, 96), box(52, 2, 46, 96)], after: [box(2, 2, 50, 96), box(52, 2, 46, 96)] } },
 	{ id: "ws-join-left", binding: "mod+alt+shift+arrowleft", label: "Join tab left", description: "Move the focused tab into the window on its left.", group: "Tabs", claim: true, diagram: { before: TWO_COLS, after: [box(2, 2, 96, 96)] } },
@@ -583,6 +585,39 @@ export function paneScaleActionForEvent(
 	return paneKeyActionFor(action);
 }
 
+/* ---- FIX SHORTCUTS — context-dependent move / resize ---- */
+
+/** Ctrl+Alt+Arrow: move a quartered/half pane; otherwise move the tab/window. */
+export function contextMoveAction(
+	state: StudySpaceState,
+	event: Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">,
+): StudySpaceAction | null {
+	if (!event.altKey || !(event.ctrlKey || event.metaKey) || event.shiftKey) return null;
+	const key = typeof event.key === "string" ? event.key.toLowerCase() : "";
+	const axis = key === "arrowleft" ? -1 : key === "arrowright" ? 1
+		: key === "arrowup" ? -1 : key === "arrowdown" ? 1 : 0;
+	if (axis === 0) return null;
+	const id = state.focusedTileId;
+	if (!id || !state.tiles[id]) return null;
+	const scale = state.pane?.tileId === id ? state.pane.scale : "tabbed";
+	if (scale === "quarter" || scale === "half") return { type: "movePane", direction: axis as -1 | 1 };
+	if (key === "arrowleft" || key === "arrowright") {
+		return { type: "joinNeighbour", id, direction: axis as -1 | 1 };
+	}
+	return { type: "moveWindow", id, direction: axis as -1 | 1 };
+}
+
+/** Ctrl+Shift+Arrow: grow the focused pane one scale step (quarter → half → full). */
+export function resizePaneActionForEvent(
+	event: Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">,
+): StudySpaceAction | null {
+	if (!event.shiftKey || !(event.ctrlKey || event.metaKey) || event.altKey) return null;
+	const key = typeof event.key === "string" ? event.key.toLowerCase() : "";
+	const direction = key === "arrowleft" ? "left" : key === "arrowright" ? "right"
+		: key === "arrowup" ? "up" : key === "arrowdown" ? "down" : null;
+	return direction ? { type: "resizePane", direction } : null;
+}
+
 /* ---- FIX D — cheat-sheet merge: one chord, one row, correct label ---- */
 
 export interface CheatSheetRow {
@@ -646,6 +681,27 @@ export function shouldClaimStudySpaceShortcut(id: ShortcutId, state: StudySpaceS
 }
 
 /* ---- Pure action factories: shortcuts.ts → reducer ---- */
+
+/**
+ * FIX SHORTCUTS — merge the focused tile into the nearest tile that is not in
+ * its own group. Adjacent columns win (a real tab dock); otherwise the nearest
+ * other group in the same column is used. Never merges into itself.
+ */
+export function mergeNearestAction(state: StudySpaceState): StudySpaceAction | null {
+	const id = state.focusedTileId;
+	if (!id || !state.tiles[id]) return null;
+	const home = groupForTile(state, id);
+	if (!home) return null;
+	const order = readingOrderForShortcuts(state).filter((candidate) => candidate !== id);
+	if (order.length === 0) return null;
+	const targetId = order.find((candidate) => groupForTile(state, candidate)?.group.id !== home.group.id);
+	if (!targetId) return null;
+	const target = groupForTile(state, targetId)!;
+	const ci = state.columns.indexOf(home.column);
+	const ti = state.columns.indexOf(target.column);
+	if (ti !== ci) return { type: "joinNeighbour", id, direction: ti < ci ? -1 : 1 };
+	return { type: "joinTab", id, ontoId: targetId };
+}
 
 export function joinNeighbourAction(state: StudySpaceState, direction: -1 | 1): StudySpaceAction | null {
 	const id = state.focusedTileId;
@@ -714,6 +770,7 @@ export function studySpaceShortcutAction(
 	const def = STUDY_SPACE_SHORTCUTS.find((candidate) => candidate.id === id);
 	if (def?.claim && !shouldClaimStudySpaceShortcut(id, state)) return null;
 	switch (id) {
+		case "ws-merge-nearest": return mergeNearestAction(state);
 		case "ws-join-left": return joinNeighbourAction(state, -1);
 		case "ws-join-right": return joinNeighbourAction(state, 1);
 		case "ws-split-out": return splitOutAction(state);

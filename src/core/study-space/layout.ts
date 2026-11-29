@@ -283,6 +283,7 @@ export type StudySpaceAction =
 	| { type: "restoreQuarter" }
 	/** Set the focused pane's scale exactly (`tabbed` clears the pane view). */
 	| { type: "setPaneScale"; mode: PaneScale }
+	| { type: "resizePane"; direction: "left" | "right" | "up" | "down" }
 	/** Cycle tabbed → quarter → half → full → tabbed (delta -1 walks back). */
 	| { type: "cyclePaneScale"; delta: -1 | 1 }
 	/** Cycle the pane's anchor clockwise (direction -1 counter-clockwise). */
@@ -846,6 +847,11 @@ function reduce(state: StudySpaceState, action: StudySpaceAction): StudySpaceSta
 				tiles,
 				focusedTileId: nextFocus,
 				activeGroupId,
+				// A stale fullscreen/pane marker would swallow the next Escape and
+				// make Ctrl+Alt+F look dead after the tile was closed.
+				...(state.fullscreenTileId === action.id ? { fullscreenTileId: null } : {}),
+				...(state.pane?.tileId === action.id ? { pane: null } : {}),
+				...(state.quarter?.tileId === action.id ? { quarter: null } : {}),
 			};
 		}
 		case "resetSizes": {
@@ -1439,6 +1445,18 @@ function reduce(state: StudySpaceState, action: StudySpaceAction): StudySpaceSta
 			if (state.pane && state.pane.tileId === next.tileId
 				&& state.pane.scale === next.scale && state.pane.anchor === next.anchor) return state;
 			return { ...state, pane: next };
+		}
+		case "resizePane": {
+			// FIX SHORTCUTS — Ctrl+Shift+Arrow grows one step: quarter → half →
+			// full. The arrow direction picks which edge the grown pane hugs.
+			const pane = state.pane;
+			if (!pane || !state.tiles[pane.tileId]) return state;
+			const mode: PaneScale | null = pane.scale === "quarter" ? "half" : pane.scale === "half" ? "full" : null;
+			if (mode === null) return state;
+			const anchor: PaneAnchor = action.direction === "left" ? "left"
+				: action.direction === "right" ? "right"
+					: action.direction === "up" ? "top" : "bottom";
+			return { ...state, pane: { ...pane, scale: mode, anchor } };
 		}
 		case "movePane": {
 			// The reducer's native shape is the numeric ±1 step; the shortcut

@@ -334,13 +334,22 @@ function NoteTileSurface({ tile, setState, openTile, subject, library }: TileCom
 		const onRequest = (event: Event) => {
 			const detail = (event as CustomEvent<NoteSaveRequestDetail>).detail;
 			if (detail?.tileId && detail.tileId !== tile.id) return;
-			if (sourceRef.current) { detail?.done?.(true); return; }
+			if (sourceRef.current) {
+				// A filed note may still have a pending autosave; flush it before
+				// the tile unmounts or the last edits would be lost.
+				if (timer.current !== undefined) {
+					window.clearTimeout(timer.current);
+					timer.current = undefined;
+					void saveNow().finally(() => detail?.done?.(true));
+				} else detail?.done?.(true);
+				return;
+			}
 			closeDone.current = detail?.done;
 			void openSaveDialog();
 		};
 		window.addEventListener(NOTE_SAVE_REQUEST_EVENT, onRequest);
 		return () => window.removeEventListener(NOTE_SAVE_REQUEST_EVENT, onRequest);
-	}, [openSaveDialog, tile.id]);
+	}, [openSaveDialog, saveNow, tile.id]);
 
 	const commit = useCallback((next: string, meta?: { cleared?: boolean }) => {
 		markdownRef.current = next;

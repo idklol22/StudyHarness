@@ -505,6 +505,10 @@ export function ChatTile({ tile, focused, subject }: TileComponentProps) {
 	const chip = <ContextChip api={studySpace} subjectNames={subjectNames} />;
 	const scopeChip = <SubjectScopeChip chatId={chatId} subjects={library.subjects} subjectId={loaded?.placement?.subjectId} />;
 	const parentTitle = typeof tile.state?.parentTitle === "string" ? tile.state.parentTitle : null;
+	// FIX ASK-ABOUT — the shell stores the selected passage on the tile; hand it
+	// to Chat as the opening prompt instead of dropping it on the floor.
+	const initialPrompt = typeof tile.state?.draft === "string" && tile.state.draft.trim()
+		? tile.state.draft : undefined;
 	const header = (
 		<>
 			{parentTitle && <span className={styles.followUpChip} title={`Follow-up of ${parentTitle}`}>of {parentTitle}</span>}
@@ -556,6 +560,7 @@ export function ChatTile({ tile, focused, subject }: TileComponentProps) {
 					chatId={loaded.id}
 					title={loaded.title || tile.title}
 					initialMessages={loaded.messages}
+					initialPrompt={initialPrompt}
 					kind="teach"
 					startMode={loaded.startMode ?? loaded.placement?.startMode}
 					placement={loaded.placement}

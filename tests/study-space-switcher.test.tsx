@@ -190,9 +190,10 @@ describe("02-T148 UI: the v2 shell", () => {
 		}
 	});
 
-	it("the Ctrl+Alt capture branch switches workflow, prevents default and stops propagation", () => {
+	it("Ctrl+Alt+Arrow moves the focused tile instead of switching workflow", () => {
 		const actions: WorkflowAction[] = [];
-		const state = stateOf([["wf-1", "A", []], ["wf-2", "B", []]], "wf-1", "grid");
+		const state = stateOf([["wf-1", "A", ["a"]], ["wf-2", "B", []]], "wf-1", "grid");
+		state.workflows[0]!.grid.focusedTileId = "a";
 		let prevented = false;
 		let stopped = false;
 		const event = {
@@ -202,7 +203,7 @@ describe("02-T148 UI: the v2 shell", () => {
 			stopPropagation() { stopped = true; },
 		} as unknown as KeyboardEvent;
 		shell.handleWorkflowKeyDown(event, state, (action) => { actions.push(action); });
-		assert.deepEqual(actions, [{ type: "switchWorkflow", direction: 1 }]);
+		assert.deepEqual(actions, [{ type: "grid", action: { type: "joinNeighbour", id: "a", direction: 1 } }]);
 		assert.equal(prevented, true, "the chord is consumed");
 		assert.equal(stopped, true, "the global ws-snap registry cannot also fire");
 	});

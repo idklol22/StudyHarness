@@ -41,14 +41,16 @@ import {
 	activeWorkflow,
 	readWorkflowState,
 	workflowReducer,
-	workflowSwitchDirection,
 	WORKFLOW_STORAGE_KEY,
 	writeWorkflowState,
 	zoomStepFromPinch,
 	columnTileIds,
 	rowForTile,
+	contextMoveAction,
+	resizePaneActionForEvent,
 	eventBinding,
 	paneGeometry,
+	paneKeyActionFor,
 	paneScaleActionForEvent,
 	type AskAboutDetail,
 	type Column,
@@ -178,6 +180,8 @@ function claimRegistryWorkspaceShortcut(event: KeyboardEvent): boolean {
 	if (isTypingTarget(event.target) && !isTypingSafeWorkspaceBinding(binding, action)) return false;
 	event.preventDefault();
 	event.stopPropagation();
+	// Creation must not fire repeatedly while the key is held down.
+	if (event.repeat && (action === "ws-new-chat" || action === "ws-new-note")) return true;
 	window.dispatchEvent(new CustomEvent(kbdEventForAction(action)));
 	return true;
 }
@@ -204,22 +208,31 @@ export function handleWorkflowKeyDown(
 	}
 	if (handlePaneScaleKeyDown(event, (action) => dispatch({ type: "grid", action }))) return;
 	if (isTypingTarget(event.target)) return;
-	// Ctrl+Alt+Left/Right is owned here: stopPropagation keeps the global
-	// `ws-snap-*` binding from also firing on the same chord.
-	const direction = workflowSwitchDirection(event);
-	if (direction !== null) {
+	const grid = activeWorkflow(current).grid;
+	// FIX SHORTCUTS — Ctrl+Alt+Arrow moves, Ctrl+Shift+Arrow resizes. These are
+	// checked before gallery claims so the new scheme owns the chords that used
+	// to switch workflows (Ctrl+Alt+Left/Right).
+	const resize = resizePaneActionForEvent(event);
+	if (resize) {
 		event.preventDefault();
 		event.stopPropagation();
-		dispatch({ type: "switchWorkflow", direction });
+		dispatch({ type: "grid", action: resize });
 		return;
 	}
-	const grid = activeWorkflow(current).grid;
+	const move = contextMoveAction(grid, event);
+	if (move) {
+		event.preventDefault();
+		event.stopPropagation();
+		dispatch({ type: "grid", action: move });
+		return;
+	}
 	// FIX D — every claimed gallery chord is reachable in v2 too (the v1
 	// shell already did this; the workflow handler did not).
 	const shortcutId = studySpaceShortcutForBinding(eventBinding(event));
 	if (shortcutId && shouldClaimStudySpaceShortcut(shortcutId, grid)) {
 		event.preventDefault();
 		event.stopPropagation();
+		if (event.repeat && shortcutId === "ws-merge-nearest") return;
 		if (shortcutId === "ws-gallery") options?.onGalleryToggle?.();
 		else {
 			const action = studySpaceShortcutAction(shortcutId, grid);
@@ -335,6 +348,10 @@ export function handleStudySpaceKeyDown(
 	}
 	if (handlePaneScaleKeyDown(event, dispatch)) return;
 	if (isTypingTarget(event.target)) return;
+	const resize = resizePaneActionForEvent(event);
+	if (resize) { event.preventDefault(); event.stopPropagation(); dispatch(resize); return; }
+	const move = contextMoveAction(current, event);
+	if (move) { event.preventDefault(); event.stopPropagation(); dispatch(move); return; }
 	const mod = event.ctrlKey || event.metaKey;
 	const key = event.key.toLowerCase();
 	// The study space CLAIMS its own tiling chords in capture phase, so the
@@ -343,6 +360,7 @@ export function handleStudySpaceKeyDown(
 	if (shortcutId && shouldClaimStudySpaceShortcut(shortcutId, current)) {
 		event.preventDefault();
 		event.stopPropagation();
+		if (event.repeat && shortcutId === "ws-merge-nearest") return;
 		if (shortcutId === "ws-gallery") options.onGalleryToggle?.();
 		else {
 			const action = studySpaceShortcutAction(shortcutId, current);
@@ -493,22 +511,8 @@ export function StudySpaceView({
 		else if (action.type === "zoomIn") onDispatch({ type: "setOverview", open: false });
 	}, [onWorkflowDispatch, onDispatch]);
 	const cycleZoom = useCallback(() => dispatchRoot({ type: "setZoom", zoom: NEXT_ZOOM[zoom] }), [dispatchRoot, zoom]);
-	/** FIX B1: an unsaved note gets the in-app name+subject dialog before close. */
-	const requestCloseTile = useCallback((id: string) => {
-		const tile = grid.tiles[id];
-		const state = tile?.state as Record<string, unknown> | undefined;
-		const unsavedNote = tile?.kind === "note" && !tile.fileId && typeof state?.fileId !== "string";
-		const visible = grid.columns.some((column) => column.groups.some((group) =>
-			group.activeTabId === id || (group.tabIds.length === 1 && group.tabIds[0] === id)));
-		if (!unsavedNote || !visible) { onDispatch({ type: "close", id }); return; }
-		let settled = false;
-		const done = (close: boolean) => {
-			if (settled) return;
-			settled = true;
-			if (close) onDispatch({ type: "close", id });
-		};
-		window.dispatchEvent(new CustomEvent(NOTE_SAVE_REQUEST_EVENT, { detail: { tileId: id, done } }));
-	}, [grid.tiles, grid.columns, onDispatch]);
+	/** The shell's close seam owns the guard; this just routes through it. */
+	const requestCloseTile = useCallback((id: string) => onDispatch({ type: "close", id }), [onDispatch]);
 	// PERF — a stable api object identity: every useStudySpace() consumer used to
 	// re-render on ANY shell state change (focus, drag, resize, files query).
 	const orderedTiles = useMemo(
@@ -874,10 +878,38 @@ export function StudySpace() {
 	const dispatch = useCallback((action: WorkflowAction) => {
 		setState((current) => workflowReducer(current, action));
 	}, []);
-	/** The seam used by TileStrip and every tile renderer (v1 actions). */
+	/** FIX B1 — every close path (window ×, Delete, overview) funnels through
+	 *  here, so an unsaved note always gets the in-app save dialog first. */
+	const closeGuardRef = useRef<Set<string>>(new Set());
+	const dispatchGridRef = useRef<(action: StudySpaceAction) => void>(() => {});
 	const dispatchGrid = useCallback((action: StudySpaceAction) => {
+		if (action.type === "close") {
+			const id = action.id;
+			if (closeGuardRef.current.has(id)) {
+				closeGuardRef.current.delete(id);
+				dispatch({ type: "grid", action });
+				return;
+			}
+			const current = activeWorkflow(stateRef.current).grid;
+			const tile = current.tiles[id];
+			const tileState = tile?.state as Record<string, unknown> | undefined;
+			const unsavedNote = tile?.kind === "note" && !tile.fileId && typeof tileState?.fileId !== "string";
+			if (unsavedNote) {
+				closeGuardRef.current.add(id);
+				let settled = false;
+				const done = (close: boolean): void => {
+					if (settled) return;
+					settled = true;
+					if (close) dispatchGridRef.current({ type: "close", id });
+					else closeGuardRef.current.delete(id);
+				};
+				window.dispatchEvent(new CustomEvent(NOTE_SAVE_REQUEST_EVENT, { detail: { tileId: id, done } }));
+				return;
+			}
+		}
 		dispatch({ type: "grid", action });
 	}, [dispatch]);
+	dispatchGridRef.current = dispatchGrid;
 
 	/**
 	 * 03-T142 — compute an on-screen insertion slot for a new column from the
@@ -1256,6 +1288,8 @@ export function StudySpace() {
 			setGalleryOpen(false);
 			return;
 		}
+		const pane = paneKeyActionFor(id);
+		if (pane) { dispatchGrid(pane); return; }
 		const action = studySpaceShortcutAction(id, gridOf());
 		if (action) dispatchGrid(action);
 		else if (KEYBOARD_ACTIONS.some((def) => def.id === id && !def.displayOnly)) {
