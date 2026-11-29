@@ -230,6 +230,11 @@ export function Overview({ state, onDispatch, stripPaneRef, stripWidth: measured
 			}}
 		>
 			<div ref={surfaceRef} className={styles.overviewSurface}>
+				{rowBands.length === 0 ? (
+					<div className={styles.overviewEmptyStage} data-testid="study-overview-empty">
+						<p className={styles.overviewEmpty}>No open windows yet. Close this view to open a file.</p>
+					</div>
+				) : (
 				<div className={styles.overviewContent} style={contentStyle}>
 					{rowBands.map((band) => (
 					<div
@@ -309,6 +314,7 @@ export function Overview({ state, onDispatch, stripPaneRef, stripWidth: measured
 						/>
 					)}
 				</div>
+				)}
 			</div>
 			{drag && (
 				<div className={styles.overviewGhost} style={{ left: drag.x, top: drag.y }} aria-hidden="true">
