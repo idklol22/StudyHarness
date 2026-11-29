@@ -128,6 +128,12 @@ describe("canonical shortcut map", () => {
 			{ type: "unstackToSide", id: "a", direction: -1 });
 	});
 
+	it("Ctrl+Alt+S cycles current → half → full → current", () => {
+		const binding = "mod+alt+s";
+		const ctx = { scale: "tabbed" as const, focused: true, typing: false };
+		assert.deepEqual(resolveWorkspaceShortcut(binding, ctx, facts), { type: "cycleWindowSize", id: "a" });
+	});
+
 	it("restore returns the pre-quarter layout", () => {
 		assert.deepEqual(resolveWorkspaceShortcut("alt+shift+q", { scale: "quarter", focused: true, typing: false }, { ...facts, quarter: "tl" }),
 			{ type: "restoreQuarter" });

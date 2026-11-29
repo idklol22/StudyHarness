@@ -26,6 +26,7 @@ OS-level meta key is involved.
 |---|---|
 | Change focus | Arrows |
 | Move/swap whole windows (tabs stay together) | Ctrl+Alt+Arrows |
+| Cycle window size: current → half → fullscreen | Ctrl+Alt+S |
 | Turn a top/bottom stack into left/right tiling | Ctrl+Alt+Left / Ctrl+Alt+Right |
 | Move a vertical stack side by side (explicit) | Alt+Shift+Right |
 | Resize (quarter → half → full) | Ctrl+Shift+Arrows |

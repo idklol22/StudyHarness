@@ -68,6 +68,21 @@ describe("swapWithNeighbour", () => {
 	});
 });
 
+describe("cycleWindowSize", () => {
+	it("steps current → half → fullscreen → current", () => {
+		let state: StudySpaceState = grid(["a"]);
+		state = studySpaceReducer(state, { type: "cycleWindowSize", id: "a" });
+		assert.equal(state.columns[0]!.width, "half");
+		assert.equal(state.sizeCycle?.previousWidth, "full");
+		state = studySpaceReducer(state, { type: "cycleWindowSize", id: "a" });
+		assert.equal(state.fullscreenTileId, "a");
+		state = studySpaceReducer(state, { type: "cycleWindowSize", id: "a" });
+		assert.equal(state.fullscreenTileId, null);
+		assert.equal(state.columns[0]!.width, "full");
+		assert.equal(state.sizeCycle, null);
+	});
+});
+
 describe("unstackToSide", () => {
 	it("can place the unstacked windows to the left", () => {
 		const state: StudySpaceState = {

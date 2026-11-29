@@ -214,6 +214,8 @@ export interface StudySpaceState {
 	/** FIX C — transient scale/anchor of the focused pane. View state only;
 	 *  never changes columns, groups, tabs or their content. */
 	pane?: PaneState | null;
+	/** FIX — Ctrl+Alt+S size cycle: current → half → fullscreen → current. */
+	sizeCycle?: { tileId: string; columnId: string; previousWidth: ColumnWidth } | null;
 	/** Vestigial float marker: floating windows were removed from the UI, but
 	 *  T158's pure guards still treat a marked tile as un-tileable. */
 	floating?: Record<string, FloatingTile>;
@@ -241,6 +243,7 @@ export type StudySpaceAction =
 	| { type: "moveWindow"; id: string; direction: -1 | 1 }
 	| { type: "swapWithNeighbour"; id: string; direction: -1 | 1 }
 	| { type: "unstackToSide"; id: string; direction?: -1 | 1 }
+	| { type: "cycleWindowSize"; id: string }
 	/** T154 — focus the active tab of the group above/below in this column. */
 	| { type: "focusStackedWindow"; id: string; direction: -1 | 1 }
 	/** T154 — persist divider-dragged pixel heights (each >= 240px). */
@@ -1556,6 +1559,34 @@ function reduce(state: StudySpaceState, action: StudySpaceAction): StudySpaceSta
 				fullscreenTileId: nextId,
 				...(nextId ? { focusedTileId: nextId } : {}),
 			};
+		}
+		case "cycleWindowSize": {
+			// FIX — Ctrl+Alt+S: current → half → fullscreen → current. Only the
+			// view/column preset changes; tabs and content are untouched.
+			const id = action.id;
+			if (!id || !state.tiles[id]) return state;
+			const cycle = state.sizeCycle;
+			if (cycle?.tileId !== id) {
+				const home = groupForTile(state, id);
+				if (!home) return state;
+				return {
+					...state,
+					fullscreenTileId: null,
+					sizeCycle: { tileId: id, columnId: home.column.id, previousWidth: home.column.width },
+					columns: state.columns.map((column) => column.id === home.column.id
+						? { ...column, width: "half", pxWidth: undefined } : column),
+				};
+			}
+			if (state.fullscreenTileId === id) {
+				return {
+					...state,
+					fullscreenTileId: null,
+					sizeCycle: null,
+					columns: state.columns.map((column) => column.id === cycle.columnId
+						? { ...column, width: cycle.previousWidth, pxWidth: undefined } : column),
+				};
+			}
+			return { ...state, fullscreenTileId: id };
 		}
 		case "drop": {
 			const { source, target } = action;

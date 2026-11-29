@@ -22,7 +22,7 @@ import type { PaneScale } from "./layout.ts";
 
 export type WorkspaceIntent =
 	| "merge" | "split" | "prev-tab" | "next-tab"
-	| "move" | "unstack" | "scale-up" | "quarter" | "restore" | "fullscreen"
+	| "move" | "unstack" | "scale-up" | "cycle-size" | "quarter" | "restore" | "fullscreen"
 	| "overview" | "new-chat" | "new-note" | "close";
 
 export interface ShortcutContext {
@@ -55,6 +55,7 @@ export const WORKSPACE_SHORTCUTS: readonly ShortcutDef[] = [
 	{ id: "ws-move-down", binding: "mod+alt+arrowdown", intent: "move", arg: "down" },
 	{ id: "ws-unstack-right", binding: "alt+shift+arrowright", intent: "unstack" },
 	{ id: "ws-restore-layout", binding: "alt+shift+q", intent: "restore" },
+	{ id: "ws-cycle-size", binding: "mod+alt+s", intent: "cycle-size" },
 	{ id: "ws-quarter-1", binding: "mod+alt+1", intent: "quarter", arg: "top-left" },
 	{ id: "ws-quarter-2", binding: "mod+alt+2", intent: "quarter", arg: "top-right" },
 	{ id: "ws-quarter-3", binding: "mod+alt+3", intent: "quarter", arg: "bottom-left" },
@@ -128,6 +129,8 @@ export function resolveWorkspaceShortcut(
 		}
 		case "restore":
 			return { type: "restoreQuarter" };
+		case "cycle-size":
+			return id ? { type: "cycleWindowSize", id } : null;
 		case "fullscreen": return id ? { type: "setFullscreen", id } : null;
 		case "overview": return { type: "setOverview", open: true };
 		case "new-chat": case "new-note": return null; // async shell flow
