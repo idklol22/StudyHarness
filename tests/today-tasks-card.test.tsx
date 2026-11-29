@@ -137,6 +137,57 @@ it("keeps a ticked row and 1 of 7 across a refetch that includes it (offline syn
 	await tickThenRefetch(false);
 });
 
+it("lets a confirmed server row win over the retained optimistic view on a later refetch", async () => {
+	const originalFetch = globalThis.fetch;
+	globalThis.fetch = (async () => ({ ok: true, json: async () => ({ task: view("a", true), synced: true }) } as Response)) as typeof fetch;
+	const host = document.createElement("div");
+	document.body.appendChild(host);
+	const root: Root = createRoot(host);
+	try {
+		await act(async () => {
+			root.render(
+				<TasksCard
+					date="2026-11-26"
+					today="2026-11-26"
+					groups={fixture()}
+					synced
+					total={7}
+					done={0}
+					onAdded={() => {}}
+					onPatched={() => {}}
+				/>,
+			);
+		});
+		await flush();
+		await click('[data-task-id="a"] [role="checkbox"]');
+		assert.match(titleOf("a")!.className, /line-through/, "the optimistic tick shows immediately");
+
+		// Another device unticked the task; the next GET is authoritative now
+		// that the hub confirmed our original write.
+		await act(async () => {
+			root.render(
+				<TasksCard
+					date="2026-11-26"
+					today="2026-11-26"
+					groups={fixture()}
+					synced
+					total={7}
+					done={0}
+					onAdded={() => {}}
+					onPatched={() => {}}
+				/>,
+			);
+		});
+		await flush();
+		assert.doesNotMatch(titleOf("a")!.className, /line-through/, "a stale retained view must not win");
+		assert.equal(rowFor("a")!.querySelector("[role=checkbox]")!.getAttribute("aria-checked"), "false");
+	} finally {
+		await act(async () => { root.unmount(); });
+		host.remove();
+		globalThis.fetch = originalFetch;
+	}
+});
+
 it("borders every row but the final one and keeps group order and the specified affordances", async () => {
 	const host = document.createElement("div");
 	document.body.appendChild(host);

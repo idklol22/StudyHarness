@@ -152,8 +152,11 @@ export function TasksCard({
 				const result = (await response.json()) as TodayWriteResponse;
 				finish(operation);
 				retain(result.task, categoryId);
-				// A synced:false write still succeeded locally: the retained view
-				// survives the quiet refetch by id, even if the API sends it too.
+				// Once the hub has confirmed the write, its row is authoritative:
+				// drop the retained view so a later refetch can reflect a change
+				// made on another device. A synced:false write keeps its local
+				// view through the quiet refetch, since the hub does not have it.
+				if (result.synced !== false) retained.current.delete(task.id);
 				onPatched(result.task);
 			} catch {
 				finish(operation);
@@ -227,7 +230,7 @@ export function TasksCard({
 			</div>
 
 			{showError && (
-				<p data-testid="tasks-write-error" className="pt-2 text-[13px] text-muted-foreground">
+				<p data-testid="tasks-write-error" role="alert" className="pt-2 text-[13px] text-muted-foreground">
 					Could not save task.
 				</p>
 			)}
