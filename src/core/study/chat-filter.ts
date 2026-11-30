@@ -66,7 +66,7 @@ export function focusAllows(focus: StudyFocus | undefined, tags: Pick<MaterialTa
 	return f.mode === "syllabus" ? tags.role === "core" : true;
 }
 
-export interface FocusedHit { fileId: string; [key: string]: unknown }
+export interface FocusedHit { fileId: string }
 
 /**
  * Filter and rank retrieval hits for a focus. Keeps the input order within a role; the default

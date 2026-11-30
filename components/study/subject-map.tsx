@@ -55,6 +55,8 @@ type D3Force = typeof import("d3-force");
 type GraphInstance = ForceGraph<GraphNode, GraphLink>;
 
 interface GraphNode {
+	/** T185 provenance: dim a reference-only topic, soften a mixed one. */
+	coverage?: "reference-only" | "mixed";
 	id: string;
 	kind: "subject" | "topic" | "idea";
 	label: string;
@@ -104,7 +106,9 @@ function endpointNode(end: string | GraphNode): GraphNode | null {
 
 function buildGraphData(layout: MapLayout, map: StudyMap, studyLinks: StudyLink[] = []): { nodes: GraphNode[]; links: GraphLink[] } {
 	const hues = new Map(map.subjects.map((s) => [s.id, subjectColor(map.subjects, s.id)]));
+	const coverage = new Map(map.subjects.flatMap((s) => s.topics.flatMap((t) => (t.coverage ? [[t.id, t.coverage] as const] : []))));
 	const nodes: GraphNode[] = layout.nodes.map((n) => ({
+		...(coverage.has(n.id) ? { coverage: coverage.get(n.id) } : {}),
 		id: n.id,
 		kind: n.kind,
 		label: n.label,
@@ -642,7 +646,7 @@ export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCar
 						? effect.branch.has(n.id)
 						: !!(focused.id && focused.ids.has(n.id));
 					ctx.save();
-					ctx.globalAlpha = nodeOpacity;
+					ctx.globalAlpha = nodeOpacity * (n.coverage === "reference-only" ? 0.5 : n.coverage === "mixed" ? 0.85 : 1);
 					if (n.kind === "subject") {
 						ctx.globalAlpha = nodeOpacity * 0.14;
 						ctx.fillStyle = n.color;
@@ -691,7 +695,7 @@ export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCar
 						ctx.textBaseline = "top";
 						ctx.lineWidth = 3 / scale;
 						ctx.strokeStyle = theme.current.bg;
-						ctx.globalAlpha = nodeOpacity * labelOpacity;
+						ctx.globalAlpha = nodeOpacity * labelOpacity * (n.coverage === "reference-only" ? 0.6 : 1);
 						ctx.strokeText(shortLabel(n.label), x, y + (n.r + 5) / scale);
 						ctx.fillStyle = bright ? theme.current.bright : theme.current.label;
 						ctx.fillText(shortLabel(n.label), x, y + (n.r + 5) / scale);

@@ -16,6 +16,7 @@ import {
 	type IndexCacheEntry, type IndexSection, type IndexSummarise, type IndexUpdateResult, type LibraryIndex,
 } from "../core/study/library-index.ts";
 import { studyStore, type StudyStore } from "../store/study.ts";
+import { tagsOf, type MaterialTags } from "../core/study/material-role.ts";
 import { viewFromT135Index, type LibraryIndexView } from "../core/library-index.ts";
 import { fileKindOf } from "../core/study-space/files.ts";
 
@@ -251,10 +252,12 @@ export function readLibraryIndex(store: StudyStore = studyStore): LibraryIndexVi
 			if (fileKindOf(material) === "generated") generatedIds.add(material.id);
 		}
 	} catch { /* no library yet: nothing is marked generated */ }
-	const key = `${raw}\u0000${[...generatedIds].sort().join(",")}`;
+	const tagsById = new Map<string, MaterialTags>();
+	try { for (const m of store.readLibrary().materials ?? []) tagsById.set(m.id, tagsOf(m)); } catch { /* no library yet */ }
+	const key = `${raw}\u0000${[...generatedIds].sort().join(",")}\u0000${JSON.stringify([...tagsById])}`;
 	if (cachedView && cachedView.key === key) return cachedView.view;
 	const parsed = raw.trim() ? parseIndexJson(raw) : null;
-	const view = viewFromT135Index(parsed ?? emptyLibraryIndex(""), generatedIds);
+	const view = viewFromT135Index(parsed ?? emptyLibraryIndex(""), generatedIds, tagsById);
 	cachedView = { key, view };
 	return view;
 }

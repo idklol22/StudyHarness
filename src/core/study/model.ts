@@ -15,6 +15,7 @@
  * Each subject and topic carries a `context` document: a compact running summary kept by the context
  * keeper (see context.ts), injected into chats instead of raw material.
  */
+import { readFocus, type StudyFocus } from "./chat-filter.ts";
 import { applyMaterialTags, type MaterialKind, type MaterialRole, type MaterialTags } from "./material-role.ts";
 import type { LinkTarget, StudyLink } from "./links.ts";
 import { uniqueMaterialsByHash } from "./reading-totals.ts";
@@ -435,6 +436,8 @@ export interface ChatPlacement {
 	topicIds?: string[];
 	/** "scratch" = lesson-first from the material/topic; "check" = probe what the learner knows first. */
 	startMode: "scratch" | "check";
+	/** T185: which of the learner's material this chat may use; absent = default (core first, reference when useful). */
+	focus?: StudyFocus;
 }
 
 type PlacementTopics = Pick<ChatPlacement, "topicId" | "topicIds">;
@@ -508,6 +511,7 @@ export function checkPlacement(lib: Library, raw: unknown): ChatPlacement {
 		subjectId: r.subjectId,
 		...(ids.length ? { topicIds: ids, ...(ids.length === 1 ? { topicId: ids[0] } : {}) } : {}),
 		startMode: r.startMode === "check" ? "check" : "scratch",
+		...(r.focus ? { focus: readFocus(r.focus) } : {}),
 	};
 }
 

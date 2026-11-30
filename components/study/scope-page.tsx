@@ -7,6 +7,7 @@
  * Notes live as Markdown files in the Files tab. The header handles rename, colour, "New chat here", "Add files" and delete. Tabs remember their
  * place in the URL hash; upload still works by dropping files anywhere on the page or attaching them in a chat.
  */
+import { NowCurrentNote, ProvenanceLegend, provenanceProps, useBecameCurrent } from "./provenance";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -64,6 +65,7 @@ export function ScopePage({ subjectId, topicId }: { subjectId: string; topicId?:
 	const sharedLibrary = useSnapshot<Library>("library");
 	const [fetchedLibrary, setFetchedLibrary] = useState<Library | null>(null);
 	const library = fetchedLibrary ?? sharedLibrary;
+	const justBecameCurrent = useBecameCurrent(library, topicId ?? "");
 	const commitLibrary = useCallback((next: Library) => {
 		setFetchedLibrary(next);
 		writeSnapshot("library", next);
@@ -167,7 +169,7 @@ export function ScopePage({ subjectId, topicId }: { subjectId: string; topicId?:
 			<TopBar>
 				<div className="flex min-w-0 flex-1 items-center gap-2">
 					{topic && <Link href={`/subjects/${subject.id}`} className="block truncate text-xs text-muted-foreground hover:text-foreground">{subject.name}</Link>}
-					<div className="min-w-0 flex-1">
+					<div className="min-w-0 flex-1" {...(topic ? provenanceProps(library, topic.id) : {})} data-became-current={justBecameCurrent ? "1" : undefined}>
 						{renaming ? (
 							<RenameField
 								title={title}
@@ -177,6 +179,8 @@ export function ScopePage({ subjectId, topicId }: { subjectId: string; topicId?:
 						) : (
 							<h1 className="truncate font-title text-xl tracking-tight"><button type="button" onClick={() => setRenaming(true)} title="Rename" className="max-w-full truncate rounded-md px-1.5 -mx-1.5 text-left hover:bg-accent">{title}</button></h1>
 						)}
+						<NowCurrentNote show={justBecameCurrent} />
+						{!topic && <ProvenanceLegend lib={library} subjectId={subjectId} />}
 					</div>
 					{!topic && <SubjectColor subjectId={subjectId} color={subject.color} name={subject.name} onChanged={() => { void load(); }} />}
 				</div>

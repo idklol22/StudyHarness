@@ -55,6 +55,7 @@ import { JobsContext } from "@/components/jobs-context";
 import { StatsBar } from "@/components/stats-bar";
 import { useServerEvent, useServerResync } from "@/components/server-events";
 import { ReadOnlyContextChip } from "@/components/study/context-chip";
+import { FocusChip, STUDY_MESSAGE_EVENT } from "@/components/study/focus-chip";
 import {
 	isProviderKeyRefusal,
 	firstSourceTextParts,
@@ -1850,6 +1851,7 @@ export function Chat({
 	});
 
 	const onSend = () => {
+		if (placement) { try { window.dispatchEvent(new CustomEvent(STUDY_MESSAGE_EVENT, { detail: { chatId, text: textRef.current } })); } catch { /* chip is optional */ } }
 		if (!isInteractionScopeEligible(sessionFindScopeRef.current, controller) || submissionRunner.occupied) return;
 		if (openingDraftRef.current !== null) { deliverOpeningPrompt(textRef.current.trim(), true); return; }
 		void prepareText();
@@ -3283,7 +3285,7 @@ export function DockOverlay({
 					<div ref={bodyRef}>
 					{setupCta}
 					{/* Study (round 5): the chat's place in the library, read-only — a link to its subject/topic page. */}
-					{placement && <ReadOnlyContextChip placement={placement} practice={isPracticeChat} />}
+					{placement && <div className="flex min-w-0 flex-wrap items-center gap-2"><ReadOnlyContextChip placement={placement} practice={isPracticeChat} /><FocusChip chatId={chatId} placement={placement} /></div>}
 					{reconciliation === "failed" && <div role="alert" className="mb-2 rounded-2xl border bg-card px-4 py-3 text-sm">Could not sync the saved session. <Button type="button" variant="ghost" onClick={onRetrySync}>Retry syncing</Button></div>}
 					{/* The queued-steer indicator (owner spec 2026-10-03): quiet
 					    one-liners above the shell - right-aligned to where its corner
