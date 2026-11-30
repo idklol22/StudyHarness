@@ -6,6 +6,11 @@ export { SettingsState, ThemeRow, ModelRow, ProviderRow, KeyRow, PromptRow } fro
 import { StudyPage } from "study.slint";
 // T173 plugs the study lane in without moving any shell geometry.
 export { StudyState, StudyActions, SubjectTile, TopicRowUi, FileRowUi, LinkChipUi, SpanUi, MdRunUi } from "study.slint";
+// T177 adds its own editor/viewer surfaces; the shell changes by these lines only.
+import { NotesEditor, NoteDialog, NotesState } from "notes.slint";
+import { PdfViewer, PdfState } from "pdf.slint";
+export { NotesState, NotesActions, SlashItem } from "notes.slint";
+export { PdfState, PdfActions, PdfPageUi, PdfMatchUi } from "pdf.slint";
 
 // A page is always instantiated; `visible` toggles without a transition, so
 // switching is instant and no page state is lost (no loading states).
@@ -210,8 +215,12 @@ export component App inherits Window {
                 active: root.page == 0;
             }
             StudyPage {
-                active: root.page == 1;
+                active: root.page == 1 && !NotesState.editing && !PdfState.open;
             }
+            // Overlays stay instantiated (no loading states); visibility only.
+            NotesEditor { active: root.page == 1 && NotesState.editing; }
+            PdfViewer { active: root.page == 1 && PdfState.open; }
+            NoteDialog { active: root.page == 1; }
             PageFrame {
                 title: "Workspace";
                 detail: root.workspace-detail;

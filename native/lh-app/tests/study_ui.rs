@@ -17,14 +17,13 @@ fn study_lane_is_plugged_in_without_touching_shell_geometry() {
 }
 
 #[test]
-fn reader_has_a_disabled_edit_button_with_a_tooltip() {
+fn reader_edit_button_opens_the_notes_editor() {
     assert!(STUDY.contains("component EditButton"));
-    assert!(STUDY.contains("Editing comes in a later lane"));
-    assert!(STUDY.contains("hover-area.has-hover"));
-    assert!(STUDY.contains("opacity: 0.6;"), "Edit must look disabled");
-    assert!(STUDY.contains("accessible-label: \"Edit (disabled)"), "disabled control stays discoverable");
-    assert!(STUDY.contains("if hover-area.has-hover || fs.has-focus"), "keyboard focus shows the tooltip too");
-    assert!(STUDY.contains("x: root.width - 160px;"), "tooltip is positioned inside the window");
+    assert!(STUDY.contains("NotesActions.begin-edit();"), "Edit is live in T177");
+    assert!(STUDY.contains("hover-area.has-hover"), "hover still marks the control");
+    assert!(STUDY.contains("accessible-label: \"Edit this note as raw Markdown\""));
+    assert!(!STUDY.contains("Editing comes in a later lane"), "the placeholder tooltip is gone");
+    assert!(!STUDY.contains("opacity: 0.6;"), "Edit is no longer disabled-looking");
 }
 
 #[test]
@@ -92,7 +91,7 @@ fn reader_scrolls_from_layout_and_resets_on_file_change() {
     assert!(STUDY.contains("content-y: StudyState.reader-viewport-y;"));
     assert!(STUDY.contains("animate content-y {"));
     assert!(STUDY.contains("duration: ThemeTokens.base;"), "scrolling uses the theme motion token");
-    assert_eq!(HOST.matches("set_reader_viewport_y(0.0)").count(), 4, "viewport resets on subject, file, back and link navigation");
+    assert_eq!(HOST.matches("set_reader_viewport_y(0.0)").count(), 5, "viewport resets on subject, file, back, link and notes-exit navigation");
     assert!(STUDY.contains("for span in StudyState.inline-spans"), "inline marks are separate styled runs");
     assert!(STUDY.contains("StudyActions.open-link(span.href)"), "link runs are clickable");
     assert!(STUDY.contains("background: ThemeTokens.ring;"), "link runs are underlined");

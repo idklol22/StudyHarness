@@ -5,4 +5,6 @@ fn main() {
     println!("cargo:rerun-if-changed=ui/today.slint");
     println!("cargo:rerun-if-changed=ui/settings.slint");
     println!("cargo:rerun-if-changed=ui/study.slint");
+    println!("cargo:rerun-if-changed=ui/notes.slint");
+    println!("cargo:rerun-if-changed=ui/pdf.slint");
 }

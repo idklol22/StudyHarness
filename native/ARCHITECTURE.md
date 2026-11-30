@@ -247,3 +247,47 @@ choices were made and are recorded here for the owner to overrule:
 * Pages stay "empty but real": a title plus an honest caption derived from the
   cached snapshot (Settings adds the three minimal theme toggles); no feature
   content and no loading indicators.
+
+## T177 — notes editor and PDF viewer
+
+New UI lives in `ui/notes.slint` (editor, slash menu, new/rename/delete dialog)
+and `ui/pdf.slint` (viewer); new Rust modules are `lh-app/src/notes.rs` and
+`lh-app/src/pdf_view.rs`. `app.slint`/`main.rs` gain only import/overlay/wiring
+lines, `study.slint` gains one click callback per rendered block, one file-tools
+instance and a live Edit button. `components/workspace.tsx` is untouched.
+
+The interactive design-question tool was unavailable in this lane, so these
+choices are recorded for the owner to overrule:
+
+* **Save route.** Autosave uses `POST /api/study/materials/:id/text` with
+  `{text}` — the route the web Markdown reader uses — debounced 600 ms. Note
+  creation uses `POST /api/study/note {action:"create", …}`, rename uses
+  `POST /api/study/library {action:"set-meta", meta:{title}}` (the web has no
+  rename-material route; `meta.title` is the web's display title), and delete
+  uses `{action:"remove-material"}`. The web's `noteSaveDecision` is mirrored
+  as a pure guard in `lh_md::editor`: no write before load, no blank overwrite
+  without an explicit clear (which carries an undo baseline).
+* **Editor surface.** One Slint `TextEdit` holds the whole document; clicking a
+  rendered block opens it with that block's raw Markdown and the caret at its
+  start. Enter splits, Backspace at offset 0 merges with the previous block.
+  Slint's `TextEdit` exposes selection state but not byte offsets, so keyboard
+  navigation is tracked in the Slint component and converted to byte offsets
+  in Rust for Ctrl+B/I/K; a mouse-only selection wraps the whole block.
+* **PDF bytes.** The managed copy is read from the shared data dir
+  (`<data-dir>/study/materials/<sha256>.pdf`), the same file the web route
+  streams. The JSON-lines transport carries UTF-8 text, so sending binary
+  through it would corrupt the PDF; the mock sidecar additionally streams a
+  real sample PDF for offline tests.
+* **PDFium.** `pdfium-render` 0.9.6 binds `pdfium_8125` at runtime via
+  `libloading` — no MSVC import library and no prebuilt Skia. The DLL is not
+  committed: `scripts/fetch-pdfium.ps1` downloads and verifies the pinned
+  bblanchon `pdfium-win-x64.tgz`; `LH_PDFIUM` or a copy beside the exe also
+  works. Without it the viewer paints a "PDF engine missing" tile, never a
+  spinner. A GNU-built Rust exe can load the C-ABI DLL because the boundary is
+  the C ABI, not a compiler-specific Rust/CRT one.
+* **Rendering.** One background thread owns pdfium and a 12-page LRU of raw
+  RGBA frames; only the current page and its neighbours are rendered. Frames
+  are converted to `slint::Image` on the UI thread. Zoom/fit maths mirror
+  `lib/reader-zoom.ts` exactly.
+* **Theme.** Every new surface reads `ThemeTokens`; Glass/Minimal and
+  light/dark are inherited from the shell with no second token copy.

@@ -11,6 +11,8 @@ use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 mod study;
+mod notes;
+mod pdf_view;
 
 slint::include_modules!();
 
@@ -51,6 +53,8 @@ fn main() -> Result<(), slint::PlatformError> {
     view::apply_snapshot(&app, &initial, &data_dir);
     apply_snapshot(&app);
     study::wire(&app);
+    notes::wire(&app);
+    pdf_view::wire(&app);
     app.invoke_focus_rail();
 
     // Only a lightweight request handle goes to the view model. The Tokio

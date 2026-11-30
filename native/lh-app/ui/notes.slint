@@ -1,0 +1,278 @@
+// T177 — live Markdown notes editor, slash menu and note file actions.
+// Self-contained: app.slint only imports NotesEditor/NoteFileTools and
+// re-exports the globals; study.slint only calls one edit callback per block.
+// Colours and motion come from the single NA ThemeTokens global.
+
+import { ThemeTokens } from "theme.slint";
+import { TextEdit } from "std-widgets.slint";
+
+export struct SlashItem {
+    command: string,
+    label: string,
+}
+
+export global NotesState {
+    in-out property <[SlashItem]> slash-items;
+    in-out property <bool> editing: false;
+    in-out property <bool> slash-open: false;
+    in-out property <string> draft: "";
+    in-out property <string> title: "";
+    in-out property <string> status: "";
+    in-out property <int> edit-block: 0;
+    // Keyboard-tracked selection, in Unicode scalar offsets into `draft`.
+    in-out property <int> selection-anchor: 0;
+    in-out property <int> selection-focus: 0;
+    in-out property <bool> has-selection: false;
+    in-out property <int> draft-length: 0;
+    // "", "new", "rename" or "delete"; the dialog lives in this file.
+    in-out property <string> dialog-mode: "";
+    in-out property <string> dialog-value: "";
+    in-out property <string> dialog-message: "";
+}
+
+export global NotesActions {
+    callback edit-block(int);
+    callback begin-edit();
+    callback leave-edit();
+    callback draft-changed(string);
+    callback is-wrap-key(string) -> bool;
+    callback note-key(string, int, int, bool);
+    callback run-slash(string);
+    callback filter-slash(string);
+    callback file-action(string);
+    callback dialog-confirm(string);
+    callback dialog-cancel();
+}
+
+component SmallButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 24px;
+    min-width: 52px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: ThemeTokens.border;
+    background: ta.has-hover && root.enabled ? ThemeTokens.accent : transparent;
+    opacity: root.enabled ? 1 : 0.5;
+    HorizontalLayout {
+        padding-left: 7px; padding-right: 7px;
+        Text { text: root.label; font-family: ThemeTokens.font-family; font-size: 10px; color: ThemeTokens.muted-foreground; vertical-alignment: center; }
+    }
+    fs := FocusScope {
+        width: 100%; height: 100%;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { root.clicked(); return accept; }
+            reject
+        }
+    }
+    ta := TouchArea { width: 100%; height: 100%; enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+// Raw-Markdown editing surface. The offsets are tracked from keyboard
+// navigation so Ctrl+B/I/K can wrap exactly the selected range; mouse
+// selection is detected through TextEdit.has-selection and wraps the block.
+export component NotesEditor inherits Rectangle {
+    in property <bool> active;
+    visible: root.active;
+    background: ThemeTokens.background;
+
+    property <int> cursor: 0;
+    property <int> anchor: 0;
+
+    public function set-caret(chars: int) {
+        cursor = Math.max(0, Math.min(chars, NotesState.draft-length));
+        anchor = cursor;
+        NotesState.has-selection = false;
+        NotesState.selection-anchor = cursor;
+        NotesState.selection-focus = cursor;
+        editor.set-selection-offsets(cursor, cursor);
+        editor.focus();
+    }
+
+    function track(from: int, to: int, shift: bool) {
+        cursor = Math.max(0, Math.min(to, NotesState.draft-length));
+        if (!shift) { anchor = cursor; }
+        NotesState.selection-anchor = Math.min(anchor, cursor);
+        NotesState.selection-focus = Math.max(anchor, cursor);
+        NotesState.has-selection = anchor != cursor;
+    }
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 10px;
+        FlexboxLayout {
+            flex-wrap: wrap;
+            spacing: 10px;
+            SmallButton { label: "← Done"; clicked => { NotesActions.leave-edit(); } }
+            Text {
+                text: "Editing " + NotesState.title;
+                font-family: ThemeTokens.font-family;
+                font-size: 16px;
+                font-weight: 600;
+                color: ThemeTokens.foreground;
+                overflow: elide;
+            }
+            Rectangle { horizontal-stretch: 1; min-width: 8px; }
+            Text {
+                text: NotesState.status;
+                font-family: ThemeTokens.font-family;
+                font-size: 11px;
+                color: ThemeTokens.muted-foreground;
+            }
+        }
+        Rectangle {
+            min-height: 60px;
+            vertical-stretch: 1;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: ThemeTokens.border;
+            background: ThemeTokens.card;
+            VerticalLayout {
+                padding: 14px;
+                editor := TextEdit {
+                    text <=> NotesState.draft;
+                    font-family: "Consolas";
+                    font-size: 13px;
+                    wrap: word-wrap;
+                    edited(text) => {
+                        NotesState.draft-length = text.character-count;
+                        NotesActions.draft-changed(text);
+                    }
+                    key-pressed(event) => {
+                        if (event.text == "/" && cursor == 0) {
+                            NotesState.slash-open = true;
+                            NotesActions.filter-slash("/");
+                            return accept;
+                        }
+                        if (event.modifiers.control && NotesActions.is-wrap-key(event.text)) {
+                            NotesActions.note-key(event.text, root.cursor, root.anchor, NotesState.has-selection);
+                            return accept;
+                        }
+                        if (event.text == Key.Return || (event.text == Key.Backspace && cursor == 0 && anchor == cursor)) {
+                            NotesActions.note-key(event.text, root.cursor, root.anchor, false);
+                            return accept;
+                        }
+                        if (event.text == Key.Escape) { NotesActions.leave-edit(); return accept; }
+                        if (event.text == Key.LeftArrow) {
+                            root.track(anchor, event.modifiers.shift ? cursor - 1 : cursor - 1, event.modifiers.shift);
+                            return reject;
+                        }
+                        if (event.text == Key.RightArrow) {
+                            root.track(anchor, cursor + 1, event.modifiers.shift);
+                            return reject;
+                        }
+                        if (event.text == Key.Home) { root.track(anchor, 0, event.modifiers.shift); return reject; }
+                        if (event.text == Key.End) { root.track(anchor, NotesState.draft-length, event.modifiers.shift); return reject; }
+                        if (event.modifiers.control && event.text.to-lowercase() == "a") {
+                            anchor = 0;
+                            cursor = NotesState.draft-length;
+                            NotesState.selection-anchor = 0;
+                            NotesState.selection-focus = cursor;
+                            NotesState.has-selection = true;
+                            NotesActions.note-key("select-all", 0, NotesState.draft-length, true);
+                            return reject;
+                        }
+                        // Every other keystroke invalidates a selection once
+                        // the TextEdit applies it; the next typed key resets it.
+                        if (!event.modifiers.control) {
+                            NotesState.has-selection = false;
+                            anchor = cursor;
+                        }
+                        reject
+                    }
+                }
+            }
+        }
+        if NotesState.slash-open : Rectangle {
+            min-height: 28px;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: ThemeTokens.border-strong;
+            background: ThemeTokens.card;
+            FlexboxLayout {
+                flex-wrap: wrap;
+                spacing: 6px;
+                padding: 6px;
+                for item in NotesState.slash-items : SmallButton {
+                    label: "/" + item.command;
+                    clicked => { NotesActions.run-slash(item.command); }
+                }
+                SmallButton { label: "Esc"; clicked => { NotesState.slash-open = false; } }
+            }
+        }
+        Text {
+            text: "/ menu · Enter splits · Backspace at start merges · Ctrl+B/I/K wrap · Escape leaves";
+            font-family: ThemeTokens.font-family;
+            font-size: 10px;
+            color: ThemeTokens.text-faint;
+        }
+    }
+}
+
+// New / rename / delete live with the subject file list (no native dialogs).
+export component NoteFileTools inherits Rectangle {
+    in property <bool> page-active: true;
+    width: 150px;
+    height: 24px;
+    HorizontalLayout {
+        spacing: 4px;
+        SmallButton { label: "New"; enabled: root.page-active; clicked => { NotesActions.file-action("new"); } }
+        SmallButton { label: "Rename"; enabled: root.page-active; clicked => { NotesActions.file-action("rename"); } }
+        SmallButton { label: "Delete"; enabled: root.page-active; clicked => { NotesActions.file-action("delete"); } }
+    }
+}
+
+export component NoteDialog inherits Rectangle {
+    in property <bool> active;
+    visible: root.active && NotesState.dialog-mode != "";
+    x: 0px; y: 0px;
+    width: 100%; height: 100%;
+    background: #00000080;
+    Rectangle {
+        x: (parent.width - 380px) / 2;
+        y: (parent.height - 150px) / 2;
+        width: 380px;
+        height: 150px;
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: ThemeTokens.border-strong;
+        background: ThemeTokens.card;
+        VerticalLayout {
+            padding: 16px;
+            spacing: 8px;
+            Text {
+                text: NotesState.dialog-mode == "delete" ? "Delete this note?" : NotesState.dialog-mode == "rename" ? "Rename note" : "New note";
+                font-family: ThemeTokens.font-family;
+                font-size: 14px;
+                font-weight: 600;
+                color: ThemeTokens.foreground;
+            }
+            if NotesState.dialog-message != "" : Text {
+                text: NotesState.dialog-message;
+                font-family: ThemeTokens.font-family;
+                font-size: 11px;
+                color: ThemeTokens.warning;
+            }
+            if NotesState.dialog-mode != "delete" : Rectangle {
+                height: 32px;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: ThemeTokens.border;
+                background: ThemeTokens.background;
+                TextEdit {
+                    text <=> NotesState.dialog-value;
+                    font-family: ThemeTokens.font-family;
+                    font-size: 13px;
+                    width: 100%; height: 100%;
+                }
+            }
+            FlexboxLayout {
+                spacing: 8px;
+                SmallButton { label: "Cancel"; clicked => { NotesActions.dialog-cancel(); } }
+                SmallButton { label: NotesState.dialog-mode == "delete" ? "Delete" : "Save"; clicked => { NotesActions.dialog-confirm(NotesState.dialog-value); } }
+            }
+        }
+    }
+}
