@@ -18,6 +18,8 @@
  * gutter; Windows/Linux WCO gutters are untouched.
  */
 
+import type { MouseEvent } from "react";
+import { useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -32,10 +34,13 @@ import { useSidebar } from "@/components/sidebar";
 import { useSettingsDialog } from "@/components/settings/settings-dialog.tsx";
 import { LhMark } from "@/components/lh-mark";
 import { Hint } from "@/components/ui/hint";
+import { isPlainLeftClick, useRouteTransition } from "@/components/ui/route-transition";
 import { cn } from "@/lib/utils";
 
 const RAIL_CLASS = "relative z-30 w-16 shrink-0 h-dvh border-r border-border bg-background";
-const ITEM_CLASS = "lh-no-drag flex h-[50px] w-[52px] flex-col items-center justify-center gap-0.5 rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none";
+/* T167: hover tints land instantly (no colour transition); only the press
+   scale/fade is token-timed, and :active snaps on the very next frame. */
+const ITEM_CLASS = "lh-no-drag lh-pressable flex h-[50px] w-[52px] flex-col items-center justify-center gap-0.5 rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none";
 const ACTIVE_CLASS = "bg-accent text-foreground shadow-[inset_2px_0_0_var(--primary)]";
 const ICON_CLASS = "size-[18px]";
 const LABEL_CLASS = "text-[11px] leading-none";
@@ -44,15 +49,26 @@ export interface AppRailViewProps {
 	pathname: string;
 	drawerOpen: boolean;
 	onToggleDrawer: () => void;
+	/** Optimistic destination, set on click before the new route commits. */
+	pendingPath?: string | null;
+	/** Returns true when the navigation was taken over (view transition). */
+	onNavigate?: (href: string) => boolean;
 }
 
-export function AppRailView({ pathname, drawerOpen, onToggleDrawer }: AppRailViewProps) {
+export function AppRailView({ pathname, drawerOpen, onToggleDrawer, pendingPath, onNavigate }: AppRailViewProps) {
 	const { open: openSettings } = useSettingsDialog();
-	const onToday = pathname === "/";
-	const onSubjects = pathname === "/subjects" || pathname.startsWith("/subjects/");
-	const onWorkspace = pathname === "/workspace" || pathname.startsWith("/workspace/");
+	// The highlight follows the click, not the server: within one frame the
+	// rail already shows where the learner is going while the skeleton paints.
+	const activePath = pendingPath ?? pathname;
+	const onToday = activePath === "/";
+	const onSubjects = activePath === "/subjects" || activePath.startsWith("/subjects/");
+	const onWorkspace = activePath === "/workspace" || activePath.startsWith("/workspace/");
 	const item = (active: boolean) => cn(ITEM_CLASS, active && ACTIVE_CLASS);
 	const current = (active: boolean) => (active ? "page" : undefined);
+	const follow = (href: string) => (event: MouseEvent<HTMLAnchorElement>) => {
+		if (event.defaultPrevented || !isPlainLeftClick(event)) return;
+		if (onNavigate?.(href)) event.preventDefault();
+	};
 
 	return (
 		<nav aria-label="App" className={RAIL_CLASS} style={{ display: "flex", flexDirection: "column" }}>
@@ -73,25 +89,26 @@ export function AppRailView({ pathname, drawerOpen, onToggleDrawer }: AppRailVie
 					<Link
 						href="/"
 						aria-label="Home"
-						className="lh-no-drag flex size-9 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+						onClick={follow("/")}
+						className="lh-no-drag lh-pressable flex size-9 shrink-0 items-center justify-center rounded-md hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
 					>
 						<LhMark className="size-6" />
 					</Link>
 				</Hint>
 
-				<Link href="/" aria-label="Today" aria-current={current(onToday)} className={item(onToday)}>
+				<Link href="/" aria-label="Today" aria-current={current(onToday)} onClick={follow("/")} className={item(onToday)}>
 					<CalendarIcon className={ICON_CLASS} aria-hidden="true" />
 					<span className={LABEL_CLASS}>Today</span>
 				</Link>
 
-				<Link href="/subjects" aria-label="Subjects" aria-current={current(onSubjects)} className={item(onSubjects)}>
+				<Link href="/subjects" aria-label="Subjects" aria-current={current(onSubjects)} onClick={follow("/subjects")} className={item(onSubjects)}>
 					<WaypointsIcon className={ICON_CLASS} aria-hidden="true" />
 					<span className={LABEL_CLASS}>Subjects</span>
 				</Link>
 
 				{/* 01-T124 — the Workspace door. Always mounted like every other
 				    rail item; Today/Subjects gain no new buttons of their own. */}
-				<Link href="/workspace" aria-label="Workspace" aria-current={current(onWorkspace)} className={item(onWorkspace)}>
+				<Link href="/workspace" aria-label="Workspace" aria-current={current(onWorkspace)} onClick={follow("/workspace")} className={item(onWorkspace)}>
 					<LayoutPanelLeftIcon className={ICON_CLASS} aria-hidden="true" />
 					<span className={LABEL_CLASS}>Workspace</span>
 				</Link>
@@ -147,6 +164,15 @@ export function AppRailView({ pathname, drawerOpen, onToggleDrawer }: AppRailVie
 export function AppRail() {
 	const pathname = usePathname();
 	const { open, toggle } = useSidebar();
-	return <AppRailView pathname={pathname} drawerOpen={open} onToggleDrawer={toggle} />;
+	const { pending, navigate } = useRouteTransition();
+	return (
+		<AppRailView
+			pathname={pathname}
+			pendingPath={pending}
+			onNavigate={navigate}
+			drawerOpen={open}
+			onToggleDrawer={toggle}
+		/>
+	);
 }
 

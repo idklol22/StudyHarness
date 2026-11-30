@@ -97,8 +97,10 @@ describe("SettingsDialog (the designed surface, SSR)", () => {
 		assert.ok(tagOf(html, "settings-nav-keys").includes('aria-current="true"'));
 		assert.ok(html.indexOf('data-testid="settings-nav-keys"') < html.indexOf('data-testid="settings-nav-general"'));
 		assert.ok(tagOf(html, "settings-nav-keyboard").includes('aria-current="false"'));
-		// Fetches don't run under SSR — the loading state IS the SSR state.
-		assert.ok(html.includes("Loading settings…"));
+		// T167: the cached/default record paints on the first frame; there is
+		// no SSR fetch and therefore no loading state to show.
+		assert.ok(!html.includes("Loading settings…"));
+		assert.ok(html.includes('data-testid="section-keys"'));
 		// Modal-only doctrine: no link back to /settings anywhere in it.
 		assert.ok(!html.includes('href="/settings"'));
 	});

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { INTERACTION_LAYER_Z_BASE } from "./host-dialog";
 import { InteractionLayerOwner, useInteractionLayer, useInteractionLayers, type CloseOutcome, type CloseReason } from "./interaction-layers";
@@ -277,13 +277,20 @@ export function MenuShell({
 			data-lh-menu=""
 			tabIndex={-1}
 			onKeyDown={onBodyKeyDown}
-			style={{ position: "fixed", zIndex: INTERACTION_LAYER_Z_BASE + layer.order, ...placed.style, maxHeight: placed.maxHeight, overflowY: "auto" }}
+			style={{
+				position: "fixed", zIndex: INTERACTION_LAYER_Z_BASE + layer.order, ...placed.style,
+				maxHeight: placed.maxHeight, overflowY: "auto",
+				// Origin-aware enter: the 2% settle grows out of the anchor edge.
+				"--lh-origin": placed.side === "down"
+					? (align === "right" ? "top right" : "top left")
+					: (align === "right" ? "bottom right" : "bottom left"),
+			} as CSSProperties}
 			// The body is the arrow machine's focus home (input-less menus
 			// land focus here on open) — the focus STAYS, but the browser's
 			// default blue ring around it must not draw (owner, polish
 			// round). Arrow cycling moves DOM focus to the buttons, which
 			// carry their own hover/highlight; the ring is pure noise.
-			className={`${menuClass} outline-none`}
+			className={`${menuClass} lh-motion-surface outline-none`}
 		>
 			{children}
 		</div></InteractionLayerOwner.Provider>,

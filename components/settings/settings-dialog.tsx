@@ -127,6 +127,31 @@ const SECTIONS = [
 ] as const;
 type SectionId = (typeof SECTIONS)[number]["id"] | "plugins" | "core-plugins" | `plugin:${string}`;
 
+/**
+ * T167 — the settings dialog paints the last good record (or the factory
+ * default) on its FIRST frame, then quietly reconciles with /api/settings.
+ * A cold or failing API never costs the learner a loading panel.
+ */
+const SETTINGS_CACHE_KEY = "lh:settings-cache";
+
+function cachedSettings(): UserSettings {
+	const fallback: UserSettings = { version: CURRENT_SETTINGS_VERSION };
+	try {
+		const raw = globalThis.localStorage?.getItem(SETTINGS_CACHE_KEY);
+		if (!raw) return fallback;
+		const parsed: unknown = JSON.parse(raw);
+		if (parsed && typeof parsed === "object" && typeof (parsed as UserSettings).version === "number") {
+			return parsed as UserSettings;
+		}
+	} catch { /* private mode / corrupt snapshot: factory defaults */ }
+	return fallback;
+}
+
+function rememberSettings(record: UserSettings): void {
+	try { globalThis.localStorage?.setItem(SETTINGS_CACHE_KEY, JSON.stringify(record)); }
+	catch { /* the in-memory record is still authoritative for this session */ }
+}
+
 /** `open(section?, row?)` — the optional ROW deep-links into the Keys
  *  section with that row unfolded (zero-keys wave: the dictation error's
  *  click lands on the Deepgram row). `row` is the KEY ID (the env-var
@@ -267,9 +292,7 @@ export function SettingsDialogBody({
 	const standaloneWriteOrder = useRef<SettingsWriteOrder>({ issued: 0, acknowledged: 0, listeners: new Set() });
 	const writeOrder = inheritedWriteOrder ?? standaloneWriteOrder;
 	const { snapshot } = usePlugins();
-	const [record, setRecord] = useState<UserSettings | null | undefined>(
-		undefined,
-	);
+	const [record, setRecord] = useState<UserSettings | null>(cachedSettings);
 	const [error, setError] = useState<string | null>(null);
 	const [fileAccessError, setFileAccessError] = useState<string | null>(null);
 	// MenuShell open-count — drives the content column's scroll lock.
@@ -353,7 +376,9 @@ export function SettingsDialogBody({
 		const applyLoaded = (loaded: UserSettings | null, fileAccessError: string | null = null) => {
 			if (!alive) return;
 			const unchanged = authority.acknowledged === acknowledgedAtRead;
-			setRecord(unchanged ? loaded : authority.record ?? loaded);
+			const resolved = (unchanged ? loaded : authority.record ?? loaded) ?? cachedSettings();
+			setRecord(resolved);
+			rememberSettings(resolved);
 			setFileAccessError(unchanged ? fileAccessError : authority.fileAccessError ?? null);
 		};
 		fetch("/api/settings")
@@ -402,6 +427,7 @@ export function SettingsDialogBody({
 				if (ticket >= writeOrder.current.acknowledged) {
 					writeOrder.current.acknowledged = ticket;
 					writeOrder.current.record = stored;
+					rememberSettings(stored);
 					writeOrder.current.fileAccessError = reply?.fileAccessError ?? null;
 					for (const apply of writeOrder.current.listeners) apply(stored, writeOrder.current.fileAccessError);
 					// Every accepted response is a full canonical record, including
@@ -509,14 +535,10 @@ export function SettingsDialogBody({
 					)}
 					{selected === "plugins" || selected === "core-plugins" ? <PluginsSection origin={selected === "core-plugins" ? "core" : "community"} onOpenSettings={pluginId => setActive(`plugin:${pluginId}`)} />
 						: activePlugin ? <PluginSettingsPage key={`${activePlugin.info.id}/${activePlugin.info.revision}`} plugin={activePlugin} />
-							: activePluginId !== null ? <p role="status" className="px-6 py-5 text-xs text-muted-foreground">Loading plugins…</p>
-								: record === undefined ? (
+							: activePluginId !== null ? <PluginsSection origin={management === "core-plugins" ? "core" : "community"} onOpenSettings={pluginId => setActive(`plugin:${pluginId}`)} />
+								: record === null ? (
 						<p className="px-6 py-5 text-xs text-muted-foreground/70">
-							Loading settings…
-						</p>
-					) : record === null ? (
-						<p className="px-6 py-5 text-xs text-muted-foreground/70">
-							Settings could not be loaded — refresh to retry.
+							Using factory defaults — your saved settings appear here when available.
 						</p>
 					) : (
 						<div>

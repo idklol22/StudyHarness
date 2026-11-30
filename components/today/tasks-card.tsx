@@ -22,6 +22,7 @@ import {
 	visibleTaskGroups,
 } from "@/src/core";
 import type { RetainedTask } from "@/src/core";
+import { emitToast } from "@/lib/optimistic";
 import type { TodayGroup, TodayTaskView, TodayWriteResponse } from "./types";
 import styles from "./today.module.css";
 
@@ -92,6 +93,9 @@ export function TasksCard({
 	};
 
 	const flashError = useCallback(() => {
+		// The optimistic row has already been rolled back above; the shared
+		// toast is the visible receipt, not a second error surface.
+		emitToast({ message: "Could not save task. Your change was reverted.", tone: "error" });
 		setShowError(true);
 		if (errorTimer.current !== null) window.clearTimeout(errorTimer.current);
 		errorTimer.current = window.setTimeout(() => {

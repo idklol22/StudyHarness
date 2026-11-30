@@ -297,7 +297,7 @@ body {
 }
 
 .dock-variant {
-	animation: dock-variant-in 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
+	animation: dock-variant-in var(--lh-duration-fast) var(--lh-ease-standard);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -478,20 +478,17 @@ body {
 
 /* Settings dialog pop (settings-app wave, 2026-09-20): a short fade +
    2% settle-scale — understated by design, the app's motion taste
-   (200ms sidebar, 150ms here); honors reduced-motion by appearing. */
-@keyframes settings-pop {
-	from {
-		opacity: 0;
-		scale: 0.98;
-	}
-	to {
-		opacity: 1;
-		scale: 1;
-	}
+   (200ms sidebar, base token here); honors reduced-motion by appearing. */
+/* The dialog shares the T167 surface keyframes (fade + 2% settle scale)
+   instead of owning a second, subtly different copy. */
+.settings-dialog-pop {
+	animation: lh-surface-in var(--lh-duration-base) var(--lh-ease-emphasized-out) both;
 }
 
-.settings-dialog-pop {
-	animation: settings-pop 150ms ease-out;
+/* Leaving is quicker than arriving: the dialog never lingers over the page
+   it was covering. The same fast token drives toast and menu exits. */
+.settings-dialog-pop[data-state="closed"] {
+	animation: lh-surface-out var(--lh-duration-fast) var(--lh-ease-standard) both;
 }
 
 /* T115 — with Style = Minimal the whole dialog surface goes flat: no glass,
@@ -542,7 +539,7 @@ html[data-glass="off"] [data-testid="subjects-graph-panel"] {
 }
 
 .graph-chrome-fade-in {
-	animation: chrome-fade-in 200ms ease-out;
+	animation: chrome-fade-in var(--lh-duration-base) var(--lh-ease-standard);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -556,7 +553,7 @@ html[data-glass="off"] [data-testid="subjects-graph-panel"] {
    declaration outranks any author rule). Opacity itself stays inline on the
    float root — reduced motion changes the fade, never the target opacity. */
 .lh-float-fade {
-	transition: opacity 80ms ease-out;
+	transition: opacity var(--lh-duration-fast) var(--lh-ease-standard);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -716,7 +713,7 @@ html[data-glass="off"] [data-testid="subjects-graph-panel"] {
 }
 
 /* Card enter (owner round, 2026-10-05): the transcript cards' one-shot
-   mount — a subtle fade + 4px rise, the app's motion register (150ms,
+   mount — a subtle fade + 4px rise, the app's motion register (fast token,
    dock-variant/settings-pop taste). Nothing on update, nothing on
    unmount. Applied by the unified ThinkingBlock and the practice
    cards; honors reduced-motion by appearing. */
@@ -732,7 +729,7 @@ html[data-glass="off"] [data-testid="subjects-graph-panel"] {
 }
 
 .lh-card-enter {
-	animation: lh-card-enter 120ms ease-out;
+	animation: lh-card-enter var(--lh-duration-fast) var(--lh-ease-standard);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -846,6 +843,174 @@ html[data-theme-glass="1"][data-scene="none"] body {
 	color: #111111;
 	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28), 0 8px 24px rgba(0, 0, 0, 0.22);
 }
+
+/* ============================================================
+ * T167 — one motion system. Every animation below moves opacity
+ * and/or transform only: the compositor can run all of it without
+ * a layout or paint pass. Durations/easings live HERE, once; the
+ * TypeScript mirror is lib/motion.ts (same values, no drift).
+ * The app policy attribute (html[data-lh-motion]) mirrors the OS
+ * reduced-motion preference, so the reduced variants can be
+ * triggered by either gate without duplicating the declarations.
+ * ============================================================ */
+:root {
+	--lh-duration-fast: 120ms;
+	--lh-duration-base: 200ms;
+	--lh-duration-slow: 320ms;
+	--lh-ease-standard: cubic-bezier(0.2, 0, 0.2, 1);
+	--lh-ease-emphasized-out: cubic-bezier(0.16, 1, 0.3, 1);
+	--lh-ease-spring: linear(0, 0.9 45%, 1.04 72%, 1);
+}
+
+@keyframes lh-fade-in {
+	from { opacity: 0; }
+	to { opacity: 1; }
+}
+
+@keyframes lh-fade-out {
+	from { opacity: 1; }
+	to { opacity: 0; }
+}
+
+/* Dialogs / popovers / menus: fade + 2% settle scale, origin-aware
+   for menus via --lh-origin (set by MenuShell from its placement). */
+@keyframes lh-surface-in {
+	from { opacity: 0; transform: scale(0.98); }
+	to { opacity: 1; transform: none; }
+}
+
+@keyframes lh-surface-out {
+	from { opacity: 1; transform: none; }
+	to { opacity: 0; transform: scale(0.98); }
+}
+
+/* Toasts slide a few pixels and fade; never a layout property. */
+@keyframes lh-toast-in {
+	from { opacity: 0; transform: translateY(8px); }
+	to { opacity: 1; transform: none; }
+}
+
+@keyframes lh-toast-out {
+	from { opacity: 1; transform: none; }
+	to { opacity: 0; transform: translateY(4px); }
+}
+
+.lh-motion-surface {
+	transform-origin: var(--lh-origin, center);
+	animation: lh-surface-in var(--lh-duration-base) var(--lh-ease-emphasized-out) both;
+}
+
+.lh-motion-surface[data-state="closed"] {
+	animation: lh-surface-out var(--lh-duration-fast) var(--lh-ease-standard) both;
+}
+
+.lh-motion-toast {
+	animation: lh-toast-in var(--lh-duration-base) var(--lh-ease-emphasized-out) both;
+}
+
+.lh-motion-toast[data-state="closed"] {
+	animation: lh-toast-out var(--lh-duration-fast) var(--lh-ease-standard) both;
+}
+
+/* Pressed feedback happens on the very next frame: :active cancels the
+   transition so the scale lands immediately, and release eases back fast. */
+.lh-pressable {
+	transition: transform var(--lh-duration-fast) var(--lh-ease-standard),
+		opacity var(--lh-duration-fast) var(--lh-ease-standard);
+}
+
+.lh-pressable:active {
+	transform: scale(0.97);
+	transition-duration: 0ms;
+}
+
+/* Row add/remove: animate the grid track, never the element's height. */
+.lh-row-list {
+	display: grid;
+	grid-template-rows: 1fr;
+	transition: grid-template-rows var(--lh-duration-base) var(--lh-ease-standard);
+}
+
+.lh-row-list[data-collapsed="true"] {
+	grid-template-rows: 0fr;
+}
+
+.lh-row-list > * {
+	min-height: 0;
+	overflow: hidden;
+}
+
+/* Route cross-fade: the View Transitions helper opts in; without the API
+   these rules are inert (there are no view-transition pseudo-elements). */
+::view-transition-old(root) {
+	animation: lh-fade-out var(--lh-duration-fast) var(--lh-ease-standard) both;
+}
+
+::view-transition-new(root) {
+	animation: lh-fade-in var(--lh-duration-fast) var(--lh-ease-standard) both;
+}
+
+/* Focus rings are deliberately NOT in any transition list: they must be
+   crisp and immediate, even when the surface under them is animating. */
+
+@media (prefers-reduced-motion: reduce) {
+	.lh-motion-surface,
+	.lh-motion-surface[data-state="closed"],
+	.lh-motion-toast,
+	.lh-motion-toast[data-state="closed"],
+	.settings-dialog-pop,
+	.settings-dialog-pop[data-state="closed"] {
+		animation: lh-fade-in 0ms linear both;
+	}
+
+	.lh-pressable,
+	.lh-row-list {
+		transition: none;
+	}
+
+	.lh-pressable:active {
+		transform: none;
+		opacity: 0.82;
+	}
+
+	::view-transition-old(root),
+	::view-transition-new(root) {
+		animation-duration: 0ms;
+	}
+}
+
+:root[data-lh-motion="reduced"] .lh-motion-surface,
+:root[data-lh-motion="reduced"] .lh-motion-surface[data-state="closed"],
+:root[data-lh-motion="reduced"] .lh-motion-toast,
+:root[data-lh-motion="reduced"] .lh-motion-toast[data-state="closed"],
+:root[data-lh-motion="reduced"] .settings-dialog-pop,
+:root[data-lh-motion="reduced"] .settings-dialog-pop[data-state="closed"] {
+	animation: lh-fade-in 0ms linear both;
+}
+
+:root[data-lh-motion="reduced"] .lh-pressable,
+:root[data-lh-motion="reduced"] .lh-row-list {
+	transition: none;
+}
+
+:root[data-lh-motion="reduced"] .lh-pressable:active {
+	transform: none;
+	opacity: 0.82;
+}
+
+:root[data-lh-motion="reduced"]::view-transition-old(root),
+:root[data-lh-motion="reduced"]::view-transition-new(root) {
+	animation-duration: 0ms;
+}
+
+/* Visited routes stay mounted but inactive: their DOM, scroll position and
+   component state are intact; only paint, pointer input and animation stop. */
+.lh-route-paused,
+.lh-route-paused * {
+	animation-play-state: paused !important;
+	transition: none !important;
+}
+
 .light .lh-pdf-page {
 	box-shadow: 0 1px 2px rgba(20, 30, 60, 0.18), 0 6px 18px rgba(20, 30, 60, 0.14);
 }
