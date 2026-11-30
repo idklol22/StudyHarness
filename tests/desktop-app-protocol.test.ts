@@ -120,4 +120,34 @@ describe("real app:// API forwarding", () => {
 		assert.equal(response.headers.get("content-type"), "text/event-stream");
 		assert.equal(await response.text(), "firstsecondthird");
 	});
+
+	for (const queued of [false, true]) {
+		it(`settles a body read rejection ${queued ? "while queued for the cold host" : "on a ready host"}`, async () => {
+			const f = install();
+			if (!queued) protocol.setReady(true);
+			const request = new Request("app://lh/api/settings", {
+				method: "POST", headers: { [HEADER]: SECRET }, body: "x",
+			});
+			Object.defineProperty(request, "arrayBuffer", {
+				value: async () => { throw new Error("renderer aborted the upload"); },
+			});
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			try {
+				const pending = f.handler()(request);
+				if (queued) protocol.setReady(true);
+				const response = await Promise.race([
+					pending,
+					new Promise<never>((_, reject) => {
+						timer = setTimeout(() => reject(new Error("the fetch hung on a rejected body")), 1000);
+					}),
+				]);
+				assert.equal(response.status, 400);
+				assert.equal(f.posted.length, 0, "nothing was posted to the backend");
+				await turn();
+				assert.equal(f.posted.length, 0, "waking the host does not resurrect the failed request");
+			} finally {
+				clearTimeout(timer);
+			}
+		});
+	}
 });

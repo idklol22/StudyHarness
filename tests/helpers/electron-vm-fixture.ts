@@ -15,7 +15,11 @@ const mainRequire = createRequire(mainFile);
 
 export function createElectronFixture({
 	platform = "darwin", packaged = true, updaterMissing = false, powerMonitorMissing = false,
-}: { platform?: string; packaged?: boolean; updaterMissing?: boolean; powerMonitorMissing?: boolean } = {}) {
+	stubCredentialHubs = false,
+}: {
+	platform?: string; packaged?: boolean; updaterMissing?: boolean; powerMonitorMissing?: boolean;
+	stubCredentialHubs?: boolean;
+} = {}) {
 	let settings: string | Error = JSON.stringify({ version: 1, general: { autoUpdate: true } });
 	const settingsReads: string[] = [];
 	const order: string[] = [];
@@ -32,6 +36,9 @@ export function createElectronFixture({
 	 *  apart so existing "no settings write" assertions stay meaningful. */
 	const powerWrites: { file: string; text: string }[] = [];
 	const logLines: string[] = [];
+	/** Opt-in seam: capture the shell's credential-hub onChange callbacks so a
+	 *  test can fire a real state change without signing into an OS browser. */
+	const credentialChanges: Record<string, (value: unknown) => void> = {};
 	let feedConfig: { provider: string; owner: string; repo: string } | Error = { provider: "github", owner: "idklol22", repo: "StudyHarness" };
 	let openAtLogin = false;
 	let mirrorSet = true;
@@ -67,9 +74,9 @@ export function createElectronFixture({
 		messages: { channel: string; value: unknown }[] = [];
 		loading = false;
 		fails = false;
-		send(channel: string, value: unknown) {
+		send(channel: string, value?: unknown) {
 			if (this.fails) throw new Error("window destroyed");
-			this.messages.push({ channel, value: JSON.parse(JSON.stringify(value)) });
+			this.messages.push({ channel, value: value === undefined ? undefined : JSON.parse(JSON.stringify(value)) });
 		}
 		isLoadingMainFrame() { return this.loading; }
 		setWindowOpenHandler() {}
@@ -126,7 +133,10 @@ export function createElectronFixture({
 			handle: (channel: string, fn: (event: unknown, ...args: unknown[]) => unknown) => handles.set(channel, fn),
 		},
 		nativeTheme: { shouldUseDarkColors: true, themeSource: "system", on() {} },
-		session: { defaultSession: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} } },
+		session: { defaultSession: {
+			setPermissionRequestHandler() {}, setPermissionCheckHandler() {},
+			webRequest: { onBeforeSendHeaders() {} },
+		} },
 	};
 	const context = createContext({
 		require: (id: string) => {
@@ -134,6 +144,20 @@ export function createElectronFixture({
 			// The actual dev readiness helper is tested separately; keep this
 			// updater shell fixture entirely offline and already ready.
 			if (id === "./dev-server-readiness.cjs") return { waitForDevServer: async () => {} };
+			if (stubCredentialHubs && id === "./chatgpt.cjs") return {
+				createChatGPT: (options: { onChange: (value: unknown) => void }) => {
+					credentialChanges.chatgpt = options.onChange;
+					return { close() {}, pause() {}, resume() {} };
+				},
+				fileStore: () => ({}),
+			};
+			if (stubCredentialHubs && id === "./subscriptions.cjs") return {
+				createSubscriptions: (options: { onChange: (value: unknown) => void }) => {
+					credentialChanges.subscriptions = options.onChange;
+					return { ready: Promise.resolve(), close() {}, pause() {}, resume() {} };
+				},
+				loadSubscriptionSDK: () => ({}),
+			};
 			if (id === "electron-updater") {
 				if (updaterMissing) throw new Error("missing updater");
 				return { autoUpdater: updater };
@@ -195,5 +219,6 @@ provider: ${feedConfig.provider}
 		noMirror: () => { mirrorSet = false; },
 		get: (event: unknown) => handles.get("lh:login-item:get")!(event),
 		set: (event: unknown, value: unknown) => handles.get("lh:login-item:set")!(event, value),
+		change: (name: "chatgpt" | "subscriptions") => credentialChanges[name]!,
 	};
 }

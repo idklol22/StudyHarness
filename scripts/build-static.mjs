@@ -21,6 +21,11 @@ const excluded = [
 const moved = [];
 
 function exclude() {
+	// A build killed mid-flight leaves the parked source tree behind. Without
+	// this reclaim, renameSync('app/api', '.static-excluded/api') fails with
+	// EPERM/EEXIST forever and no static build can ever start again. This is
+	// our own generated staging dir, never user data.
+	if (existsSync(parking)) rmSync(parking, { recursive: true, force: true });
 	mkdirSync(parking, { recursive: true });
 	for (const [from, to] of excluded) {
 		const source = join(root, from);
