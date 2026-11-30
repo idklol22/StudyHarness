@@ -12,7 +12,7 @@
  * `lh:side-windows:<chatId>` follow-up frames into floating windows.
  */
 
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { FolderIcon, GripVertical, LayoutGridIcon, XIcon } from "lucide-react";
 import { followupRegistryIds, followupRenderableIds, IDLE_FADE_EVENT, IDLE_FADE_STORAGE_KEY, idleFadeEnabled, isTypingElement, resolveSettings, sanitizeUserSettings, threadPillTitle, followUpOpacity, type ChatPlacement, type ChatSettings, type FollowupWindowRef, type LhMessage } from "@/src/core";
@@ -551,6 +551,24 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 		setFraction(next);
 		try { window.localStorage.setItem(PANEL_WIDTH_KEY, String(next)); } catch { /* best effort */ }
 	}, [fraction, total]);
+
+	const lastColumn = layout.columns[layout.columns.length - 1];
+	const lastAnchor = lastColumn?.windows[0] ?? lastColumn?.slots?.[0]?.[0] ?? "";
+	const lastStrip = lastColumn ? isFilesStripColumn(lastColumn) : false;
+	const lastWidth = lastColumn
+		? layout.sizes?.[lastAnchor]?.width ?? (lastStrip ? FILES_STRIP_WIDTH : lastColumn.width)
+		: 0;
+	const lastMinWidth = lastStrip ? FILE_COLUMN_MIN_WIDTH : MIN_COLUMN_WIDTH;
+
+	/** Keyboard equivalent of the column pointer drag: ±40px through the same
+	 *  reducer, so clamps and width overrides stay identical for both inputs. */
+	const onColumnDividerKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>, index: number) => {
+		const dx = event.key === "ArrowLeft" ? -40 : event.key === "ArrowRight" ? 40 : 0;
+		if (!dx) return;
+		event.preventDefault();
+		event.stopPropagation();
+		setLayout((previous) => workspaceReducer(previous, { type: "resizeColumn", index, dx }));
+	}, []);
 
 	const startColumnResize = useCallback((index: number, trailing = false) => (event: ReactPointerEvent<HTMLDivElement>) => {
 		event.preventDefault();
@@ -1529,7 +1547,10 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 							</div>
 							{index < layout.columns.length - 1 && (
 								<div role="separator" aria-orientation="vertical" aria-label="Resize workspace column"
-									data-testid={`workspace-divider-${index}`} onPointerDown={startColumnResize(index)}
+									aria-valuemin={MIN_COLUMN_WIDTH} aria-valuenow={width}
+									tabIndex={0} data-testid={`workspace-divider-${index}`}
+									onPointerDown={startColumnResize(index)}
+									onKeyDown={(event) => onColumnDividerKeyDown(event, index)}
 									className={cn("relative z-10 w-1.5 shrink-0 cursor-col-resize bg-border hover:bg-[var(--lh-border-strong)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lh-focus)]",
 										resizingHandle === `column-${index}` && "bg-[var(--lh-border-strong)]")} />
 							)}
@@ -1538,9 +1559,11 @@ export function Workspace({ chatId, workspaceChats, followups, renderChat }: {
 					{/* T46: the trailing handle resizes the last column itself,
 					    including a lone one. No columns means no handle. */}
 					{layout.columns.length > 0 && (
-						<div role="separator" aria-label="Resize right column"
-							data-testid="workspace-trailing-divider"
+						<div role="separator" aria-orientation="vertical" aria-label="Resize right column"
+							aria-valuemin={lastMinWidth} aria-valuenow={lastWidth}
+							tabIndex={0} data-testid="workspace-trailing-divider"
 							onPointerDown={startColumnResize(layout.columns.length - 1, true)}
+							onKeyDown={(event) => onColumnDividerKeyDown(event, layout.columns.length - 1)}
 							className={cn("sticky right-0 z-20 w-1.5 shrink-0 cursor-col-resize bg-border hover:bg-[var(--lh-border-strong)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lh-focus)]",
 								resizingHandle === "trailing" && "bg-[var(--lh-border-strong)]")} />
 					)}

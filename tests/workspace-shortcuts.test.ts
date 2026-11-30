@@ -425,6 +425,29 @@ describe("workspace chords — dispatched reducer actions", () => {
 		} finally { await f.dispose(); }
 	});
 
+	it("column separators are focusable, valued and arrow-operable", async () => {
+		const original: WorkspaceLayout = {
+			columns: [column("a", [["chat:a"]], 480), column("b", [["chat:b"]], 480)],
+			floating: {}, focusedId: "chat:a", collapsed: {},
+		};
+		const f = await mountWorkspace(original);
+		try {
+			const divider = document.querySelector<HTMLElement>('[data-testid="workspace-divider-0"]')!;
+			assert.equal(divider.getAttribute("tabindex"), "0");
+			assert.equal(divider.getAttribute("aria-valuenow"), "480");
+			const leftStyle = () => document.querySelector<HTMLElement>('[data-testid="workspace-column-a"]')!.getAttribute("style")!;
+
+			f.keydown(divider, "ArrowRight");
+			assert.ok(leftStyle().includes("520px"), `ArrowRight grows the left column: ${leftStyle()}`);
+			f.keydown(divider, "ArrowLeft");
+			assert.ok(leftStyle().includes("480px"), `ArrowLeft shrinks it back: ${leftStyle()}`);
+
+			const trailing = document.querySelector<HTMLElement>('[data-testid="workspace-trailing-divider"]')!;
+			assert.equal(trailing.getAttribute("tabindex"), "0");
+			assert.equal(trailing.getAttribute("aria-valuenow"), "480");
+		} finally { await f.dispose(); }
+	});
+
 	it("T34 the first height nudge grows from the measured slot height", async () => {
 		const original: WorkspaceLayout = {
 			columns: [column("a", [["chat:a"]], 480)], floating: {}, focusedId: "chat:a", collapsed: {},
