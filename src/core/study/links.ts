@@ -15,15 +15,16 @@
  * the legacy library-based `addLink`, which keeps its previous id derivation.
  */
 import { subjectOf, topicOf, type Fresh, type Idea, type Library } from "./model.ts";
+import { matchTopics } from "../topic-match.ts";
 
 export type LinkKind = "topic" | "idea";
 export type LinkEndpoint = { kind: LinkKind; id: string };
 /** Alias used by the inline ghost-row rules (01-T164); structurally identical to LinkEndpoint. */
 export type LinkTarget = LinkEndpoint;
 export type LinkRelation = "same" | "related";
-export interface StudyLink { id: string; a: LinkEndpoint; b: LinkEndpoint; relation: LinkRelation }
-export interface LinksFile { version: 1; links: StudyLink[] }
-export interface SameSuggestion { a: LinkEndpoint; b: LinkEndpoint; score: number; reason: string }
+export interface StudyLink { id: string; a: LinkEndpoint; b: LinkEndpoint; relation: LinkRelation; /** True for links created by the automatic topic matcher (01-T183). */ auto?: true }
+export interface LinksFile { version: 1; links: StudyLink[]; /** Pair keys (see `pairKey`) whose auto suggestion was dismissed; never re-suggested. */ dismissed?: string[] }
+export interface SameSuggestion { a: LinkEndpoint; b: LinkEndpoint; score: number; reason: string; /** 01-T183: the proposed relation. Absent means "same" for older callers. */ relation?: LinkRelation }
 export interface ProgressStat { total: number; mastered: number; due: number; lastStudied: string | null }
 
 /** `mergedProgress` adds the derived percentage to the persisted stat shape. */
@@ -31,6 +32,14 @@ export interface MergedProgress extends ProgressStat { mastery: number | null }
 export interface AlsoInLine { subjectName: string; nodeName: string; relation: LinkRelation; href: string }
 export interface GraphLinkEdge { from: string; to: string; relation: LinkRelation }
 export interface LinkMutation { link: StudyLink; links: LinksFile }
+/** T183: links created by the auto-matcher are tagged so a rename can retire a stale auto link. */
+export interface AutoLinkOptions {
+	/** Pair keys the learner dismissed (from `LinksFile.dismissed`), never proposed again. */
+	dismissed?: ReadonlySet<string>;
+	/** Cap on new proposals per scan (both relations combined). */
+	limit?: number;
+}
+export interface LinkProposal { a: LinkEndpoint; b: LinkEndpoint; relation: LinkRelation; score: number; reason: string }
 
 /** Accept either the file or a bare list, so every rule works with a service response or a store file. */
 export type LinksInput = ReadonlyArray<StudyLink> | LinksFile;
@@ -61,10 +70,11 @@ export function parseLinks(raw: unknown): LinksFile {
 		if (typeof l.id !== "string" || !l.id) continue;
 		if (l.relation !== "same" && l.relation !== "related") continue;
 		try {
-			links.push({ id: l.id, a: endpointOf(l.a, "a"), b: endpointOf(l.b, "b"), relation: l.relation });
+			links.push({ id: l.id, a: endpointOf(l.a, "a"), b: endpointOf(l.b, "b"), relation: l.relation, ...(l.auto === true ? { auto: true as const } : {}) });
 		} catch { continue; }
 	}
-	return { version: 1, links };
+	const dismissed = Array.isArray(root.dismissed) ? root.dismissed.filter((key): key is string => typeof key === "string" && key.length > 0) : [];
+	return { version: 1, links, ...(dismissed.length ? { dismissed } : {}) };
 }
 
 export const endpointKey = (e: LinkEndpoint): string => `${e.kind}:${e.id}`;
@@ -342,4 +352,113 @@ export function graphLinkEdges(links: LinksInput, lib: Library): GraphLinkEdge[]
 		out.push({ from: l.a.id, to: l.b.id, relation: l.relation });
 	}
 	return out;
+}
+
+// ── T183: automatic cross-subject topic links ──────────────────────────────
+
+/** Every candidate topic in the library, with its subject id for the different-subject rule. */
+interface TopicCandidate { endpoint: LinkEndpoint; name: string; subjectId: string }
+
+function topicCandidates(lib: Library): TopicCandidate[] {
+	const out: TopicCandidate[] = [];
+	for (const topic of lib.topics) {
+		if (!topic.name.trim()) continue;
+		if (!lib.subjects.some((s) => s.id === topic.subjectId)) continue;
+		out.push({ endpoint: { kind: "topic", id: topic.id }, name: topic.name, subjectId: topic.subjectId });
+	}
+	return out;
+}
+
+/**
+ * Pure proposals from the deterministic topic-name matcher. `same` pairs are the ones the server
+ * auto-creates; `related` pairs are the calm link chips. Never proposes an already-linked or
+ * dismissed pair, and never matches two topics of the SAME subject.
+ */
+export function autoLinkMatches(lib: Library, file: LinksInput = emptyLinks(), options: AutoLinkOptions = {}): { same: LinkProposal[]; related: LinkProposal[]; all: LinkProposal[]; proposals: LinkProposal[] } {
+	const linked = new Set(listOf(file).map((l) => pairKey(l.a, l.b)));
+	const dismissed = options.dismissed ?? new Set("links" in file ? file.dismissed ?? [] : []);
+	const candidates = topicCandidates(lib);
+	const found: LinkProposal[] = [];
+	for (let i = 0; i < candidates.length; i++) {
+		const a = candidates[i]!;
+		for (let j = i + 1; j < candidates.length; j++) {
+			const b = candidates[j]!;
+			if (a.subjectId === b.subjectId) continue;
+			const proposal = matchTopics(a.name, b.name);
+			if (!proposal) continue;
+			const key = pairKey(a.endpoint, b.endpoint);
+			if (linked.has(key) || dismissed.has(key)) continue;
+			found.push({ a: a.endpoint, b: b.endpoint, relation: proposal.relation, score: proposal.score, reason: proposal.reason });
+		}
+	}
+	found.sort((x, y) => (x.relation === y.relation ? 0 : x.relation === "same" ? -1 : 1) || y.score - x.score || pairKey(x.a, x.b).localeCompare(pairKey(y.a, y.b)));
+	const capped = typeof options.limit === "number" && options.limit >= 0 ? found.slice(0, options.limit) : found;
+	const same = capped.filter((p) => p.relation === "same");
+	const related = capped.filter((p) => p.relation === "related");
+	return { same, related, all: capped, proposals: capped };
+}
+
+/** Alias with the service-facing name: the matches that become links or chips. */
+export function matchTopicsToLinks(lib: Library, file: LinksInput = emptyLinks(), options: AutoLinkOptions = {}): ReturnType<typeof autoLinkMatches> {
+	return autoLinkMatches(lib, file, options);
+}
+
+/** Stable id of an auto-created link: distinct from manual `link_<pair>` ids. */
+export const autoLinkId = (a: LinkEndpoint, b: LinkEndpoint): string => `auto_${pairKey(a, b)}`;
+
+/** Persist a dismissed pair key so it is never suggested again. Identity-preserving no-op on repeat. */
+export function dismissLinkPair(file: LinksFile, a: LinkEndpoint, b: LinkEndpoint): LinksFile {
+	const key = pairKey(a, b);
+	const current = file.dismissed ?? [];
+	if (current.includes(key)) return file;
+	return { ...file, dismissed: [...current, key] };
+}
+
+/**
+ * Bring persisted links in sync with the current library: create `same` links proposed by the matcher,
+ * retire stale auto links (a rename that removes the name match). Manual links are never touched.
+ */
+export function reconcileAutoLinks(lib: Library, file: LinksFile, options: AutoLinkOptions = {}): { links: LinksFile; created: number; removed: number } {
+	let next: LinksFile = file;
+	let removed = 0;
+	// Retire an auto link when its endpoints no longer resolve or no longer have equal normalised names.
+	const keep = next.links.filter((l) => {
+		if (l.auto !== true) return true;
+		if (l.relation !== "same") { removed++; return false; }
+		const ra = resolveEndpoint(lib, l.a), rb = resolveEndpoint(lib, l.b);
+		if (!ra || !rb || ra.subjectId === rb.subjectId) { removed++; return false; }
+		const names = new Map(lib.topics.map((t) => [t.id, t.name] as const));
+		const na = names.get(l.a.id), nb = names.get(l.b.id);
+		if (!na || !nb || !matchTopics(na, nb) || matchTopics(na, nb)!.relation !== "same") { removed++; return false; }
+		return true;
+	});
+	if (removed) next = { ...next, links: keep };
+	// Only topics are auto-linked (ideas have no subject-scoped name rule here).
+	const { same } = autoLinkMatches(lib, next, options);
+	let created = 0;
+	for (const proposal of same) {
+		const key = pairKey(proposal.a, proposal.b);
+		if (next.links.some((l) => pairKey(l.a, l.b) === key)) continue;
+		const link: StudyLink = { id: autoLinkId(proposal.a, proposal.b), a: proposal.a, b: proposal.b, relation: "same", auto: true };
+		next = addLink(next, link).links;
+		created++;
+	}
+	return { links: next, created, removed };
+}
+
+/** Service-facing suggestion shape: the legacy same-name shape plus an optional relation. */
+export type LinkSuggestion = SameSuggestion;
+
+/** Related proposals as calm chips, in the shape the links GET already returns. */
+export function linkSuggestions(lib: Library, file: LinksInput = emptyLinks(), options: AutoLinkOptions = {}): LinkSuggestion[] {
+	return autoLinkMatches(lib, file, options).related.map((p) => ({ a: p.a, b: p.b, score: p.score, reason: p.reason, relation: p.relation }));
+}
+
+/** A `linkTo` hint for a pending topic suggestion: an existing same-named topic in another subject. */
+export function linkToForTopic(lib: Library, name: string, subjectId: string, file: LinksInput = emptyLinks()): LinkTarget | undefined {
+	const matches = topicCandidates(lib).find((c) => c.subjectId !== subjectId && matchTopics(c.name, name)?.relation === "same");
+	if (!matches) return undefined;
+	const key = pairKey({ kind: "topic", id: matches.endpoint.id }, { kind: "topic", id: "pending" });
+	void key;
+	return matches.endpoint;
 }

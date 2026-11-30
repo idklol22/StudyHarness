@@ -33,9 +33,11 @@ import { promoteIdea } from "../core/study/promotion.ts";
 import type { TextRun } from "../core/study/text-boxes.ts";
 import type { FigureRegion } from "../core/study/figures.ts";
 import { guessField } from "../core/study/fields.ts";
+import { resolveEndpoint, type LinkEndpoint } from "../core/study/links.ts";
 import {
-	addLink as addLinkRule, pruneLinks, removeLink as removeLinkRule, setRelation as setRelationRule,
-	suggestSameLinks, validateLink, type LinkRelation, type LinksFile, type StudyLink,
+	addLink as addLinkRule, autoLinkMatches, dismissLinkPair, matchTopicsToLinks, pairKey, pruneLinks, reconcileAutoLinks,
+	removeLink as removeLinkRule, setRelation as setRelationRule, suggestSameLinks, validateLink,
+	type LinkRelation, type LinkSuggestion, type LinksFile, type StudyLink,
 } from "../core/study/links.ts";
 import { sha256Of, type PageImage, type StudyStore } from "../store/study.ts";
 
@@ -285,11 +287,38 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 		}),
 		setContext: (target: { subjectId: string; topicId?: string }, context: string) => guard(() => change((lib) => ({ library: setContext(lib, target, context), result: undefined }))),
 
-		// ── Cross-subject links (T162) ───────────────────────────────────────────
-		/** All links plus likely-same SUGGESTIONS (never persisted); dangling endpoints are pruned on read. */
-		links: (): { links: StudyLink[]; suggestions: ReturnType<typeof suggestSameLinks> } => {
+		// ── Cross-subject links (T162 / T183) ─────────────────────────────────────
+		/** All links plus likely-same SUGGESTIONS (never persisted); dangling endpoints are pruned on read.
+		 *  T183: related matches from the name matcher are included as calm link chips. */
+		links: (): { links: StudyLink[]; suggestions: LinkSuggestion[] } => {
 			const file = readLinks();
-			return { links: file.links, suggestions: suggestSameLinks(store.readLibrary(), file.links) };
+			const lib = store.readLibrary();
+			const seen = new Set<string>();
+			const suggestions: LinkSuggestion[] = [];
+			for (const s of [...matchTopicsToLinks(lib, file).related, ...suggestSameLinks(lib, file.links)]) {
+				const key = pairKey(s.a, s.b);
+				if (seen.has(key)) continue;
+				seen.add(key);
+				suggestions.push(s);
+			}
+			return { links: file.links, suggestions };
+		},
+		/** T183: reconcile automatic links after a topic is created/renamed (and on demand at startup). */
+		syncAutoLinks: (): { links: StudyLink[]; created: number; removed: number } => {
+			const file = readLinks();
+			const result = reconcileAutoLinks(store.readLibrary(), file);
+			if (result.links !== file) store.writeLinks(result.links);
+			return { links: result.links.links, created: result.created, removed: result.removed };
+		},
+		/** T183: a dismissed suggestion never comes back (pair keys persist in links.json). */
+		dismissLinkSuggestion: (a: unknown, b: unknown): { dismissed: string[] } => {
+			const endpoint = (raw: unknown) => {
+				if (!raw || typeof raw !== "object") throw new StudyInputError("Both endpoints are required.");
+				return raw as LinkEndpoint;
+			};
+			const next = dismissLinkPair(readLinks(), endpoint(a), endpoint(b));
+			store.writeLinks(next);
+			return { dismissed: next.dismissed ?? [] };
 		},
 		/** Add a validated link. A duplicate pair is a no-op returning the existing link (stable id). */
 		addLink: (input: { a: unknown; b: unknown; relation: unknown }): { link: StudyLink; links: StudyLink[] } => guard(() => {
