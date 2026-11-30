@@ -21,7 +21,7 @@
  * the server's random desktop capability header. Browser builds never get a
  * bridge and never get a wrapped network API.
  */
-import type { ChatGPTControlBridge, NativeSubscriptionControlBridge, PowerState, ThemeMode } from "@/src/core";
+import type { ChatGPTControlBridge, NativeSubscriptionControlBridge, PowerState, ServerEventType, ServerEvents, ThemeMode } from "@/src/core";
 import type { UpdateState } from "@/components/settings/update-settings.tsx";
 
 export type TauriInvoke = <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -116,6 +116,41 @@ export const LH_EVENTS = Object.freeze({
 export function eventAliases(event: string): string[] {
 	const hyphen = event.replace(/:/g, "-");
 	return hyphen === event ? [event] : [event, hyphen];
+}
+
+/** One module-level change fan-out for the Tauri renderer. The web transports
+ *  are installed before React mounts, so they cannot take a React notify hub;
+ *  they subscribe here instead, as do the bridge's native change listeners.
+ *  No payload crosses this hub — `onChange` consumers re-fetch truth. */
+type ChangeListener = () => void;
+const changeListeners = new Set<ChangeListener>();
+
+export function subscribeSubscriptionChange(listener: ChangeListener): () => boolean {
+	changeListeners.add(listener);
+	return () => changeListeners.delete(listener);
+}
+
+export function emitSubscriptionChange(): void {
+	for (const listener of [...changeListeners]) {
+		try { listener(); } catch (error) { console.error("[lh] subscription change listener failed:", error); }
+	}
+}
+
+/** The notify-hub shape the web transports expect, backed by the fan-out
+ *  above. They subscribe the same listener to `subscriptions-changed` and to
+ *  resync; the Set de-duplicates it. Other event names are inert here. */
+export function createTauriNotifyHub() {
+	return {
+		subscribe<K extends ServerEventType>(type: K, cb: (payload: ServerEvents[K]) => void): () => boolean {
+			if (type !== "subscriptions-changed") return () => false;
+			return subscribeSubscriptionChange(cb as unknown as ChangeListener);
+		},
+		onResync(cb: () => void) { return subscribeSubscriptionChange(cb); },
+		dispatch(name: string, _raw: string) {
+			if (name === "subscriptions-changed") emitSubscriptionChange();
+		},
+		fireOpen() { emitSubscriptionChange(); },
+	};
 }
 
 /** Tauri is identified by its IPC bootstrap, never by a user-agent guess. */
@@ -505,21 +540,19 @@ export function createLhBridge(deps: TauriBridgeDeps): LhBridge {
 		return () => { disposed = true; for (const off of offs) off(); };
 	};
 
+	/** Native change pushes join the same fan-out the web transports listen
+	 *  on. One listener per event per bridge: every `onChange` subscriber is a
+	 *  member of that fan-out, so one push reaches each of them exactly once. */
+	subscribe<void>(LH_EVENTS.chatgptChanged, () => emitSubscriptionChange());
+	subscribe<void>(LH_EVENTS.subscriptionsChanged, () => emitSubscriptionChange());
+
 	const chatgpt: ChatGPTControlBridge = {
 		...deps.chatgpt,
-		onChange: (cb) => {
-			const offWeb = deps.chatgpt.onChange(cb);
-			const offNative = subscribe<void>(LH_EVENTS.chatgptChanged, () => cb());
-			return () => { offWeb(); offNative(); };
-		},
+		onChange: (cb) => deps.chatgpt.onChange(cb),
 	};
 	const subscriptions: NativeSubscriptionControlBridge = {
 		...deps.subscriptions,
-		onChange: (cb) => {
-			const offWeb = deps.subscriptions.onChange(cb);
-			const offNative = subscribe<void>(LH_EVENTS.subscriptionsChanged, () => cb());
-			return () => { offWeb(); offNative(); };
-		},
+		onChange: (cb) => deps.subscriptions.onChange(cb),
 	};
 
 	// Like the preload: buffer menu requests that arrive before React mounts.

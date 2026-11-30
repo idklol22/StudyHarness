@@ -20,6 +20,7 @@ import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { applyTagFilter, fuzzyScore, tagChipValues } from "@/src/core";
 import { useServerEvent, useServerResync } from "@/components/server-events";
+import { emitSubscriptionChange } from "@/lib/tauri-bridge";
 import { useLibrary } from "@/components/study/subject-tree";
 import { SubjectsPanel } from "@/components/study/subject-panel";
 import { displayOrder, groupChats } from "@/components/study/group-chats";
@@ -126,6 +127,11 @@ export function useSidebar() {
 }
 
 export function SidebarProvider({ children }: { children: React.ReactNode }) {
+	// The Tauri web transports live in the pre-React bootstrap and listen to
+	// the module-level change hub, not this React hub. Forward change frames
+	// and reconnect resyncs into it so their onChange (and this badge) updates.
+	useServerEvent("subscriptions-changed", () => emitSubscriptionChange());
+	useServerResync(() => emitSubscriptionChange());
 	useEffect(() => {
 		const bridge = window.lh?.chatgpt;
 		if (!bridge) return;

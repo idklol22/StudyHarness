@@ -14,12 +14,16 @@
  * SDK work is introduced by the port.
  */
 import { createWebChatGPTBridge, createWebNativeBridge } from "@/components/settings/subscription-client";
-import { LH_COMMANDS, installTauriBridge, resolveBrowserAction, type TauriInvoke } from "@/lib/tauri-bridge";
+import { LH_COMMANDS, createTauriNotifyHub, installTauriBridge, resolveBrowserAction, type TauriInvoke } from "@/lib/tauri-bridge";
 
 if (typeof window !== "undefined") {
+	// The web transports must not get a null hub: their onChange feeds the
+	// sidebar badge and the connection views. This module-level hub is also
+	// fed by the bridge's native change listeners and the app's SSE channel.
+	const hub = createTauriNotifyHub();
 	installTauriBridge(window, {
-		chatgpt: createWebChatGPTBridge(null),
-		subscriptions: createWebNativeBridge(null),
+		chatgpt: createWebChatGPTBridge(hub),
+		subscriptions: createWebNativeBridge(hub),
 		openSubscriptionBrowser: async (action) => {
 			const url = resolveBrowserAction(action, window.location.origin);
 			if (!url) throw new Error("Invalid sign-in action.");

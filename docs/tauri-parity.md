@@ -109,8 +109,9 @@ native-only commands (`lh_set_zoom`, `lh_on_open_settings`,
 `lh_subscriptions_control`). Rust emits the four desktop events in canonical
 colon form; the bridge still accepts the old hyphen spelling as an alias.
 `lh:chatgpt:changed` / `lh:subscriptions:changed` are Electron main-process
-pushes; the Tauri web transports do not emit them (parity gap). The remaining
-Electron channels are server-side controls that stay behind the web transports.
+pushes; Rust still does not emit them, but the bridge listens for either
+spelling and feeds a module-level change hub (see §2b). The remaining Electron
+channels are server-side controls that stay behind the web transports.
 
 ## 2. Shell capabilities behind the bridge
 
@@ -188,6 +189,20 @@ there is no per-hop revalidation like Electron's `onBeforeSendHeaders` strip
 rule. The Rust guard still limits *initial* injection to the exact app origin;
 verify webview redirect header behaviour before treating cross-origin
 redirects as safe.
+
+### 2b. Subscription change fan-out — IMPLEMENTED
+
+The bootstrap creates the web transports before React mounts, so they cannot
+take the React notify hub. `components/tauri-bridge.ts` passes a
+`createTauriNotifyHub()` adapter backed by one module-level emitter in
+`lib/tauri-bridge.ts` to both `createWebChatGPTBridge` and
+`createWebNativeBridge`. Their `onChange` listeners subscribe to that hub, and
+`createLhBridge` registers one listener per native change event
+(`lh:chatgpt:changed`, `lh:subscriptions:changed`) that emits into the same
+fan-out. `SidebarProvider` forwards the SSE `subscriptions-changed` frame and
+reconnect resync into it, so the sidebar badge and connection views update
+from either source without any payload or shape change. No new Rust emitter
+was added; the native half stays a listener only.
 
 ## 3. Browser mode is bridge-free
 
