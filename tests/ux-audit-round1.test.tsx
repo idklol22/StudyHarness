@@ -64,13 +64,15 @@ describe("icon-only controls expose accessible names", () => {
 
 describe("first-read failures leave a visible error, not a permanent loader", () => {
 	for (const file of ["components/study/scope-page.tsx", "components/study/subject-page.tsx"]) {
-		it(`${file} shows the load error before the library arrives`, () => {
+		it(`${file} shows the load error and an honest empty state before the library arrives`, () => {
 			const page = source(file);
 			const at = page.indexOf("if (!library) return");
 			assert.ok(at > -1);
-			const early = page.slice(at, at + 260);
+			const early = page.slice(at, at + 300);
 			assert.match(early, /role=\{message \? "alert" : "status"\}/);
-			assert.match(early, /\{message \|\| "Loading…"\}/);
+			assert.match(early, /\{message \|\| "No subjects yet/);
+			// T176: the cold frame is real copy, never a "Loading…" line.
+			assert.doesNotMatch(early, /Loading…/);
 		});
 	}
 });

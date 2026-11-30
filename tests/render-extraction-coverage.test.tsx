@@ -127,43 +127,51 @@ describe("CoverageMenuBody — the context-menu block", () => {
 		assert.ok(html.includes("disabled"), "nothing to run — the button rests");
 	});
 
-	it("running: the pulse line + 'Running', not the numbers (motion is the state)", () => {
+	// 01-T176 review: a running extraction is NOT a loading state. The last
+	// real numbers stay on screen; the button is merely inert (disabled +
+	// aria-busy) with a stable label.
+	it("running: last real numbers, no pulse/wait line, an inert stable button", () => {
 		const html = renderToStaticMarkup(
 			<CoverageMenuBody coverage={coverage({ running: true })} extracting={false} onExtract={() => {}} />,
 		);
-		assert.ok(html.includes('data-testid="ctx-coverage-running"'));
-		assert.match(html, /extracting…/);
-		assert.ok(html.includes(">Running</button>"), "the affordance reads Running while in flight");
+		assert.match(html, /2k tok uncovered/, "the last real coverage still paints");
+		assert.match(html, /5 messages unextracted/);
+		assert.doesNotMatch(html, /ctx-coverage-running|animate-pulse|extracting…/i);
+		assert.ok(html.includes(">Extract</button>"), "the affordance label never changes");
 		assert.ok(html.includes("disabled"), "no double-fire");
+		assert.match(html, /aria-busy="true"/);
 	});
 
-	it("optimistic (click-pending, server not yet saying running): same running shape", () => {
+	it("optimistic (click-pending, server not yet saying running): same steady shape", () => {
 		const html = renderToStaticMarkup(
 			<CoverageMenuBody coverage={coverage()} extracting onExtract={() => {}} />,
 		);
-		assert.ok(html.includes('data-testid="ctx-coverage-running"'), "the optimistic state shows at once");
-		assert.match(html, />Running</);
+		assert.match(html, /2k tok uncovered/);
+		assert.match(html, /aria-busy="true"/);
+		assert.doesNotMatch(html, /extracting…|animate-pulse/i);
 	});
 });
 
 describe("CoverageRingGlyph — the donut", () => {
 	it("half fill: the arc covers half the circumference", () => {
-		const html = renderToStaticMarkup(<CoverageRingGlyph fill={0.5} running={false} />);
+		const html = renderToStaticMarkup(<CoverageRingGlyph fill={0.5} />);
 		const C = 2 * Math.PI * 6;
 		assert.ok(html.includes(`stroke-dasharray="${0.5 * C} ${C}"`), "fill = uncovered share of the ring");
 		assert.ok(html.includes("rotate(-90"), "the arc starts at 12 o'clock");
-		assert.ok(!html.includes("animate-pulse"), "steady state is still");
+		assert.ok(!html.includes("animate-pulse"), "the ring is always still");
 	});
 
 	it("empty fill renders the bare track (no arc beyond a hairline)", () => {
-		const html = renderToStaticMarkup(<CoverageRingGlyph fill={0} running={false} />);
+		const html = renderToStaticMarkup(<CoverageRingGlyph fill={0} />);
 		const C = 2 * Math.PI * 6;
 		assert.ok(html.includes(`stroke-dasharray="0 ${C}"`));
 	});
 
-	it("running: the whole ring pulses (motion = the working-state signal)", () => {
-		const html = renderToStaticMarkup(<CoverageRingGlyph fill={0.3} running />);
-		assert.ok(html.includes("animate-pulse"), "the implementer's visual call: pulse, not a spinner");
+	it("the ring's real fill is the working signal — no pulse while running", () => {
+		const html = renderToStaticMarkup(<CoverageRingGlyph fill={0.3} />);
+		const C = 2 * Math.PI * 6;
+		assert.ok(html.includes(`stroke-dasharray="${0.3 * C} ${C}"`), "the last real fill, not a fake busy arc");
+		assert.doesNotMatch(html, /animate-(?:pulse|bounce)/i);
 	});
 });
 
@@ -188,11 +196,11 @@ describe("CoverageRingDetail — the popover's exact numbers", () => {
 		assert.match(html, /Last extraction.*—/s);
 	});
 
-	it("running: the extracting… status line", () => {
+	it("running: the last real numbers, never an extracting… status line", () => {
 		const html = renderToStaticMarkup(
 			<CoverageRingDetail coverage={coverage({ running: true })} chunkTokens={4096} />,
 		);
-		assert.ok(html.includes('data-testid="coverage-ring-running"'));
-		assert.match(html, /extracting…/);
+		assert.match(html, /Uncovered.*2k tokens/);
+		assert.doesNotMatch(html, /coverage-ring-running|extracting…/i);
 	});
 });

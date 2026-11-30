@@ -246,7 +246,9 @@ describe("tile renderer registration", () => {
 		})));
 		const document = parseHTML(`<html><body>${html}</body></html>`).document;
 		assert.ok(document.querySelector('[data-testid="pdf-reader"]'));
-		assert.match(html, /Loading…/);
+		// T176: a cold PDF tile paints an instant page shell, never a wait.
+		assert.ok(document.querySelector('[data-testid="reader-page-shell"]'));
+		assert.doesNotMatch(html, /Loading…|animate-spin|skeleton/i);
 		assert(!html.includes("tile-pdf"), "the placeholder is gone");
 	});
 
@@ -258,6 +260,8 @@ describe("tile renderer registration", () => {
 		};
 		const html = renderToStaticMarkup(inProvider(createElement(Slides, props)));
 		assert.ok(parseHTML(`<html><body>${html}</body></html>`).document.querySelector('[data-testid="tile-slides-view"]'));
+		// T176: a cold library paints an honest empty slide slot, never a wait.
+		assert.doesNotMatch(html, /Loading…|animate-spin|skeleton/i);
 
 		const material: Material = {
 			id: "file-1", sha256: "sha", fileName: "Deck.pdf", pageCount: 3, bytes: 1,

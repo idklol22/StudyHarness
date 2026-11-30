@@ -126,9 +126,6 @@ export function workflowZoomTitle(zoom: WorkflowZoom): string {
 const isWorkflowState = (value: StudySpaceState | WorkflowState): value is WorkflowState =>
 	Boolean(value) && Array.isArray((value as WorkflowState).workflows);
 
-/** useLibrary swallows a failed fetch; settle to the empty state instead of spinning forever. */
-const LOADING_SETTLE_MS = 1200;
-
 const isTypingTarget = (target: EventTarget | null): boolean => {
 	const element = target as HTMLElement | null;
 	if (!element || typeof element.tagName !== "string") return false;
@@ -895,7 +892,6 @@ export function StudySpace() {
 	const [galleryOpen, setGalleryOpen] = useState(false);
 	const galleryOpenRef = useRef(galleryOpen);
 	galleryOpenRef.current = galleryOpen;
-	const [loading, setLoading] = useState(true);
 	const [narrow, setNarrow] = useState(false);
 	const stateRef = useRef(state);
 	stateRef.current = state;
@@ -1043,16 +1039,6 @@ export function StudySpace() {
 		window.addEventListener("keydown", onKeyDown, true);
 		return () => window.removeEventListener("keydown", onKeyDown, true);
 	}, [dispatch]);
-
-	const firstLibrary = useRef(library);
-	useEffect(() => {
-		if (library !== firstLibrary.current) {
-			setLoading(false);
-			return;
-		}
-		const timer = window.setTimeout(() => setLoading(false), LOADING_SETTLE_MS);
-		return () => window.clearTimeout(timer);
-	}, [library]);
 
 	useEffect(() => {
 		if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
@@ -1393,7 +1379,6 @@ export function StudySpace() {
 		width: grid.filesWidth,
 		collapsed: grid.filesCollapsed,
 		query: filter,
-		loading,
 		narrow,
 		onQueryChange: setFilter,
 		onToggleCollapsed: () => dispatchGrid({ type: "toggleFilesCollapsed" }),

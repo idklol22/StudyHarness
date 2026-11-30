@@ -235,3 +235,23 @@ export function flushSnapshot(key?: string): void {
 export function flushSnapshots(): void {
 	snapshotCache.flush();
 }
+
+/**
+ * 01-T176 review — a fetched value belongs to the key it was fetched for.
+ *
+ * `useSnapshot` already follows the CURRENT key. A fetch that started under
+ * the previous key can resolve after a chat/notebook/scope/material switch;
+ * merging it with `??` lets the old record win the first paint under the new
+ * key (another chat's messages, another notebook's pages, etc.). Keep the key
+ * beside the fetched value and accept it only when it matches the key we are
+ * rendering now; otherwise fall back to the new key's snapshot (or null, the
+ * honest empty state).
+ */
+export interface KeyedValue<T> {
+	key: string;
+	value: T;
+}
+
+export function keyedSnapshot<T>(fetched: KeyedValue<T> | null | undefined, key: string, cached: T | null): T | null {
+	return fetched !== null && fetched !== undefined && fetched.key === key ? fetched.value : cached;
+}

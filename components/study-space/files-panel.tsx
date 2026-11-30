@@ -49,7 +49,6 @@ export interface FilesPanelState {
 	width: number;
 	collapsed: boolean;
 	query: string;
-	loading: boolean;
 	narrow: boolean;
 	onQueryChange: (value: string) => void;
 	onToggleCollapsed: () => void;

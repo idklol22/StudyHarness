@@ -13,6 +13,8 @@ import { useRouter } from "next/navigation";
 import { EllipsisIcon, MessageSquarePlusIcon, Trash2Icon, UploadIcon } from "lucide-react";
 import { TopBar } from "@/components/top-bar";
 import { materialsUnder, subjectOf, topicOf, topicsOf, type Library, type Material } from "@/src/core";
+import { writeSnapshot } from "@/src/lib/snapshot-cache";
+import { useSnapshot } from "@/src/lib/use-snapshot";
 import type { ChatListItem } from "@/src/core";
 import { LAST_CHOICE_KEY } from "./placement";
 import { groupChats } from "./group-chats";
@@ -58,7 +60,14 @@ async function act(body: unknown): Promise<{ library?: Library; error?: string; 
 
 export function ScopePage({ subjectId, topicId }: { subjectId: string; topicId?: string }) {
 	const router = useRouter();
-	const [library, setLibrary] = useState<Library | null>(null);
+	// T176: paint the shared library snapshot on frame one; the GET revalidates.
+	const sharedLibrary = useSnapshot<Library>("library");
+	const [fetchedLibrary, setFetchedLibrary] = useState<Library | null>(null);
+	const library = fetchedLibrary ?? sharedLibrary;
+	const commitLibrary = useCallback((next: Library) => {
+		setFetchedLibrary(next);
+		writeSnapshot("library", next);
+	}, []);
 	const [chats, setChats] = useState<ChatListItem[]>([]);
 	const [notebooks, setNotebooks] = useState<NotebookCover[]>([]);
 	const [message, setMessage] = useState("");
@@ -79,7 +88,7 @@ export function ScopePage({ subjectId, topicId }: { subjectId: string; topicId?:
 				fetch("/api/chats", { cache: "no-store" }).then((r) => r.json() as Promise<{ chats: ChatListItem[] }>),
 				fetch(`/api/study/notes?view=coverage&subjectId=${encodeURIComponent(subjectId)}`).then((r) => r.json() as Promise<{ notebooks?: NotebookCover[] }>).catch(() => ({ notebooks: [] as NotebookCover[] })),
 			]);
-			setLibrary(lib.library); setChats(list.chats); setNotebooks(cov.notebooks ?? []);
+			commitLibrary(lib.library); setChats(list.chats); setNotebooks(cov.notebooks ?? []);
 		} catch { setMessage("Could not load this page."); }
 	}, [subjectId]);
 	useEffect(() => { void load(); }, [load]);
@@ -93,9 +102,9 @@ export function ScopePage({ subjectId, topicId }: { subjectId: string; topicId?:
 		setFilesTrigger(false);
 	}, [activeTab, filesTrigger]);
 
-	// A failed first read never sets `library`, so the error message set by
-	// load() would otherwise stay invisible behind a permanent "Loading…".
-	if (!library) return <div className="p-6 text-sm text-muted-foreground" role={message ? "alert" : "status"}>{message || "Loading…"}{message ? " Refresh to retry." : ""}</div>;
+	// T176: a cold first read paints an honest empty state, never a wait. An
+	// actual error keeps its role="alert" and retry hint.
+	if (!library) return <div className="p-6 text-sm text-muted-foreground" role={message ? "alert" : "status"}>{message || "No subjects yet — add one with +."}{message ? " Refresh to retry." : ""}</div>;
 	const subject = subjectOf(library, subjectId);
 	const topic = topicId ? topicOf(library, topicId) : undefined;
 	if (!subject || (topicId && (!topic || topic.subjectId !== subjectId))) {
@@ -125,7 +134,7 @@ export function ScopePage({ subjectId, topicId }: { subjectId: string; topicId?:
 		try {
 			const res = await fetch("/api/study/materials", { method: "POST", body });
 			const data = await res.json() as { library?: Library; errors?: Array<{ fileName: string; error: string }>; error?: string; materials?: Array<{ alreadyStored: boolean; created: boolean }> };
-			if (data.library) setLibrary(data.library);
+			if (data.library) commitLibrary(data.library);
 			const errors = data.errors?.map((e) => `${e.fileName}: ${e.error}`) ?? (data.error ? [data.error] : []);
 			const same = data.materials?.filter((m) => !m.created).length ?? 0;
 			setMessage([...errors, same ? `${same} file${same === 1 ? " was" : "s were"} already here.` : ""].filter(Boolean).join(" "));
@@ -135,7 +144,7 @@ export function ScopePage({ subjectId, topicId }: { subjectId: string; topicId?:
 	const run = async (body: unknown, after?: (lib: Library) => void) => {
 		const r = await act(body);
 		if (r.error || !r.library) { setMessage(r.error ?? "That did not work."); return r; }
-		setLibrary(r.library); setMessage(""); after?.(r.library);
+		commitLibrary(r.library); setMessage(""); after?.(r.library);
 		return r;
 	};
 	const newChatHere = () => {
@@ -202,7 +211,7 @@ export function ScopePage({ subjectId, topicId }: { subjectId: string; topicId?:
 
 					{topic && (
 						<section className="mt-3 max-h-[240px] overflow-y-auto rounded-lg border bg-card p-3" data-testid="topic-tree-section">
-							<TopicTree compact library={library} subjectId={subjectId} activeTopicId={topic.id} act={(body) => run(body)} onLibrary={setLibrary} />
+							<TopicTree compact library={library} subjectId={subjectId} activeTopicId={topic.id} act={(body) => run(body)} onLibrary={commitLibrary} />
 						</section>
 					)}
 
@@ -218,14 +227,14 @@ export function ScopePage({ subjectId, topicId }: { subjectId: string; topicId?:
 								library={library}
 								chats={chats}
 								notebooks={notebooks}
-								onLibrary={setLibrary}
+								onLibrary={commitLibrary}
 							/>
 						)}
 
 						{active === "topics" && !topic && (
 							<section className={section} data-testid="topics-section">
 								<h2 className={h}>Topics</h2>
-								<TopicTree library={library} subjectId={subjectId} act={(body) => run(body)} onLibrary={setLibrary} showRootAdd={false} />
+								<TopicTree library={library} subjectId={subjectId} act={(body) => run(body)} onLibrary={commitLibrary} showRootAdd={false} />
 								<form className="mt-2 flex gap-2" onSubmit={(e) => { e.preventDefault(); if (newTopic.trim()) void run({ action: "create-topic", subjectId, name: newTopic }, () => setNewTopic("")); }}>
 									<input value={newTopic} onChange={(e) => setNewTopic(e.target.value)} placeholder="New topic" aria-label="New topic name" maxLength={120} className="h-8 flex-1 rounded-md border border-border bg-background px-2 text-sm outline-none focus-visible:border-ring" />
 									<button type="submit" disabled={!newTopic.trim()} className={btn}>Add topic</button>

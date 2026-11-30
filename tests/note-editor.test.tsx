@@ -235,11 +235,15 @@ describe("wrappers still render", () => {
 		assert.match(html, /data-wiki-link="Linear Algebra"/);
 	});
 
-	it("the material reader renders its loading state", () => {
+	it("the material reader paints an honest empty state, never a loading line", () => {
 		const html = renderToStaticMarkup(createElement(MaterialReader, {
 			subjectId: "s1", materialId: "m1",
 		}));
-		assert.match(html, /Loading/);
+		// 01-T176 review: the owner rule bans loading states; a cold reader
+		// paints a real empty page with a way back.
+		assert.doesNotMatch(html, /Loading/);
+		assert.match(html, /No files here yet\./);
+		assert.match(html, /Back to subject/);
 	});
 });
 

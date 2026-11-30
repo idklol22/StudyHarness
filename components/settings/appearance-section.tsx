@@ -34,6 +34,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
 	EXTRACTION_CHUNK_TOKENS_FLOOR,
+	FACTORY_SETTINGS,
 	glassPanelAttr,
 	resolveSettings,
 	THEME_COLOR_KEYS,
@@ -409,7 +410,7 @@ export function AppearanceSection({
 				<CommitInput
 					type="number"
 					value={String(appearance?.proseFontSize ?? "")}
-					placeholder="16"
+					placeholder={String(FACTORY_SETTINGS.appearance.proseFontSize)}
 					ariaLabel="prose font size"
 					testid="input-prose-size"
 					onCommit={(v) => {

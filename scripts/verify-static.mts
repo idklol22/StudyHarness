@@ -14,7 +14,7 @@ import {
 	exportedHtmlFor,
 	isRscRequest,
 } from "../src/static-routes.ts";
-import { staticFileFor } from "./static-file.ts";
+import { staticFileFor, staticRscPayloadFor } from "./static-file.ts";
 
 const out = join(process.cwd(), "out");
 assert.ok(existsSync(join(out, "index.html")), "run npm run build:static first");
@@ -31,9 +31,16 @@ const types: Record<string, string> = {
 
 const server = createServer((request, response) => {
 	const url = new URL(request.url ?? "/", "http://localhost");
-	// CA policy: RSC/prefetch requests get the SAME static document. There is
-	// no flight payload to synthesize; redirects are full document replaces.
-	isRscRequest(request.url ?? "/", request.headers as Record<string, string>);
+	// CA policy: RSC/prefetch requests get the exported flight payload, never
+	// the document — serving HTML here forces Next into an MPA fallback.
+	if (isRscRequest(request.url ?? "/", request.headers as Record<string, string>)) {
+		const payload = staticRscPayloadFor(out, url.pathname);
+		if (payload !== null) {
+			response.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+			response.end(payload);
+			return;
+		}
+	}
 	const file = staticFileFor(out, url.pathname);
 	if (!existsSync(file) || !statSync(file).isFile()) {
 		response.writeHead(404, { "Content-Type": "text/plain" });
@@ -87,15 +94,28 @@ try {
 		}
 		console.log(`ok  ${page.padEnd(38)} ${file}  (${markers!.length} content markers)`);
 	}
-	// RSC/prefetch traffic must receive the same document (fix 5).
-	for (const rscPath of ["/settings?_rsc=abc", "/?_rsc=1"]) {
-		const html = await getHtml(rscPath);
-		for (const marker of STATIC_CONTENT_MARKERS[exportedHtmlFor(rscPath)] ?? []) {
-			assert.ok(html.includes(marker), `${rscPath} lost its shell under RSC prefetch`);
-		}
+	// T176: RSC/prefetch traffic must receive a flight payload, not the
+	// document. HTML here is precisely what forced the MPA fallback.
+	async function getRsc(path: string, headers?: Record<string, string>): Promise<string> {
+		const response = await fetch(`${base}${path}`, { headers });
+		const text = await response.text();
+		assert.equal(response.status, 200, `${path} returned ${response.status}`);
+		assert.match(response.headers.get("content-type") ?? "", /^text\/plain/, `${path} is not a flight payload`);
+		assert.doesNotMatch(text, /<html[\s>]/i, `${path} returned an HTML document (MPA fallback)`);
+		assert.match(text, /\$Sreact\.fragment|I\[/, `${path} is not a flight payload`);
+		return text;
 	}
-	const headerResponse = await getHtml("/settings", { RSC: "1" });
-	assert.ok(headerResponse.includes("settings-route-shell"), "RSC header lost the settings shell");
+	for (const rscPath of ["/settings?_rsc=abc", "/?_rsc=1", "/subjects?_rsc=abc", "/subjects/index.txt?_rsc=abc"]) {
+		await getRsc(rscPath);
+	}
+	await getRsc("/settings", { RSC: "1" });
+	// Dynamic payloads are exported with `_` params: the protocol fills them
+	// from the real pathname so the router commits the real route.
+	const subject = await getRsc("/subjects/phys-ics/index.txt?_rsc=abc");
+	assert.match(subject, /"c":\["","subjects","phys-ics",""\]/, "subject canonical path");
+	assert.match(subject, /"k":"phys-ics"/, "subject param cache key");
+	const reader = await getRsc("/subjects/phys-ics/read/ch-01/index.txt?_rsc=abc");
+	assert.match(reader, /"c":\["","subjects","phys-ics","read","ch-01",""\]/, "reader canonical path");
 	console.log(`\n${pages.length} pages served from out/ with real content and the static rewrite rule.`);
 } finally {
 	server.close();

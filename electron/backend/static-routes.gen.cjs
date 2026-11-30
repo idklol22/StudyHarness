@@ -29,13 +29,16 @@ __export(static_routes_exports, {
   STATIC_RSC_POLICY: () => STATIC_RSC_POLICY,
   chatParams: () => chatParams,
   dynamicRoute: () => dynamicRoute,
+  dynamicTemplateFor: () => dynamicTemplateFor,
   exportedHtmlFor: () => exportedHtmlFor,
   isRscRequest: () => isRscRequest,
   materialParams: () => materialParams,
   normalizePathname: () => normalizePathname,
   pluginParams: () => pluginParams,
+  rewriteRscPayload: () => rewriteRscPayload,
   rewriteToExportedHtml: () => rewriteToExportedHtml,
   routeIdsFromPathname: () => routeIdsFromPathname,
+  rscExportFor: () => rscExportFor,
   subjectParams: () => subjectParams,
   topicParams: () => topicParams
 });
@@ -143,7 +146,7 @@ var STATIC_CONTENT_MARKERS = {
 var STATIC_FORBIDDEN_MARKERS = ["data/settings.json", '"savedAt":'];
 var STATIC_RSC_POLICY = {
   /** What CA must do with a `?_rsc=` query or `RSC: 1` request. */
-  strategy: "serve-html",
+  strategy: "serve-rsc-payload",
   queryMarker: "_rsc",
   headerMarker: "rsc",
   headerValue: "1",
@@ -157,6 +160,55 @@ function isRscRequest(requestUrl, headers = {}) {
   );
   return fromQuery || fromHeader;
 }
+function dynamicTemplateFor(pathname) {
+  const path = normalizePathname(pathname);
+  for (const route of DYNAMIC_ROUTES) {
+    if (new RegExp(route.pattern).test(path)) return route.template;
+  }
+  return null;
+}
+function rscExportFor(requestPathname) {
+  const path = normalizePathname(requestPathname);
+  let base = path;
+  let suffix = null;
+  if (base.endsWith("/index.txt")) {
+    base = base.slice(0, -"/index.txt".length);
+    suffix = "index.txt";
+  } else if (base.endsWith(".txt")) {
+    base = base.slice(0, -".txt".length);
+  }
+  const parts = base.split("/").filter(Boolean);
+  const nextIndex = parts.findIndex((part) => part.startsWith("__next."));
+  if (nextIndex >= 0) {
+    suffix = `${parts.slice(nextIndex).join("/")}.txt`;
+    parts.length = nextIndex;
+  } else if (suffix === null) {
+    suffix = "index.txt";
+  }
+  const pagePathname = `/${parts.join("/")}`;
+  const html = exportedHtmlFor(pagePathname);
+  const exportDir = html.replace(/\/index\.html$/, "");
+  return { pathname: pagePathname, file: `${exportDir}/${suffix}` };
+}
+function rewriteRscPayload(payload, pathname) {
+  const template = dynamicTemplateFor(pathname);
+  if (!template) return payload;
+  const ids = routeIdsFromPathname(pathname, template);
+  if (!ids) return payload;
+  const withIds = payload.replace(
+    /("n"\s*:\s*"([^"]+)"\s*,\s*"t"\s*:\s*"d"\s*,\s*"k"\s*:\s*)"_"/g,
+    (whole, prefix, name) => {
+      const id = ids[name];
+      return id === void 0 ? whole : `${prefix}${JSON.stringify(id)}`;
+    }
+  );
+  const segments = template.split("/").filter(Boolean).map((segment) => {
+    const param = /^\[([^\]]+)\]$/.exec(segment);
+    return param ? ids[param[1]] ?? STATIC_PLACEHOLDER : segment;
+  });
+  const canonical = JSON.stringify(["", ...segments, ""]);
+  return withIds.replace(/("c"\s*:\s*)\[([^\]]*)\]/g, (_whole, prefix) => `${prefix}${canonical}`);
+}
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
   DYNAMIC_ROUTES,
@@ -167,13 +219,16 @@ function isRscRequest(requestUrl, headers = {}) {
   STATIC_RSC_POLICY,
   chatParams,
   dynamicRoute,
+  dynamicTemplateFor,
   exportedHtmlFor,
   isRscRequest,
   materialParams,
   normalizePathname,
   pluginParams,
+  rewriteRscPayload,
   rewriteToExportedHtml,
   routeIdsFromPathname,
+  rscExportFor,
   subjectParams,
   topicParams
 });

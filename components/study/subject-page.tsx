@@ -52,7 +52,15 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 	 *  useSyncExternalStore keeps hydration's first render empty (like the
 	 *  prerendered HTML) and swaps in the saved data right afterwards. */
 	const snapshot = useSnapshot<SubjectSnapshot>(`subject:${subjectId}`);
-	const [library, setLibrary] = useState<Library | null>(snapshot?.library ?? null);
+	// T176: the sidebar's shared library snapshot is a second warm source for
+	// a first visit to a subject from a deep link.
+	const sharedLibrary = useSnapshot<Library>("library");
+	const [fetchedLibrary, setFetchedLibrary] = useState<Library | null>(null);
+	const library = fetchedLibrary ?? snapshot?.library ?? sharedLibrary;
+	const commitLibrary = useCallback((next: Library) => {
+		setFetchedLibrary(next);
+		writeSnapshot("library", next);
+	}, []);
 	const [chats, setChats] = useState<ChatListItem[]>(snapshot?.chats ?? []);
 	const [progress, setProgress] = useState<MaterialProgress[]>(snapshot?.progress ?? []);
 	const [message, setMessage] = useState("");
@@ -87,7 +95,7 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 				progress: prog.materials ?? [],
 			};
 			writeSnapshot(`subject:${subjectId}`, current);
-			setLibrary(current.library);
+			commitLibrary(current.library);
 			setChats(current.chats);
 			setProgress(current.progress);
 		} catch { setMessage("Could not load this page."); }
@@ -114,9 +122,9 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 		card?.scrollIntoView?.({ block: "nearest" });
 	}, [highlightMaterialId, activeTab]);
 
-	// A failed first read never sets `library`, so the error message set by
-	// load() would otherwise stay invisible behind a permanent "Loading…".
-	if (!library) return <div className="p-6 text-sm text-muted-foreground" role={message ? "alert" : "status"}>{message || "Loading…"}{message ? " Refresh to retry." : ""}</div>;
+	// T176: a cold first read paints an honest empty state, never a wait. An
+	// actual error keeps its role="alert" and retry hint.
+	if (!library) return <div className="p-6 text-sm text-muted-foreground" role={message ? "alert" : "status"}>{message || "No subjects yet — add one with +."}{message ? " Refresh to retry." : ""}</div>;
 	const subject = subjectOf(library, subjectId);
 	if (!subject) {
 		return <div className="p-6 text-sm"><p>That subject no longer exists.</p><Link href="/" className="mt-2 inline-block underline">Back to home</Link></div>;
@@ -145,7 +153,7 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 		try {
 			const res = await fetch("/api/study/materials", { method: "POST", body });
 			const data = await res.json() as { library?: Library; errors?: Array<{ fileName: string; error: string }>; error?: string; materials?: Array<{ alreadyStored: boolean; created: boolean }> };
-			if (data.library) setLibrary(data.library);
+			if (data.library) commitLibrary(data.library);
 			const errors = data.errors?.map((e) => `${e.fileName}: ${e.error}`) ?? (data.error ? [data.error] : []);
 			const same = data.materials?.filter((m) => !m.created).length ?? 0;
 			setMessage([...errors, same ? `${same} file${same === 1 ? " was" : "s were"} already here.` : ""].filter(Boolean).join(" "));
@@ -155,7 +163,7 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 	const run = async (body: unknown, after?: (lib: Library) => void) => {
 		const r = await act(body);
 		if (r.error || !r.library) { setMessage(r.error ?? "That did not work."); return r; }
-		setLibrary(r.library); setMessage(""); after?.(r.library);
+		commitLibrary(r.library); setMessage(""); after?.(r.library);
 		return r;
 	};
 	const newChatHere = () => {
@@ -250,7 +258,7 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 					tree={
 						<>
 							<h2 className="mb-1 text-[11px] font-medium uppercase tracking-widest text-muted-foreground">Topics</h2>
-							<TopicTree library={library} subjectId={subjectId} act={(body) => run(body)} onLibrary={setLibrary} />
+							<TopicTree library={library} subjectId={subjectId} act={(body) => run(body)} onLibrary={commitLibrary} />
 						</>
 					}
 				/>

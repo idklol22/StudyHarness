@@ -1452,12 +1452,13 @@ export function MarkdownEditor({
 			)}
 
 			<div className={styles.footer}>
-				<div className={styles.status} aria-live="polite">
+				{/* T176 review: no "Saving…" wait line. The row holds the last
+				    real outcome; aria-busy says the autosave is in flight. */}
+				<div className={styles.status} aria-live="polite" aria-busy={status === "saving"}>
 					{(notice || localNotice) && <span className={styles.notice}>{notice || localNotice}</span>}
 					{undo && (
 						<button type="button" data-testid="note-undo-clear" className={styles.retry} onPointerDown={keepFocusOnPointerDown} onClick={undo.onClick}>{undo.label ?? "Undo clear"}</button>
 					)}
-					{status === "saving" && <span>Saving…</span>}
 					{status === "saved" && <span>Saved</span>}
 					{status === "error" && (
 						<>

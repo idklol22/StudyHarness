@@ -27,7 +27,6 @@ import styles from "./today.module.css";
 
 type FetchState = {
 	data: TodayResponse | null;
-	loading: boolean;
 	error: string | null;
 };
 
@@ -100,7 +99,7 @@ export function TodayScreen({
 	const [reloadKey, setReloadKey] = useState(0);
 	/** The server-rendered snapshot paints synchronously on first frame; the
 	 *  effect below only refreshes it quietly in the background. */
-	const [state, setState] = useState<FetchState>({ data: initialData ?? null, loading: false, error: null });
+	const [state, setState] = useState<FetchState>({ data: initialData ?? null, error: null });
 	/** Every fetched date is cached in memory AND on the device. Switching
 	 *  dates renders from here immediately; the quiet fetch updates in place. */
 	const snapshots = useRef<Map<string, TodayResponse>>(
@@ -126,7 +125,7 @@ export function TodayScreen({
 		if (next !== date) {
 			const cached = snapshots.current.get(next) ?? readDateSnapshot(next) ?? emptySnapshot(next);
 			snapshots.current.set(next, cached);
-			setState({ data: cached, loading: false, error: null });
+			setState({ data: cached, error: null });
 		}
 		setPickedDate(next);
 		setDate(next);
@@ -183,7 +182,9 @@ export function TodayScreen({
 		const controller = new AbortController();
 		const requestId = ++requestRef.current;
 		let live = true;
-		setState((previous) => ({ ...previous, loading: true, error: null }));
+		// T176: no `loading` flag at all — the snapshot stays on screen while
+		// the quiet revalidation runs.
+		setState((previous) => ({ ...previous, error: null }));
 		fetch(`/api/today?date=${encodeURIComponent(date)}`, { cache: "no-store", signal: controller.signal })
 			.then(async (response) => {
 				if (!response.ok) throw new Error(`Today request failed (${response.status}).`);
@@ -194,13 +195,12 @@ export function TodayScreen({
 				// visit to that date paints from here with no network wait.
 				snapshots.current.set(data.date, data);
 				writeDateSnapshot(data);
-				if (live && requestId === requestRef.current) setState({ data, loading: false, error: null });
+				if (live && requestId === requestRef.current) setState({ data, error: null });
 			})
 			.catch((error: unknown) => {
 				if (!live || requestId !== requestRef.current) return;
 				setState((previous) => ({
 					...previous,
-					loading: false,
 					error: error instanceof Error ? error.message : "Could not load Today.",
 				}));
 			});

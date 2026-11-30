@@ -64,6 +64,28 @@ const httpErrors = [];
 const expectedHttpErrors = [];
 const offOriginRequests = [];
 const screenshots = [];
+/** A soft navigation fetches an RSC payload but NEVER a new document. */
+const documentRequests = [];
+const rscRequests = [];
+/**
+ * 01-T176 review: this branch has no packaged Electron build (build/ holds
+ * only icons; dist/win-unpacked is absent), so the soft-nav/100ms assertions
+ * below and the spec's packaged Today re-measure were NOT executed here.
+ * Report them as pending/owner-confirmed instead of presenting them as
+ * verified. The figures are recorded only when a packaged run produces them.
+ */
+const PENDING_VERIFICATION = [
+	{
+		check: "soft navigation under app://: RSC payload fetched, no new document, route switch < 100ms",
+		status: "pending",
+		reason: "no packaged Electron build in this branch; run npm run desktop:dist:win then node scripts/e2e-desktop-serverless.cjs and record the timings",
+	},
+	{
+		check: "Today first meaningful paint re-measure in the packaged app (T166 241 -> 444ms)",
+		status: "owner-confirmed",
+		reason: "retracted in 67413bec after the probe was corrected (production 101.6 -> 90.7ms, zero long tasks); a packaged-app measurement is still outstanding",
+	},
+];
 const instrumented = new WeakSet();
 let child = null;
 let browser = null;
@@ -140,6 +162,8 @@ async function instrument(target) {
 	target.on("request", (request) => {
 		if (shuttingDown) return;
 		const url = request.url();
+		if (request.isNavigationRequest() && request.resourceType() === "document") documentRequests.push(url);
+		if (url.startsWith("app://lh/") && /\.txt(\?|$)/.test(url)) rscRequests.push(url);
 		if (/^(app:|data:|about:|devtools:|blob:)/i.test(url) || new URL(url).protocol === "file:") return;
 		offOriginRequests.push(url);
 	});
@@ -182,9 +206,11 @@ async function waitForVisible(selector, timeout = 60000) {
 
 /** Observe a load from BEFORE navigation starts: watcher, periodic screenshots,
  *  and (for real link clicks) the exact error arrays that click may affect. */
-async function observeLoad(name, navigate, selector, { expectedPath, inApp = false } = {}) {
+async function observeLoad(name, navigate, selector, { expectedPath, inApp = false, expectRsc = true } = {}) {
 	await drainLoading(`${name} (before)`);
 	const errorCounts = { console: consoleErrors.length, failed: failedRequests.length, http: httpErrors.length };
+	const documentCount = documentRequests.length;
+	const rscCount = rscRequests.length;
 	const shotFiles = [];
 	const pending = [];
 	let capturing = true;
@@ -204,20 +230,31 @@ async function observeLoad(name, navigate, selector, { expectedPath, inApp = fal
 	await take("start");
 	const timer = setInterval(() => take(String(pending.length + 1)), 120);
 	const started = Date.now();
+	let ms = 0;
 	try {
 		await navigate();
 		await waitForVisible(selector);
+		// T176: measure the navigation itself, not the scratch screenshots
+		// drained in `finally` (a slow PNG would blow the 100ms budget).
+		ms = Date.now() - started;
 	} finally {
 		capturing = false;
 		clearInterval(timer);
 		await Promise.allSettled(pending);
 	}
-	const ms = Date.now() - started;
 	if (expectedPath) assert.equal(pathKey(page.url()), expectedPath, `${name}: wrong route`);
 	if (inApp) {
 		assert.equal(consoleErrors.length, errorCounts.console, `${name}: console errors on the in-app navigation`);
 		assert.equal(failedRequests.length, errorCounts.failed, `${name}: failed requests on the in-app navigation`);
 		assert.equal(httpErrors.length, errorCounts.http, `${name}: HTTP errors on the in-app navigation`);
+		// T176: a real soft navigation fetches a flight payload and commits it
+		// with the existing document. A new document request IS the MPA
+		// fallback, and a missing .txt fetch means the router never tried.
+		assert.equal(documentRequests.length, documentCount, `${name}: a new document was requested (MPA fallback): ${documentRequests.slice(documentCount).join(", ")}`);
+		if (expectRsc) {
+			assert.ok(rscRequests.length > rscCount, `${name}: no RSC payload was fetched — the navigation was not soft`);
+			assert.ok(ms < 100, `${name}: in-app navigation took ${ms}ms (target < 100ms)`);
+		}
 	}
 	await drainLoading(name);
 	assert.deepEqual(await noLoadingState(), [], `${name}: a loading state is visible`);
@@ -230,28 +267,41 @@ async function observeLoad(name, navigate, selector, { expectedPath, inApp = fal
 	return ms;
 }
 
-/** Study rows use T110: the first click focuses, the second opens the page. */
+/** Study rows use T110: the first click focuses, the second opens the page.
+ *  01-T176 review: report BOTH interactions. `firstClickToVisibleMs` includes
+ *  the 450ms wait for the 350ms focus guard — that is the ~600ms "opening a
+ *  subject row" interaction the spec calls out. `secondClickToVisibleMs` is
+ *  the route switch itself, which is what the <100ms soft-nav gate measures. */
 async function clickSubjectRow(name, rowSelector, waitSelector, expectedPath) {
-	return observeLoad(name, async () => {
-		await waitForVisible(rowSelector);
-		for (let attempt = 0; attempt < 2; attempt++) {
-			try {
-				await page.evaluate((selector) => {
-					const row = document.querySelector(selector);
-					if (!row) throw new Error(`missing row ${selector}`);
-					row.click();
-				}, rowSelector);
-			} catch (error) {
-				if (!/Execution context was destroyed|navigation|Target closed/i.test(error.message)) throw error;
-				break; // the second click already replaced the document
-			}
-			if (attempt === 0) await sleep(450); // the 350ms focus guard
+	await waitForVisible(rowSelector);
+	const firstClickAt = Date.now();
+	await page.evaluate((selector) => {
+		const row = document.querySelector(selector);
+		if (!row) throw new Error(`missing row ${selector}`);
+		row.click();
+	}, rowSelector);
+	await sleep(450); // the 350ms focus guard
+	const secondClickAt = Date.now();
+	const secondClickToVisibleMs = await observeLoad(name, async () => {
+		try {
+			await page.evaluate((selector) => {
+				const row = document.querySelector(selector);
+				if (!row) throw new Error(`missing row ${selector}`);
+				row.click();
+			}, rowSelector);
+		} catch (error) {
+			// The click can start a document replace before evaluate() returns.
+			if (!/Execution context was destroyed|navigation|Target closed/i.test(error.message)) throw error;
 		}
 	}, waitSelector, { expectedPath, inApp: true });
+	return {
+		firstClickToVisibleMs: secondClickAt - firstClickAt + secondClickToVisibleMs,
+		secondClickToVisibleMs,
+	};
 }
 
-/** Click a real next/link — under serve-html this falls back to an MPA load. */
-async function clickLink(name, linkSelector, waitSelector, expectedPath) {
+/** Click a real next/link — T176 requires an RSC fetch, no document request. */
+async function clickLink(name, linkSelector, waitSelector, expectedPath, expectRsc = true) {
 	return observeLoad(name, async () => {
 		await waitForVisible(linkSelector);
 		try {
@@ -264,7 +314,7 @@ async function clickLink(name, linkSelector, waitSelector, expectedPath) {
 			// The click can start a document replace before evaluate() returns.
 			if (!/Execution context was destroyed|navigation|Target closed/i.test(error.message)) throw error;
 		}
-	}, waitSelector, { expectedPath, inApp: true });
+	}, waitSelector, { expectedPath, inApp: true, expectRsc });
 }
 
 /** Seed the snapshot-first cache from the same data the app would fetch.
@@ -492,9 +542,9 @@ try {
 		'[data-testid="settings-dialog"]', { expectedPath: "/chat/new" });
 	checks.push("Today, Subjects, a subject page, Workspace and Settings rendered from app://lh with no loading state");
 
-	// Real in-app navigation: next/link in the rail and a subject row. Static
-	// RSC policy is serve-html, so Next falls back to an MPA document load —
-	// report these separately from the page.goto timings above.
+	// Real in-app navigation: next/link in the rail and a subject row. T176
+	// serves the exported RSC payloads, so these commit soft navigations with
+	// no new document — reported separately from the page.goto timings above.
 	await page.evaluate(() => document.querySelector('[data-testid="settings-close"]')?.click());
 	await page.waitForFunction(() => !document.querySelector('[data-testid="settings-dialog"]'), { timeout: 10000 });
 	metrics.inAppNavigationsMs = {};
@@ -502,14 +552,19 @@ try {
 		'a[aria-label="Today"]', '[data-testid="today-header"]', "/");
 	metrics.inAppNavigationsMs.railSubjects = await clickLink("07-click-subjects",
 		'a[aria-label="Subjects"]', '[data-testid="subjects-overview"]', "/subjects");
-	metrics.inAppNavigationsMs.subjectRow = await clickSubjectRow("08-click-subject-row",
+	const subjectRow = await clickSubjectRow("08-click-subject-row",
 		`[data-testid="subject-row-${subject.id}"]`, '[data-testid="subject-left-column"]', `/subjects/${subject.id}`);
+	// Two labelled figures: the first click includes the 350ms focus guard,
+	// the second is the gated soft route switch. Never conflate the two.
+	metrics.inAppNavigationsMs.subjectRow = subjectRow.secondClickToVisibleMs;
+	metrics.inAppNavigationsMs.subjectRowFirstClickToVisible = subjectRow.firstClickToVisibleMs;
+	checks.push(`subject row: first click -> visible (focus guard included) ${subjectRow.firstClickToVisibleMs}ms; second click -> visible (soft nav) ${subjectRow.secondClickToVisibleMs}ms`);
 	metrics.inAppNavigationsMs.railWorkspace = await clickLink("09-click-workspace",
 		'a[aria-label="Workspace"]', '[data-testid="workflow-name"]', "/workspace");
 	// Settings is a rail BUTTON that opens the dialog in place (not a link).
 	metrics.inAppNavigationsMs.railSettings = await clickLink("10-click-settings",
-		'button[aria-label="Settings"]', '[data-testid="settings-dialog"]', "/workspace");
-	checks.push("real in-app rail/subject-row links navigated with no failed requests or console errors (MPA fallback)");
+		'button[aria-label="Settings"]', '[data-testid="settings-dialog"]', "/workspace", false);
+	checks.push("real in-app rail/subject-row links navigated softly: RSC payload fetched, no new document request");
 	await page.evaluate(() => document.querySelector('[data-testid="settings-close"]')?.click());
 	await page.waitForFunction(() => !document.querySelector('[data-testid="settings-dialog"]'), { timeout: 10000 });
 
@@ -585,14 +640,15 @@ try {
 	checks.push("package contains no Next standalone server");
 
 	console.log(JSON.stringify({
-		ok: true, checks, metrics, screenshots, expectedHttpErrors, scratch: SCRATCH, home: HOME,
+		ok: true, checks, metrics, pending: PENDING_VERIFICATION, screenshots, expectedHttpErrors, scratch: SCRATCH, home: HOME,
 		perf: output.split("\n").filter((line) => line.includes("[lh perf]")).slice(0, 30),
 	}, null, 2));
 } catch (error) {
 	console.error(error);
 	console.error(JSON.stringify({
-		ok: false, checks, metrics, screenshots, consoleErrors, pageErrors, failedRequests,
-		httpErrors, expectedHttpErrors, offOriginRequests, url: page?.url(), output, home: HOME, scratch: SCRATCH,
+		ok: false, checks, metrics, pending: PENDING_VERIFICATION, screenshots, consoleErrors, pageErrors, failedRequests,
+		httpErrors, expectedHttpErrors, offOriginRequests, documentRequests, rscRequests,
+		url: page?.url(), output, home: HOME, scratch: SCRATCH,
 	}, null, 2));
 	process.exitCode = 1;
 } finally {

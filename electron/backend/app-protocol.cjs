@@ -11,7 +11,10 @@ const path = require("node:path");
 const { Readable } = require("node:stream");
 const { timingSafeEqual } = require("node:crypto");
 const { APP_ORIGIN, isSameOrigin } = require("../app-origin.cjs");
-const { safeStaticPath, rewriteStaticPath, rscPathname, isRscRequest, mimeType, cacheControl } = require("./static-files.cjs");
+const {
+	safeStaticPath, rewriteStaticPath, rscPathname, rscExportFor,
+	rewriteRscPayload, isRscRequest, isRscPayloadRequest, mimeType, cacheControl,
+} = require("./static-files.cjs");
 const { HEADER } = require("../desktop-api.cjs");
 
 function electron() {
@@ -190,7 +193,26 @@ function forward(request) {
 }
 
 function serveFile(request, url) {
-	// RSC prefetches have no payload in a static export: serve the page HTML.
+	// Soft navigation: hand the router the prerendered flight payload, NOT the
+	// HTML document. Serving HTML here is exactly what forced the MPA fallback.
+	if (isRscPayloadRequest(request, url)) {
+		const rsc = rscExportFor(url.pathname);
+		const payload = safeStaticPath(rsc.file, outDir);
+		if (payload && fs.existsSync(payload) && fs.statSync(payload).isFile()) {
+			const body = rewriteRscPayload(fs.readFileSync(payload, "utf8"), rsc.pathname);
+			return new Response(body, {
+				headers: {
+					// Next's static-export router accepts text/plain flight
+					// payloads (it appends .txt to the request URL itself).
+					"Content-Type": mimeType(payload),
+					"Cache-Control": cacheControl(payload),
+					"X-Content-Type-Options": "nosniff",
+				},
+			});
+		}
+		// An older export without .txt files: keep the legacy HTML response so
+		// navigation still lands on the page instead of a 404.
+	}
 	const pathname = rscPathname(url.pathname, isRscRequest(request));
 	let file = safeStaticPath(pathname, outDir);
 	if (!file || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
