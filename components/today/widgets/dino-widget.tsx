@@ -32,6 +32,18 @@ const DINO: Bitmap = [
 	"..####.###......",
 ];
 
+/* A low, flat pose for ArrowDown. It keeps the same overall width as DINO but
+   only the top third of the rows, so the feet still meet the ground line. */
+const DUCK: Bitmap = [
+	"...........#####",
+	"..........######",
+	".........#######",
+	".......#####.###",
+	"......######.###",
+	".....###########",
+	"....###########.",
+];
+
 const STAND: Bitmap = [
 	"...........#####",
 	"..........######",
@@ -137,6 +149,7 @@ type Game = {
 	y: number;
 	vy: number;
 	held: boolean;
+	ducking?: boolean;
 	paused: boolean;
 	visible: boolean;
 	tabHidden: boolean;
@@ -157,6 +170,12 @@ export function dinoCanAnimate(state: Game): boolean {
 		reducedMotion: state.reduced,
 		lowPower: isLowPower(nav),
 	});
+}
+
+/** T181 — the one set of keys the game claims. Modified chords still belong
+ *  to the global shortcut registry, even while the tile has focus. */
+export function dinoGameKey(key: string): boolean {
+	return key === " " || key === "Spacebar" || key === "ArrowUp" || key === "ArrowDown" || key === "Enter";
 }
 
 function readBest(): number {
@@ -212,6 +231,7 @@ export function DinoWidget() {
 		y: 0,
 		vy: 0,
 		held: false,
+		ducking: false,
 		paused: false,
 		// Without IntersectionObserver there is no visibility callback, so the
 		// game must assume it is visible or input would do nothing forever.
@@ -224,13 +244,33 @@ export function DinoWidget() {
 		frame: 0,
 	});
 	const syncRef = useRef<() => void>(() => {});
+	// Focus and hover are tracked with refs so the native capture listener and
+	// the React handlers read the same, always-current ownership state.
+	const focused = useRef(false);
+	const hovered = useRef(false);
 	const [mode, setMode] = useState<Mode>("idle");
 	const [score, setScore] = useState(0);
 	const [best, setBest] = useState(0);
 	const [reduced, setReduced] = useState(false);
+	const [ducking, setDucking] = useState(false);
+	const [jumped, setJumped] = useState(false);
 
 	const bestRef = useRef(0);
 	bestRef.current = best;
+	const scoreRef = useRef(0);
+
+	/** T181 — the game owns Space/Arrows only when the tile is actually the
+	 *  user's target (focused, hovered, or a game already in progress). A key
+	 *  dispatched at another target must never scroll the page or move the rail. */
+	const ownsKeys = useCallback((): boolean => {
+		const state = game.current;
+		const element = host.current;
+		const active = typeof document === "undefined" ? null : document.activeElement;
+		const focusHere = !!element && (
+			focused.current || active === element || (!!active && element.contains(active))
+		);
+		return focusHere || hovered.current || state.mode === "running";
+	}, []);
 
 	const colors = useCallback((): void => {
 		ink.current = parseCssColor(cssVar("--color-foreground", "#f2f2f2"), [242, 242, 242]);
@@ -270,12 +310,17 @@ export function DinoWidget() {
 		}
 
 		let sprite: Bitmap = STAND;
-		if (state.mode === "running") {
+		let artY = state.y;
+		if (state.ducking) {
+			// Ducking flattens the dino: fewer rows, anchored at the same feet.
+			sprite = DUCK;
+			artY += DINO_H - DUCK.length;
+		} else if (state.mode === "running") {
 			sprite = state.y < ground - DINO_H - 1 ? DINO : (state.frame % 2 === 0 ? RUN_0 : RUN_1);
 		} else if (state.mode === "over") {
 			sprite = DINO;
 		}
-		paintBitmap(ctx, sprite, 10, Math.round(state.y), p, inkColor);
+		paintBitmap(ctx, sprite, 10, Math.round(artY), p, inkColor);
 	}, []);
 
 	const resize = useCallback((): void => {
@@ -313,13 +358,11 @@ export function DinoWidget() {
 		}
 	}, [paint]);
 
-	const loopRef = useRef<(now: number) => void>(() => {});
-	loopRef.current = (now: number): void => {
-		raf.current = 0;
+	/** One physics frame, shared by the rAF loop and by reduced-motion key
+	 *  stepping. No animation gate here: the loop owns that decision. */
+	const advance = useCallback((dt: number): void => {
 		const state = game.current;
-		if (state.mode !== "running" || state.paused || state.tabHidden || !state.visible || state.reduced) return;
-		const dt = last.current ? Math.min(0.05, Math.max(0, (now - last.current) / 1000)) : 0;
-		last.current = now;
+		if (state.mode !== "running" || state.paused) return;
 
 		const buffer = canvas.current;
 		const unit = buffer ? Math.max(2, Math.round(buffer.height / 78)) : 2;
@@ -339,7 +382,10 @@ export function DinoWidget() {
 
 		state.distance += RUN_SPEED * dt;
 		const nextScore = Math.floor(state.distance / STEP);
-		if (nextScore !== score) setScore(nextScore);
+		if (nextScore !== scoreRef.current) {
+			scoreRef.current = nextScore;
+			setScore(nextScore);
+		}
 		state.frame = Math.floor(state.distance / 9);
 		state.spawnIn -= dt;
 		if (state.spawnIn <= 0) {
@@ -356,11 +402,15 @@ export function DinoWidget() {
 			state.spawnIn = 1.1 + Math.random() * 0.9;
 		}
 		state.cacti = state.cacti.filter((cactus) => cactus.x + cactus.width > 0);
+		// Ducking lowers the hit box as well as the sprite, so a duck clears a
+		// cactus that would otherwise clip the standing dino.
+		const bodyTop = state.ducking ? state.y + DINO_H - DUCK.length : state.y;
+		const bodyHeight = state.ducking ? DUCK.length : DINO_H;
 		for (const cactus of state.cacti) {
 			cactus.x -= RUN_SPEED * dt;
 			if (!cactus.passed && cactus.x + cactus.width < 10) cactus.passed = true;
 			const overlapX = 10 + DINO_W - 2 > cactus.x + 1 && 10 + 1 < cactus.x + cactus.width - 1;
-			const overlapY = state.y + DINO_H - 2 > cactus.y + 1 && state.y + 1 < cactus.y + cactus.height - 1;
+			const overlapY = bodyTop + bodyHeight - 2 > cactus.y + 1 && bodyTop + 1 < cactus.y + cactus.height - 1;
 			if (overlapX && overlapY) {
 				state.mode = "over";
 				state.vy = 0;
@@ -374,16 +424,30 @@ export function DinoWidget() {
 				break;
 			}
 		}
-
 		paint();
+	}, [paint]);
+
+	const loopRef = useRef<(now: number) => void>(() => {});
+	loopRef.current = (now: number): void => {
+		raf.current = 0;
+		const state = game.current;
+		if (state.mode !== "running" || state.paused) return;
+		if (!dinoCanAnimate(state)) return;
+		const dt = last.current ? Math.min(0.05, Math.max(0, (now - last.current) / 1000)) : 0;
+		last.current = now;
+		advance(dt);
 		if (state.mode === "running") raf.current = requestAnimationFrame(loopRef.current);
 	};
 
+	/** Reduced motion (and any other gated tile) has no rAF loop, but an
+	 *  explicitly started game must still respond: each key advances one frame. */
+	const manualStep = useCallback((): void => {
+		const state = game.current;
+		if (state.mode === "running" && !dinoCanAnimate(state)) advance(1 / 30);
+	}, [advance]);
+
 	const jump = useCallback((): void => {
 		const state = game.current;
-		// No animation means no game: low-power and reduced-motion tiles would
-		// otherwise show a frozen "running" score that never changes.
-		if (!dinoCanAnimate(state)) return;
 		if (state.mode === "idle" || state.mode === "over") {
 			state.mode = "running";
 			const buffer = canvas.current;
@@ -392,17 +456,43 @@ export function DinoWidget() {
 			state.y = ground - DINO_H;
 			state.vy = JUMP_VY;
 			state.held = true;
+			state.ducking = false;
 			state.distance = 0;
+			scoreRef.current = 0;
 			state.spawnIn = 1.4;
 			state.cacti = [];
 			setScore(0);
+			setDucking(false);
+			setJumped(true);
 			setMode("running");
 		} else if (state.y >= 0 && state.vy === 0) {
 			state.vy = JUMP_VY;
 			state.held = true;
+			state.ducking = false;
+			setDucking(false);
+			setJumped(true);
 		}
 		sync();
-	}, [sync]);
+		manualStep();
+	}, [manualStep, sync]);
+
+	const duck = useCallback((): void => {
+		const state = game.current;
+		if (state.mode === "over") return;
+		state.ducking = true;
+		state.held = false;
+		setDucking(true);
+		paint();
+		manualStep();
+	}, [manualStep, paint]);
+
+	const unduck = useCallback((): void => {
+		const state = game.current;
+		if (!state.ducking) return;
+		state.ducking = false;
+		setDucking(false);
+		paint();
+	}, [paint]);
 
 	useEffect(() => {
 		colors();
@@ -427,10 +517,28 @@ export function DinoWidget() {
 			sync();
 		};
 		const onVisibility = (): void => { state.tabHidden = document.hidden; sync(); };
-		const onFocus = (): void => { state.paused = false; sync(); };
-		const onBlur = (): void => { state.paused = true; state.held = false; sync(); };
-		const onEnter = (): void => { state.paused = false; sync(); };
-		const onLeave = (): void => { state.paused = true; state.held = false; sync(); };
+		// A game only pauses when nothing owns it. Moving focus away while the
+		// pointer is still over the tile (or vice versa) must not freeze it.
+		const refreshPause = (): void => {
+			state.paused = !(focused.current || hovered.current);
+			sync();
+		};
+		const onFocus = (): void => { focused.current = true; refreshPause(); };
+		const onBlur = (): void => { focused.current = false; state.held = false; refreshPause(); };
+		const onEnter = (): void => { hovered.current = true; refreshPause(); };
+		const onLeave = (): void => { hovered.current = false; state.held = false; refreshPause(); };
+		// Capture phase runs ahead of the global shortcut listeners (cheat sheet,
+		// search palette, workspace, Electron bridges). Claim the keys there by
+		// marking the native event consumed; the React handler below still gets
+		// the event and performs the actual jump/duck.
+		const onCapture = (event: Event): void => {
+			const keyEvent = event as KeyboardEvent;
+			if (!dinoGameKey(keyEvent.key)) return;
+			if (keyEvent.ctrlKey || keyEvent.metaKey || keyEvent.altKey || keyEvent.shiftKey) return;
+			if (keyEvent.target !== element) return;
+			if (!(focused.current || hovered.current)) return;
+			keyEvent.preventDefault();
+		};
 		state.reduced = !!media?.matches;
 		setReduced(state.reduced);
 		state.tabHidden = typeof document !== "undefined" && document.hidden;
@@ -448,6 +556,7 @@ export function DinoWidget() {
 			mo.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class", "data-theme"] });
 		}
 		document.addEventListener("visibilitychange", onVisibility);
+		window.addEventListener("keydown", onCapture, true);
 		media?.addEventListener?.("change", onMotion);
 		element.addEventListener("focus", onFocus);
 		element.addEventListener("blur", onBlur);
@@ -462,6 +571,7 @@ export function DinoWidget() {
 			io?.disconnect();
 			mo?.disconnect();
 			document.removeEventListener("visibilitychange", onVisibility);
+			window.removeEventListener("keydown", onCapture, true);
 			media?.removeEventListener?.("change", onMotion);
 			element.removeEventListener("focus", onFocus);
 			element.removeEventListener("blur", onBlur);
@@ -472,22 +582,30 @@ export function DinoWidget() {
 	}, [colors, paint, resize, sync]);
 
 	const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
-		if (event.key !== " " && event.key !== "Spacebar" && event.key !== "ArrowUp" && event.key !== "Enter") return;
+		if (event.key !== " " && event.key !== "Spacebar" && event.key !== "ArrowUp" && event.key !== "ArrowDown" && event.key !== "Enter") return;
 		// Modified combinations belong to their own shortcuts, not the game.
 		if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
-		// The game only responds when it itself owns focus, never from a nested input.
+		// The game only responds when it itself owns the keys, never from a
+		// nested input or from another focused surface.
 		if (event.target !== event.currentTarget) return;
-		event.preventDefault();
-		event.stopPropagation(); // never let arrow keys flip the rail's page
+		if (!ownsKeys()) return;
+		event.preventDefault(); // Space must never scroll, arrows must never move the rail
+		event.stopPropagation(); // nor reach the global shortcut dispatcher
 		if (event.repeat) return;
+		if (event.key === "ArrowDown") {
+			duck();
+			return;
+		}
 		game.current.held = true;
 		jump();
 	};
 
 	const onKeyUp = (event: React.KeyboardEvent<HTMLDivElement>): void => {
-		if (event.key !== " " && event.key !== "Spacebar" && event.key !== "ArrowUp" && event.key !== "Enter") return;
+		if (event.key !== " " && event.key !== "Spacebar" && event.key !== "ArrowUp" && event.key !== "ArrowDown" && event.key !== "Enter") return;
+		if (event.target !== event.currentTarget) return;
 		event.stopPropagation();
 		game.current.held = false;
+		if (event.key === "ArrowDown") unduck();
 	};
 
 	const onPointerDown = (event: React.PointerEvent<HTMLDivElement>): void => {
@@ -497,6 +615,7 @@ export function DinoWidget() {
 		// Global Tab handling makes the tile hard to reach by keyboard; tapping
 		// it focuses the game so Space/ArrowUp work immediately afterwards.
 		try { host.current?.focus({ preventScroll: true }); } catch { /* older webviews */ }
+		focused.current = true;
 		game.current.held = true;
 		game.current.paused = false;
 		jump();
@@ -513,12 +632,15 @@ export function DinoWidget() {
 			ref={host}
 			tabIndex={0}
 			role="button"
-			aria-label="Dino game — Space, Enter or Arrow Up to jump, tap to start"
+			aria-label="Dino game — Space, Enter or Arrow Up to jump, Arrow Down to duck, tap to start"
+			data-dino-mode={mode}
+			data-dino-duck={ducking ? "true" : "false"}
+			data-dino-hint={jumped ? "used" : "space-to-jump"}
 			onKeyDown={onKeyDown}
 			onKeyUp={onKeyUp}
 			onPointerDown={onPointerDown}
 			onPointerUp={onPointerUp}
-			className="absolute inset-0 min-w-0 min-h-0 cursor-pointer overflow-hidden focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+			className="absolute inset-0 min-w-0 min-h-0 cursor-pointer overflow-hidden focus:ring-2 focus:ring-ring focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 		>
 			<canvas ref={canvas} aria-hidden="true" className={`${styles.dinoCanvas ?? ""} absolute inset-0 block size-full`} />
 			<div className="pointer-events-none absolute right-2 top-2 flex flex-col items-end gap-0.5 text-right">
@@ -529,6 +651,13 @@ export function DinoWidget() {
 					<span className="text-[10px] tabular-nums text-muted-foreground">{String(score).padStart(5, "0")}</span>
 				)}
 			</div>
+			{/* T181 — the hint disappears for good after the first jump, so a
+			    running game never covers the sprite with instructions. */}
+			{!jumped && (
+				<div className="pointer-events-none absolute bottom-1 left-2 leading-none">
+					<span className="text-[10px] font-semibold uppercase tracking-[.08em] text-muted-foreground">Space to jump</span>
+				</div>
+			)}
 			{/* Idle/over text lives in a dedicated band below the ground line so
 			    it never sits on top of the sprite in short tiles. */}
 			{label && (
