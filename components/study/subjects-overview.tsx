@@ -81,6 +81,8 @@ export interface SubjectsOverviewViewProps {
 	narrow: boolean;
 	view: GraphView;
 	adding: boolean;
+	/** A failed create keeps the draft open and explains why. */
+	error?: string;
 	/** The live graph is a slot (3D / 2D / a stub in static tests). */
 	graph: ReactNode;
 	onTogglePanel: () => void;
@@ -107,6 +109,7 @@ export function SubjectsOverviewView({
 	narrow,
 	view,
 	adding,
+	error = "",
 	graph,
 	onTogglePanel,
 	onSelectView,
@@ -160,6 +163,7 @@ export function SubjectsOverviewView({
 					{adding && (
 						<InlineAdd placeholder="New subject name" onCancel={onCancelAdd} onAdd={onCreateSubject} />
 					)}
+					{error && <p role="alert" className="mx-2.5 mt-1 text-[11px] text-destructive">{error}</p>}
 
 					<div className="min-h-0 flex-1 overflow-y-auto px-2.5 py-1">
 						{/* Owner rule: never a loading state. The prerendered HTML
@@ -359,12 +363,14 @@ export function SubjectsOverview() {
 		try { localStorage.setItem(VIEW_KEY, next); } catch { /* best-effort */ }
 	}, []);
 
+	const [createError, setCreateError] = useState("");
 	const createSubject = useCallback((name: string) => {
 		void postCreateSubject(name).then((result) => {
 			// T180: keep the form open on failure so the name is not lost, and
 			// never wait on a second GET: an earlier in-flight refresh can land
 			// after the POST and put the pre-create list back into the snapshot.
-			if (!result.ok) return;
+			if (!result.ok) { setCreateError(result.error); return; }
+			setCreateError("");
 			writeSnapshot("library", result.library);
 			setAdding(false);
 		});
@@ -397,6 +403,7 @@ export function SubjectsOverview() {
 			narrow={narrow}
 			view={view}
 			adding={adding}
+			error={createError}
 			graph={graph}
 			onTogglePanel={togglePanel}
 			onSelectView={selectView}

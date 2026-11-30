@@ -33,7 +33,9 @@ export function changeCards(scope: StudyScope, op: CardOp): { cards: Card[]; gro
 	checkedScope(scope);
 	const all = owners(scope);
 	if (op.kind === "add") {
-		const target = all.find((o) => o.key === (op.topicId ?? scope.topicId ?? scope.subjectId)) ?? all[0]!;
+		const wanted = op.topicId ?? scope.topicId ?? scope.subjectId;
+		const target = all.find((o) => o.key === wanted);
+		if (!target) throw new Error("That topic no longer exists in this subject.");
 		const result = addCards(load(target.key), [{ q: op.q, a: op.a, group: target.group }], "learner");
 		studyStore.writeDoc("cards", target.key, result.set);
 		if (!result.added.length) throw new Error("You already have a card with that question.");

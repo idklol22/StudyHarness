@@ -120,7 +120,9 @@ export async function POST(request: Request) {
 			}
 			case "dismiss-suggestion": study.dismissSuggestion(text(raw.id, "id")); break;
 			case "accept-all-suggestions": {
-				const topics = study.acceptAllSuggestions(typeof raw.subjectId === "string" && raw.subjectId ? raw.subjectId : undefined);
+				const { topics, accepted } = study.acceptAllSuggestions(typeof raw.subjectId === "string" && raw.subjectId ? raw.subjectId : undefined);
+				// Bulk acceptance must seed context exactly like a single accept.
+				if (accepted.length) seedAcceptedTopics(accepted, { engineFor: resolveEngine });
 				return Response.json({ topics, library: study.library() });
 			}
 			case "dismiss-all-suggestions": {

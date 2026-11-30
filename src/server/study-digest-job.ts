@@ -43,7 +43,9 @@ export function digestMaterial(materialId: string, deps: StudyDeps, chatId?: str
 	running.add(materialId);
 	void (async () => {
 		const first = study.library().materials.find((x) => x.id === materialId);
-		if (!first) return;
+		// A file deleted between dispatch and the async body must still release
+		// the running guard, or every later retry for that id is silently skipped.
+		if (!first) { running.delete(materialId); return; }
 		const work = beginStudyWork(`Understanding ${first.fileName}`, `New file in ${first.scope.topicId ? "the topic" : "the subject"}: ${first.pageCount} page${first.pageCount === 1 ? "" : "s"}`);
 		try { study.setDigestStatus(materialId, "pending"); } catch { /* status is best-effort */ }
 		let fallbackError: unknown;
@@ -127,7 +129,10 @@ export function digestMaterial(materialId: string, deps: StudyDeps, chatId?: str
 			console.error("[study] could not digest a file:", error);
 			work.say(`Could not finish understanding ${first.fileName}: ${message}`);
 		} finally { work.done(); running.delete(materialId); }
-	})();
+	})().catch((error) => {
+		running.delete(materialId);
+		console.error("[study] digest job failed before it started:", error);
+	});
 }
 
 /**

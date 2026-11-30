@@ -211,6 +211,10 @@ export function NotesPanel({ subjectId, topicId, label, files = [], chats = [] }
 	const total = selection.reduce((n, c) => n + Math.max(0, c.to - c.from + 1), 0);
 	const chosenChats = chats.filter((c) => chatOn[c.id] ?? true).map((c) => c.id);
 	const holder = useRef<HTMLDivElement>(null);
+	/** The page of the most recent stroke. Ink is undone per page, so picking
+	 *  "the last page with strokes" undoes the wrong stroke once the learner
+	 *  has drawn on several pages out of order. */
+	const lastStrokePage = useRef<string | null>(null);
 	const [scale, setScale] = useState(0.8);
 	const base = { subjectId, ...(topicId ? { topicId } : {}) };
 	const query = new URLSearchParams({ ...base, ...(notebookId ? { notebookId } : {}) }).toString();
@@ -274,7 +278,7 @@ export function NotesPanel({ subjectId, topicId, label, files = [], chats = [] }
 		if (r.added) { setComposing(false); setTitle(""); setTool("view"); }
 	};
 	const handlers: PageHandlers = {
-		onStroke: (pageId, stroke) => void apply({ action: "stroke", pageId, stroke }),
+		onStroke: (pageId, stroke) => { lastStrokePage.current = pageId; void apply({ action: "stroke", pageId, stroke }); },
 		onSticky: (pageId, x, y) => { setStickyDraft({ pageId, x, y }); setStickyText(""); },
 		onRemoveSticky: (pageId, id) => void apply({ action: "remove-sticky", pageId, id }),
 	};
@@ -295,7 +299,13 @@ export function NotesPanel({ subjectId, topicId, label, files = [], chats = [] }
 				{first && tools.map(([t, icon, name]) => (
 					<button key={t} type="button" aria-pressed={tool === t} onClick={() => setTool(t)} className={`${btn} ${tool === t ? "bg-accent" : ""}`}>{icon}{name}</button>
 				))}
-				{first && <button type="button" className={btn} onClick={() => { const p = book!.pages.findLast((x) => (book!.learner[x.id]?.strokes.length ?? 0) > 0); if (p) void apply({ action: "undo", pageId: p.id }); }}><Undo2Icon className="size-3.5" /><EraserIcon className="size-3.5" />Undo ink</button>}
+				{first && <button type="button" className={btn} onClick={() => {
+					const recent = lastStrokePage.current;
+					const pageId = recent && (book!.learner[recent]?.strokes.length ?? 0) > 0
+						? recent
+						: book!.pages.findLast((x) => (book!.learner[x.id]?.strokes.length ?? 0) > 0)?.id;
+					if (pageId) void apply({ action: "undo", pageId });
+				}}><Undo2Icon className="size-3.5" /><EraserIcon className="size-3.5" />Undo ink</button>}
 				<button type="button" disabled={busy} className={btn} data-testid="generate-notes" aria-expanded={composing} onClick={() => setComposing((c) => !c)}>
 					<SparklesIcon className="size-3.5" />{busy ? "Writing notes…" : notebooks.length ? "New notes" : `Create notes for ${label}`}
 				</button>

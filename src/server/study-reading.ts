@@ -5,7 +5,7 @@
 import type { Usage } from "@earendil-works/pi-ai";
 import type { ModelRole } from "../../config.ts";
 import type { PiEngine } from "../agent/models.ts";
-import { readPages, type WorkerEnv } from "../agent/subagents/study-workers.ts";
+import { readPages, type PageRead, type WorkerEnv } from "../agent/subagents/study-workers.ts";
 import { markTextRead, pageRanges, recordBatch, splitByTextLayer } from "../core/study/material-memory.ts";
 import type { Material } from "../core/study/model.ts";
 import { studyStore } from "../store/study.ts";
@@ -20,6 +20,19 @@ export interface ReadDeps {
 
 const READ_BATCH = 6;
 const TEXT_EXCERPT = 300;
+
+/** Keep only the facts a page-reader submit can actually know: the pages in
+ *  the batch it was shown. Pure so the validation is pinned without a model. */
+export function withinBatch(read: PageRead, batch: readonly number[]): PageRead {
+	const inBatch = (n: number) => batch.includes(n);
+	return {
+		pages: read.pages.filter((p) => inBatch(p.n)),
+		summary: read.summary,
+		concepts: read.concepts,
+		toc: (read.toc ?? []).filter((e) => inBatch(e.page)),
+		figures: (read.figures ?? []).filter((f) => inBatch(f.page)),
+	};
+}
 
 /**
  * Read the not-yet-read pages among `pages`. TEXT FIRST (token diet, 2026-11-20): a page with a real text layer is
@@ -55,7 +68,10 @@ export async function readMaterialPages(m: Material, pages: readonly number[], d
 			work.say(`Looking at pages ${range} (screenshots, text, diagrams)…`);
 			const images = await Promise.all(batch.map(async (page) => { const img = await study.pageImage(m.sha256, page); return { page, data: Buffer.from(img.bytes).toString("base64"), mimeType: img.mimeType }; }));
 			const read = await readPages(images, m.fileName, env);
-			memory = recordBatch(studyStore.readMemory(m.sha256), { pages: read.pages, summary: read.summary, concepts: read.concepts, toc: read.toc, figures: read.figures });
+			// A model submit is evidence about the pages it was SHOWN, never
+			// authority to invent page numbers. An unvalidated `n` would mark a
+			// page "read" forever and poison the material memory.
+			memory = recordBatch(studyStore.readMemory(m.sha256), withinBatch(read, batch));
 			studyStore.writeMemory(m.sha256, memory);
 			summaries.push(`pages ${range}: ${read.summary}`);
 			work.say(`Understood pages ${range}: ${read.summary}${read.concepts.length ? ` — concepts: ${read.concepts.slice(0, 6).join(", ")}` : ""}`);

@@ -6,7 +6,7 @@
  * and Planner photo links become inline images or audio bars. Every prose byte
  * around a token is kept unchanged, so headings, '#', fences and tables survive.
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { HostMarkdown } from "@/components/host-markdown";
 import { noteMediaUrl, splitNoteMedia, type NoteMediaLookup, type NoteMediaValue } from "@/src/core";
 import { AudioPlayer } from "./audio-player";
@@ -22,9 +22,12 @@ function infoOf(value: NoteMediaValue | undefined) {
 function ImageToken({ sha, alt, subjectId, url }: { sha: string; alt: string; subjectId: string; url?: string }) {
 	const [failed, setFailed] = useState(false);
 	const [open, setOpen] = useState(false);
-	if (failed) return <span className="text-muted-foreground">File not available.</span>;
 	// Planner photos carry their own subject-scoped URL; filed media uses the library route.
 	const src = url ?? noteMediaUrl(sha, subjectId);
+	// Segments are keyed by index, so React reuses this component across notes.
+	// A failure belongs to one src, not to the component instance.
+	useEffect(() => { setFailed(false); }, [src]);
+	if (failed) return <span className="text-muted-foreground">File not available.</span>;
 	return (
 		<>
 			<button
@@ -55,10 +58,12 @@ function AudioToken({ sha, name, subjectId, lookup }: {
 	lookup: NoteMediaLookup;
 }) {
 	const [failed, setFailed] = useState(false);
+	const src = noteMediaUrl(sha, subjectId);
+	useEffect(() => { setFailed(false); }, [src]);
 	if (failed) return <span className="text-muted-foreground">File not available.</span>;
 	const info = infoOf(lookup(sha));
 	return <AudioPlayer
-		src={noteMediaUrl(sha, subjectId)}
+		src={src}
 		name={name}
 		durationSec={info?.durationSec}
 		transcript={info?.transcript}

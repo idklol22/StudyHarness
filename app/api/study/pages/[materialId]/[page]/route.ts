@@ -11,7 +11,11 @@ export async function GET(request: Request, { params }: { params: Promise<{ mate
 		if (!Number.isInteger(n) || n < 1 || n > material.pageCount) return Response.json({ error: "No such page." }, { status: 404 });
 		// ?format=text, or any page of a text file: the page's text (text files have no images).
 		if (material.kind === "text" || new URL(request.url).searchParams.get("format") === "text") {
-			return Response.json({ text: study.readMemory(material.sha256).pages[n] ?? "" });
+			// An interrupted extraction must not silently answer with empty text:
+			// fetch the page on demand and remember it, like lookupPages does.
+			const { result } = await study.lookupPages(material.sha256, { pages: [n] });
+			const text = result.kind === "pages" ? result.pages.find((p) => p.n === n)?.text ?? "" : "";
+			return Response.json({ text });
 		}
 		const image = await study.pageImage(material.sha256, n);
 		return new Response(new Uint8Array(image.bytes), { headers: { "Content-Type": image.mimeType, "Cache-Control": "private, max-age=3600" } });

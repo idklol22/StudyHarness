@@ -81,6 +81,10 @@ export function ImageViewer({ src, alt, onClose }: { src: string; alt: string; o
 					drag.current = null;
 					(event.currentTarget as HTMLElement).releasePointerCapture?.(event.pointerId);
 				}}
+				// An interrupted gesture (touch cancel, lost capture, pointer
+				// released outside the window) must not leave the viewer panning.
+				onPointerCancel={() => { drag.current = null; }}
+				onLostPointerCapture={() => { drag.current = null; }}
 			/>
 			<div className="absolute right-4 top-4 flex items-center gap-1" onClick={(event) => event.stopPropagation()}>
 				<button

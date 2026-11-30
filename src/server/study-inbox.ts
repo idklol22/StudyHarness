@@ -122,11 +122,18 @@ async function appendToNotes(scope: StudyScope, markdown: string, at: string): P
 	// A failed retry must never add the same section twice; a different capture in the same minute still gets its own.
 	if (current.includes(heading) && current.includes(markdown.trim())) return;
 	const updated = appendCaptureSection(current, markdown, at);
-	if (existing) study.removeMaterial(existing.id);
-	try {
+	if (!existing) {
 		await study.addMaterial({ bytes: Buffer.from(updated, "utf8"), fileName: INBOX_NOTES_FILE, scope });
+		return;
+	}
+	// Re-point the existing note in place. Removing it first and adding a new
+	// material left a window where the whole note was gone, and a failed re-add
+	// could lose it permanently. editText keeps the original bytes until the new
+	// material is stored and the library has been re-pointed.
+	try {
+		await study.editText(existing.id, updated);
 	} catch (error) {
-		if (existing) await study.addMaterial({ bytes: Buffer.from(current, "utf8"), fileName: INBOX_NOTES_FILE, scope }).catch(() => undefined);
+		await study.editText(existing.id, current).catch(() => undefined);
 		throw error;
 	}
 }

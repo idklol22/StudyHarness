@@ -3,6 +3,7 @@
 /** T80 — the compact source overlay shown over the subject map when an idea is
  *  picked. Presentational only: the parent owns the picked idea, the highlight
  *  and chat creation. */
+import { useEffect } from "react";
 import type { IdeaAction } from "@/src/core";
 
 export function SubjectIdeaOverlay({ name, action, starting = false, onOpen, onAsk, onClose }: {
@@ -13,6 +14,17 @@ export function SubjectIdeaOverlay({ name, action, starting = false, onOpen, onA
 	onAsk: () => void;
 	onClose: () => void;
 }) {
+	// Picking an idea leaves focus on the map node, so a keydown bubbled from
+	// the overlay never fires. Escape must close it from anywhere on the page.
+	useEffect(() => {
+		const onKey = (event: KeyboardEvent) => {
+			if (event.key !== "Escape") return;
+			event.preventDefault();
+			onClose();
+		};
+		window.addEventListener("keydown", onKey);
+		return () => window.removeEventListener("keydown", onKey);
+	}, [onClose]);
 	return (
 		<div
 			data-testid="subject-idea-overlay"

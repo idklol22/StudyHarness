@@ -40,6 +40,11 @@ const useFocusOnMount = typeof window === "undefined" ? useEffect : useLayoutEff
 export function useLibrary(): { library: Library; refresh: () => void } {
 	const snapshot = useSnapshot<Library>("library");
 	const [fetched, setFetched] = useState<Library | null>(null);
+	// A committed snapshot is authoritative over an older GET (T180): the
+	// add-subject POST writes the response library straight there, without a
+	// second GET. Without this drop, `fetched` shadows it forever and the new
+	// subject never appears.
+	useEffect(() => { if (snapshot) setFetched(null); }, [snapshot]);
 	const refresh = useCallback(() => {
 		void fetch("/api/study/library", { cache: "no-store" })
 			.then((r) => r.json() as Promise<{ library?: Library }>)
@@ -130,12 +135,21 @@ export function subjectRows(library: Library, grouped: Grouped<ChatLike>): Subje
 
 /* ── Actions ── */
 
-async function act(body: unknown): Promise<void> {
-	await fetch("/api/study/library", {
-		method: "POST",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify(body),
-	}).catch(() => {});
+/** Returns the failure message, or "" on success. Callers must not clear a
+ *  draft when the write did not land. */
+async function act(body: unknown): Promise<string> {
+	try {
+		const response = await fetch("/api/study/library", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(body),
+		});
+		if (!response.ok) return "Could not save that change.";
+		const data = await response.json().catch(() => ({})) as { error?: unknown; library?: unknown };
+		return typeof data.error === "string" && data.error ? data.error : data.library === undefined ? "Could not save that change." : "";
+	} catch {
+		return "Could not reach the app.";
+	}
 }
 
 export function InlineAdd({ placeholder, onAdd, onCancel }: { placeholder: string; onAdd: (name: string) => void; onCancel: () => void }) {
@@ -190,6 +204,7 @@ export function SubjectPanelView({
 	onDismissSuggestion = () => {},
 	onAcceptAll = () => {},
 	onDismissAll = () => {},
+	error = "",
 }: {
 	rows: SubjectRowData[];
 	library: Library;
@@ -212,6 +227,8 @@ export function SubjectPanelView({
 	onDismissSuggestion?: (suggestionId: string) => void | Promise<void>;
 	onAcceptAll?: () => void | Promise<void>;
 	onDismissAll?: () => void | Promise<void>;
+	/** Shown inline so a failed create/rename keeps the learner's draft. */
+	error?: string;
 }) {
 	const [busy, setBusy] = useState<string | null>(null);
 	const [bulkBusy, setBulkBusy] = useState(false);
@@ -237,6 +254,7 @@ export function SubjectPanelView({
 	};
 	return (
 		<section data-testid="subjects-panel" className="shrink-0 border-b border-border/60 pb-2">
+			{error && <p role="alert" className="mx-2 mt-1 rounded-md border border-destructive/40 px-2 py-1 text-[11px] text-destructive">{error}</p>}
 			<div className="flex items-center justify-between gap-2 px-3 pb-1 pt-2">
 				<h2 className="text-[11px] font-medium uppercase tracking-widest text-muted-foreground/70">Subjects</h2>
 				<button
@@ -457,11 +475,19 @@ export function SubjectsPanel({
 	const [expanded, toggle] = useExpanded();
 	const [ghostsVisible, toggleGhosts] = useGhostsVisible();
 	const [adding, setAdding] = useState("");
+	const [actionError, setActionError] = useState("");
 	const rows = useMemo(
 		() => subjectRows(library, grouped ?? groupChats<ChatLike>(library, [])),
 		[library, grouped],
 	);
-	const done = () => { setAdding(""); onChanged(); };
+	const apply = (action: Record<string, unknown>) => {
+		void act(action).then((error) => {
+			if (error) { setActionError(error); return; }
+			setActionError("");
+			setAdding("");
+			onChanged();
+		});
+	};
 	// Same contract as the subject page's "New chat here" (scope-page.tsx): remember the placement,
 	// then open Home, where the composer asks for the start mode before creating anything.
 	const newChatHere = (subjectId: string) => {
@@ -478,17 +504,18 @@ export function SubjectsPanel({
 			onToggle={toggle}
 			onAddSubject={() => setAdding("subject")}
 			onAddTopic={(subjectId) => setAdding(subjectId)}
-			onCancelAdd={() => setAdding("")}
+			onCancelAdd={() => { setActionError(""); setAdding(""); }}
 			onNewChat={newChatHere}
-			onCreateSubject={(name) => void act({ action: "create-subject", name }).then(done)}
-			onCreateTopic={(subjectId, name) => void act({ action: "create-topic", subjectId, name }).then(done)}
+			onCreateSubject={(name) => apply({ action: "create-subject", name })}
+			onCreateTopic={(subjectId, name) => apply({ action: "create-topic", subjectId, name })}
 			onChanged={onChanged}
+			error={actionError}
 			ghostsVisible={ghostsVisible}
 			onToggleGhosts={toggleGhosts}
-			onAcceptSuggestion={(id) => act({ action: "accept-suggestion", id }).then(done)}
-			onDismissSuggestion={(id) => act({ action: "dismiss-suggestion", id }).then(done)}
-			onAcceptAll={() => act({ action: "accept-all-suggestions" }).then(done)}
-			onDismissAll={() => act({ action: "dismiss-all-suggestions" }).then(done)}
+			onAcceptSuggestion={(id) => apply({ action: "accept-suggestion", id })}
+			onDismissSuggestion={(id) => apply({ action: "dismiss-suggestion", id })}
+			onAcceptAll={() => apply({ action: "accept-all-suggestions" })}
+			onDismissAll={() => apply({ action: "dismiss-all-suggestions" })}
 		/>
 	);
 }
