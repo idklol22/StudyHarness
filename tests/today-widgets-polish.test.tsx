@@ -25,7 +25,7 @@ registerHooks({
 });
 
 const { isLowPower } = await import("../components/today/widgets/shared.ts");
-const { dinoCanAnimate, DinoWidget } = await import("../components/today/widgets/dino-widget.tsx");
+const { dinoCanAnimate, dinoTimerMode, DinoWidget } = await import("../components/today/widgets/dino-widget.tsx");
 const { PondWidget } = await import("../components/today/widgets/pond-widget.tsx");
 const { CloudsWidget } = await import("../components/today/widgets/clouds-widget.tsx");
 
@@ -79,13 +79,19 @@ describe("dino animation gate", () => {
 		});
 	});
 
-	it("refuses to start on a low-power device and shares one gate with the loop", () => {
+	it("never leaves a low-power or reduced-motion game frozen in running", () => {
 		withNavigator({ hardwareConcurrency: 1 }, () => {
-			assert.equal(dinoCanAnimate(game()), false);
+			assert.equal(dinoCanAnimate(game()), false, "no rAF loop on low power");
+			assert.equal(dinoTimerMode(game()), true, "the explicit-start timer keeps it moving");
 		});
-		// The loop and the input path must not drift apart again.
-		assert.equal(dinoSource.includes("const animate = alive && dinoCanAnimate(state);"), true);
-		assert.equal(dinoSource.includes("if (!dinoCanAnimate(state)) return;"), true);
+		withNavigator({ hardwareConcurrency: 8 }, () => {
+			assert.equal(dinoCanAnimate(game()), true);
+			assert.equal(dinoTimerMode(game()), false, "a normal game uses rAF, not the timer");
+			assert.equal(dinoTimerMode(game({ reduced: true })), true, "reduced motion takes the slow path");
+			assert.equal(dinoTimerMode(game({ paused: true })), false);
+			assert.equal(dinoTimerMode(game({ tabHidden: true })), false, "a hidden tab gets no loop");
+			assert.equal(dinoTimerMode(game({ visible: false })), false, "an offscreen tile gets no loop");
+		});
 	});
 });
 
@@ -107,5 +113,12 @@ describe("interactive tile accessibility", () => {
 	it("gives the ripple tiles button roles instead of image roles", () => {
 		assert.equal(role(renderToStaticMarkup(React.createElement(PondWidget, { date: "2026-11-29" }))).role, "button");
 		assert.equal(role(renderToStaticMarkup(React.createElement(CloudsWidget))).role, "button");
+	});
+
+	it("keeps the dino focus ring inside the rounded tile in wide and big sizes", () => {
+		const html = renderToStaticMarkup(React.createElement(DinoWidget));
+		const host = parseHTML(`<html><body>${html}</body></html>`).document.querySelector('[role="button"]')!;
+		assert.match(host.className, /ring-inset/, "the ring is inset, not clipped by the big tile");
+		assert.match(host.className, /rounded-\[inherit\]/, "the ring follows the tile's 18px radius");
 	});
 });

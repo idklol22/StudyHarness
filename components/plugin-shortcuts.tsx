@@ -6,6 +6,7 @@ import { usePlugins } from "./plugins";
 import type { FrontendPlugin, PluginFrontendManager } from "./plugin-manager";
 import type { InteractionLayersController } from "./interaction-layers";
 import { findCurrentSurfaceBoundary } from "./plugin-surface-targets";
+import { dinoOwnsKeyEvent } from "@/components/today/widgets/key-ownership.ts";
 
 export function pluginShortcutCandidates(plugins: readonly FrontendPlugin[]): PluginShortcutCandidate[] {
 	return plugins.flatMap(plugin => !plugin.info.enabled || plugin.phase !== "active" ? [] : (plugin.shortcuts ?? []).flatMap(({ actionId, shortcut }) => {
@@ -47,6 +48,7 @@ export function pluginShortcutScopeLabel(candidate: PluginShortcutCandidate): st
 
 /** Window-bubble fallback only; never an independent low-level plugin listener. */
 export function dispatchPluginActionShortcut(event: KeyboardEvent, manager: PluginFrontendManager | null, controller: InteractionLayersController | null): boolean {
+	if (dinoOwnsKeyEvent(event)) return false;
 	if (!manager || !controller || event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 || event.getModifierState?.("AltGraph")) return false;
 	if (isTypingSurface(event) && !(event.metaKey || event.ctrlKey || event.altKey)) return false;
 	const binding = eventBinding(event), snapshot = manager.getSnapshot();
