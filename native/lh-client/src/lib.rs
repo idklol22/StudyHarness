@@ -157,6 +157,25 @@ impl SidecarClient {
         Ok(serde_json::from_str(&response.body)?)
     }
 
+    /// `PUT path` with a JSON body (settings sections, key saves).
+    pub async fn put_json<B: Serialize, T: DeserializeOwned>(&self, path: &str, body: &B) -> Result<T> {
+        let response = self.request("PUT", path, serde_json::to_value(body)?).await?;
+        Ok(serde_json::from_str(&response.body)?)
+    }
+
+    /// `PATCH path` with a JSON body (task check-off and edits).
+    pub async fn patch_json<B: Serialize, T: DeserializeOwned>(&self, path: &str, body: &B) -> Result<T> {
+        let response = self.request("PATCH", path, serde_json::to_value(body)?).await?;
+        Ok(serde_json::from_str(&response.body)?)
+    }
+
+    /// `DELETE path` (task deletion). The native app extends the same protocol
+    /// with this route; the web API has no delete handler of its own.
+    pub async fn delete_json<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+        let response = self.request("DELETE", path, Value::Null).await?;
+        Ok(serde_json::from_str(&response.body)?)
+    }
+
     /// Stream raw bytes: `{id, chunk}` frames (base64) until `{id, end:true}`.
     /// A transport error or child restart ends the stream.
     pub fn stream(&self, path: impl Into<String>, body: Value) -> impl Stream<Item = Bytes> {

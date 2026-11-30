@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 slint::include_modules!();
 
+mod view;
+
 fn main() -> Result<(), slint::PlatformError> {
     let started = Instant::now();
 
@@ -20,35 +22,39 @@ fn main() -> Result<(), slint::PlatformError> {
     let snapshot = Snapshot::read_sync(&data_dir);
     let app = App::new()?;
     app.window().set_size(slint::LogicalSize::new(1440.0, 900.0));
-    if let Some(ref snapshot) = snapshot {
-        apply_snapshot(&app, snapshot);
-    }
+    let initial = snapshot.clone().unwrap_or_default();
+    // The cached first frame includes Today and Settings, not just captions.
+    view::apply_snapshot(&app, &initial, &data_dir);
+    apply_snapshot(&app, &initial);
     app.invoke_focus_rail();
+
+    // Build the runtime and client before handing the runtime to its thread, so
+    // Slint callbacks can enqueue writes without ever blocking the UI thread.
+    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("lh-app: cannot start tokio runtime: {error}");
+            return Ok(());
+        }
+    };
+    let mut config = ClientConfig::new(sidecar_command());
+    for arg in sidecar_args() {
+        config = config.arg(arg);
+    }
+    let client = match runtime.block_on(async { SidecarClient::spawn(config) }) {
+        Ok(client) => client,
+        Err(error) => {
+            eprintln!("lh-app: cannot start sidecar: {error}");
+            return Ok(());
+        }
+    };
+    view::wire(&app, client.clone(), runtime.handle().clone(), data_dir.clone());
 
     // Background refresh on a Tokio runtime thread; the UI thread never blocks.
     let weak = app.as_weak();
     let refresh_dir = data_dir.clone();
-    let initial = snapshot.unwrap_or_default();
     std::thread::spawn(move || {
-        let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
-            Ok(runtime) => runtime,
-            Err(error) => {
-                eprintln!("lh-app: cannot start tokio runtime: {error}");
-                return;
-            }
-        };
         runtime.block_on(async move {
-            let mut config = ClientConfig::new(sidecar_command());
-            for arg in sidecar_args() {
-                config = config.arg(arg);
-            }
-            let client = match SidecarClient::spawn(config) {
-                Ok(client) => client,
-                Err(error) => {
-                    eprintln!("lh-app: cannot start sidecar: {error}");
-                    return;
-                }
-            };
             let mut snapshot = initial;
             for path in SNAPSHOT_PATHS {
                 match client.get_json::<Value>(path).await {
@@ -63,8 +69,10 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             let weak_for_ui = weak.clone();
             let snapshot_for_ui = snapshot.clone();
+            let dir_for_ui = refresh_dir.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(app) = weak_for_ui.upgrade() {
+                    view::apply_snapshot(&app, &snapshot_for_ui, &dir_for_ui);
                     apply_snapshot(&app, &snapshot_for_ui);
                 }
             });
@@ -155,6 +163,8 @@ fn detail(snapshot: &Snapshot, path: &str) -> String {
 
 fn apply_settings(app: &App, settings: Option<&Value>) {
     let Some(settings) = settings else { return };
+    // The web API wraps the record; older cache files may not.
+    let settings = settings.get("settings").unwrap_or(settings);
     let appearance = settings.get("appearance");
     let style = appearance.and_then(|value| value.get("style")).and_then(Value::as_str);
     let theme = appearance.and_then(|value| value.get("theme")).and_then(Value::as_str);
@@ -221,6 +231,14 @@ mod tests {
         snapshot.set("/api/today", json!({"status": "4 tasks due today"}));
         snapshot.set("/api/subjects", json!({"status": "12 subjects"}));
         snapshot.set("/api/workspace", json!({"status": "3 columns ready"}));
+        for path in SNAPSHOT_PATHS {
+            snapshot.set(*path, json!({"status": "cached"}));
+        }
+        snapshot.set("/api/today", json!({"status": "4 tasks due today"}));
+        snapshot.set("/api/subjects", json!({"status": "12 subjects"}));
+        snapshot.set("/api/workspace", json!({"status": "3 columns ready"}));
+        snapshot.set("/api/health", json!({"status": "ok", "version": 1}));
+        snapshot.set("/api/settings", json!({"status": "Settings ready", "settings": {"appearance": {"style": "minimal", "theme": "default", "reducedMotion": false}}}));
         for path in SNAPSHOT_PATHS {
             assert!(snapshot.get(path).is_some(), "no cached response for {path}");
         }

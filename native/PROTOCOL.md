@@ -100,6 +100,28 @@ content on the first frame.
 Test hooks via environment variables: `LH_MOCK_DELAY_MS` delays every reply
 (timeout tests), `LH_MOCK_EXIT_AFTER=N` exits after N requests (restart tests).
 
+## T172 endpoint fixtures
+
+The mock sidecar serves the shared `lh_core::fixtures` JSON for these read
+routes, so the snapshot-first UI can paint every panel offline:
+
+| path | behaviour |
+| --- | --- |
+| `/api/today?date=` | representative Today payload; `date` query overrides the date |
+| `/api/today/widget-pictures` | `{pictures: [...]}`; an empty/absent folder would be an empty rail |
+| `/api/usage` | token usage report (`total.calls`, `total.input + output`) |
+| `/api/settings` | `{settings: {...}}` — the web app's envelope |
+| `/api/settings/prompts` | prompt segments by agent (teacher/prober/practice) |
+| `PUT /api/settings/[section]` | replace-whole section write; returns the whole record |
+| `/api/keys` | masked status rows and provider list; never a plaintext key |
+| `PUT`/`DELETE /api/keys/:id` | length-only masked status acknowledgement |
+| `/api/themes`, `/api/models` | theme catalog and model/provider catalog |
+
+Write routes for tasks use `POST /api/today/tasks`,
+`PATCH /api/today/tasks/:id` and the native-only `DELETE /api/today/tasks/:id`;
+all take/return JSON on the same request/response lines. A key `PUT` body is
+`{"value": "…"}` and is never echoed, stored in a status row, or logged.
+
 ## Assumptions made for phase 1
 
 The spec fixes the wire shape but not these details; phase 1 uses:

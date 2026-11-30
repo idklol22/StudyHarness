@@ -57,7 +57,13 @@ pub const SNAPSHOT_VERSION: u32 = 1;
 pub const SNAPSHOT_PATHS: &[&str] = &[
     "/api/health",
     "/api/settings",
+    "/api/settings/prompts",
     "/api/today",
+    "/api/today/widget-pictures",
+    "/api/usage",
+    "/api/keys",
+    "/api/themes",
+    "/api/models",
     "/api/subjects",
     "/api/workspace",
 ];
