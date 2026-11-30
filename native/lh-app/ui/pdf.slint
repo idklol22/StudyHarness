@@ -1,0 +1,258 @@
+// T177 — PDF viewer surface. All page images are pushed in from Rust (decoded
+// on the UI thread); this file owns only layout, controls and theme tokens.
+// An unrendered page is a labelled page-coloured tile, never a progress indicator.
+
+import { ThemeTokens } from "theme.slint";
+import { TextEdit } from "std-widgets.slint";
+
+export struct PdfPageUi {
+    number: int,
+    image: image,
+    width: length,
+    height: length,
+    ready: bool,
+}
+
+export struct PdfMatchUi {
+    page: int,
+}
+
+export global PdfState {
+    in-out property <[PdfPageUi]> pages;
+    in-out property <[PdfMatchUi]> matches;
+    in-out property <bool> open: false;
+    in-out property <bool> engine-missing: false;
+    in-out property <string> title: "";
+    in-out property <string> message: "";
+    in-out property <int> page-count: 0;
+    in-out property <int> current-page: 1;
+    in-out property <string> page-input: "1";
+    in-out property <float> scale: 1;
+    in-out property <string> search-query: "";
+    in-out property <string> search-status: "";
+    in-out property <length> content-height: 0px;
+    in-out property <length> viewport-y: 0px;
+}
+
+export global PdfActions {
+    callback back();
+    callback wheel(float);
+    callback zoom-in();
+    callback zoom-out();
+    callback fit-width();
+    callback fit-page();
+    callback jump(int);
+    callback jump-input(string);
+    callback search(string);
+    callback next-match();
+    callback ensure-page(int);
+}
+
+component PdfButton inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+    width: 54px; height: 26px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: ThemeTokens.border;
+    background: ta.has-hover ? ThemeTokens.accent : transparent;
+    HorizontalLayout {
+        Text { text: root.label; font-family: ThemeTokens.font-family; font-size: 10px; color: ThemeTokens.muted-foreground; vertical-alignment: center; horizontal-alignment: center; }
+    }
+    fs := FocusScope {
+        width: 100%; height: 100%;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { root.clicked(); return accept; }
+            reject
+        }
+    }
+    ta := TouchArea { width: 100%; height: 100%; clicked => { root.clicked(); } }
+}
+
+component PdfPageTile inherits Rectangle {
+    in property <PdfPageUi> page;
+    width: root.page.width;
+    height: root.page.height;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: ThemeTokens.border;
+    background: ThemeTokens.raised;
+    if root.page.ready && root.page.image.width > 0 : Image {
+        source: root.page.image;
+        width: 100%; height: 100%;
+        image-fit: contain;
+    }
+    if !root.page.ready || root.page.image.width == 0 : VerticalLayout {
+        alignment: center;
+        Text {
+            text: "Page " + root.page.number;
+            font-family: ThemeTokens.font-family;
+            font-size: 12px;
+            color: ThemeTokens.text-faint;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+export component PdfViewer inherits Rectangle {
+    in property <bool> active;
+    visible: root.active;
+    background: ThemeTokens.background;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+        FlexboxLayout {
+            flex-wrap: wrap;
+            spacing: 8px;
+            PdfButton { label: "← File"; clicked => { PdfActions.back(); } }
+            Text {
+                text: PdfState.title;
+                font-family: ThemeTokens.font-family;
+                font-size: 16px;
+                font-weight: 600;
+                color: ThemeTokens.foreground;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; min-width: 8px; }
+            Text {
+                text: PdfState.message;
+                font-family: ThemeTokens.font-family;
+                font-size: 11px;
+                color: ThemeTokens.muted-foreground;
+                vertical-alignment: center;
+            }
+        }
+        if PdfState.engine-missing : Rectangle {
+            min-height: 90px;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: ThemeTokens.border;
+            background: ThemeTokens.card;
+            VerticalLayout {
+                padding: 16px;
+                spacing: 4px;
+                Text {
+                    text: "PDF engine missing";
+                    font-family: ThemeTokens.font-family;
+                    font-size: 15px;
+                    font-weight: 600;
+                    color: ThemeTokens.warning;
+                }
+                Text {
+                    text: "Run scripts/fetch-pdfium.ps1 or set LH_PDFIUM to a matching pdfium.dll, then reopen this file.";
+                    font-family: ThemeTokens.font-family;
+                    font-size: 11px;
+                    color: ThemeTokens.muted-foreground;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        if !PdfState.engine-missing : FlexboxLayout {
+            flex-wrap: wrap;
+            spacing: 6px;
+            PdfButton { label: "−"; clicked => { PdfActions.zoom-out(); } }
+            PdfButton { label: "+"; clicked => { PdfActions.zoom-in(); } }
+            PdfButton { label: "Width"; clicked => { PdfActions.fit-width(); } }
+            PdfButton { label: "Page"; clicked => { PdfActions.fit-page(); } }
+            Text {
+                text: Math.round(PdfState.scale * 100) + "%";
+                font-family: ThemeTokens.font-family;
+                font-size: 11px;
+                color: ThemeTokens.muted-foreground;
+                vertical-alignment: center;
+            }
+            Text {
+                text: "Page";
+                font-family: ThemeTokens.font-family;
+                font-size: 11px;
+                color: ThemeTokens.muted-foreground;
+                vertical-alignment: center;
+            }
+            page-input := TextEdit {
+                width: 46px; height: 26px;
+                text <=> PdfState.page-input;
+                font-family: ThemeTokens.font-family;
+                font-size: 11px;
+                wrap: no-wrap;
+                key-pressed(event) => {
+                    if (event.text == Key.Return) { PdfActions.jump-input(page-input.text); return accept; }
+                    reject
+                }
+            }
+            Text {
+                text: "/ " + PdfState.page-count;
+                font-family: ThemeTokens.font-family;
+                font-size: 11px;
+                color: ThemeTokens.muted-foreground;
+                vertical-alignment: center;
+            }
+            search-input := TextEdit {
+                width: 130px; height: 26px;
+                text <=> PdfState.search-query;
+                font-family: ThemeTokens.font-family;
+                font-size: 11px;
+                wrap: no-wrap;
+                key-pressed(event) => {
+                    if (event.text == Key.Return) { PdfActions.search(search-input.text); return accept; }
+                    if (event.text == Key.Escape) { return accept; }
+                    reject
+                }
+            }
+            PdfButton { label: "Find"; clicked => { PdfActions.search(PdfState.search-query); } }
+            PdfButton { label: "Next"; clicked => { PdfActions.next-match(); } }
+            Text {
+                text: PdfState.search-status;
+                font-family: ThemeTokens.font-family;
+                font-size: 11px;
+                color: ThemeTokens.muted-foreground;
+                vertical-alignment: center;
+            }
+        }
+        if !PdfState.engine-missing : Rectangle {
+            vertical-stretch: 1;
+            key-scope := FocusScope {
+                width: 100%; height: 100%;
+                key-pressed(event) => {
+                    if (event.text == "+" || event.text == "=") { PdfActions.zoom-in(); return accept; }
+                    if (event.text == "-" || event.text == "_") { PdfActions.zoom-out(); return accept; }
+                    if (event.text == "0") { PdfActions.fit-width(); return accept; }
+                    if (event.text == Key.DownArrow || event.text == Key.PageDown) { PdfActions.jump(PdfState.current-page + 1); return accept; }
+                    if (event.text == Key.UpArrow || event.text == Key.PageUp) { PdfActions.jump(PdfState.current-page - 1); return accept; }
+                    reject
+                }
+            }
+            Flickable {
+                width: 100%; height: 100%;
+                content-y: PdfState.viewport-y;
+                content-height: PdfState.content-height;
+                animate content-y {
+                    duration: ThemeTokens.slow;
+                    easing: cubic-bezier(0.2, 0.8, 0.2, 1);
+                }
+                VerticalLayout {
+                    width: root.width;
+                    spacing: 16px;
+                    alignment: start;
+                    for p in PdfState.pages : Rectangle {
+                        width: 100%;
+                        height: p.height + 6px;
+                        VerticalLayout { alignment: center; PdfPageTile { page: p; } }
+                        touch := TouchArea {
+                            width: 100%; height: 100%;
+                            clicked => { PdfActions.ensure-page(p.number); }
+                        }
+                    }
+                }
+            }
+            wheel-area := TouchArea {
+                width: 100%; height: 100%;
+                scroll-event(event) => {
+                    if (event.modifiers.control) { PdfActions.wheel(event.delta-y / 1px); return accept; }
+                    reject
+                }
+            }
+        }
+    }
+}

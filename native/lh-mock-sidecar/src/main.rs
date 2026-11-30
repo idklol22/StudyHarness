@@ -148,6 +148,15 @@ fn write_response(out: &mut impl Write, request: &Request, state: &State, study_
             }
             Some(answer)
         }
+        // T177: note save/create and the PDF file stream.
+        ("POST", "/api/study/note") => Some(study_fixtures::create_note(study_library, &request.body)),
+        ("POST", path) if path.starts_with("/api/study/materials/") && path.ends_with("/text") => {
+            let id = &path["/api/study/materials/".len()..path.len() - "/text".len()];
+            Some(study_fixtures::save_note_text(study_library, id, &request.body))
+        }
+        ("POST", path) if path.starts_with("/api/study/materials/") && path.ends_with("/file") => {
+            return write_bytes(out, request.id, include_bytes!("../../../tests/fixtures/sample-3page.pdf"));
+        }
         ("GET", path) if path.starts_with("/api/study/pages/") => {
             let rest = path.trim_start_matches("/api/study/pages/");
             let mut parts = rest.split('/');
@@ -162,6 +171,12 @@ fn write_response(out: &mut impl Write, request: &Request, state: &State, study_
         ("POST", "/api/echo") => return write_stream(out, request),
         _ => None,
     };
+    // Any successful write that returns a library becomes the new baseline.
+    if let Some(ref body) = body {
+        if body.get("error").is_none() && body.get("library").is_some() {
+            *study_library = body["library"].clone();
+        }
+    }
     match body {
         Some(body) => write_json(out, request.id, 200, body),
         None => write_json(out, request.id, 404, json!({"error": "not_found"})),

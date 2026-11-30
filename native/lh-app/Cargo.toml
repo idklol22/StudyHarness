@@ -9,6 +9,7 @@ futures = "=0.3.34"
 lh-client = { path = "../lh-client" }
 lh-core = { path = "../lh-core" }
 lh-md = { path = "../lh-md" }
+lh-pdf = { path = "../lh-pdf" }
 lh-study = { path = "../lh-study" }
 lh-workspace = { path = "../lh-workspace" }
 serde = { version = "=1.0.229", features = ["derive"] }

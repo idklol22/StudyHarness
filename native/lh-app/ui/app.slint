@@ -9,6 +9,12 @@ export { StudyState, StudyActions, SubjectTile, TopicRowUi, FileRowUi, LinkChipU
 // T178 plugs the Workspace lane in with one import and one page swap.
 import { WorkspacePage } from "workspace.slint";
 export { WorkspaceState, WorkspaceActions, WorkspaceCardUi, WorkspaceTabUi, WorkspaceColumnUi, WorkspaceRowUi, WorkspaceEntryUi, WorkspaceShortcutUi, WorkspaceWorkflowUi, WorkspaceOverviewUi, WorkspaceMarkerUi, WorkspaceSplitUi, WorkspaceHandleUi, WorkspaceRunUi } from "workspace.slint";
+// T177 adds its own editor/viewer surfaces; the shell changes by these lines only.
+import { NotesEditor, NoteDialog, NotesState } from "notes.slint";
+import { PdfViewer, PdfState } from "pdf.slint";
+export { NotesState, NotesActions, SlashItem } from "notes.slint";
+export { PdfState, PdfActions, PdfPageUi, PdfMatchUi } from "pdf.slint";
+
 
 // Each rail row owns its own indicator and its own focus scope. The bar fades
 // in on the selected row instead of being positioned from a hard-coded brand
@@ -189,8 +195,12 @@ export component App inherits Window {
                 active: root.page == 0;
             }
             StudyPage {
-                active: root.page == 1;
+                active: root.page == 1 && !NotesState.editing && !PdfState.open;
             }
+            // Overlays stay instantiated (no loading states); visibility only.
+            NotesEditor { active: root.page == 1 && NotesState.editing; }
+            PdfViewer { active: root.page == 1 && PdfState.open; }
+            NoteDialog { active: root.page == 1; }
             workspace-page := WorkspacePage {
                 detail: root.workspace-detail;
                 active: root.page == 2;

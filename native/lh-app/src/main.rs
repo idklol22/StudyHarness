@@ -14,6 +14,8 @@ mod study;
 // T178: the Workspace page owns its layout and persistence; the shell only
 // installs it, paints it from the snapshot and wires its callbacks.
 mod workspace;
+mod notes;
+mod pdf_view;
 
 slint::include_modules!();
 
@@ -68,6 +70,8 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         }
     });
+    notes::wire(&app);
+    pdf_view::wire(&app);
     app.invoke_focus_rail();
 
     // Only a lightweight request handle goes to the view model. The Tokio

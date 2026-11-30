@@ -17,6 +17,10 @@
 //! quote or list item stay inside their container instead of escaping to the
 //! top level.
 
+pub mod editor;
+pub use editor::*;
+// T177: editor rules are re-exported so hosts use one crate path.
+
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
 

@@ -4,6 +4,7 @@ members = [
     "lh-core",
     "lh-client",
     "lh-md",
+    "lh-pdf",
     "lh-study",
     "lh-mock-sidecar",
     "lh-app",

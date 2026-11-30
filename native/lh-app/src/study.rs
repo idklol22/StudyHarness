@@ -11,6 +11,7 @@ use crate::{FileRowUi, LinkChipUi, MdRunUi, SpanUi, StudyActions, StudyState, Su
 use futures::StreamExt;
 use lh_client::SidecarClient;
 use lh_core::Snapshot;
+use lh_md as md_editor;
 use lh_md::{Attachment, Block, MediaInfo};
 use lh_study::{
     file_kind, is_markdown, link_label, material_of, subject, subject_files, topic_of, topic_rows,
@@ -103,6 +104,10 @@ struct RunData {
     level: i32,
     spans: Vec<SpanData>,
     src: String,
+    /// The exact raw Markdown of the owning block (T177 click-to-edit).
+    source: String,
+    /// Index of that block in `md_editor::split_blocks` order.
+    block: usize,
 }
 
 struct UiState {
@@ -211,30 +216,9 @@ pub fn wire(app: &crate::App) {
 
     let weak = app.as_weak();
     actions.on_open_file(move |id| {
-        let Some(app) = weak.upgrade() else { return };
-        let mut ui = state().lock().unwrap();
-        let Some(material) = material_of(&ui.library, &id).cloned() else { return };
-        if !is_markdown(&material) {
-            ui.message = "Only Markdown notes open in the reader in this lane.".into();
-            rebuild(&app, &mut ui);
-            return;
+        if let Some(app) = weak.upgrade() {
+            open_material(&app, &id);
         }
-        let snapshot = snapshot();
-        let text = cached_note_text(&snapshot, &material);
-        let (runs, _height) = markdown_runs(&text, &ui.attachments, &ui.library);
-        ui.selected_file = Some(id.into());
-        ui.reader_title = material.file_name.clone();
-        ui.md_runs = runs;
-        ui.message.clear();
-        ui.in_reader = true;
-        // A new file always starts at the top.
-        app.global::<StudyState>().set_reader_viewport_y(0.0);
-        rebuild(&app, &mut ui);
-        drop(ui);
-        // Snapshot first, then quietly fetch this material's pages so notes
-        // other than the old fixture can be read too.
-        fetch_note_pages(&app, &material);
-        fetch_missing_images(&app);
     });
 
     let weak = app.as_weak();
@@ -340,6 +324,42 @@ pub fn wire(app: &crate::App) {
     });
 }
 
+/// Open a file from the subject list: Markdown in the reader, PDF in the
+/// viewer, anything else leaves the previous surface untouched with a short
+/// honest message. Never a loading state.
+pub fn open_material(app: &crate::App, id: &str) {
+    let mut ui = state().lock().unwrap();
+    let Some(material) = material_of(&ui.library, id).cloned() else { return };
+    if file_kind(&material) == "pdf" {
+        ui.in_reader = false;
+        ui.in_subject = true;
+        ui.message.clear();
+        rebuild(app, &mut ui);
+        drop(ui);
+        crate::pdf_view::open(app, &material);
+        return;
+    }
+    if !is_markdown(&material) {
+        ui.message = "This file opens in the web app.".into();
+        rebuild(app, &mut ui);
+        return;
+    }
+    let snapshot = snapshot();
+    let text = cached_note_text(&snapshot, &material);
+    let cached = note_page_paths(&material).iter().any(|path| snapshot.get(path).is_some());
+    ui.md_runs = note_runs(&text, &ui.attachments, &ui.library);
+    ui.selected_file = Some(id.to_string());
+    ui.reader_title = material.file_name.clone();
+    ui.message.clear();
+    ui.in_reader = true;
+    app.global::<StudyState>().set_reader_viewport_y(0.0);
+    rebuild(app, &mut ui);
+    drop(ui);
+    crate::notes::open(app, &material.id, &text, cached);
+    fetch_note_pages(app, &material);
+    fetch_missing_images(app);
+}
+
 fn page_path(material_id: &str, page: usize) -> String {
     format!("/api/study/pages/{material_id}/{page}?format=text")
 }
@@ -389,10 +409,10 @@ fn fetch_note_pages(app: &crate::App, material: &lh_study::Material) {
             }
             store_note_pages(&paths, &values);
             let text = cached_note_text(&snapshot(), &material);
-            let (runs, _height) = markdown_runs(&text, &ui.attachments, &ui.library);
-            ui.md_runs = runs;
+            ui.md_runs = note_runs(&text, &ui.attachments, &ui.library);
             rebuild(&app, &mut ui);
             drop(ui);
+            crate::notes::loaded(&app, &text);
             fetch_missing_images(&app);
         });
     });
@@ -458,7 +478,7 @@ fn flatten_items(items: &[lh_md::ListItem], ordered: bool, depth: i32, out: &mut
         };
         let mut spans = vec![SpanData { text: format!("{}{}", "  ".repeat(depth as usize), prefix), ..SpanData::default() }];
         spans.extend(item.spans.iter().map(span_data));
-        out.push(RunData { kind: kind.into(), text: spans_text(&item.spans), level: depth, spans, src: String::new() });
+        out.push(RunData { kind: kind.into(), text: spans_text(&item.spans), level: depth, spans, src: String::new(), source: String::new(), block: 0 });
         for child in &item.children {
             match child {
                 Block::List { ordered, items } => flatten_items(items, *ordered, depth + 1, out),
@@ -485,6 +505,8 @@ fn spanned_run(kind: &str, spans: &[lh_md::Span], level: i32) -> RunData {
         level,
         spans: spans.iter().map(span_data).collect(),
         src: String::new(),
+        source: String::new(),
+        block: 0,
     }
 }
 
@@ -493,7 +515,22 @@ fn spans_text(spans: &[lh_md::Span]) -> String {
 }
 
 fn run(kind: &str, text: String, level: i32) -> RunData {
-    RunData { kind: kind.into(), text, level, spans: Vec::new(), src: String::new() }
+    RunData { kind: kind.into(), text, level, spans: Vec::new(), src: String::new(), source: String::new(), block: 0 }
+}
+
+/// Parse the document block by block so every rendered run knows the raw
+/// Markdown it came from. Clicking a run then edits that whole block.
+fn note_runs(text: &str, attachments: &[Attachment], library: &Library) -> Vec<RunData> {
+    let mut out = Vec::new();
+    for (block, source) in md_editor::split_blocks(text).into_iter().enumerate() {
+        let (mut runs, _) = markdown_runs(&source.text, attachments, library);
+        for item in &mut runs {
+            item.source = source.text.clone();
+            item.block = block;
+        }
+        out.extend(runs);
+    }
+    out
 }
 
 fn decode_image(bytes: &[u8]) -> slint::Image {
@@ -515,6 +552,8 @@ fn to_ui_run(data: &RunData) -> MdRunUi {
         code: data.spans.iter().any(|span| span.code),
         link: data.spans.iter().any(|span| !span.href.is_empty()),
         src,
+        source: data.source.clone().into(),
+        block: data.block as i32,
     }
 }
 
@@ -736,7 +775,7 @@ fn dispatch(action: Action, app: Option<&crate::App>) -> bool {
                 rebuild(app, &mut ui);
             }
             drop(ui);
-            post(body, app.map(|app| app.as_weak()));
+            post_library(body, app.map(|app| app.as_weak()));
             true
         }
         Err(error) => {
@@ -758,7 +797,7 @@ fn action_body(action: &Action) -> Value {
     }
 }
 
-fn post(body: Value, weak: Option<Weak<crate::App>>) {
+fn post_library(body: Value, weak: Option<Weak<crate::App>>) {
     #[cfg(test)]
     TEST_POSTS.lock().unwrap().push(body.clone());
     let Some(bridge) = BRIDGE.get().and_then(|slot| slot.lock().unwrap().clone()) else {
@@ -831,6 +870,82 @@ fn rollback_in(ui: &mut UiState) {
     if let Some((pending, _)) = ui.pending.take() {
         ui.library = pending.rollback();
     }
+}
+
+// ── T177 plug-in hooks ────────────────────────────────────────────────────────
+// Deliberately small: the notes/PDF hosts own their state and call these to
+// repaint the shared reader and library from one owner.
+
+pub fn selected_subject_id() -> Option<String> {
+    state().lock().unwrap().selected_subject.clone()
+}
+
+pub fn selected_material() -> Option<lh_study::Material> {
+    let ui = state().lock().unwrap();
+    ui.selected_file.as_ref().and_then(|id| material_of(&ui.library, id).cloned())
+}
+
+/// Re-render the Markdown reader after an editor keystroke. The text is a
+/// plain snapshot value: no HTTP, no loading state.
+pub fn set_note_text(app: &crate::App, text: &str) {
+    let mut ui = state().lock().unwrap();
+    ui.md_runs = note_runs(text, &ui.attachments, &ui.library);
+    rebuild(app, &mut ui);
+}
+
+pub fn leave_reader(app: &crate::App) {
+    let mut ui = state().lock().unwrap();
+    ui.in_reader = false;
+    ui.in_subject = true;
+    ui.selected_file = None;
+    app.global::<crate::StudyState>().set_reader_viewport_y(0.0);
+    rebuild(app, &mut ui);
+}
+
+/// A library write from the notes file actions: adopt the server's answer as
+/// the new baseline, exactly like the suggestion POSTs do.
+pub fn adopt_library(app: &crate::App, value: &Value) {
+    let Some(library) = value.get("library") else {
+        let mut ui = state().lock().unwrap();
+        ui.busy = false;
+        ui.message = "The sidecar did not return a library; nothing changed.".into();
+        rebuild(app, &mut ui);
+        return;
+    };
+    update_snapshot(|snapshot| snapshot.set("/api/study/library", library.clone()));
+    #[cfg(not(test))]
+    commit_snapshot();
+    let mut ui = state().lock().unwrap();
+    ui.library = Library::from_json(Some(library));
+    ui.pending = None;
+    ui.busy = false;
+    ui.message.clear();
+    if ui.selected_subject.as_deref().is_some_and(|id| subject(&ui.library, id).is_none()) {
+        ui.selected_subject = None;
+        ui.in_subject = false;
+        ui.in_reader = false;
+    }
+    if ui.selected_file.as_deref().is_some_and(|id| material_of(&ui.library, id).is_none()) {
+        ui.selected_file = None;
+        ui.in_reader = false;
+    }
+    rebuild(app, &mut ui);
+}
+
+/// The one POST path shared with the T172/T172 write flows: UI callbacks never
+/// touch the Tokio runtime directly.
+pub fn post(path: &str, body: Value, reply: impl FnOnce(Result<Value, lh_client::Error>) + Send + 'static) {
+    let path = path.to_string();
+    #[cfg(test)]
+    TEST_POSTS.lock().unwrap().push(json!({"path": path, "body": body}));
+    let Some(bridge) = BRIDGE.get().and_then(|slot| slot.lock().unwrap().clone()) else {
+        reply(Err(lh_client::Error::Restarted));
+        return;
+    };
+    bridge.handle.spawn(async move {
+        let result = bridge.client.post_json::<Value, Value>(&path, &body).await;
+        reply(result);
+    });
 }
 
 #[cfg(test)]
