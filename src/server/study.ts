@@ -26,7 +26,7 @@ import type { NoteTemplate } from "../core/study-space/note-templates.ts";
 import { addDeadline, editDeadline, removeDeadline, toggleDeadline, type NewDeadline } from "../core/study/deadlines.ts";
 import { lookup, recordBatch, recordPages, type MaterialMemory } from "../core/study/material-memory.ts";
 import { isTextName, textOutline, textPages } from "../core/study/text-material.ts";
-import { acceptSuggestion, addIdea, addSuggestion, assignMaterial, linkMaterial, dismissSuggestion, editIdea, ideasOf, mergeIdeas, removeIdea, setIdeas, tidyLibrary, type IncomingIdea, type SuggestionEdit } from "../core/study/ideas.ts";
+import { acceptSuggestion, acceptAllSuggestions, addIdea, addSuggestion, assignMaterial, linkMaterial, dismissSuggestion, dismissAllSuggestions, editIdea, ideasOf, mergeIdeas, removeIdea, setIdeas, tidyLibrary, type IncomingIdea, type SuggestionEdit } from "../core/study/ideas.ts";
 import type { SuggestedTopic } from "../core/study/model.ts";
 import type { TextRun } from "../core/study/text-boxes.ts";
 import type { FigureRegion } from "../core/study/figures.ts";
@@ -229,6 +229,9 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 		linkMaterial: (materialId: string, to: { topicId?: string; newTopicName?: string }) => guard(() => change((lib) => { const r = linkMaterial(lib, materialId, to); return { library: r.library, result: { topicId: r.topicId, material: r.material } }; })),
 		assignMaterial: (materialId: string, to: { topicId?: string; newTopicName?: string }) => guard(() => change((lib) => { const r = assignMaterial(lib, materialId, to); return { library: r.library, result: { topicId: r.topicId, material: r.material } }; })),
 		dismissSuggestion: (id: string) => guard(() => change((lib) => ({ library: dismissSuggestion(lib, id), result: undefined }))),
+		/** Bulk actions filter by subject when given and run sequentially so later accepts see the updated library. */
+		acceptAllSuggestions: (subjectId?: string) => guard(() => change((lib) => { const r = acceptAllSuggestions(lib, subjectId); return { library: r.library, result: r.topics }; })),
+		dismissAllSuggestions: (subjectId?: string) => guard(() => change((lib) => { const r = dismissAllSuggestions(lib, subjectId); return { library: r.library, result: r.count }; })),
 		removeMaterial: (id: string) => guard(() => change((lib) => withRemoval(removeMaterial(lib, id)))),
 		moveMaterial: (id: string, scope: StudyScope) => guard(() => change((lib) => ({ library: moveMaterial(lib, id, scope), result: undefined }))),
 		/** Save a material's editable lecture details (validated in the pure core). */

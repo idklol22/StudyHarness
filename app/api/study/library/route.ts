@@ -8,6 +8,8 @@
  *   {action:"remove-material", id} · {action:"move-material", id, subjectId, topicId?}
  *   {action:"set-meta", id, meta:{lecture?, date?, kind?, title?}}  (edit a file's lecture details)
  *   {action:"accept-suggestion", id, renames?: {index: name}} · {action:"dismiss-suggestion", id}   (suggested topics for a file)
+ *   {action:"accept-all-suggestions", subjectId?} → {topics: string[]}   (sequential accepts; later ones see the updated library)
+ *   {action:"dismiss-all-suggestions", subjectId?} → {count}             (quiet bulk dismiss)
  *   {action:"assign-material", id, topicId? | newTopicName?}   (move the file into a topic the learner picks; ideas are then found for it)
  *   {action:"link-material", id, topicId? | newTopicName?}     (also put the file in another topic, keeping it where it is)
  *   {action:"add-idea"|"edit-idea"|"remove-idea", subjectId, topicId?, id?, name?, summary?}
@@ -84,6 +86,14 @@ export async function POST(request: Request) {
 				return Response.json({ topics: accepted.map((a) => a.topicId), library: study.library() });
 			}
 			case "dismiss-suggestion": study.dismissSuggestion(text(raw.id, "id")); break;
+			case "accept-all-suggestions": {
+				const topics = study.acceptAllSuggestions(typeof raw.subjectId === "string" && raw.subjectId ? raw.subjectId : undefined);
+				return Response.json({ topics, library: study.library() });
+			}
+			case "dismiss-all-suggestions": {
+				const count = study.dismissAllSuggestions(typeof raw.subjectId === "string" && raw.subjectId ? raw.subjectId : undefined);
+				return Response.json({ count, library: study.library() });
+			}
 			case "set-color": study.setColor(text(raw.id, "id"), raw.color === null ? null : Number(raw.color)); break;
 			case "add-deadline": {
 				const deadline = study.addDeadline({
