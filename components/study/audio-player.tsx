@@ -197,6 +197,7 @@ export function AudioPlayer({ src, name, durationSec, transcript, wide = false, 
 				onTimeUpdate={(event) => setTime(event.currentTarget.currentTime)}
 				onEnded={() => setPlaying(false)}
 				onPause={() => setPlaying(false)}
+				onError={() => onError?.()}
 			>
 				<source src={src} />
 			</audio>

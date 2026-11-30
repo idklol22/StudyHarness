@@ -100,7 +100,16 @@ function NoteView({ subjectId, material, text, library, lookup, onText }: {
 			if (text.trim() !== "") recoverableRef.current = text;
 		}
 	}, [editing, text]);
-	useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
+	// Leaving the reader (Back, soft navigation, tab close) must not discard a
+	// pending autosave: flush the debounced write instead of only cancelling it.
+	// `saveRef` is refreshed on every render, so it always carries the latest draft.
+	useEffect(() => () => {
+		if (timer.current) {
+			clearTimeout(timer.current);
+			timer.current = null;
+			saveRef.current();
+		}
+	}, []);
 
 	/** Restore the last non-empty text after a clear, from either edit or read view. */
 	const undoClear = useCallback(() => {
@@ -172,17 +181,18 @@ function NoteView({ subjectId, material, text, library, lookup, onText }: {
 	saveRef.current = () => { void save(draft, true); };
 	saveValueRef.current = (value: string) => { void save(value, false); };
 
-	/** Reader image paste: upload into the subject's library storage. */
+	/** Reader image paste: store it as a note image, not as a study material.
+	 *  /api/study/materials only accepts PDFs and text, so image uploads there
+	 *  were always rejected (and would never carry `phone` for the media route). */
 	const onImagePaste = useCallback(async (file: File): Promise<string | null> => {
 		try {
 			const form = new FormData();
 			form.set("subjectId", subjectId);
-			form.append("files", file, file.name || "pasted-image");
-			const response = await fetch("/api/study/materials", { method: "POST", body: form });
+			form.append("image", file, file.name || "pasted-image");
+			const response = await fetch("/api/study/note-image", { method: "POST", body: form });
 			if (!response.ok) return null;
-			const data = await response.json() as { materials?: Array<{ material?: { sha256?: string } }> };
-			const sha = data.materials?.[0]?.material?.sha256;
-			return sha ? noteMediaUrl(sha, subjectId) : null;
+			const data = await response.json() as { url?: string };
+			return typeof data.url === "string" ? data.url : null;
 		} catch {
 			return null;
 		}

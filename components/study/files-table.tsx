@@ -12,7 +12,7 @@ import { useServerEvent } from "@/components/server-events";
 import { coverageByFile, guessLectureMeta, materialTopicName, otherTopicsOf, sortMaterials, topicOf, topicsOf, type Library, type Material, type MaterialMeta } from "@/src/core";
 import { PutInTopic } from "./suggestions-card";
 
-type Act = (body: unknown) => Promise<void>;
+type Act = (body: unknown) => Promise<{ error?: string } | void>;
 interface NotebookCover { id: string; title: string; scopeName: string; href: string; covers?: Array<{ materialId: string; from: number; to: number }> }
 interface Placement { id: string; mode: "move" | "link" }
 type FileView = "library" | "table";
@@ -105,8 +105,18 @@ function EditDetailsForm({ material, meta, act, onDone, onMessage }: {
 			...(kind ? { kind: kind as NonNullable<MaterialMeta["kind"]> } : {}),
 			...(title.trim() ? { title: title.trim() } : {}),
 		};
-		onDone();
-		void act({ action: "set-meta", id: material.id, meta: value }).then(() => onMessage(`Saved details for ${material.fileName}.`));
+		// Keep the draft open until the write is known to have succeeded: closing
+		// first loses every typed field when the POST fails or the app is offline.
+		void act({ action: "set-meta", id: material.id, meta: value })
+			.then((result) => {
+				if (result && typeof result === "object" && "error" in result && (result as { error?: unknown }).error) {
+					onMessage(`Could not save details for ${material.fileName}.`);
+					return;
+				}
+				onDone();
+				onMessage(`Saved details for ${material.fileName}.`);
+			})
+			.catch(() => onMessage(`Could not save details for ${material.fileName}.`));
 	};
 	return (
 		<form onSubmit={submit} data-testid="edit-meta-form" className="absolute inset-x-1 bottom-1 z-40 grid grid-cols-2 gap-1.5 rounded-lg border bg-card p-2 text-xs shadow-lg">
@@ -270,6 +280,13 @@ export function FilesTable({
 	}, [files, library, subjectId, topicPage]);
 
 	const actAndClose = (id: string, body: unknown, message?: string) => {
+		// Removing a file can delete its stored copy forever; give the same
+		// explicit confirmation as subject/topic deletion.
+		const action = (body as { action?: unknown })?.action;
+		if (action === "remove-material") {
+			const m = byId.get(id);
+			if (!confirm(`Remove “${m?.fileName ?? "this file"}” from this scope? Its stored copy is deleted when nothing else uses it. This cannot be undone.`)) return;
+		}
 		setMenuFor(null);
 		void act(body).then(() => { if (message) onMessage(message); });
 	};

@@ -30,8 +30,17 @@ export async function GET(_request: Request, { params }: { params: Promise<{ mat
 		const stream = Readable.toWeb(fs.createReadStream(file)) as unknown as ReadableStream<Uint8Array>;
 		const contentType = (ext ? CONTENT_TYPES[ext] : undefined)
 			?? (material.phone ? "application/octet-stream" : material.kind === "text" ? "text/plain; charset=utf-8" : "application/pdf");
-		return new Response(stream, { headers: { "Content-Type": contentType, "Cache-Control": "private, max-age=3600" } });
+		return new Response(stream, {
+			headers: {
+				"Content-Type": contentType,
+				"Cache-Control": "private, max-age=3600",
+				// Match the other served-study-file routes: an uploaded PDF must
+				// not run in the app origin, and sniffing must not override MIME.
+				"Content-Security-Policy": "sandbox",
+				"X-Content-Type-Options": "nosniff",
+			},
+		});
 	} catch (error) {
-		return Response.json({ error: error instanceof Error ? error.message : "Could not load the file." }, { status: error instanceof StudyInputError ? 404 : 500 });
+		return Response.json({ error: error instanceof StudyInputError ? error.message : "Could not load the file." }, { status: error instanceof StudyInputError ? 404 : 500 });
 	}
 }

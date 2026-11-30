@@ -147,10 +147,14 @@ export function TopicTree({ library, subjectId, activeTopicId, act, onLibrary, s
 		return undefined;
 	};
 
+	const creating = useRef(false);
 	const create = async (parentId: string | null, value = name) => {
 		const clean = value.trim();
-		if (!clean) return;
-		const r = await send({ action: "create-topic", subjectId, name: clean, ...(parentId ? { parentId } : {}) });
+		if (!clean || creating.current) return;
+		creating.current = true;
+		let r: Awaited<ReturnType<typeof send>>;
+		try { r = await send({ action: "create-topic", subjectId, name: clean, ...(parentId ? { parentId } : {}) }); }
+		finally { creating.current = false; }
 		if (r?.error) return;
 		setName(""); setAddingUnder(null);
 		if (r?.topic) { if (parentId) setOpen((prev) => new Set([...prev, parentId])); focusRow(r.topic.id); }

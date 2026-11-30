@@ -48,6 +48,9 @@ const TOPIC_TABS = [
 	{ id: "knowledge", label: "Knowledge" },
 ] as const;
 const ALL_TABS: readonly string[] = [...SUBJECT_TABS.map((t) => t.id), ...TOPIC_TABS.map((t) => t.id)];
+/** The hash captured before hydration; the first client render must match the
+ *  prerendered fallback tab, then a mount effect applies the real hash. */
+const INITIAL_HASH = typeof window === "undefined" ? "" : window.location.hash;
 
 interface NotebookCover { id: string; title: string; createdAt: string; scopeName: string; href: string; topicId?: string; covers?: Array<{ materialId: string; from: number; to: number }> }
 
@@ -76,7 +79,11 @@ export function ScopePage({ subjectId, topicId }: { subjectId: string; topicId?:
 	const [renaming, setRenaming] = useState(false);
 	const [dragging, setDragging] = useState(false);
 	const [menuOpen, setMenuOpen] = useState(false);
-	const [activeTab, setActiveTab] = useState(() => tabFromHash(typeof window === "undefined" ? "" : window.location.hash, ALL_TABS, "overview"));
+	const [activeTab, setActiveTab] = useState("overview");
+	useEffect(() => {
+		const fromHash = tabFromHash(INITIAL_HASH, ALL_TABS, "overview");
+		if (fromHash !== "overview") setActiveTab(fromHash);
+	}, []);
 	// A header action can ask a tab to open something (the file picker) once it is visible.
 	const [filesTrigger, setFilesTrigger] = useState(false);
 	const picker = useRef<HTMLInputElement>(null);

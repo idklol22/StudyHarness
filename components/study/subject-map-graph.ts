@@ -72,7 +72,10 @@ export function nodeColor(hue: number, kind: MapNodeKind): string {
 
 /** Canvas labels use a fixed screen font; cap long names the way the old SVG map did. */
 export function shortLabel(label: string): string {
-	return label.length > 24 ? `${label.slice(0, 23).trimEnd()}…` : label;
+	// UTF-16 `slice` can end on a lone surrogate, painting U+FFFD before the
+	// ellipsis for emoji labels. Count whole code points instead.
+	const chars = Array.from(label);
+	return chars.length > 24 ? `${chars.slice(0, 23).join("").trimEnd()}…` : label;
 }
 
 function labelRect(node: LabelCandidate, zoom: number): Rect {

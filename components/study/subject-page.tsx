@@ -32,6 +32,9 @@ import { writeSnapshot } from "@/src/lib/snapshot-cache";
 import { useSnapshot } from "@/src/lib/use-snapshot";
 
 const SUBJECT_TAB_IDS: readonly string[] = ["files", "flashcards", "chats"];
+/** Captured before hydration: reading it inside the useState initializer would
+ *  make the client's first render disagree with the prerendered shell. */
+const INITIAL_HASH = typeof window === "undefined" ? "" : window.location.hash;
 
 interface SubjectSnapshot {
 	library: Library;
@@ -68,7 +71,13 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 	const [renaming, setRenaming] = useState(false);
 	const [dragging, setDragging] = useState(false);
 	const [menuOpen, setMenuOpen] = useState(false);
-	const [activeTab, setActiveTab] = useState(() => tabFromHash(typeof window === "undefined" ? "" : window.location.hash, SUBJECT_TAB_IDS, "files"));
+	// The prerendered shell always shows the fallback tab. Read the real hash in
+	// a mount effect so hydration matches; ScopeTabs then syncs it back.
+	const [activeTab, setActiveTab] = useState("files");
+	useEffect(() => {
+		const fromHash = tabFromHash(INITIAL_HASH, SUBJECT_TAB_IDS, "files");
+		if (fromHash !== "files") setActiveTab(fromHash);
+	}, []);
 	const [filesTrigger, setFilesTrigger] = useState(false);
 	const [pickedIdea, setPickedIdea] = useState<{ idea: MapIdea; subject: MapSubject; topic?: MapTopic } | null>(null);
 	const [startingIdeaChat, setStartingIdeaChat] = useState(false);
@@ -146,6 +155,7 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 	const upload = async (list: FileList | File[]) => {
 		const pdfs = Array.from(list).filter((f) => /\.(pdf|md|markdown|txt)$/i.test(f.name) || f.type === "application/pdf");
 		if (!pdfs.length) { setMessage("Only PDF, Markdown (.md) and text (.txt) files can be added. Export slides (PowerPoint, Keynote) to PDF first."); return; }
+		if (busy) return;
 		setBusy(true); setMessage("");
 		const body = new FormData();
 		body.set("subjectId", subjectId);
@@ -218,7 +228,7 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 					<SubjectColor subjectId={subjectId} color={subject.color} name={subject.name} onChanged={() => { void load(); }} />
 				</div>
 				<div className="flex shrink-0 items-center gap-2">
-					<button type="button" className={btn} onClick={addFiles} data-testid="header-add-files"><UploadIcon className="size-3.5" />Add files</button>
+					<button type="button" className={btn} disabled={busy} aria-busy={busy} onClick={addFiles} data-testid="header-add-files"><UploadIcon className="size-3.5" />Add files</button>
 					<button type="button" className={btn} onClick={newChatHere} data-testid="new-chat-here"><MessageSquarePlusIcon className="size-3.5" />New chat here</button>
 					<div className="relative">
 						<button type="button" aria-label="More actions" aria-expanded={menuOpen} data-testid="scope-more" onClick={() => setMenuOpen((o) => !o)} className="inline-flex size-8 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"><EllipsisIcon className="size-4" /></button>

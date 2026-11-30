@@ -6,7 +6,7 @@
  * the chosen cards; ratings are recorded there with spaced-repetition scheduling.
  */
 import { RichText } from "./rich-text";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useServerEvent } from "@/components/server-events";
 import { SessionStarter } from "@/components/start-session";
@@ -65,6 +65,8 @@ export function CardsPanel({ subjectId, topicId }: { subjectId: string; topicId?
 		writeSnapshot(cacheKey, next);
 	}, [cacheKey]);
 	const [error, setError] = useState("");
+	const [startingMode, setStartingMode] = useState<StudyMode | null>(null);
+	const startingRef = useRef(false);
 	const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
 	const [q, setQ] = useState("");
 	const [a, setA] = useState("");
@@ -134,11 +136,15 @@ export function CardsPanel({ subjectId, topicId }: { subjectId: string; topicId?
 		return true;
 	};
 	const study = async (mode: StudyMode) => {
+		if (startingRef.current) return;
+		startingRef.current = true;
+		setStartingMode(mode);
 		const topics = [...picked].filter((name) => localGroups.has(name));
 		const label = MODES.find((m) => m[0] === mode)![1];
 		const title = `Practice my flashcards in ${label} mode${topics.length ? ` for: ${topics.join(", ")}` : ""}.`;
 		try { router.push(await new SessionStarter().start({ title, kind: "practice", placement: { ...scope, startMode: "check" } }, fetch)); }
 		catch (e) { setError(e instanceof Error ? e.message : "Could not start practice."); }
+		finally { startingRef.current = false; setStartingMode(null); }
 	};
 
 	const btn = "inline-flex h-8 items-center gap-1.5 rounded-md border border-border px-3 text-xs transition-colors hover:bg-accent disabled:opacity-50";
@@ -147,7 +153,7 @@ export function CardsPanel({ subjectId, topicId }: { subjectId: string; topicId?
 		<section className="mt-6" data-testid="cards-section">
 			<div className="mb-2 flex flex-wrap items-center gap-2">
 				<h2 className="mr-auto text-[11px] font-medium uppercase tracking-widest text-muted-foreground">Flashcards{total ? ` · ${total}` : ""}</h2>
-				{total > 0 && MODES.map(([mode, label, hint]) => <button key={mode} type="button" title={hint} className={btn} onClick={() => void study(mode)} data-testid={`study-${mode}`}>Study {label}</button>)}
+				{total > 0 && MODES.map(([mode, label, hint]) => <button key={mode} type="button" title={hint} disabled={startingRef.current} aria-busy={startingMode === mode} className={btn} onClick={() => void study(mode)} data-testid={`study-${mode}`}>Study {label}</button>)}
 				<button type="button" className={btn} onClick={() => setOpen((o) => !o)}>{open ? "Cancel" : "Add card"}</button>
 			</div>
 			{error && <p role="alert" className="mb-2 rounded-md border border-destructive/40 bg-card px-3 py-2 text-xs text-destructive">{error}</p>}

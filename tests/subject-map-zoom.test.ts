@@ -691,4 +691,36 @@ describe("mounted subject-map zoom controls", () => {
 		frame(next, 1);
 		assert.equal(next.handlers.nodeVis!(idea), false, "previous scope's topic id did not carry over");
 	});
+
+	it("ignores a stale map response that lands after the scope switches", async () => {
+		const previousFetch = globalThis.fetch;
+		const pending: Array<(value: unknown) => void> = [];
+		(globalThis as Record<string, unknown>).fetch = (async () => ({
+			ok: true,
+			json: async () => await new Promise((resolve) => { pending.push(resolve); }),
+		})) as unknown as typeof fetch;
+		const Scoped = SubjectMap as unknown as (props: { subjectId?: string }) => ReturnType<typeof SubjectMap>;
+		const render = (subjectId: string) => act(() => {
+			root.render(createElement(ServerEventsProvider, {
+				connect: () => ({ close() {}, onOpen() {}, onEvent() {} }),
+				children: createElement(Scoped, { subjectId }),
+			}));
+		});
+		try {
+			render("s1");
+			await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+			assert.equal(pending.length, 1, "the s1 request was issued");
+			render("s2");
+			await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+			assert.equal(pending.length, 2, "the s2 request was issued");
+			// s2 answers first, then the older s1 answer lands last.
+			await act(async () => { pending[1]!({ map: makeMap("s2", "t1") }); });
+			await act(async () => { pending[0]!({ map: makeMap("s1", "t1") }); });
+			const current = graph();
+			assert.ok(current.data.nodes.some((n) => n.id === "s2"), "the current scope's hub is shown");
+			assert.ok(!current.data.nodes.some((n) => n.id === "s1"), "the stale scope's hub was discarded");
+		} finally {
+			(globalThis as Record<string, unknown>).fetch = previousFetch;
+		}
+	});
 });

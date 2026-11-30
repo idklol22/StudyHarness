@@ -225,17 +225,19 @@ export function topicTreeRows(
 }
 
 /** Sequentially accept every waiting suggestion (optionally of one subject); later accepts see the updated library. */
-export function acceptAllSuggestions(lib: Library, subjectId?: string): { library: Library; topics: string[] } {
+export function acceptAllSuggestions(lib: Library, subjectId?: string): { library: Library; topics: string[]; accepted: Accepted["topics"] } {
 	let next = lib;
 	const ids = (next.suggestions ?? []).filter((s) => !subjectId || suggestionsIn(next, subjectId).some((x) => x.id === s.id)).map((s) => s.id);
 	const topics: string[] = [];
+	const accepted: Accepted["topics"] = [];
 	for (const id of ids) {
 		if (!(next.suggestions ?? []).some((s) => s.id === id)) continue;
 		const r = acceptSuggestion(next, id);
 		next = r.library;
 		topics.push(...r.topics.map((t) => t.topicId));
+		accepted.push(...r.topics);
 	}
-	return { library: next, topics };
+	return { library: next, topics, accepted };
 }
 
 /** Sequentially dismiss every waiting suggestion (optionally of one subject). */

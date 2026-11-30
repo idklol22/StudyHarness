@@ -4,6 +4,7 @@
  * Ratings and scheduling are recorded in practice chats (study_practice_rate), never here.
  */
 import { changeCards, checkedNotesScope, readCards } from "@/src/server";
+import { readBoundedJson } from "@/src/server/custom-provider-body.ts";
 
 export const dynamic = "force-dynamic";
 
@@ -20,8 +21,7 @@ export function GET(request: Request) {
 
 export async function POST(request: Request) {
 	try {
-		if (Number(request.headers.get("content-length")) > 64 * 1024) throw new Error("That request is too large.");
-		const raw = await request.json() as Record<string, any>;
+		const raw = await readBoundedJson(request, 64 * 1024) as Record<string, any>;
 		const scope = scopeOf(raw);
 		switch (raw.action) {
 			case "add": return Response.json(changeCards(scope, { kind: "add", q: raw.q, a: raw.a, topicId: typeof raw.cardTopicId === "string" ? raw.cardTopicId : undefined }));

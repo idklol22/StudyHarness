@@ -9,7 +9,11 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useServerEvent } from "@/components/server-events";
 import { buildSubjectBoard, sameGroup, timeAgo, topicsOf, type BoardTile, type Card, type ChatPlacement, type Library } from "@/src/core";
+import { keyedSnapshot, writeSnapshot, type KeyedValue } from "@/src/lib/snapshot-cache";
+import { useSnapshot } from "@/src/lib/use-snapshot";
 import { useStudyLinks } from "./use-study-links";
+
+type CardsData = { cards: Card[] };
 
 const GRID = "mt-3 grid gap-2";
 const GRID_STYLE = { gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))" } as const;
@@ -62,7 +66,13 @@ export function SubjectBoard({ subjectId, library, chats }: {
 	library: Library;
 	chats: ReadonlyArray<{ updatedAt: string; placement?: ChatPlacement }>;
 }) {
-	const [cards, setCards] = useState<Card[] | null>(null);
+	// Owner rule: no loading state. Paint the same card snapshot the Flashcards
+	// tab writes, and revalidate quietly. A cold miss is the honest topic-only board.
+	const query = new URLSearchParams({ subjectId }).toString();
+	const cacheKey = `cards:${query}`;
+	const cached = useSnapshot<CardsData>(cacheKey);
+	const [fetched, setFetched] = useState<KeyedValue<CardsData> | null>(null);
+	const cards = keyedSnapshot(fetched, cacheKey, cached)?.cards ?? [];
 	const [peerCards, setPeerCards] = useState<Card[]>([]);
 	const [failed, setFailed] = useState(false);
 	const { links } = useStudyLinks();
@@ -101,11 +111,15 @@ export function SubjectBoard({ subjectId, library, chats }: {
 	const load = useCallback(async () => {
 		try {
 			const res = await fetch(`/api/study/cards?subjectId=${encodeURIComponent(subjectId)}`, { cache: "no-store" });
-			const data = await res.json() as { cards?: Card[]; error?: string };
-			if (Array.isArray(data.cards)) { setCards(data.cards); setFailed(false); }
-			else { setCards([]); setFailed(true); }
-		} catch { setCards([]); setFailed(true); }
-	}, [subjectId]);
+			const data = await res.json() as CardsData & { error?: string };
+			if (Array.isArray(data.cards)) {
+				const value = { cards: data.cards };
+				setFetched({ key: cacheKey, value });
+				writeSnapshot(cacheKey, value);
+				setFailed(false);
+			} else { setFailed(true); }
+		} catch { setFailed(true); }
+	}, [cacheKey, subjectId]);
 	useEffect(() => { void load(); }, [load]);
 	useEffect(() => { void loadPeers(); }, [loadPeers]);
 	useServerEvent("sources-changed", () => { void load(); void loadPeers(); });
@@ -113,7 +127,7 @@ export function SubjectBoard({ subjectId, library, chats }: {
 	// One scope's board: its own cards plus the merged peers' cards, both labelled by topic name.
 	const boardCards = useMemo(() => {
 		const seen = new Set<string>(), all: Card[] = [];
-		for (const card of [...(cards ?? []), ...peerCards]) { if (!seen.has(card.id)) { seen.add(card.id); all.push(card); } }
+		for (const card of [...cards, ...peerCards]) { if (!seen.has(card.id)) { seen.add(card.id); all.push(card); } }
 		return all;
 	}, [cards, peerCards]);
 	const tiles = buildSubjectBoard({ subjectId, library, cards: boardCards, chats }, links);
@@ -126,26 +140,13 @@ export function SubjectBoard({ subjectId, library, chats }: {
 				<span className="text-[11px] text-muted-foreground">{tiles.length} topics · sorted by needs attention</span>
 			</div>
 
-			{cards === null ? (
-				<div className={GRID} style={GRID_STYLE}>
-					{[0, 1, 2].map((i) => (
-						<div key={i} className="rounded-lg border bg-card p-3">
-							<div className="h-3 w-2/3 rounded bg-muted" />
-							<div className="mt-2 h-6 w-14 rounded bg-muted" />
-						</div>
-					))}
-				</div>
+			{failed && <p role="alert" className="mb-2 rounded-md border border-border bg-card px-3 py-2 text-xs text-error">Could not load flashcard stats. Showing topic names only.</p>}
+			{count === 0 ? (
+				<p className="text-sm text-muted-foreground">No topics yet. Add a topic to see its board.</p>
 			) : (
-				<>
-					{failed && <p role="alert" className="mb-2 rounded-md border border-border bg-card px-3 py-2 text-xs text-error">Could not load flashcard stats. Showing topic names only.</p>}
-					{count === 0 ? (
-						<p className="text-sm text-muted-foreground">No topics yet. Add a topic to see its board.</p>
-					) : (
-						<div className={GRID} style={GRID_STYLE}>
-							{tiles.map((tile) => <TopicTile key={tile.topicId} tile={tile} subjectId={subjectId} />)}
-						</div>
-					)}
-				</>
+				<div className={GRID} style={GRID_STYLE}>
+					{tiles.map((tile) => <TopicTile key={tile.topicId} tile={tile} subjectId={subjectId} />)}
+				</div>
 			)}
 		</section>
 	);

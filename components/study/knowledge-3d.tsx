@@ -64,6 +64,8 @@ export function Knowledge3D({ placement, embedded = false, focusRequest = null, 
 	const [centre, setCentre] = useState(true);
 	/** A crossfade while the centre toggle re-places and re-fits the graph, matched to the camera glide. */
 	const [transitioning, setTransitioning] = useState(false);
+	const centreTimer = useRef<number | null>(null);
+	useEffect(() => () => { if (centreTimer.current) clearTimeout(centreTimer.current); }, []);
 	/** The subject the graph is narrowed to ("" = all). */
 	const [only, setOnly] = useState("");
 	const lastOnly = useRef("");
@@ -129,7 +131,8 @@ export function Knowledge3D({ placement, embedded = false, focusRequest = null, 
 		const next = !centre;
 		setCentre(next);
 		setTransitioning(true);
-		window.setTimeout(() => setTransitioning(false), MOTION_MS);
+		if (centreTimer.current) clearTimeout(centreTimer.current);
+		centreTimer.current = window.setTimeout(() => { setTransitioning(false); centreTimer.current = null; }, MOTION_MS) as unknown as number;
 		try { localStorage.setItem(CENTRE_KEY, next ? "on" : "off"); } catch { /* best-effort */ }
 	};
 	const { resolvedMode, colors } = useAppearance();
@@ -237,8 +240,15 @@ export function Knowledge3D({ placement, embedded = false, focusRequest = null, 
 				}, camera);
 			} catch (error) { canvas.remove(); canvas = null; setNoGl(error instanceof Error ? error.message : "WebGL is not available"); return; }
 			rendererRef.current = renderer;
-			renderer.setSettings(DEFAULT_RENDER_SETTINGS);
-			renderer.setTuning(tuningRef.current);
+			try {
+				renderer.setSettings(DEFAULT_RENDER_SETTINGS);
+				renderer.setTuning(tuningRef.current);
+			} catch (error) {
+				// Construction succeeded but setup failed: fall back to the 2D
+				// map instead of leaving an unhandled rejection and a blank host.
+				setNoGl(error instanceof Error ? error.message : "Could not set up the 3D renderer");
+				return;
+			}
 			setRendererReady((n) => n + 1);
 		};
 		const w = window as unknown as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number; cancelIdleCallback?: (h: number) => void };
@@ -322,7 +332,9 @@ export function Knowledge3D({ placement, embedded = false, focusRequest = null, 
 	const removeRef = useRef(removeSelected);
 	removeRef.current = removeSelected;
 
-	if (noGl) return <SubjectMap />;
+	// The 2D fallback still needs the library so a promoted idea id resolves to
+	// its new topic page in the idea card.
+	if (noGl) return <SubjectMap library={library} />;
 	const picked = selected && map ? findMapIdea(map, selected) : undefined;
 	// A picked subject or topic: a small card with what it holds and a way in (double-clicking the node opens it too).
 	const pickedSubject = selected?.startsWith("subject:") ? map?.subjects.find((s) => `subject:${s.id}` === selected) : undefined;

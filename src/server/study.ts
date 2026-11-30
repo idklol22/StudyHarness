@@ -90,6 +90,11 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 	const guard = <T>(fn: () => T): T => {
 		try { return fn(); } catch (error) { throw error instanceof StudyInputError ? error : new StudyInputError(error instanceof Error ? error.message : String(error)); }
 	};
+	/** After a note is re-pointed at new bytes, reclaim the old blob when no other material still uses it. */
+	const reclaimOldHash = (oldHash: string, newHash: string): void => {
+		if (oldHash === newHash) return;
+		if (!store.readLibrary().materials.some((m) => m.sha256 === oldHash)) store.deleteFile(oldHash);
+	};
 	/** Notebooks and cards belong to a scope; deleting the scope deletes them (the files they pinned go with the library). */
 	const dropScopeDocs = (ids: string[]) => {
 		for (const id of ids) {
@@ -206,20 +211,25 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 
 	/** Replace the text of a note, keeping its scope, meta and media details. */
 	async function editText(id: string, text: string): Promise<void> {
-		return guard(async () => {
+		// `guard` cannot normalise an async rejection: do it inside the body.
+		try {
 			if (typeof text !== "string") throw new StudyInputError("Text must be a string.");
 			const bytes = Buffer.from(text, "utf8");
 			if (bytes.length > MAX_TEXT_BYTES) throw new StudyInputError(`That text file is larger than ${MAX_TEXT_BYTES / 1024 / 1024} MB.`);
 			if (bytes.includes(0)) throw new StudyInputError("That file is not text.");
 			const hash = sha256Of(bytes);
 			const pages = textPages(text);
+			const previous = store.readLibrary().materials.find((x) => x.id === id);
+			if (!previous) throw new StudyInputError("That file no longer exists.");
+			// Notes are the only editable text. Filed media carries `phone` but has no
+			// `kind: "text"` — editing one would replace its media hash with a text hash.
+			if (previous.kind !== "text") throw new StudyInputError("Only notes can have their text edited.");
+			const oldHash = previous.sha256;
 			const stored = store.saveMaterial(hash, bytes, "txt");
 			try {
 				change((lib) => {
 					const m = lib.materials.find((x) => x.id === id);
 					if (!m) throw new StudyInputError("That file no longer exists.");
-					// Notes are the only editable text. Filed media carries `phone` but has no
-					// `kind: "text"` — editing one would replace its media hash with a text hash.
 					if (m.kind !== "text") throw new StudyInputError("Only notes can have their text edited.");
 					const library = { ...lib, materials: lib.materials.map((x) => x.id === id ? { ...x, sha256: hash, bytes: bytes.length, pageCount: pages.length } : x) };
 					mirrorNoteFile(m, lib, text);
@@ -233,7 +243,11 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 				const outline = textOutline(pages);
 				store.writeMemory(hash, recordBatch(store.readMemory(hash), { pages: pages.map((t, i) => ({ n: i + 1, text: t })), summary: outline.summary, concepts: outline.concepts, toc: outline.toc }));
 			}
-		});
+			// A rewrite leaves the old blob behind when no other material uses it.
+			reclaimOldHash(oldHash, hash);
+		} catch (error) {
+			throw error instanceof StudyInputError ? error : new StudyInputError(error instanceof Error ? error.message : String(error));
+		}
 	}
 
 	const api = {
@@ -317,7 +331,9 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 		async addMaterial(input: { bytes: Uint8Array; fileName: string; scope: StudyScope }): Promise<{ material: Material; created: boolean; alreadyStored: boolean }> {
 			const bytes = Buffer.from(input.bytes);
 			if (bytes.length > MAX_MATERIAL_BYTES) throw new StudyInputError(`That file is larger than ${MAX_MATERIAL_BYTES / 1024 / 1024} MB.`);
-			if (!bytes.subarray(0, 1024).includes(PDF_MAGIC)) return addText(bytes, input);
+			// A text note can legitimately mention "%PDF-" in its body; only a
+			// non-text filename with the PDF header is a PDF candidate.
+			if (isTextName(input.fileName) || !bytes.subarray(0, 1024).includes(PDF_MAGIC)) return addText(bytes, input);
 			const hash = sha256Of(bytes);
 			const wasStored = store.hasMaterial(hash);
 			const stored = store.saveMaterial(hash, bytes);
@@ -355,7 +371,7 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 		assignMaterial: (materialId: string, to: { topicId?: string; newTopicName?: string }) => guard(() => change((lib) => { const r = assignMaterial(lib, materialId, to); return { library: r.library, result: { topicId: r.topicId, material: r.material } }; })),
 		dismissSuggestion: (id: string) => guard(() => change((lib) => ({ library: dismissSuggestion(lib, id), result: undefined }))),
 		/** Bulk actions filter by subject when given and run sequentially so later accepts see the updated library. */
-		acceptAllSuggestions: (subjectId?: string) => guard(() => change((lib) => { const r = acceptAllSuggestions(lib, subjectId); return { library: r.library, result: r.topics }; })),
+		acceptAllSuggestions: (subjectId?: string) => guard(() => change((lib) => { const r = acceptAllSuggestions(lib, subjectId); return { library: r.library, result: { topics: r.topics, accepted: r.accepted } }; })),
 		dismissAllSuggestions: (subjectId?: string) => guard(() => change((lib) => { const r = dismissAllSuggestions(lib, subjectId); return { library: r.library, result: r.count }; })),
 		removeMaterial: (id: string) => guard(() => change((lib) => withRemoval(removeMaterial(lib, id)))),
 		moveMaterial: (id: string, scope: StudyScope) => guard(() => change((lib) => ({ library: moveMaterial(lib, id, scope), result: undefined }))),
@@ -450,13 +466,18 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 
 		/**
 		 * T129 — replace a note material's text. Hash the new bytes, store them once, remember the
-		 * virtual pages, and update ONLY the named material (other materials may still share the old
-		 * hash). The old stored copy is deliberately kept — another material may reference it.
+		 * virtual pages, and update ONLY the named material. The old stored copy is reclaimed when
+		 * nothing else references it (a shared hash is kept).
 		 */
 		saveNoteText(materialId: string, text: string): { material: Material; library: Library } {
 			return guard(() => {
 				const before = store.readLibrary();
-				if (!before.materials.some((m) => m.id === materialId)) throw new StudyInputError("That file no longer exists.");
+				const existing = before.materials.find((m) => m.id === materialId);
+				if (!existing) throw new StudyInputError("That file no longer exists.");
+				// The legacy note endpoint must apply the same guard as the text route:
+				// a PDF or filed media material has no editable text body.
+				if (existing.kind !== "text") throw new StudyInputError("Only notes can have their text edited.");
+				const oldHash = existing.sha256;
 				const bytes = Buffer.from(text, "utf8");
 				if (bytes.includes(0)) throw new StudyInputError("A note must be text.");
 				const hash = sha256Of(bytes);
@@ -466,12 +487,14 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 					const outline = textOutline(pages);
 					store.writeMemory(hash, recordBatch(store.readMemory(hash), { pages: pages.map((page, i) => ({ n: i + 1, text: page })), summary: outline.summary, concepts: outline.concepts, toc: outline.toc }));
 				}
-				return change((lib) => {
+				const result = change((lib) => {
 					const library = replaceMaterialText(lib, materialId, text, { hash, bytes: bytes.length, pageCount: pages.length });
 					const material = library.materials.find((m) => m.id === materialId)!;
 					mirrorNoteFile(material, lib, text);
 					return { library, result: { material, library } };
 				});
+				reclaimOldHash(oldHash, hash);
+				return result;
 			});
 		},
 
