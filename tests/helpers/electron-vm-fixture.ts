@@ -32,6 +32,7 @@ export function createElectronFixture({
 	 *  apart so existing "no settings write" assertions stay meaningful. */
 	const powerWrites: { file: string; text: string }[] = [];
 	const logLines: string[] = [];
+	let feedConfig: { provider: string; owner: string; repo: string } | Error = { provider: "github", owner: "idklol22", repo: "StudyHarness" };
 	let openAtLogin = false;
 	let mirrorSet = true;
 	let enumerationFails = false;
@@ -139,6 +140,13 @@ export function createElectronFixture({
 			}
 			if (id === "node:fs") return {
 				readFileSync: (file: string) => {
+					if (file.endsWith("app-update.yml")) {
+						if (feedConfig instanceof Error) throw feedConfig;
+						return `owner: ${feedConfig.owner}
+repo: ${feedConfig.repo}
+provider: ${feedConfig.provider}
+`;
+					}
 					settingsReads.push(file);
 					if (settings instanceof Error) throw settings;
 					return settings;
@@ -153,7 +161,7 @@ export function createElectronFixture({
 			};
 			return mainRequire(id);
 		},
-		process: { argv: [], env: { LH_DEV_URL: "http://127.0.0.1:9000" }, platform, on() {} },
+		process: { resourcesPath: "/fixture/resources", argv: [], env: { LH_DEV_URL: "http://127.0.0.1:9000" }, platform, on() {} },
 		__dirname: path.dirname(mainFile), URL, AbortController,
 		setInterval: (callback: () => void, delay: number) => intervals.push({ callback, delay }),
 		setTimeout,
@@ -165,12 +173,13 @@ export function createElectronFixture({
 		run, updater, windows, intervals, handles, listeners, exits, settingsReads, order, app,
 		loginCalls, writes, powerWrites, logLines, powerMonitor,
 		setSettings: (value: unknown) => { settings = JSON.stringify(value); },
+		setFeedConfig: (value: { provider: string; owner: string; repo: string } | Error) => { feedConfig = value; },
 		setSettingsFailure: (value: string | Error) => { settings = value; },
 		setEnumerationFailure: (value: boolean) => { enumerationFails = value; },
 		window: () => new FakeWindow(),
 		state: () => JSON.parse(JSON.stringify(run("updateState"))),
 		check: async (manual = false) => {
-			run(`checkForUpdates({ manual: ${manual} })`);
+			await run(`checkForUpdates({ manual: ${manual} })`);
 			await Promise.resolve(); await Promise.resolve();
 		},
 		menuCheck: () => menu[0]!.submenu!.find(item => item.label === "Check for Updates…")!.click!(),

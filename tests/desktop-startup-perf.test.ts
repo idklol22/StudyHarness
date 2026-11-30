@@ -113,7 +113,7 @@ function boot({
 		"node:http": httpStub,
 		"node:fs": {
 			mkdirSync() {}, appendFileSync() {}, writeFileSync() {}, existsSync: () => false,
-			readFileSync: () => "{}", promises: undefined,
+			readFileSync: (file: string) => String(file).endsWith("app-update.yml") ? ["owner: idklol22","repo: StudyHarness","provider: github"].join("\n") : "{}", promises: undefined,
 		},
 		"node:child_process": { spawn: (_cmd: string, _args: string[], options: { env: Record<string, string> }) => {
 			spawned.push({ env: options.env });

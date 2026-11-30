@@ -710,8 +710,8 @@ const ZOOM_LADDER = [0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
  *    latest-mac.yml + zip + blockmap from any localhost HTTP dir and
  *    watch a real installed copy find/download/restart). Test-only seam.
  *
- * Install path: the downloaded update applies on quit (autoInstallOnAppQuit
- * — Squirrel.Mac stages natively and swaps on relaunch). The renderer
+ * Install path: autoInstallOnAppQuit is FALSE — a downloaded update installs
+ * only when the user clicks install/restart. The renderer
  * banner asks for an immediate restart via "lh:update-install"; we kill
  * the child server FIRST — deterministic ordering: the server lives
  * inside the .app bundle Squirrel is about to replace (extraResources),
@@ -751,10 +751,51 @@ function automaticUpdatesEnabled() {
 	}
 }
 
+/** HARD ALLOW-LIST: this fork may only ever update from the owner's own
+ * GitHub releases (idklol22/StudyHarness), or an explicit LH_UPDATE_FEED
+ * override. Anything else (e.g. the upstream project's feed) is refused so
+ * an upstream release can never replace this build. */
+const ALLOWED_UPDATE_OWNER = "idklol22";
+const ALLOWED_UPDATE_REPO = "StudyHarness";
+function isAllowedUpdateFeed(config, override) {
+	if (typeof override === "string" && override.length > 0) return true;
+	return !!config && config.provider === "github" &&
+		config.owner === ALLOWED_UPDATE_OWNER && config.repo === ALLOWED_UPDATE_REPO;
+}
+/** Parse the bundled app-update.yml (flat key: value lines). */
+function readBakedUpdateConfig() {
+	try {
+		const text = fs.readFileSync(path.join(process.resourcesPath ?? "", "app-update.yml"), "utf8");
+		const cfg = {};
+		for (const line of String(text).split(/\r?\n/)) {
+			const m = /^([A-Za-z]+):\s*(.*?)\s*$/.exec(line);
+			if (m) cfg[m[1]] = m[2];
+		}
+		return cfg;
+	} catch (err) {
+		log(`auto-update: cannot read app-update.yml (${err?.message ?? err})`);
+		return null;
+	}
+}
+let updateFeedAllowed = false;
+function verifyUpdateFeed() {
+	const override = process.env.LH_UPDATE_FEED;
+	const config = override ? null : readBakedUpdateConfig();
+	updateFeedAllowed = isAllowedUpdateFeed(config, override);
+	if (!updateFeedAllowed) {
+		log(`auto-update: feed ${config ? `${config.provider}:${config.owner}/${config.repo}` : "unknown"} is not allowed (only ${ALLOWED_UPDATE_OWNER}/${ALLOWED_UPDATE_REPO}) — updates skipped`);
+	}
+	return updateFeedAllowed;
+}
+
 function checkForUpdates({ manual = false } = {}) {
 	if (!autoUpdater) return;
 	if (!manual && !automaticUpdatesEnabled()) {
 		log("auto-update: automatic check skipped (turned off in Settings)");
+		return;
+	}
+	if (!updateFeedAllowed) {
+		reportUpdateStatus("idle");
 		return;
 	}
 	// Do not gate on display state: a stale spinner/error must never disable
@@ -800,8 +841,10 @@ function setupAutoUpdater() {
 		autoUpdater.setFeedURL({ provider: "generic", url: feed });
 		log(`auto-update: LH_UPDATE_FEED override → ${feed}`);
 	}
-	autoUpdater.autoDownload = true;
-	autoUpdater.autoInstallOnAppQuit = true;
+	// Never download unless the feed passes the allow-list, and never install
+	// silently on quit: only an explicit user click installs.
+	autoUpdater.autoInstallOnAppQuit = false;
+	autoUpdater.autoDownload = verifyUpdateFeed();
 	// Route every updater log line through the shell's own log (userData/
 	// logs/main.log) — feed failures must be diagnosable after the fact.
 	autoUpdater.logger = {

@@ -17,7 +17,7 @@ describe("automatic-update preference gate", () => {
 		assert.equal(f.updater.checks, 1);
 		assert.equal(f.settingsReads.length, 1);
 		assert.equal(f.updater.autoDownload, true);
-		assert.equal(f.updater.autoInstallOnAppQuit, true);
+		assert.equal(f.updater.autoInstallOnAppQuit, false);
 	});
 
 	for (const [label, setting] of [
@@ -112,7 +112,7 @@ describe("status observation never controls the updater", () => {
 		f.setSettings({ general: { autoUpdate: false } });
 		f.updater.emit("update-downloaded", { version: "0.3.8" }); await f.check();
 		assert.equal(f.state().status, "downloaded"); assert.equal(f.updater.checks, 0);
-		assert.equal(f.updater.autoDownload, true); assert.equal(f.updater.autoInstallOnAppQuit, true);
+		assert.equal(f.updater.autoDownload, true); assert.equal(f.updater.autoInstallOnAppQuit, false);
 		f.run("serverProcess = fixtureChild; installUpdateNow()");
 		assert.deepEqual(f.order, ["SIGTERM", "install"]);
 	});
@@ -180,5 +180,37 @@ describe("startup, timer, trusted IPC and menu wiring", () => {
 		const f = fixture(); f.setSettings({ general: { autoUpdate: false } }); await f.start();
 		f.windows[0]!.webContents.fails = true; f.windows[0]!.webContents.loading = false;
 		f.menuCheck(); assert.equal(f.updater.checks, 1);
+	});
+});
+
+describe("update feed allow-list", () => {
+	it("accepts only idklol22/StudyHarness and never installs on quit", async () => {
+		const f = fixture(); f.run("setupAutoUpdater()");
+		assert.equal(f.updater.autoInstallOnAppQuit, false);
+		await f.check();
+		assert.equal(f.updater.checks, 1);
+		assert.equal(f.updater.autoDownload, true);
+		assert.equal(f.updater.autoInstallOnAppQuit, false);
+	});
+	for (const [owner, repo] of [["amosblomqvist", "learnharness"], ["idklol22", "other"], ["someone", "StudyHarness"]]) {
+		it(`rejects ${owner}/${repo}`, async () => {
+			const f = fixture(); f.setFeedConfig({ provider: "github", owner: owner!, repo: repo! });
+			f.run("setupAutoUpdater()"); await f.check(); await f.check(true);
+			assert.equal(f.updater.checks, 0);
+			assert.equal(f.updater.autoDownload, false);
+			assert.equal(f.updater.autoInstallOnAppQuit, false);
+		});
+	}
+	it("rejects an unreadable feed config", async () => {
+		const f = fixture(); f.setFeedConfig(new Error("ENOENT"));
+		f.run("setupAutoUpdater()"); await f.check();
+		assert.equal(f.updater.checks, 0);
+	});
+	it("pure check: owner/repo or override only", () => {
+		const f = fixture();
+		assert.equal(f.run('isAllowedUpdateFeed({provider:"github",owner:"idklol22",repo:"StudyHarness"})'), true);
+		assert.equal(f.run('isAllowedUpdateFeed({provider:"github",owner:"amosblomqvist",repo:"learnharness"})'), false);
+		assert.equal(f.run('isAllowedUpdateFeed(null)'), false);
+		assert.equal(f.run('isAllowedUpdateFeed(null, "http://127.0.0.1:1/")'), true);
 	});
 });
