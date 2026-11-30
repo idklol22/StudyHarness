@@ -28,7 +28,7 @@
 		"dev:fresh": "bash scripts/dev-fresh.sh",
 		"desktop:dist": "rm -rf dist .next/standalone && npm run build && node scripts/smoke-provider-runtime.mjs && node scripts/build-server.mjs && node scripts/smoke-server.mjs && DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer} APPLE_KEYCHAIN_PROFILE=LH_NOTARY APPLE_TEAM_ID=JS6XN22HY6 electron-builder --mac --arm64",
 		"desktop:dist:win": "node -e \"for (const p of ['dist','.next/standalone']) require('node:fs').rmSync(p,{recursive:true,force:true})\" && npm run build && node scripts/smoke-provider-runtime.mjs && node scripts/build-server.mjs && node scripts/smoke-server.mjs && electron-builder --win --x64 --publish never",
-		"desktop:tauri:dev": "concurrently -k \"npm run dev\" \"npx tauri dev\"",
+		"desktop:tauri:dev": "concurrently -k \"npm run dev\" \"LH_DEV_URL=http://localhost:3000 npx tauri dev\"",
 		"desktop:tauri:build": "npm run build && node scripts/build-server.mjs && npx tauri build",
 		"desktop:tauri:check": "cargo check --manifest-path src-tauri/Cargo.toml"
 	},

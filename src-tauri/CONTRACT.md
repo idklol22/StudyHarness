@@ -39,13 +39,15 @@ the server. Do not wire the Restart button to it expecting an install.
 
 | Event | Payload | Maps to |
 | --- | --- | --- |
-| `lh-zoom` | `number` | `onZoom(cb)` |
-| `lh-power-state` | `"power" \| "battery"` | `onPowerState(cb)` |
-| `lh-update-status` | `UpdateState` | `onUpdateStatus(cb)` |
-| `lh-open-settings` | `string` (section, e.g. `"general"`) | `onOpenSettings(cb)` |
+| `lh:zoom` | `number` | `onZoom(cb)` |
+| `lh:power-state` | `"power" \| "battery"` | `onPowerState(cb)` |
+| `lh:update-status` | `UpdateState` | `onUpdateStatus(cb)` |
+| `lh:open-settings` | `string` (section, e.g. `"general"`) | `onOpenSettings(cb)` |
 
-Use `lh_take_open_settings()` immediately after subscribing to `lh-open-settings`
-to flush a menu/deep-link request that arrived before React mounted.
+The renderer bridge listens to both the canonical colon names and the legacy
+hyphen spelling, so either emit convention reaches the same callback. The
+bridge calls `lh_take_open_settings()` when it installs to flush a
+menu/deep-link request that arrived before the webview had any listeners.
 
 ## Required bridge behavior
 
@@ -54,14 +56,18 @@ to flush a menu/deep-link request that arrived before React mounted.
    available. The renderer must use `/api/subscriptions` (its existing web
    bridge). The `lh_chatgpt_control` / `lh_subscriptions_control` commands exist
    but only report the fallback; do not expose them as working transports.
-2. **Desktop API header injection**: wrap `window.fetch` (and `XMLHttpRequest`)
-   so that before every request it calls `lh_desktop_api_headers({ url })`
-   and merges the returned headers. The server runs with
+2. **Desktop API header injection**: wrap `window.fetch`, `XMLHttpRequest`
+   and `EventSource` (which cannot set headers itself) so that before every
+   request it calls `lh_desktop_api_headers({ url })` and merges the returned
+   headers. The SSE client runs over the wrapped `fetch`. The server runs with
    `LH_DESKTOP_SERVER=1` and a random 64-hex `LH_DESKTOP_API_SECRET`; without
    `x-learnharness-desktop` on same-origin `/api` requests every API call is
-   refused. The command fails closed on redirect/foreign origin (empty object).
-3. `getPathForFile`: Tauri exposes the OS path as a non-enumerable `file.path`
-   property; read it in JS and pass that string to `lh_get_path_for_file`.
+   refused, including `/api/events`. The command fails closed on
+   redirect/foreign origin (empty object).
+3. `getPathForFile`: Tauri webviews generally do **not** expose an OS path. The
+   renderer bridge returns a supplied `file.path` only when the platform
+   actually provides one and throws otherwise, so path attachments are skipped.
+   `lh_get_path_for_file` remains available for a future native drop path.
 4. Native chrome: the shell keeps normal OS window decorations. The renderer's
    `IS_ELECTRON` check (userAgent includes `Electron`) is therefore false and
    `.lh-electron` CSS is not applied; that is expected for this milestone.

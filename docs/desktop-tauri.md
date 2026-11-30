@@ -23,13 +23,13 @@ npm run plugins:setup
 
 ### Configuration contract
 
-The npm scripts below own starting the Next dev server and running the Next build. Keep `build.beforeDevCommand` and `build.beforeBuildCommand` **empty** in `src-tauri/tauri.conf.json`; otherwise `tauri dev` starts a second Next server and `tauri build` reruns the build. `devUrl` should point at the Next dev server (`http://localhost:3000`) and `frontendDist` at the curated server payload.
+The npm scripts below own starting the Next dev server and running the Next build. Keep `build.beforeDevCommand` and `build.beforeBuildCommand` **empty** in `src-tauri/tauri.conf.json`; otherwise `tauri dev` starts a second Next server and `tauri build` reruns the build. `devUrl` points at the Next dev server (`http://localhost:3000`); `frontendDist` is a URL because the window is created in Rust against the spawned loopback server, while the curated payload ships through `bundle.resources`.
 
 ## Scripts
 
 | Script | What it does |
 | --- | --- |
-| `npm run desktop:tauri:dev` | Runs `npm run dev` (plugin builds + `next dev`) and `npx tauri dev` together, stopping both on Ctrl-C (`concurrently -k`). |
+| `npm run desktop:tauri:dev` | Runs `npm run dev` (plugin builds + `next dev`) and `npx tauri dev` together, stopping both on Ctrl-C (`concurrently -k`). The Tauri process gets `LH_DEV_URL=http://localhost:3000`, so the Rust shell attaches to the existing dev server instead of spawning a second one. |
 | `npm run desktop:tauri:build` | `npm run build` (plugin builds + `next build`), then `node scripts/build-server.mjs` (static-copy and server curation), then `npx tauri build`. |
 | `npm run desktop:tauri:check` | `cargo check` against `src-tauri/Cargo.toml`, without linking or packaging. Use this for a fast Rust-side check. |
 

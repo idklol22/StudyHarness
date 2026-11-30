@@ -38,7 +38,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         "lh.zoom.in",
         "Zoom In",
         true,
-        Some("CommandOrControl+Plus"),
+        Some("CommandOrControl+="),
     )?;
     let zoom_out = MenuItem::with_id(
         app,

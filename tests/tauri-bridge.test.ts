@@ -11,6 +11,7 @@ import {
 	filePathFor,
 	installTauriBridge,
 	installDesktopApiFetch,
+	installDesktopApiEventSource,
 	isTauriWindow,
 	resolveBrowserAction,
 	type LhWindowLike,
@@ -135,6 +136,7 @@ describe("Tauri command + event contract", () => {
 			installUpdate: "lh_install_update",
 			getOpenAtLogin: "lh_get_open_at_login",
 			setOpenAtLogin: "lh_set_open_at_login",
+			takeOpenSettings: "lh_take_open_settings",
 			openSubscriptionBrowser: "lh_open_subscription_browser",
 		});
 	});
@@ -198,7 +200,7 @@ describe("pure bridge mapping", () => {
 		assert.equal(await f.bridge.setOpenAtLogin!(true), false);
 
 		assert.deepEqual(f.calls.filter((c) => c.cmd.startsWith("lh_")).map((c) => c.cmd), [
-			"lh_get_zoom", "lh_choose_attachment_folder", "lh_capture_screen",
+			"lh_take_open_settings", "lh_get_zoom", "lh_choose_attachment_folder", "lh_capture_screen",
 			"lh_power_state", "lh_get_update_state", "lh_get_open_at_login",
 			"lh_set_open_at_login",
 		]);
@@ -214,10 +216,11 @@ describe("pure bridge mapping", () => {
 		await flush();
 		const commands = f.calls.filter((c) => c.cmd.startsWith("lh_"));
 		assert.deepEqual(commands.map((c) => c.cmd), [
-			"lh_expand_window", "lh_set_appearance", "lh_install_update", "lh_check_for_updates",
+			"lh_take_open_settings", "lh_expand_window", "lh_set_appearance",
+			"lh_install_update", "lh_check_for_updates",
 		]);
-		assert.deepEqual(commands[1]?.args, { appearance: { mode: "light", background: "#eee" } });
-		assert.deepEqual(commands[0]?.args, undefined);
+		assert.deepEqual(commands[2]?.args, { appearance: { mode: "light", background: "#eee" } });
+		assert.deepEqual(commands[1]?.args, undefined);
 	});
 
 	it("unwraps Tauri event payloads for zoom, power and update subscribers", async () => {
@@ -263,6 +266,44 @@ describe("pure bridge mapping", () => {
 		off();
 		f.emit("lh:open-settings", "plugins");
 		assert.deepEqual(seen, ["general", "keys"], "old cleanup cannot remove a newer subscriber");
+	});
+
+	it("flushes a menu/deep-link request buffered in Rust before the webview listened", async () => {
+		const f = fixture();
+		f.replies.set("lh_take_open_settings", "keys");
+		const bridge = createLhBridge({
+			invoke: f.internals.invoke!,
+			listen: createTauriListen(f.internals),
+			platform: "darwin",
+			...webDeps(),
+		});
+		await flush();
+		const seen: string[] = [];
+		bridge.onOpenSettings!((section) => seen.push(section));
+		assert.deepEqual(seen, ["keys"], "the snapshot reaches the first React subscriber");
+		assert.ok(f.calls.some((c) => c.cmd === "lh_take_open_settings"));
+	});
+
+	it("does not replay a buffered section already delivered as a live push", async () => {
+		const f = fixture();
+		const invoke = f.internals.invoke!;
+		f.internals.invoke = async (cmd, args) => {
+			if (cmd === "lh_take_open_settings") await flush(); // let the event land first
+			return invoke(cmd, args);
+		};
+		f.replies.set("lh_take_open_settings", "general");
+		const bridge = createLhBridge({
+			invoke: f.internals.invoke!,
+			listen: createTauriListen(f.internals),
+			platform: "darwin",
+			...webDeps(),
+		});
+		await flush();
+		f.emit("lh:open-settings", "general");
+		await flush();
+		const seen: string[] = [];
+		bridge.onOpenSettings!((section) => seen.push(section));
+		assert.deepEqual(seen, ["general"]);
 	});
 
 	it("delegates chatgpt/subscriptions to the injected web transports", async () => {
@@ -403,6 +444,51 @@ describe("desktop API header injection", () => {
 		assert.deepEqual((callerSet as unknown as FakeXhr).events, [
 			"open", `header:${HEADER}:caller-value`, "send:null",
 		], "a caller-set capability header is never duplicated");
+	});
+
+	it("gives the SSE channel the capability header (EventSource cannot set headers)", async () => {
+		const calls: Call[] = [];
+		const seen: Array<{ url: string; header: string | null }> = [];
+		const originalFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+			seen.push({
+				url: String(input),
+				header: new Headers(init?.headers).get(HEADER),
+			});
+			const body = new ReadableStream<Uint8Array>({
+				start(controller) {
+					controller.enqueue(new TextEncoder().encode('event: ready\ndata: {"ok":true}\n\n'));
+					controller.close();
+				},
+			});
+			return new Response(body, { status: 200 });
+		}) as typeof globalThis.fetch;
+		const invoke: TauriInvoke = async <T,>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
+			calls.push({ cmd, args });
+			if (cmd === "lh_desktop_api_headers" && args?.url === `${ORIGIN}/api/events`) {
+				return { [HEADER]: "sse-secret" } as T;
+			}
+			return {} as T;
+		};
+		const win: LhWindowLike = {
+			fetch: originalFetch,
+			location: { origin: ORIGIN },
+			EventSource: class OriginalEventSource {} as unknown as typeof globalThis.EventSource,
+		};
+		assert.equal(installDesktopApiFetch(win, invoke), true);
+		assert.equal(installDesktopApiEventSource(win), true);
+		assert.equal(installDesktopApiEventSource(win), false, "idempotent per window");
+
+		const source = new win.EventSource!("/api/events") as EventSource;
+		const frames: string[] = [];
+		source.addEventListener("ready", (event) => { frames.push((event as MessageEvent).data); });
+		await flush();
+		await flush();
+
+		assert.deepEqual(frames, ['{"ok":true}'], "named SSE frames reach the renderer");
+		assert.ok(calls.some((c) => c.cmd === "lh_desktop_api_headers" && c.args?.url === `${ORIGIN}/api/events`));
+		assert.deepEqual(seen, [{ url: `${ORIGIN}/api/events`, header: "sse-secret" }]);
+		source.close();
+		await flush();
 	});
 });
 

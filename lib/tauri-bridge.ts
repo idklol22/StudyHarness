@@ -61,6 +61,7 @@ export interface LhWindowLike {
 	location?: { origin?: string };
 	fetch?: typeof globalThis.fetch;
 	XMLHttpRequest?: typeof globalThis.XMLHttpRequest;
+	EventSource?: typeof globalThis.EventSource;
 }
 
 export type LhBridge = NonNullable<Window["lh"]>;
@@ -86,6 +87,7 @@ export const LH_COMMANDS = Object.freeze({
 	installUpdate: "lh_install_update",
 	getOpenAtLogin: "lh_get_open_at_login",
 	setOpenAtLogin: "lh_set_open_at_login",
+	takeOpenSettings: "lh_take_open_settings",
 	openSubscriptionBrowser: "lh_open_subscription_browser",
 } as const);
 
@@ -294,6 +296,153 @@ function installDesktopApiXhr(win: LhWindowLike, invoke: TauriInvoke): void {
 	} as typeof proto.send;
 }
 
+const wrappedEventSourceWindows = new WeakSet<object>();
+
+/**
+ * `EventSource` cannot set request headers, but the server's proxy requires
+ * the desktop capability on every `/api` request — including the SSE channel
+ * (`/api/events`) that drives notifications. Electron injects it in the main
+ * process for all requests; reproduce that here with a small SSE client over
+ * the *already wrapped* `fetch`. Only named events, open/error and reconnect
+ * are needed by the renderer, so no new server protocol is introduced.
+ */
+export function installDesktopApiEventSource(win: LhWindowLike): boolean {
+	if (wrappedEventSourceWindows.has(win)
+		|| typeof win.EventSource !== "function"
+		|| typeof win.fetch !== "function") return false;
+	wrappedEventSourceWindows.add(win);
+
+	class DesktopApiEventSource extends EventTarget {
+		static readonly CONNECTING = 0;
+		static readonly OPEN = 1;
+		static readonly CLOSED = 2;
+		readonly CONNECTING = 0;
+		readonly OPEN = 1;
+		readonly CLOSED = 2;
+		readyState = 0;
+		withCredentials: boolean;
+		url: string;
+		onopen: ((event: Event) => void) | null = null;
+		onmessage: ((event: MessageEvent) => void) | null = null;
+		onerror: ((event: Event) => void) | null = null;
+		private controller: AbortController | null = null;
+		private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+		private timer: ReturnType<typeof setTimeout> | null = null;
+		private retry = 3000;
+
+		constructor(url: string | URL, init?: EventSourceInit) {
+			super();
+			try { this.url = new URL(String(url), win.location?.origin).toString(); }
+			catch { this.url = String(url); }
+			this.withCredentials = init?.withCredentials === true;
+			void this.connect();
+		}
+
+		private emit(name: string, event: Event): void {
+			const self = this as unknown as EventSource;
+			if (name === "open") this.onopen?.call(self, event);
+			else if (name === "message") this.onmessage?.call(self, event as MessageEvent);
+			else if (name === "error") this.onerror?.call(self, event);
+			this.dispatchEvent(event);
+		}
+
+		private sseEvent(name: string, data: string, lastEventId: string): Event {
+			const event = new Event(name) as MessageEvent;
+			let origin = win.location?.origin ?? "";
+			try { origin = new URL(this.url).origin; } catch { /* keep the renderer origin */ }
+			Object.defineProperties(event, {
+				data: { value: data },
+				lastEventId: { value: lastEventId },
+				origin: { value: origin },
+			});
+			return event;
+		}
+
+		private async connect(): Promise<void> {
+			if (this.readyState === this.CLOSED) return;
+			const controller = new AbortController();
+			this.controller = controller;
+			try {
+				const response = await win.fetch!(this.url, {
+					headers: { accept: "text/event-stream", "cache-control": "no-cache" },
+					cache: "no-store",
+					credentials: this.withCredentials ? "include" : "same-origin",
+					signal: controller.signal,
+				});
+				if (this.controller !== controller || this.readyState === this.CLOSED) return;
+				if (!response.ok || !response.body) throw new Error(`SSE stream failed: ${response.status}`);
+
+				this.readyState = this.OPEN;
+				this.emit("open", new Event("open"));
+				const reader = response.body.getReader();
+				this.reader = reader;
+				const decoder = new TextDecoder();
+				let buffer = "";
+				let name = "message";
+				let data = "";
+				let lastEventId = "";
+				while (this.readyState === this.OPEN) {
+					const { done, value } = await reader.read();
+					if (done) break;
+					buffer += decoder.decode(value, { stream: true });
+					let end = buffer.indexOf("\n\n");
+					while (end !== -1) {
+						const frame = buffer.slice(0, end);
+						buffer = buffer.slice(end + 2);
+						for (const line of frame.split("\n")) {
+							if (!line || line.startsWith(":")) continue;
+							const colon = line.indexOf(":");
+							const field = colon === -1 ? line : line.slice(0, colon);
+							let fieldValue = colon === -1 ? "" : line.slice(colon + 1);
+							if (fieldValue.startsWith(" ")) fieldValue = fieldValue.slice(1);
+							if (field === "event") name = fieldValue || "message";
+							else if (field === "data") data += `${fieldValue}\n`;
+							else if (field === "id") lastEventId = fieldValue;
+							else if (field === "retry" && /^\d+$/.test(fieldValue)) this.retry = Number(fieldValue);
+						}
+						if (data) {
+							this.emit(name, this.sseEvent(name, data.replace(/\n$/, ""), lastEventId));
+							data = "";
+							name = "message";
+						}
+						end = buffer.indexOf("\n\n");
+					}
+				}
+				void reader.cancel().catch(() => {});
+				if (this.reader === reader) this.reader = null;
+			} catch {
+				// A dropped stream is an error, not a terminal state: reconnect.
+			}
+			if (this.controller === controller) this.controller = null;
+			if (this.readyState === this.CLOSED) return;
+			this.readyState = this.CONNECTING;
+			this.emit("error", new Event("error"));
+			this.timer = setTimeout(() => {
+				this.timer = null;
+				void this.connect();
+			}, this.retry);
+		}
+
+		close(): void {
+			if (this.readyState === this.CLOSED) return;
+			this.readyState = this.CLOSED;
+			if (this.timer !== null) clearTimeout(this.timer);
+			this.timer = null;
+			this.controller?.abort();
+			this.controller = null;
+			void this.reader?.cancel().catch(() => {});
+			this.reader = null;
+		}
+	}
+
+	Object.defineProperty(win, "EventSource", {
+		value: DesktopApiEventSource,
+		configurable: true,
+		writable: true,
+	});
+	return true;
+}
+
 /**
  * Resolve only a same-origin, server-issued subscription sign-in action.
  * Matches the web transport's own validation to the character; an invalid
@@ -376,12 +525,26 @@ export function createLhBridge(deps: TauriBridgeDeps): LhBridge {
 	// Like the preload: buffer menu requests that arrive before React mounts.
 	let pendingSection: string | null = null;
 	let settingsListener: ((section: string) => void) | null = null;
+	let pushedSection: string | null = null;
+	const deliverSettings = (section: string) => {
+		if (settingsListener) settingsListener(section);
+		else pendingSection = section;
+	};
 	for (const name of eventAliases(LH_EVENTS.openSettings)) {
 		void listen<string>(name, (section) => {
-			if (settingsListener) settingsListener(section);
-			else pendingSection = section;
+			pushedSection = section;
+			deliverSettings(section);
 		}).catch(() => {});
 	}
+	// Rust buffers a menu/deep-link request that arrived before the webview
+	// installed its listeners (a real race while the bundled server boots).
+	// Flush that snapshot once; a push already delivered here wins over the
+	// stale copy so one request never opens Settings twice.
+	void invoke<string | null>(LH_COMMANDS.takeOpenSettings).then((section) => {
+		if (typeof section !== "string" || section.length === 0) return;
+		if (section === pushedSection) return;
+		deliverSettings(section);
+	}).catch(() => {});
 
 	return {
 		platform,
@@ -440,6 +603,7 @@ export function installTauriBridge(
 	// header. Install here — the one Tauri-only path — so browser builds keep
 	// their original fetch/XHR untouched.
 	installDesktopApiFetch(win, invoke);
+	installDesktopApiEventSource(win);
 
 	// `platform` is needed synchronously by the shell chrome; refine the
 	// navigator guess from Rust. A build without lh_platform just keeps it.

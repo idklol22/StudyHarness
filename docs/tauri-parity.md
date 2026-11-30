@@ -20,7 +20,7 @@ The worktree changed during this audit. Final observed state:
 - **T2 renderer bridge landed** — `lib/tauri-bridge.ts` (pure factory/installer),
   `components/tauri-bridge.ts` (module-load bootstrap), `app/layout.tsx`
   mounts `<TauriBridgeBootstrap />`, and `tests/tauri-bridge.test.ts` pins its
-  command/event tables. It exposes all 21 `window.lh` members, maps 12
+  command/event tables. It exposes all 21 `window.lh` members, maps 13
   commands (`lh_*`) plus 6 events (`lh:*`), and guards injection on
   `__TAURI_INTERNALS__.invoke`. Rows below marked **IMPL (T2)** are verified by
   `tests/tauri-bridge-contract.test.ts`.
@@ -91,14 +91,14 @@ Internal child-process channels (`lh:chatgpt`, `lh:subscriptions` in
 channels — they carry leases from the server child and must stay out of the
 renderer.
 
-T2 maps this contract to 12 Rust commands (`lh_platform`, `lh_expand_window`,
+T2 maps this contract to 13 Rust commands (`lh_platform`, `lh_expand_window`,
 `lh_get_zoom`, `lh_choose_attachment_folder`, `lh_capture_screen`,
 `lh_set_appearance`, `lh_get_power_state`, `lh_get_update_state`,
 `lh_check_for_updates`, `lh_install_update`, `lh_get_open_at_login`,
-`lh_set_open_at_login`) and listens to 6 events (`lh:zoom`, `lh:power-state`,
-`lh:update-status`, `lh:open-settings`, `lh:chatgpt:changed`,
-`lh:subscriptions:changed`). T1 additionally registers native-only commands
-(`lh_set_zoom`, `lh_on_open_settings`, `lh_take_open_settings`,
+`lh_set_open_at_login`, `lh_take_open_settings`) and listens to 6 events
+(`lh:zoom`, `lh:power-state`, `lh:update-status`, `lh:open-settings`,
+`lh:chatgpt:changed`, `lh:subscriptions:changed`). T1 additionally registers
+native-only commands (`lh_set_zoom`, `lh_on_open_settings`,
 `lh_get_path_for_file`, `lh_desktop_api_headers`, `lh_chatgpt_control`,
 `lh_subscriptions_control`). Rust emits the four desktop events in canonical
 colon form; the bridge still accepts the old hyphen spelling as an alias.
@@ -158,7 +158,10 @@ The Tauri port reproduces Electron's injection in two parts:
   then calls the captured original directly — never `window.fetch` — so there
   is no recursion. Installation is idempotent per window; an IPC failure
   simply sends the request without the header. Browser builds keep their
-  original `fetch`.
+  original `fetch`. The same bootstrap installs `installDesktopApiEventSource`,
+  a minimal SSE client over the wrapped `fetch`: Electron's
+  `onBeforeSendHeaders` covers every request, but `EventSource` cannot set
+  headers, so `/api/events` would otherwise be refused by the desktop gate.
 
 **XMLHttpRequest status — IMPLEMENTED with a timing caveat.** The same
 installer wraps `XMLHttpRequest.prototype.open`/`setRequestHeader`/`send`:
@@ -172,7 +175,8 @@ that depend on fully synchronous `send` semantics need review. A call made
 before `open` (or an XHR from a different realm) bypasses the wrapper and gets
 no header, which fails closed.
 
-**Remaining gap:** the wrapper sees only the URL passed to `fetch`/`XHR`.
+**Remaining gap:** the wrappers see only the URL passed to `fetch`/`XHR`/the
+SSE client.
 Redirects followed internally by the webview are not re-submitted to Rust, so
 there is no per-hop revalidation like Electron's `onBeforeSendHeaders` strip
 rule. The Rust guard still limits *initial* injection to the exact app origin;
@@ -216,12 +220,14 @@ unsubscribe).
 - `tests/tauri-browser-mode.test.tsx` — asserts a clean browser window has no
   bridge, that screen capture/power fallbacks work without one, and that the
   bridge path (push + snapshot + unsubscribe) still wins when present.
-- `tests/tauri-bridge.test.ts` — adds six focused desktop-API tests with a
+- `tests/tauri-bridge.test.ts` — adds seven focused desktop-API tests with a
   mocked `invoke`: relative-URL resolution, header merge/override, no-op when
-  no header is granted, IPC failure tolerance, no wrapping outside Tauri, and
-  XHR `open`/`setRequestHeader`/`send` injection.
+  no header is granted, IPC failure tolerance, no wrapping outside Tauri, XHR
+  `open`/`setRequestHeader`/`send` injection, and the SSE `EventSource` wrapper.
+  It also pins the `lh_take_open_settings` flush (including dedupe against a
+  live push).
 
-Result after the integration pass (targeted Tauri suites): **38 passed, 0
+Result after the integration pass (targeted Tauri suites): **41 passed, 0
 skipped, 0 failed**. After `npm install` refreshed `node_modules`,
 `npm run typecheck` exits 0 with no diagnostics (the earlier `plugins/*`
 errors came from the stale junction). `rustup run stable-x86_64-pc-windows-gnu
@@ -257,7 +263,8 @@ cargo check --target x86_64-pc-windows-gnu` passes.
    checks so they can also be ported if T1/T2 add vitest.
 6. `package-lock.json` was out of sync with `package.json` (the Tauri
    dependencies were missing). `npm install` added `@tauri-apps/api` and
-   `@tauri-apps/cli` at the pinned `2.13.0`; it also replaced the worktree's
+   `@tauri-apps/cli` at the then-pinned `2.13.0` (both are now pinned to
+   `2.12.5` to match the Rust crates); it also replaced the worktree's
    `node_modules` junction with a real directory (1178 packages). Only the
    lockfile changed among tracked files.
 7. `npm run typecheck` initially failed with pre-existing `plugins/*` errors
