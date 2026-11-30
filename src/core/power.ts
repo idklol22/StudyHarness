@@ -27,8 +27,16 @@ export function resolvePowerState(src: PowerSource): PowerState {
 /** The graph's render resolution: clamp to [0.5, 2], then cap at 1 on battery.
  *  `userRatio` is a pure seam for the separate 0.5–2× resolution setting
  *  (Lane D T15) — it is intentionally not a user setting in this task. */
-export function effectiveGraphPixelRatio(dpr: number, state: PowerState, userRatio?: number): number {
-	const normal = Math.min(2, Math.max(0.5, userRatio ?? Math.min(dpr, 1.5)));
+export function effectiveGraphPixelRatio(
+	dpr: number,
+	state: PowerState,
+	userRatio?: number,
+	/** Tauri's WebView2 reports CSS pixels differently from Electron; render at
+	 *  full HiDPI resolution there so the 3D map isn't visibly soft. */
+	tauri = false,
+): number {
+	const cap = tauri ? 2 : 1.5;
+	const normal = Math.min(2, Math.max(0.5, userRatio ?? Math.min(dpr, cap)));
 	return state === "battery" ? Math.min(normal, 1) : normal;
 }
 
