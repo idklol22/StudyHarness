@@ -6,6 +6,7 @@ use lh_client::{ClientConfig, SidecarClient};
 use lh_core::model::SNAPSHOT_VERSION;
 use lh_core::{data_dir, Snapshot, SNAPSHOT_PATHS};
 use serde_json::Value;
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -72,15 +73,37 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     });
 
-    // Cold-start measurement hook: fires on the first event-loop tick.
-    slint::Timer::single_shot(Duration::ZERO, move || {
-        println!("lh-app: first-frame: {} ms", started.elapsed().as_millis());
-        if std::env::var_os("LH_NATIVE_EXIT_AFTER_FIRST_FRAME").is_some() {
-            let _ = slint::quit_event_loop();
+    // Cold-start metric: measure the first *rendered* frame, not the first
+    // event-loop tick (which happens before anything is on screen). The
+    // notifier fires once per window renderer; the Cell guards against extra
+    // frames from resizes or animations.
+    let exit_after_first_frame = std::env::var_os("LH_NATIVE_EXIT_AFTER_FIRST_FRAME").is_some();
+    let rendered = Cell::new(false);
+    let notifier_result = app.window().set_rendering_notifier(move |state, _| {
+        if matches!(state, slint::RenderingState::AfterRendering) && !rendered.replace(true) {
+            report_startup(started, exit_after_first_frame, "first-frame");
         }
     });
+    if notifier_result.is_err() {
+        // Fallback for renderers without notifier support: this is *not* a
+        // rendered frame, so the label says exactly what was measured.
+        let exit = exit_after_first_frame;
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            report_startup(started, exit, "first-event-loop-tick");
+        });
+    }
 
     app.run()
+}
+
+/// Print the startup measurement and honour the exit hook used in benchmarks.
+fn report_startup(started: Instant, exit: bool, label: &str) {
+    println!("lh-app: {label}: {} ms", started.elapsed().as_millis());
+    if exit {
+        let _ = slint::invoke_from_event_loop(|| {
+            let _ = slint::quit_event_loop();
+        });
+    }
 }
 
 /// `LH_SIDECAR` names the executable; the mock sidecar is the default so the
@@ -114,16 +137,19 @@ fn apply_snapshot(app: &App, snapshot: &Snapshot) {
 }
 
 /// A short, honest caption from cached JSON — never a spinner or placeholder.
+/// Strings are used as-is; calling `to_string()` on them would add JSON quotes.
 fn detail(snapshot: &Snapshot, path: &str) -> String {
-    match snapshot.get(path) {
-        Some(Value::Object(map)) => map
-            .get("status")
-            .or_else(|| map.get("version"))
-            .or_else(|| map.get("name"))
-            .map(Value::to_string)
-            .unwrap_or_default(),
-        Some(value) => value.to_string(),
-        None => String::new(),
+    let value = match snapshot.get(path) {
+        Some(Value::Object(map)) => map.get("status").or_else(|| map.get("version")).or_else(|| map.get("name")),
+        Some(value) => Some(value),
+        None => None,
+    };
+    match value {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Number(number)) => number.to_string(),
+        Some(Value::Bool(flag)) => flag.to_string(),
+        Some(value @ (Value::Array(_) | Value::Object(_))) => value.to_string(),
+        Some(Value::Null) | None => String::new(),
     }
 }
 
@@ -143,4 +169,75 @@ fn apply_settings(app: &App, settings: Option<&Value>) {
         app.set_dark(!theme.contains("light"));
     }
     app.set_reduced_motion(reduced);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("lh-app-test-{}-{id}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn caption_uses_string_values_without_json_quotes() {
+        let mut snapshot = Snapshot::default();
+        snapshot.set("/api/today", json!({"status": "ok"}));
+        snapshot.set("/api/subjects", json!({"version": 1}));
+        snapshot.set("/api/workspace", json!({"name": "Plan"}));
+        snapshot.set("/api/settings", json!({"status": true}));
+
+        assert_eq!(detail(&snapshot, "/api/today"), "ok");
+        assert_eq!(detail(&snapshot, "/api/subjects"), "1");
+        assert_eq!(detail(&snapshot, "/api/workspace"), "Plan");
+        assert_eq!(detail(&snapshot, "/api/settings"), "true");
+        assert_eq!(detail(&snapshot, "/api/missing"), "");
+    }
+
+    #[test]
+    fn cold_first_frame_shows_cached_content() {
+        let dir = TempDir::new();
+        let mut snapshot = Snapshot::default();
+        snapshot.set("/api/health", json!({"status": "ok", "version": 1}));
+        snapshot.set("/api/settings", json!({"appearance": {"style": "minimal", "theme": "default", "reducedMotion": false}}));
+        snapshot.set("/api/today", json!({"status": "4 tasks due today"}));
+        snapshot.set("/api/subjects", json!({"status": "12 subjects"}));
+        snapshot.set("/api/workspace", json!({"status": "3 columns ready"}));
+        for path in SNAPSHOT_PATHS {
+            assert!(snapshot.get(path).is_some(), "no cached response for {path}");
+        }
+        snapshot.stamp();
+        snapshot.write_atomic(&dir.0).unwrap();
+
+        // The startup path: one synchronous read before the first frame.
+        let cached = Snapshot::read_sync(&dir.0).unwrap();
+        assert_eq!(cached.version, SNAPSHOT_VERSION);
+        assert!(!cached.saved_at.is_empty());
+        for (path, caption) in [
+            ("/api/today", "4 tasks due today"),
+            ("/api/subjects", "12 subjects"),
+            ("/api/workspace", "3 columns ready"),
+            ("/api/health", "ok"),
+        ] {
+            assert_eq!(detail(&cached, path), caption, "empty caption for {path}");
+        }
+    }
 }

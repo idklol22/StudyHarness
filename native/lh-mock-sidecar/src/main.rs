@@ -1,5 +1,7 @@
-//! Test/dev sidecar: answers `/api/health`, `/api/settings` and a streaming
-//! `/api/echo` over the same JSON-lines protocol as the real dispatcher.
+//! Test/dev sidecar: answers every `SNAPSHOT_PATHS` endpoint with
+//! representative JSON, plus a streaming `/api/echo`, over the same JSON-lines
+//! protocol as the real dispatcher. This lets the offline UI demonstrate the
+//! snapshot-first behaviour without any 404 refresh failures.
 //!
 //! Test hooks (env vars): `LH_MOCK_DELAY_MS` delays each response, and
 //! `LH_MOCK_EXIT_AFTER=N` exits after N requests so client restart can be
@@ -54,31 +56,35 @@ fn main() {
 }
 
 fn write_response(out: &mut impl Write, request: &Request) -> io::Result<()> {
-    match request.path.as_str() {
-        "/api/health" => write_line(out, &json!(Response {
-            id: request.id,
-            status: 200,
-            headers: [("content-type".to_string(), "application/json".to_string())].into_iter().collect(),
-            body: json!({"status": "ok", "version": 1}).to_string(),
+    let body = match request.path.as_str() {
+        "/api/health" => Some(json!({"status": "ok", "version": 1})),
+        "/api/settings" => Some(json!({
+            "version": 1,
+            "appearance": {"theme": "default", "style": "minimal", "reducedMotion": false}
         })),
-        "/api/settings" => write_line(out, &json!(Response {
-            id: request.id,
-            status: 200,
-            headers: [("content-type".to_string(), "application/json".to_string())].into_iter().collect(),
-            body: json!({
-                "version": 1,
-                "appearance": {"theme": "default", "style": "minimal", "reducedMotion": false}
-            })
-            .to_string(),
-        })),
-        "/api/echo" => write_stream(out, request),
-        _ => write_line(out, &json!(Response {
-            id: request.id,
-            status: 404,
-            headers: [("content-type".to_string(), "application/json".to_string())].into_iter().collect(),
-            body: json!({"error": "not_found"}).to_string(),
-        })),
+        // Keep the captions honest: `status` is what the shell shows.
+        "/api/today" => Some(json!({"status": "4 tasks due today", "version": 1, "tasks": []})),
+        "/api/subjects" => Some(json!({"status": "12 subjects", "version": 1, "subjects": []})),
+        "/api/workspace" => Some(json!({"status": "3 columns ready", "version": 1, "columns": []})),
+        "/api/echo" => return write_stream(out, request),
+        _ => None,
+    };
+    match body {
+        Some(body) => write_json(out, request.id, 200, body),
+        None => write_json(out, request.id, 404, json!({"error": "not_found"})),
     }
+}
+
+fn write_json(out: &mut impl Write, id: u64, status: u16, body: Value) -> io::Result<()> {
+    write_line(
+        out,
+        &json!(Response {
+            id,
+            status,
+            headers: [("content-type".to_string(), "application/json".to_string())].into_iter().collect(),
+            body: body.to_string(),
+        }),
+    )
 }
 
 fn write_stream(out: &mut impl Write, request: &Request) -> io::Result<()> {

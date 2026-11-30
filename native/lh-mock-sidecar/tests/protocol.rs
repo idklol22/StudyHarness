@@ -58,6 +58,22 @@ async fn restart_after_child_exits() {
 }
 
 #[tokio::test]
+async fn mock_answers_every_snapshot_path() {
+    // The offline UI refreshes all SNAPSHOT_PATHS; none may 404 or the
+    // snapshot-first behaviour cannot be demonstrated with the shipped mock.
+    let client = SidecarClient::spawn(config()).unwrap();
+    for path in lh_core::SNAPSHOT_PATHS {
+        let value = client.get_json::<Value>(path).await.unwrap_or_else(|error| panic!("{path}: {error}"));
+        assert!(value.is_object(), "{path} did not return representative JSON");
+        // `detail()` reads status → version → name for the page caption.
+        assert!(
+            ["status", "version", "name"].iter().any(|key| value.get(key).is_some()),
+            "{path} has no honest caption value"
+        );
+    }
+}
+
+#[tokio::test]
 async fn stream_decodes_bytes() {
     let client = SidecarClient::spawn(config()).unwrap();
     let stream = client.stream("/api/echo", json!({"text": "streamed bytes"}));

@@ -87,8 +87,15 @@ end line:
 | --- | --- |
 | `/api/health` | `200`, `{"status":"ok","version":1}` |
 | `/api/settings` | `200`, a settings record with `appearance.style = "minimal"` |
+| `/api/today` | `200`, `{"status":"4 tasks due today",...}` |
+| `/api/subjects` | `200`, `{"status":"12 subjects",...}` |
+| `/api/workspace` | `200`, `{"status":"3 columns ready",...}` |
 | `/api/echo` | streams the body's `text` field in 8-byte base64 chunks, then `end` |
 | anything else | `404`, `{"error":"not_found"}` |
+
+The first five rows are exactly `lh_core::SNAPSHOT_PATHS`, so an offline run
+refreshes the whole snapshot with no 404s and every page caption has real
+content on the first frame.
 
 Test hooks via environment variables: `LH_MOCK_DELAY_MS` delays every reply
 (timeout tests), `LH_MOCK_EXIT_AFTER=N` exits after N requests (restart tests).

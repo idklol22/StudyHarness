@@ -10,7 +10,7 @@ crate in this workspace — the web app is untouched.
 | --- | --- | --- |
 | `lh-core` | lib | Shared types (`Page`, `Look`, `Mode`); the JSON-lines wire structs (`Request`, `Response`, `Message`); the snapshot cache; the pure-Rust theme/motion token mirror. No UI or async dependencies. |
 | `lh-client` | lib | Async sidecar client: one supervisor task multiplexes requests by id, applies per-request timeouts, restarts the child, exposes `get_json`, `post_json` and `stream`. |
-| `lh-mock-sidecar` | bin | Test/dev sidecar speaking the same protocol (`/api/health`, `/api/settings`, `/api/echo`) so the UI and tests run without the backend. |
+| `lh-mock-sidecar` | bin | Test/dev sidecar speaking the same protocol: every `SNAPSHOT_PATHS` endpoint with representative JSON, plus `/api/echo`, so the UI and tests run without the backend. |
 | `lh-app` | bin | Slint shell, compiled with `slint-build` from `ui/*.slint`; owns the event loop and starts the Tokio runtime thread. |
 
 Pinned direct dependencies: Slint 1.19.1 (`backend-winit` + `renderer-femtovg`,
@@ -39,7 +39,16 @@ cached value in place (DECISIONS.md, "No loading states").
 ## Snapshot cache
 
 `<data-dir>/native/snapshot.json`, with `LH_DATA_DIR` as the same seam the
-Electron app uses (`config.ts`); unset, it resolves to `./data`. Shape:
+Electron app uses (`config.ts`). Unset, the default walks up from
+`std::env::current_exe()` to the checkout root (the directory with both
+`native/Cargo.toml` and `config.ts`) and uses `<repo>/data`. Because this
+workspace's shared target dir is outside the checkout, a second anchor at the
+compile-time source directory is consulted when the executable path has no
+markers. Packaged builds without either marker use `data` beside the
+executable. The previous
+`./data` depended on the current working directory, so a native app launched
+from elsewhere could not find the snapshot; `data_dir` now has unit tests for
+both resolution paths. Shape:
 
 ```json
 {"version":1,"savedAt":"2026-11-30T12:34:56Z","responses":{"/api/health":{...},"/api/settings":{...},"/api/today":{...},"/api/subjects":{...},"/api/workspace":{...}}}
@@ -57,9 +66,17 @@ cached value.
 `ui/theme.slint` exposes one global, `ThemeTokens`, with four combinations of
 Glass/Minimal × light/dark. Values mirror `app/globals.css` (`:root, .dark`)
 and `src/core/themes.ts` (`Default Light` through `themeVars`/`deriveTune`);
-the pure-Rust mirror and its tests live in `lh-core::theme`. Glass uses a
-72%-alpha card surface, Minimal is flat and opaque. Fonts are Inter with
-Slint's system-font fallback.
+the pure-Rust mirror and its tests live in `lh-core::theme`. A test in
+`lh-app/tests/theme_parity.rs` parses `ui/theme.slint` and compares every
+colour, duration, font and easing literal with the Rust mirror, so a restyle
+cannot silently update only one copy. Glass uses a 72%-alpha card surface,
+Minimal is flat and opaque. Fonts are Inter with Slint's system-font fallback.
+
+**Fidelity gap (documented, not fixed here):** Slint's femtovg renderer has no
+`backdrop-filter`, so Glass is only the translucent card fill. The web app's
+glass tile also applies `blur(14px) saturate(1.15)` in
+`app/globals.css:801-811`; matching that needs a shader or a composited
+underlay in a later phase.
 
 Motion: fast 120 ms, base 200 ms, slow 320 ms, standard easing
 `cubic-bezier(0.2, 0.8, 0.2, 1)` (the same curve as `globals.css`). The
@@ -72,12 +89,19 @@ every page stays instantiated in the tree.
 * Window: initial 1440×900 (set from Rust via `Window::set_size`), minimum
   640×600 (`min-width`/`min-height` in Slint — the compiler forbids declaring
   both a fixed and a minimum size on one `Window`).
-* Left rail: Today / Subjects / Workspace / Settings. Click or focus the rail
-  and use ↑/↓; Enter/Space accept. The animated indicator slides with the
-  `base` motion token. The rail takes focus on startup.
+* Left rail: Today / Subjects / Workspace / Settings. Every row is its own
+  `FocusScope`, so Tab reaches it and Enter/Space selects it; ↑/↓ move focus
+  and selection together. Each row owns an indicator rectangle that fades in
+  with the `base` motion token when selected — no font-metric-derived offsets.
+  The selected row takes focus on startup.
+* Settings is a real page with three keyboard-reachable toggles (Glass,
+  Dark mode, Reduced motion) wired to the public theme functions; hidden
+  pages disable their focus scopes so Tab cannot reach them.
 * `App` exposes `dark`, `glass`, `reduced-motion`, the four page captions and
   `snapshot-status` to Rust; `apply_snapshot` derives honest captions from
-  cached JSON (no placeholders).
+  cached JSON (strings are used raw, never JSON-quoted). The status line is
+  bottom-anchored (`parent.height - 44px`), so it stays visible at 1440×900
+  and at the 640×600 minimum; `lh-app/tests/layout.rs` guards that geometry.
 
 ## How later phases plug in
 
@@ -115,17 +139,23 @@ cargo +stable-x86_64-pc-windows-gnu build --release --manifest-path native/Cargo
 ```
 
 `LH_NATIVE_EXIT_AFTER_FIRST_FRAME=1` makes the release binary quit after its
-first event-loop tick; it is the measurement hook used below.
+first *rendered* frame (`RenderingState::AfterRendering`); it is the
+measurement hook used below. If a renderer does not support notifiers, the
+binary falls back to a timer and labels the metric `first-event-loop-tick`
+instead of claiming a frame was drawn.
 
 ## Measurements (2026-11-30, this machine)
 
-* **Release binary size** — `lh-app.exe`: 9,319,424 bytes (8.89 MiB);
+* **Release binary size** — `lh-app.exe`: 9,352,704 bytes (8.92 MiB);
   `lh-mock-sidecar.exe`: 396,800 bytes (0.38 MiB).
-* **Cold-start to first frame** — process launch to the first Slint event-loop
-  tick (reported as `lh-app: first-frame: N ms`), 20 consecutive release runs
-  against the mock sidecar: **median 380 ms**, range 115–2779 ms. The spread is
-  dominated by window creation on this shared desktop; the synchronous
-  snapshot read itself is a single small file read before `App::new()`.
+* **Cold start to first frame** — process launch to the first *rendered* frame
+  (the `AfterRendering` notifier, reported as `lh-app: first-frame: N ms`),
+  10 consecutive release runs against the mock sidecar launched from a
+  directory outside the checkout: **median 241 ms**, range 224–286 ms. The
+  previous 380 ms figure measured the first event-loop tick, before any frame
+  was drawn. Those runs also confirmed the snapshot is written to
+  `<repo>/data/native/snapshot.json` (not the launch directory) and contains
+  all five `SNAPSHOT_PATHS` with non-empty captions.
 
 ## Phase-1 assumptions (documented, not guessed at implementation time)
 
@@ -139,6 +169,9 @@ choices were made and are recorded here for the owner to overrule:
   request is retried on the replacement child (up to three attempts).
 * Sidecar discovery: `LH_SIDECAR` executable, defaulting to
   `lh-mock-sidecar`; optional `LH_SIDECAR_ARGS`.
-* Reduced motion collapses every duration to `0ms`, not a smaller duration.
+* Reduced motion collapses every duration to `0ms`, not a smaller duration;
+  it is driven by `/api/settings` on startup and can also be toggled on the
+  Settings page (the public theme functions are used by those controls).
 * Pages stay "empty but real": a title plus an honest caption derived from the
-  cached snapshot; no feature content and no loading indicators.
+  cached snapshot (Settings adds the three minimal theme toggles); no feature
+  content and no loading indicators.

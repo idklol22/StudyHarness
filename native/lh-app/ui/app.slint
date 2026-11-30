@@ -30,15 +30,56 @@ component PageFrame inherits Rectangle {
     }
 }
 
+// Each rail row owns its own indicator and its own focus scope. The bar fades
+// in on the selected row instead of being positioned from a hard-coded brand
+// Text height, so it stays aligned when fonts or sizes change.
 component RailItem inherits Rectangle {
     in property <string> label;
     in property <int> index;
     in property <bool> selected;
     callback choose(int);
+    callback focus-item(int);
 
     height: 44px;
+
+    fs := FocusScope {
+        width: 100%;
+        height: 100%;
+        key-pressed(event) => {
+            if (event.text == Key.UpArrow) {
+                root.focus-item(root.index > 0 ? root.index - 1 : root.index);
+                root.choose(root.index > 0 ? root.index - 1 : root.index);
+                return accept;
+            }
+            if (event.text == Key.DownArrow) {
+                root.focus-item(root.index < 3 ? root.index + 1 : root.index);
+                root.choose(root.index < 3 ? root.index + 1 : root.index);
+                return accept;
+            }
+            if (event.text == Key.Return || event.text == " ") {
+                root.choose(root.index);
+                return accept;
+            }
+            reject
+        }
+    }
     TouchArea {
-        clicked => { root.choose(root.index); }
+        width: 100%;
+        height: 100%;
+        clicked => { fs.focus(); root.choose(root.index); }
+    }
+    Rectangle {
+        x: 8px;
+        y: 6px;
+        width: 3px;
+        height: 32px;
+        border-radius: 2px;
+        background: ThemeTokens.ring;
+        opacity: root.selected ? 1 : 0;
+        animate opacity {
+            duration: ThemeTokens.base;
+            easing: cubic-bezier(0.2, 0.8, 0.2, 1);
+        }
     }
     Text {
         x: 20px;
@@ -47,6 +88,106 @@ component RailItem inherits Rectangle {
         font-family: ThemeTokens.font-family;
         font-size: 13px;
         color: root.selected ? ThemeTokens.foreground : ThemeTokens.muted-foreground;
+    }
+
+    public function grab-focus() { fs.focus(); }
+}
+
+// Minimal, keyboard-reachable controls that call the same public theme
+// functions the Rust side uses. Hidden pages are disabled so Tab cannot reach
+// them.
+component ToggleRow inherits Rectangle {
+    in property <string> label;
+    in property <bool> value;
+    in property <bool> active;
+    callback toggle();
+
+    height: 40px;
+    background: fs.has-focus ? ThemeTokens.selection : transparent;
+
+    fs := FocusScope {
+        width: 100%;
+        height: 100%;
+        enabled: root.active;
+        focus-on-tab-navigation: root.active;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.toggle();
+                return accept;
+            }
+            reject
+        }
+    }
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        enabled: root.active;
+        clicked => { fs.focus(); root.toggle(); }
+    }
+    Text {
+        x: 28px;
+        y: 11px;
+        text: root.label;
+        font-family: ThemeTokens.font-family;
+        font-size: 13px;
+        color: ThemeTokens.foreground;
+    }
+    Text {
+        x: parent.width - 80px;
+        y: 11px;
+        text: root.value ? "On" : "Off";
+        font-family: ThemeTokens.font-family;
+        font-size: 13px;
+        color: ThemeTokens.muted-foreground;
+    }
+}
+
+component SettingsFrame inherits Rectangle {
+    in property <string> detail;
+    in property <bool> active;
+    callback toggle-glass-requested();
+    callback toggle-dark-requested();
+    callback toggle-reduced-motion-requested();
+
+    background: ThemeTokens.background;
+    visible: active;
+
+    VerticalLayout {
+        padding: 28px;
+        spacing: 10px;
+        Text {
+            text: "Settings";
+            font-family: ThemeTokens.font-family;
+            font-size: 20px;
+            font-weight: 600;
+            color: ThemeTokens.foreground;
+        }
+        Text {
+            text: root.detail;
+            font-family: ThemeTokens.font-family;
+            font-size: 12px;
+            color: ThemeTokens.muted-foreground;
+            wrap: word-wrap;
+        }
+        Rectangle { height: 12px; }
+        ToggleRow {
+            label: "Glass";
+            value: ThemeTokens.glass;
+            active: root.active;
+            toggle => { root.toggle-glass-requested(); }
+        }
+        ToggleRow {
+            label: "Dark mode";
+            value: ThemeTokens.dark;
+            active: root.active;
+            toggle => { root.toggle-dark-requested(); }
+        }
+        ToggleRow {
+            label: "Reduced motion";
+            value: ThemeTokens.reduced-motion;
+            active: root.active;
+            toggle => { root.toggle-reduced-motion-requested(); }
+        }
     }
 }
 
@@ -73,7 +214,7 @@ export component App inherits Window {
     callback page-changed(int);
 
     public function focus-rail() {
-        rail-focus.focus();
+        root.focus-item(root.page);
     }
 
     public function toggle-dark() {
@@ -95,29 +236,17 @@ export component App inherits Window {
         }
     }
 
+    function focus-item(index: int) {
+        if (index == 0) { today-item.grab-focus(); }
+        else if (index == 1) { subjects-item.grab-focus(); }
+        else if (index == 2) { workspace-item.grab-focus(); }
+        else if (index == 3) { settings-item.grab-focus(); }
+    }
+
     HorizontalLayout {
         Rectangle {
             width: 208px;
             background: ThemeTokens.card;
-
-            rail-focus := FocusScope {
-                width: 100%;
-                height: 100%;
-                key-pressed(event) => {
-                    if (event.text == Key.UpArrow) {
-                        root.set-page(root.page > 0 ? root.page - 1 : 0);
-                        return accept;
-                    }
-                    if (event.text == Key.DownArrow) {
-                        root.set-page(root.page < 3 ? root.page + 1 : 3);
-                        return accept;
-                    }
-                    if (event.text == Key.Return || event.text == " ") {
-                        return accept;
-                    }
-                    reject
-                }
-            }
 
             VerticalLayout {
                 padding-top: 16px;
@@ -127,43 +256,33 @@ export component App inherits Window {
                     font-size: 11px;
                     color: ThemeTokens.text-faint;
                 }
-                RailItem {
+                today-item := RailItem {
                     label: "Today";
                     index: 0;
                     selected: root.page == 0;
                     choose(index) => { root.set-page(index); }
+                    focus-item(index) => { root.focus-item(index); }
                 }
-                RailItem {
+                subjects-item := RailItem {
                     label: "Subjects";
                     index: 1;
                     selected: root.page == 1;
                     choose(index) => { root.set-page(index); }
+                    focus-item(index) => { root.focus-item(index); }
                 }
-                RailItem {
+                workspace-item := RailItem {
                     label: "Workspace";
                     index: 2;
                     selected: root.page == 2;
                     choose(index) => { root.set-page(index); }
+                    focus-item(index) => { root.focus-item(index); }
                 }
-                RailItem {
+                settings-item := RailItem {
                     label: "Settings";
                     index: 3;
                     selected: root.page == 3;
                     choose(index) => { root.set-page(index); }
-                }
-            }
-
-            // Animated selection indicator: one rectangle slides between rows.
-            Rectangle {
-                x: 8px;
-                y: 16px + 28px + root.page * 44px + 6px;
-                width: 3px;
-                height: 32px;
-                border-radius: 2px;
-                background: ThemeTokens.ring;
-                animate y {
-                    duration: ThemeTokens.base;
-                    easing: cubic-bezier(0.2, 0.8, 0.2, 1);
+                    focus-item(index) => { root.focus-item(index); }
                 }
             }
 
@@ -192,14 +311,18 @@ export component App inherits Window {
                 detail: root.workspace-detail;
                 active: root.page == 2;
             }
-            PageFrame {
-                title: "Settings";
+            SettingsFrame {
                 detail: root.settings-detail;
                 active: root.page == 3;
+                toggle-glass-requested => { root.toggle-glass(); }
+                toggle-dark-requested => { root.toggle-dark(); }
+                toggle-reduced-motion-requested => { root.toggle-reduced-motion(); }
             }
+            // Anchored to the bottom edge so it stays visible at 1440×900 and
+            // at the 640×600 minimum (the old fixed y:840px was clipped).
             Text {
                 x: 28px;
-                y: 840px;
+                y: parent.height - 44px;
                 text: root.snapshot-status;
                 font-family: ThemeTokens.font-family;
                 font-size: 11px;
