@@ -63,10 +63,8 @@ pub const SNAPSHOT_PATHS: &[&str] = &[
     "/api/study/library",
     "/api/study/links",
     "/api/note-attachments",
-    // The T173 fixture note's virtual pages (`lib/note-text.ts` reads them
-    // with `?format=text`). Cached so the reader paints on the first frame.
-    "/api/study/pages/mat_md_guide/1?format=text",
-    "/api/study/pages/mat_md_guide/2?format=text",
+    // Note pages are fetched quietly for the selected material when a file
+    // opens; no fixture-specific page belongs in the startup cache.
 ];
 
 #[cfg(test)]

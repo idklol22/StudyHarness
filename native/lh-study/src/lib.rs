@@ -305,6 +305,10 @@ pub struct TopicRow {
     pub parent_id: Option<String>,
     pub chat_count: usize,
     pub reason: String,
+    /// The suggested summary (the web shows it under the ghost name).
+    pub summary: String,
+    /// Suggested idea names, also shown under the ghost row.
+    pub ideas: Vec<String>,
     pub link_chip: String,
     pub promoted_from: String,
     pub suggestion_id: Option<String>,
@@ -312,19 +316,44 @@ pub struct TopicRow {
     pub checked: Option<bool>,
 }
 
-/// 1-based topic depth, stopping at a missing parent, foreign parent or cycle.
-pub fn topic_depth(lib: &Library, topic_id: &str) -> usize {
-    let mut ids = HashSet::new();
-    let mut current = topic_id.to_string();
-    let mut depth = 1;
-    while depth <= MAX_TOPIC_DEPTH && ids.insert(current.clone()) {
-        let Some(topic) = topic_of(lib, &current) else { break };
-        let Some(parent) = topic.parent_id.as_ref() else { break };
-        let Some(next) = topic_of(lib, parent) else { break };
-        if next.subject_id != topic.subject_id {
-            break;
+/// A parentId is only honoured when the parent exists, belongs to the same
+/// subject and is not the topic itself or one of its descendants (a cycle).
+/// Otherwise the topic falls back to top level, like the web's
+/// `migrateTopicParents`.
+pub fn normalized_parent<'a>(lib: &'a Library, subject_id: &str, topic: &'a Topic) -> Option<&'a str> {
+    let raw = topic.parent_id.as_deref()?;
+    let parent = topic_of(lib, raw)?;
+    if parent.subject_id != subject_id || parent.id == topic.id {
+        return None;
+    }
+    let mut current = parent;
+    let mut seen = HashSet::new();
+    seen.insert(topic.id.clone());
+    loop {
+        if !seen.insert(current.id.clone()) {
+            return None;
         }
-        current = next.id.clone();
+        let Some(next_id) = current.parent_id.as_deref() else { break };
+        if next_id == topic.id {
+            return None;
+        }
+        let Some(next) = topic_of(lib, next_id) else { break };
+        current = next;
+    }
+    Some(raw)
+}
+
+/// 1-based topic depth through normalised parents, capped at three levels.
+pub fn topic_depth(lib: &Library, topic_id: &str) -> usize {
+    let Some(start) = topic_of(lib, topic_id) else { return 1 };
+    let subject_id = &start.subject_id;
+    let mut ids = HashSet::new();
+    let mut current = start;
+    let mut depth = 1;
+    while depth < MAX_TOPIC_DEPTH && ids.insert(current.id.clone()) {
+        let Some(parent_id) = normalized_parent(lib, subject_id, current) else { break };
+        let Some(parent) = topic_of(lib, parent_id) else { break };
+        current = parent;
         depth += 1;
     }
     depth.min(MAX_TOPIC_DEPTH)
@@ -339,13 +368,15 @@ pub fn ghost_parent(lib: &Library, subject_id: &str, parent_topic_id: Option<&st
     (topic.subject_id == subject_id && topic_depth(lib, raw) < MAX_TOPIC_DEPTH).then(|| topic.id.clone())
 }
 
-/// Depth-first rows for one subject: real topics in `order`/name order, each
-/// parent's ghost suggestions immediately after its real children.
+/// Depth-first rows for one subject: a topic is immediately followed by its
+/// own subtree before the next sibling (`A, A-child, B, B-child`). Each
+/// parent's ghost suggestions follow its real children. Orphaned/foreign
+/// parents fall back to top level, and depth is capped at three levels.
 pub fn topic_rows(lib: &Library, subject_id: &str) -> Vec<TopicRow> {
     let mut topics: Vec<&Topic> = lib.topics.iter().filter(|t| t.subject_id == subject_id).collect();
     topics.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.name.cmp(&b.name)).then_with(|| a.id.cmp(&b.id)));
 
-    let mut ghosts: Vec<(&Suggestion, &SuggestedTopic)> = Vec::new();
+    let mut ghosts: Vec<(&Suggestion, usize, &SuggestedTopic)> = Vec::new();
     let mut suggestions: Vec<&Suggestion> = lib
         .suggestions
         .iter()
@@ -353,8 +384,8 @@ pub fn topic_rows(lib: &Library, subject_id: &str) -> Vec<TopicRow> {
         .collect();
     suggestions.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
     for suggestion in suggestions {
-        for proposed in &suggestion.topics {
-            ghosts.push((suggestion, proposed));
+        for (index, proposed) in suggestion.topics.iter().enumerate() {
+            ghosts.push((suggestion, index, proposed));
         }
     }
 
@@ -367,7 +398,7 @@ fn walk(
     lib: &Library,
     subject_id: &str,
     topics: &[&Topic],
-    ghosts: &[(&Suggestion, &SuggestedTopic)],
+    ghosts: &[(&Suggestion, usize, &SuggestedTopic)],
     parent_id: Option<&str>,
     depth: usize,
     rows: &mut Vec<TopicRow>,
@@ -376,16 +407,16 @@ fn walk(
     let here = depth.min(MAX_TOPIC_DEPTH - 1);
     let children: Vec<&&Topic> = topics
         .iter()
-        .filter(|topic| topic.parent_id.as_deref().unwrap_or("") == parent_id.unwrap_or("") && seen.insert(topic.id.clone()))
+        .filter(|topic| {
+            normalized_parent(lib, subject_id, topic) == parent_id && seen.insert(topic.id.clone())
+        })
         .collect();
 
-    for topic in &children {
+    for topic in children.iter() {
         let promoted_from = topic
             .promoted_from
             .as_ref()
-            .and_then(|id| {
-                lib.idea_redirects.get(id).map(String::as_str).or(Some(id.as_str()))
-            })
+            .and_then(|id| lib.idea_redirects.get(id).map(String::as_str).or(Some(id.as_str())))
             .and_then(|id| {
                 topic_of(lib, id)
                     .map(|t| t.name.clone())
@@ -400,15 +431,20 @@ fn walk(
             parent_id: parent_id.map(str::to_string),
             chat_count: 0,
             reason: String::new(),
+            summary: String::new(),
+            ideas: Vec::new(),
             link_chip: link_chips(lib, &topic.id).first().cloned().unwrap_or_default(),
             promoted_from,
             suggestion_id: None,
             topic_id: Some(topic.id.clone()),
             checked: None,
         });
+        // Depth-first: the child's own subtree (and its ghosts) comes before
+        // the next sibling, never after every sibling has been emitted.
+        walk(lib, subject_id, topics, ghosts, Some(&topic.id), depth + 1, rows, seen);
     }
 
-    for (suggestion, proposed) in ghosts {
+    for (suggestion, index, proposed) in ghosts {
         let parent = ghost_parent(lib, subject_id, proposed.parent_topic_id.as_deref());
         if parent.as_deref() != parent_id {
             continue;
@@ -420,23 +456,23 @@ fn walk(
             proposed.summary.clone()
         };
         rows.push(TopicRow {
-            id: format!("{}:{}", suggestion.id, 0),
+            id: format!("{}:{}", suggestion.id, index),
             kind: RowKind::Ghost,
             name: proposed.name.clone(),
             depth: here,
             parent_id: parent_id.map(str::to_string),
             chat_count: 0,
             reason,
+            summary: proposed.summary.clone(),
+            ideas: proposed.ideas.iter().filter(|idea| !idea.name.trim().is_empty()).map(|idea| idea.name.clone()).collect(),
             link_chip: proposed.link_to.as_ref().and_then(|target| link_label(lib, target)).unwrap_or_default(),
             promoted_from: String::new(),
+            // The composite row id is only tree identity; actions use this
+            // bare suggestion id.
             suggestion_id: Some(suggestion.id.clone()),
             topic_id: proposed.topic_id.clone(),
             checked: None,
         });
-    }
-
-    for topic in children.iter().rev() {
-        walk(lib, subject_id, topics, ghosts, Some(&topic.id), depth + 1, rows, seen);
     }
 }
 
@@ -519,6 +555,40 @@ pub fn optimistic(library: &Library, action: &Action) -> Result<Optimistic, Stri
     Ok(Optimistic { previous: library.clone(), proposed })
 }
 
+fn pair_key(a: &Endpoint, b: &Endpoint) -> String {
+    let mut keys = [a.key(), b.key()];
+    keys.sort();
+    keys.join("|")
+}
+
+fn link_resolves(lib: &Library, target: &Endpoint) -> bool {
+    if target.kind == "topic" {
+        return topic_of(lib, &target.id).is_some();
+    }
+    lib.subjects.iter().any(|subject| {
+        subject.ideas.iter().any(|idea| idea.id == target.id)
+            || lib.topics.iter().filter(|topic| topic.subject_id == subject.id)
+                .any(|topic| topic.ideas.iter().any(|idea| idea.id == target.id))
+    })
+}
+
+fn is_note(material: &Material) -> bool {
+    material.kind.as_deref() == Some("text") && material.file_name.to_ascii_lowercase().ends_with(".md")
+}
+
+/// Union of two page ranges (the web keeps one stored copy with a page range
+/// per reference; reusing that reference merges the ranges).
+fn merge_pages(existing: Option<&Pages>, incoming: Option<&Pages>) -> Option<Pages> {
+    match (existing, incoming) {
+        (None, None) => None,
+        (Some(only), None) | (None, Some(only)) => Some(only.clone()),
+        (Some(a), Some(b)) => Some(Pages {
+            from: a.from.min(b.from),
+            to: a.to.max(b.to),
+        }),
+    }
+}
+
 fn accept(library: &Library, id: &str) -> Result<Library, String> {
     let suggestion = library.suggestions.iter().find(|s| s.id == id).cloned().ok_or("That suggestion is gone.")?;
     let source = material_of(library, &suggestion.material_id).cloned().ok_or("That file no longer exists.")?;
@@ -527,13 +597,17 @@ fn accept(library: &Library, id: &str) -> Result<Library, String> {
     next.suggestions.retain(|s| s.id != id);
 
     for (index, proposed) in suggestion.topics.iter().enumerate() {
-        let topic_id = if let Some(existing) = proposed.topic_id.as_ref().and_then(|id| topic_of(&next, id)) {
+        // A foreign proposed topic id is ignored: never file a file under a
+        // topic from another subject (the web's `topicOf(...)?.subjectId`).
+        let proposed_topic = proposed.topic_id.as_ref()
+            .and_then(|topic_id| topic_of(&next, topic_id))
+            .filter(|topic| topic.subject_id == subject_id);
+        let topic_id = if let Some(existing) = proposed_topic {
             existing.id.clone()
         } else {
             let parent_id = ghost_parent(&next, &subject_id, proposed.parent_topic_id.as_deref());
             let existing = next.topics.iter().find(|topic| {
-                topic.subject_id == subject_id
-                    && topic.parent_id == parent_id
+                normalized_parent(&next, &subject_id, topic) == parent_id.as_deref()
                     && topic.name.eq_ignore_ascii_case(&proposed.name)
             });
             if let Some(existing) = existing {
@@ -544,7 +618,7 @@ fn accept(library: &Library, id: &str) -> Result<Library, String> {
                     subject_id: subject_id.clone(),
                     name: proposed.name.clone(),
                     parent_id,
-                    order: next.topics.iter().map(|t| t.order).max().unwrap_or(-1) + 1,
+                    order: next.topics.iter().filter(|t| t.subject_id == subject_id).map(|t| t.order).max().unwrap_or(-1) + 1,
                     created_at: suggestion.created_at.clone(),
                     context: String::new(),
                     ideas: Vec::new(),
@@ -555,12 +629,9 @@ fn accept(library: &Library, id: &str) -> Result<Library, String> {
             }
         };
         if let Some(link_to) = &proposed.link_to {
-            let key = link_to.key();
-            let already = next.links.iter().any(|link| {
-                let pair = [link.a.key(), link.b.key()];
-                pair.contains(&key) && link.a.key() != link.b.key()
-            });
-            if !already && link_label(&next, link_to).is_some() {
+            let pair = pair_key(&Endpoint::topic(&topic_id), link_to);
+            let already = next.links.iter().any(|link| pair_key(&link.a, &link.b) == pair);
+            if !already && link_resolves(&next, link_to) {
                 next.links.push(StudyLink {
                     id: format!("link_{}_{}", suggestion.id, index),
                     a: Endpoint::topic(&topic_id),
@@ -569,19 +640,55 @@ fn accept(library: &Library, id: &str) -> Result<Library, String> {
                 });
             }
         }
+
         let pages = if suggestion.topics.len() == 1 { None } else { Some(proposed.pages.clone()) };
-        if index == 0 {
-            if let Some(material) = next.materials.iter_mut().find(|m| m.id == source.id) {
-                material.scope.topic_id = Some(topic_id.clone());
-                material.pages = pages;
-            }
+        let scope = Scope { subject_id: subject_id.clone(), topic_id: Some(topic_id.clone()) };
+        let sample = Material {
+            id: format!("{}_{}", source.id, index),
+            sha256: source.sha256.clone(),
+            file_name: source.file_name.clone(),
+            scope: scope.clone(),
+            ..Material::default()
+        };
+        // Notes are identified by name+scope, never by hash: a second topic
+        // references the note with a fresh id. Uploaded files dedupe on the
+        // exact sha+scope pair and share the single stored copy.
+        let existing_material = if is_note(&source) {
+            None
         } else {
-            let mut copy = source.clone();
-            copy.id = format!("{}_{}", source.id, index);
-            copy.scope.topic_id = Some(topic_id.clone());
-            copy.pages = pages;
+            next.materials.iter().find(|material| {
+                material.id != source.id
+                    && material.sha256 == source.sha256
+                    && material.scope.subject_id == scope.subject_id
+                    && material.scope.topic_id == scope.topic_id
+            }).cloned()
+        };
+        let material_id = if index == 0 {
+            if existing_material.is_some() {
+                next.materials.retain(|material| material.id != source.id);
+            }
+            if let Some(material) = next.materials.iter_mut().find(|m| m.id == source.id) {
+                material.scope = scope;
+                material.pages = merge_pages(material.pages.as_ref(), pages.as_ref());
+            }
+            existing_material.map(|material| {
+                if let Some(kept) = next.materials.iter_mut().find(|m| m.id == material.id) {
+                    kept.pages = merge_pages(kept.pages.as_ref(), pages.as_ref());
+                }
+                material.id
+            }).unwrap_or_else(|| source.id.clone())
+        } else if let Some(existing) = existing_material {
+            if let Some(kept) = next.materials.iter_mut().find(|m| m.id == existing.id) {
+                kept.pages = merge_pages(kept.pages.as_ref(), pages.as_ref());
+            }
+            existing.id
+        } else {
+            let mut copy = sample.clone();
+            copy.pages = pages.clone();
             next.materials.push(copy);
-        }
+            sample.id
+        };
+
         if let Some(topic) = next.topics.iter_mut().find(|t| t.id == topic_id) {
             for idea in &proposed.ideas {
                 if idea.name.trim().is_empty() {
@@ -592,7 +699,7 @@ fn accept(library: &Library, id: &str) -> Result<Library, String> {
                         id: format!("idea_{}_{}", topic_id, topic.ideas.len()),
                         name: idea.name.clone(),
                         summary: idea.summary.clone(),
-                        files: vec![IdeaFile { material_id: source.id.clone(), pages: idea.pages.clone() }],
+                        files: vec![IdeaFile { material_id: material_id.clone(), pages: idea.pages.clone() }],
                         chats: Vec::new(),
                     });
                 }
@@ -627,7 +734,7 @@ mod tests {
             ],
             "suggestions": [
                 {"id":"sug1","materialId":"m1","createdAt":"2026-01-01T00:00:00Z","topics":[
-                    {"name":"Osmosis","parentTopicId":"t2","pages":{"from":1,"to":2},"summary":"Water movement","ideas":[],"linkTo":{"kind":"topic","id":"t2"}}
+                    {"name":"Osmosis","parentTopicId":"t2","pages":{"from":1,"to":2},"summary":"Water movement","ideas":[{"name":"ATP","summary":"Energy currency","pages":"p. 2"}],"linkTo":{"kind":"topic","id":"t2"}}
                 ]},
                 {"id":"sug2","materialId":"m2","createdAt":"2026-01-01T00:00:00Z","topics":[
                     {"name":"Foreign ghost","pages":{"from":1,"to":1},"summary":"","ideas":[]}
@@ -717,6 +824,122 @@ mod tests {
         let next = apply_action(&lib, &Action::AcceptAll { subject_id: Some("s1".into()) }).unwrap();
         assert_eq!(next.suggestions.len(), 1);
         assert!(next.topics.iter().any(|t| t.name == "Osmosis"));
+    }
+
+    #[test]
+    fn depth_first_order_and_orphan_fallback() {
+        let mut lib = fixture();
+        for (id, name, parent, order) in [
+            ("t5", "Second root", None, 1),
+            ("t6", "Second child", Some("t5"), 0),
+            ("orphan", "Orphan", Some("missing"), 2),
+        ] {
+            lib.topics.push(Topic {
+                id: id.into(), name: name.into(), subject_id: "s1".into(),
+                parent_id: parent.map(str::to_string), order, ..Topic::default()
+            });
+        }
+        let rows = topic_rows(&lib, "s1");
+        let topic_ids: Vec<_> = rows.iter().filter(|row| row.kind == RowKind::Topic).map(|row| row.id.as_str()).collect();
+        let at = |id: &str| topic_ids.iter().position(|found| *found == id).unwrap();
+        assert!(at("t1") < at("t2") && at("t2") < at("t3"), "a child follows its parent: {topic_ids:?}");
+        assert!(at("t3") < at("t5") && at("t5") < at("t6"), "siblings are walked depth-first: {topic_ids:?}");
+        let orphan = rows.iter().find(|row| row.id == "orphan").unwrap();
+        assert_eq!(orphan.parent_id, None, "a stale parentId falls back to top level");
+        assert_eq!(orphan.depth, 0);
+    }
+
+    #[test]
+    fn ghost_rows_keep_a_bare_suggestion_id_for_actions() {
+        let rows = topic_rows(&fixture(), "s1");
+        let ghost = rows.iter().find(|row| row.name == "Osmosis").unwrap();
+        assert_eq!(ghost.id, "sug1:0", "the composite id is tree identity only");
+        assert_eq!(ghost.suggestion_id.as_deref(), Some("sug1"));
+        assert_eq!(ghost.summary, "Water movement");
+        assert_eq!(ghost.ideas, vec!["ATP"]);
+    }
+
+    #[test]
+    fn accept_creates_the_exact_link_pair_even_with_an_existing_neighbour_link() {
+        let lib = fixture();
+        let next = apply_action(&lib, &Action::Accept { id: "sug1".into() }).unwrap();
+        let pair = pair_key(&Endpoint::topic("topic_sug1_0"), &Endpoint::topic("t2"));
+        assert!(next.links.iter().any(|link| pair_key(&link.a, &link.b) == pair), "the accepted link is not blocked by t2 ↔ other: {:?}", next.links);
+    }
+
+    #[test]
+    fn accept_never_files_under_a_foreign_topic_and_owns_the_new_material() {
+        let mut lib = fixture();
+        lib.suggestions.push(Suggestion {
+            id: "sug_foreign".into(), material_id: "m1".into(), created_at: "2026-01-03T00:00:00Z".into(),
+            topics: vec![SuggestedTopic {
+                name: "Misfile me".into(), topic_id: Some("other".into()), parent_topic_id: None,
+                pages: Pages { from: 1, to: 1 }, summary: String::new(),
+                ideas: vec![SuggestedIdea { name: "An idea".into(), summary: String::new(), pages: Some("p. 1".into()) }],
+                link_to: None,
+            }],
+        });
+        let next = apply_action(&lib, &Action::Accept { id: "sug_foreign".into() }).unwrap();
+        let topic = next.topics.iter().find(|topic| topic.name == "Misfile me").unwrap();
+        assert_eq!(topic.subject_id, "s1", "a foreign proposed topicId cannot own the file");
+        assert_eq!(material_of(&next, "m1").unwrap().scope.topic_id.as_deref(), Some(topic.id.as_str()));
+        assert_eq!(topic.ideas[0].files[0].material_id, "m1", "ideas point at the material that was moved");
+    }
+
+    #[test]
+    fn two_topic_accept_keeps_distinct_material_ids_and_merges_ranges() {
+        let mut lib = fixture();
+        lib.suggestions.push(Suggestion {
+            id: "sug_two".into(), material_id: "m1".into(), created_at: "2026-01-04T00:00:00Z".into(),
+            topics: vec![
+                SuggestedTopic {
+                    name: "First half".into(), topic_id: None, parent_topic_id: None,
+                    pages: Pages { from: 1, to: 1 }, summary: String::new(),
+                    ideas: vec![SuggestedIdea { name: "One".into(), summary: String::new(), pages: None }], link_to: None,
+                },
+                SuggestedTopic {
+                    name: "Second half".into(), topic_id: None, parent_topic_id: None,
+                    pages: Pages { from: 2, to: 2 }, summary: String::new(),
+                    ideas: vec![SuggestedIdea { name: "Two".into(), summary: String::new(), pages: None }], link_to: None,
+                },
+            ],
+        });
+        let next = apply_action(&lib, &Action::Accept { id: "sug_two".into() }).unwrap();
+        let first = material_of(&next, "m1").unwrap();
+        let second = material_of(&next, "m1_1").expect("the second reference has its own id");
+        assert_eq!(first.pages.as_ref(), Some(&Pages { from: 1, to: 1 }));
+        assert_eq!(second.pages.as_ref(), Some(&Pages { from: 2, to: 2 }));
+        let second_topic = next.topics.iter().find(|topic| topic.name == "Second half").unwrap();
+        assert_eq!(second.scope.topic_id.as_deref(), Some(second_topic.id.as_str()));
+        assert!(second_topic.ideas.iter().all(|idea| idea.files.iter().all(|file| file.material_id == "m1_1")));
+    }
+
+    #[test]
+    fn accept_dedupes_an_uploaded_file_by_sha_and_scope() {
+        let mut lib = fixture();
+        for (id, topic) in [("m5", None), ("m6", Some("t1"))] {
+            lib.materials.push(Material {
+                id: id.into(), sha256: "same".into(), file_name: "upload.pdf".into(),
+                scope: Scope { subject_id: "s1".into(), topic_id: topic.map(str::to_string) },
+                ..Material::default()
+            });
+        }
+        lib.suggestions.push(Suggestion {
+            id: "sug_upload".into(), material_id: "m5".into(), created_at: "2026-01-05T00:00:00Z".into(),
+            topics: vec![
+                SuggestedTopic {
+                    name: "Already there".into(), topic_id: Some("t1".into()), parent_topic_id: None,
+                    pages: Pages { from: 2, to: 3 }, summary: String::new(), ideas: Vec::new(), link_to: None,
+                },
+                SuggestedTopic {
+                    name: "Another".into(), topic_id: None, parent_topic_id: None,
+                    pages: Pages { from: 4, to: 5 }, summary: String::new(), ideas: Vec::new(), link_to: None,
+                },
+            ],
+        });
+        let next = apply_action(&lib, &Action::Accept { id: "sug_upload".into() }).unwrap();
+        assert!(material_of(&next, "m5").is_none(), "the duplicate reference is dropped: {:?}", next.materials.iter().map(|m| (&m.id, &m.sha256, &m.scope)).collect::<Vec<_>>());
+        assert_eq!(material_of(&next, "m6").unwrap().pages.as_ref(), Some(&Pages { from: 2, to: 3 }));
     }
 
     #[test]

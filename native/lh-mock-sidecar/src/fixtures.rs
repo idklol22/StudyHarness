@@ -59,10 +59,23 @@ pub fn library() -> Value {
     })
 }
 
-/// Two virtual pages, joined with `\n` exactly like `lib/note-text.ts`.
-/// Deliberately exercises every block type the reader supports.
+/// A tiny valid 1×1 PNG streamed for `/api/study/note-image` requests.
+pub const NOTE_IMAGE_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+/// Virtual pages joined with `\n` exactly like `lib/note-text.ts`. The
+/// fixture note exercises every block type; any other Markdown material gets
+/// a small deterministic page so a non-fixture note is readable too.
 pub fn note_page(material_id: &str, page: usize) -> Option<Value> {
-    if material_id != NOTE_ID || page < 1 || page > 2 {
+    if page < 1 || page > 8 {
+        return None;
+    }
+    if material_id != NOTE_ID {
+        return Some(json!({
+            "version": 1,
+            "text": format!("# {material_id}\n\nPage {page} of a note that was not a fixture.\n")
+        }));
+    }
+    if page > 2 {
         return None;
     }
     let text = if page == 1 {
@@ -169,6 +182,8 @@ mod tests {
             assert!(text.contains(marker), "fixture Markdown is missing {marker}");
         }
         assert!(note_page(NOTE_ID, 3).is_none());
+        let other = note_page("some_other_note", 1).unwrap();
+        assert!(other["text"].as_str().unwrap().contains("some_other_note"), "any material can be read");
     }
 
     #[test]

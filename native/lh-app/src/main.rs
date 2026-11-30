@@ -22,16 +22,16 @@ fn main() -> Result<(), slint::PlatformError> {
     let snapshot = Snapshot::read_sync(&data_dir);
     let app = App::new()?;
     app.window().set_size(slint::LogicalSize::new(1440.0, 900.0));
-    if let Some(ref snapshot) = snapshot {
-        apply_snapshot(&app, snapshot);
+    if let Some(snapshot) = snapshot.clone() {
+        // One owner for the cold read, every refresh and POST reconciliation.
+        study::install_snapshot(snapshot);
     }
+    apply_snapshot(&app);
     study::wire(&app);
     app.invoke_focus_rail();
 
     // Background refresh on a Tokio runtime thread; the UI thread never blocks.
     let weak = app.as_weak();
-    let refresh_dir = data_dir.clone();
-    let initial = snapshot.unwrap_or_default();
     std::thread::spawn(move || {
         let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
             Ok(runtime) => runtime,
@@ -53,23 +53,18 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
             };
             study::install_client(client.clone(), tokio::runtime::Handle::current());
-            let mut snapshot = initial;
             for path in SNAPSHOT_PATHS {
                 match client.get_json::<Value>(path).await {
-                    Ok(value) => snapshot.set(*path, value),
+                    Ok(value) => study::refresh_snapshot(path, &value),
                     Err(error) => eprintln!("lh-app: refresh {path} failed: {error}"),
                 }
             }
-            snapshot.version = SNAPSHOT_VERSION;
-            snapshot.stamp();
-            if let Err(error) = snapshot.write_atomic(&refresh_dir) {
-                eprintln!("lh-app: cannot write snapshot: {error}");
-            }
+            study::update_snapshot(|snapshot| snapshot.version = SNAPSHOT_VERSION);
+            study::commit_snapshot();
             let weak_for_ui = weak.clone();
-            let snapshot_for_ui = snapshot.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(app) = weak_for_ui.upgrade() {
-                    apply_snapshot(&app, &snapshot_for_ui);
+                    apply_snapshot(&app);
                 }
             });
             // Keep the supervisor (and the sidecar) alive for later phases.
@@ -124,12 +119,14 @@ fn sidecar_args() -> Vec<String> {
         .collect()
 }
 
-fn apply_snapshot(app: &App, snapshot: &Snapshot) {
+fn apply_snapshot(app: &App) {
+    let snapshot = study::snapshot();
+    let snapshot = &snapshot;
     app.set_today_detail(detail(snapshot, "/api/today").into());
     app.set_subjects_detail(detail(snapshot, "/api/subjects").into());
     app.set_workspace_detail(detail(snapshot, "/api/workspace").into());
     app.set_settings_detail(detail(snapshot, "/api/settings").into());
-    study::apply_snapshot(app, snapshot);
+    study::apply_snapshot(app);
     app.set_snapshot_status(
         if snapshot.saved_at.is_empty() {
             String::new()
@@ -229,8 +226,7 @@ mod tests {
         snapshot.set("/api/study/library", json!({"version": 1, "subjects": [], "topics": [], "materials": []}));
         snapshot.set("/api/study/links", json!({"version": 1, "links": []}));
         snapshot.set("/api/note-attachments", json!({"version": 1, "attachments": []}));
-        snapshot.set("/api/study/pages/mat_md_guide/1?format=text", json!({"version": 1, "text": "# Guide"}));
-        snapshot.set("/api/study/pages/mat_md_guide/2?format=text", json!({"version": 1, "text": "More"}));
+        assert!(!SNAPSHOT_PATHS.iter().any(|path| path.contains("mat_md_guide")), "note pages are fetched per material");
         for path in SNAPSHOT_PATHS {
             assert!(snapshot.get(path).is_some(), "no cached response for {path}");
         }

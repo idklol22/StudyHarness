@@ -14,15 +14,20 @@ export struct SubjectTile {
 }
 
 export struct TopicRowUi {
+    // Tree identity (e.g. "sug:0"). Actions use suggestion-id instead.
     id: string,
+    suggestion-id: string,
     name: string,
     depth: int,
     kind: string,
     reason: string,
+    summary: string,
+    ideas: string,
     link: string,
     promoted: string,
     expanded: bool,
     has-children: bool,
+    index: int,
 }
 
 export struct FileRowUi {
@@ -34,6 +39,20 @@ export struct FileRowUi {
 
 export struct LinkChipUi {
     label: string,
+    target: string,
+}
+
+// One inline Markdown span. A mixed paragraph is a list of these, so bold,
+// italic, code and links keep their own styling and hit area.
+export struct SpanUi {
+    // Index of the MdRunUi this inline span belongs to. Slint structs are
+    // value types, so the reader joins a flat inline model by this index.
+    run: int,
+    text: string,
+    bold: bool,
+    italic: bool,
+    code: bool,
+    href: string,
 }
 
 export struct MdRunUi {
@@ -55,6 +74,7 @@ export global StudyState {
     in-out property <[FileRowUi]> files;
     in-out property <[LinkChipUi]> link-chips;
     in-out property <[MdRunUi]> md-runs;
+    in-out property <[SpanUi]> inline-spans;
     in-out property <string> title: "";
     in-out property <string> subject-meta: "";
     in-out property <string> file-meta: "";
@@ -63,9 +83,12 @@ export global StudyState {
     in-out property <string> message: "";
     in-out property <bool> in-subject: false;
     in-out property <bool> in-reader: false;
-    in-out property <bool> ghosts-visible: false;
+    in-out property <bool> ghosts-visible: true;
     in-out property <bool> busy: false;
     in-out property <length> reader-height: 0px;
+    // Two-way with the reader's Flickable; reset to 0 when a file opens.
+    in-out property <length> reader-viewport-y: 0px;
+    in-out property <int> focused-row: 0;
 }
 
 export global StudyActions {
@@ -78,48 +101,89 @@ export global StudyActions {
     callback accept-all();
     callback dismiss-all();
     callback toggle-ghosts();
+    callback open-link(string);
+    callback focus-row(int);
+    callback toggle-focused-row();
 }
+
+// ── Shared controls ──────────────────────────────────────────────────────────
 
 component SmallButton inherits Rectangle {
     in property <string> label;
     in property <bool> enabled: true;
+    in property <bool> page-active: true;
     callback clicked();
     height: 26px;
-    width: 112px;
+    min-width: 96px;
+    preferred-width: 112px;
     border-radius: 6px;
     border-width: 1px;
     border-color: ThemeTokens.border;
     background: ta.has-hover && root.enabled ? ThemeTokens.accent : transparent;
     opacity: root.enabled ? 1 : 0.5;
-    HorizontalLayout { padding-left: 10px; padding-right: 10px; Text { text: root.label; font-family: ThemeTokens.font-family; font-size: 11px; color: ThemeTokens.muted-foreground; vertical-alignment: center; } }
+    HorizontalLayout {
+        padding-left: 8px; padding-right: 8px; spacing: 4px;
+        Text { text: root.label; font-family: ThemeTokens.font-family; font-size: 11px; color: ThemeTokens.muted-foreground; vertical-alignment: center; overflow: elide; }
+    }
+    fs := FocusScope {
+        width: 100%; height: 100%;
+        enabled: root.page-active && root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                if (root.enabled) { root.clicked(); }
+                return accept;
+            }
+            reject
+        }
+    }
     ta := TouchArea {
         width: 100%; height: 100%;
-        enabled: root.enabled;
+        enabled: root.enabled && root.page-active;
         clicked => { root.clicked(); }
     }
 }
 
 component Chip inherits Rectangle {
     in property <string> label;
+    in property <string> target: "";
+    in property <bool> page-active: true;
     height: 21px;
-    width: 190px;
+    min-width: 80px;
+    max-width: 190px;
     border-radius: 10px;
     border-width: 1px;
     border-color: ThemeTokens.border;
-    background: ThemeTokens.card;
+    background: ta.has-hover && root.target != "" ? ThemeTokens.selection : ThemeTokens.card;
     HorizontalLayout { padding-left: 9px; padding-right: 9px; Text { text: root.label; font-family: ThemeTokens.font-family; font-size: 10px; color: ThemeTokens.muted-foreground; vertical-alignment: center; overflow: elide; } }
+    fs := FocusScope {
+        width: 100%; height: 100%;
+        enabled: root.page-active && root.target != "";
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                if (root.target != "") { StudyActions.open-link(root.target); }
+                return accept;
+            }
+            reject
+        }
+    }
+    ta := TouchArea {
+        width: 100%; height: 100%;
+        enabled: root.page-active;
+        clicked => { if (root.target != "") { StudyActions.open-link(root.target); } }
+    }
 }
 
 // ── Subjects list: a 2D grid for now (the 3D graph comes in a later lane) ────
 
 component SubjectCard inherits Rectangle {
     in property <SubjectTile> tile;
+    in property <bool> page-active: true;
     height: 108px;
     width: 262px;
     border-radius: 12px;
     border-width: 1px;
-    border-color: ThemeTokens.border;
-    background: ta.has-hover ? ThemeTokens.accent : ThemeTokens.card;
+    border-color: fs.has-focus ? ThemeTokens.ring : ThemeTokens.border;
+    background: ta.has-hover || fs.has-focus ? ThemeTokens.accent : ThemeTokens.card;
     HorizontalLayout {
         padding: 16px;
         spacing: 10px;
@@ -154,8 +218,20 @@ component SubjectCard inherits Rectangle {
             }
         }
     }
+    fs := FocusScope {
+        width: 100%; height: 100%;
+        enabled: root.page-active;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                StudyActions.open-subject(root.tile.id);
+                return accept;
+            }
+            reject
+        }
+    }
     ta := TouchArea {
         width: 100%; height: 100%;
+        enabled: root.page-active;
         clicked => { StudyActions.open-subject(root.tile.id); }
     }
 }
@@ -181,15 +257,23 @@ export component SubjectsList inherits Rectangle {
             color: ThemeTokens.muted-foreground;
         }
         Flickable {
-            content-height: Math.max(root.height - 110px, 24px + Math.ceil(StudyState.subjects.length / 4.0) * 124px);
+            // The card row wraps by available width, not by a hard-coded four
+            // columns; at 640px only one 262px card fits per row.
+            content-height: Math.max(root.height - 110px, 24px + root.row-count() * 124px);
             FlexboxLayout {
                 padding: 6px;
                 spacing: 12px;
-                for tile in StudyState.subjects : SubjectCard { tile: tile; }
+                for tile in StudyState.subjects : SubjectCard { tile: tile; page-active: root.active; }
             }
         }
     }
 
+    function columns() -> int {
+        Math.max(1, Math.floor((root.width - 60px) / 274px))
+    }
+    function row-count() -> float {
+        Math.ceil(StudyState.subjects.length / root.columns())
+    }
     function empty-copy() -> string {
         StudyState.subjects.length == 0 ? "No subjects yet. They appear here as soon as the library has any." : "Click a subject to open its page."
     }
@@ -199,60 +283,114 @@ export component SubjectsList inherits Rectangle {
 
 component GhostRow inherits Rectangle {
     in property <TopicRowUi> entry;
-    height: 34px;
+    in property <bool> page-active: true;
+    height: root.entry.summary != "" || root.entry.ideas != "" ? 48px : 34px;
     border-radius: 7px;
     border-width: 1px;
-    
     border-color: ThemeTokens.border;
-    background: ta.has-hover ? ThemeTokens.selection : transparent;
-    ta := TouchArea { width: 100%; height: 100%; }
+    background: ta.has-hover || fs.has-focus ? ThemeTokens.selection : transparent;
+    ta := TouchArea { width: 100%; height: 100%; enabled: root.page-active; }
     HorizontalLayout {
         padding-left: 10px + root.entry.depth * 18px;
         padding-right: 8px;
         spacing: 6px;
         Text { text: "◌"; font-size: 13px; color: ThemeTokens.warning; vertical-alignment: center; }
-        Text {
-            text: root.entry.name;
-            font-family: ThemeTokens.font-family;
-            font-size: 13px;
-            color: ThemeTokens.muted-foreground;
-            vertical-alignment: center;
-            overflow: elide;
+        VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 1px;
+            Text {
+                text: root.entry.name;
+                font-family: ThemeTokens.font-family;
+                font-size: 13px;
+                color: ThemeTokens.muted-foreground;
+                overflow: elide;
+            }
+            if root.entry.summary != "" || root.entry.ideas != "" : Text {
+                text: root.entry.summary != "" ? root.entry.summary : root.entry.ideas;
+                font-family: ThemeTokens.font-family;
+                font-size: 10px;
+                color: ThemeTokens.text-faint;
+                overflow: elide;
+            }
         }
-        if root.entry.link != "" : Chip { label: root.entry.link; }
+        if root.entry.link != "" : Chip { label: root.entry.link; page-active: root.page-active; }
         Rectangle { horizontal-stretch: 1; }
         Rectangle {
             width: 20px; height: 20px; border-radius: 4px;
-            opacity: ta.has-hover ? 1 : 0.35;
-            background: accept.has-hover ? ThemeTokens.accent : transparent;
+            // The web hides these until hover/focus; 0.35 idle was too faint.
+            opacity: ta.has-hover || fs.has-focus || accept-fs.has-focus || dismiss-fs.has-focus ? 1 : 0;
+            background: accept-ta.has-hover || accept-fs.has-focus ? ThemeTokens.accent : transparent;
             Text { text: "✓"; font-family: ThemeTokens.font-family; font-size: 13px; color: ThemeTokens.success; }
-            accept := TouchArea {
+            accept-fs := FocusScope {
                 width: 100%; height: 100%;
-                enabled: !StudyState.busy;
-                clicked => { StudyActions.accept-suggestion(root.entry.id); }
+                enabled: root.page-active && !StudyState.busy && (ta.has-hover || fs.has-focus);
+                key-pressed(event) => {
+                    if (event.text == Key.Return || event.text == " ") {
+                        StudyActions.accept-suggestion(root.entry.suggestion-id);
+                        return accept;
+                    }
+                    reject
+                }
+            }
+            accept-ta := TouchArea {
+                width: 100%; height: 100%;
+                enabled: root.page-active && !StudyState.busy;
+                clicked => { StudyActions.accept-suggestion(root.entry.suggestion-id); }
             }
         }
         Rectangle {
             width: 20px; height: 20px; border-radius: 4px;
-            opacity: ta.has-hover ? 1 : 0.35;
-            background: dismiss.has-hover ? ThemeTokens.accent : transparent;
+            opacity: ta.has-hover || fs.has-focus || accept-fs.has-focus || dismiss-fs.has-focus ? 1 : 0;
+            background: dismiss-ta.has-hover || dismiss-fs.has-focus ? ThemeTokens.accent : transparent;
             Text { text: "✕"; font-family: ThemeTokens.font-family; font-size: 13px; color: ThemeTokens.error; }
-            dismiss := TouchArea {
+            dismiss-fs := FocusScope {
                 width: 100%; height: 100%;
-                enabled: !StudyState.busy;
-                clicked => { StudyActions.dismiss-suggestion(root.entry.id); }
+                enabled: root.page-active && !StudyState.busy && (ta.has-hover || fs.has-focus);
+                key-pressed(event) => {
+                    if (event.text == Key.Return || event.text == " ") {
+                        StudyActions.dismiss-suggestion(root.entry.suggestion-id);
+                        return accept;
+                    }
+                    reject
+                }
             }
+            dismiss-ta := TouchArea {
+                width: 100%; height: 100%;
+                enabled: root.page-active && !StudyState.busy;
+                clicked => { StudyActions.dismiss-suggestion(root.entry.suggestion-id); }
+            }
+        }
+    }
+    fs := FocusScope {
+        width: 100%; height: 100%;
+        enabled: root.page-active;
+        key-pressed(event) => {
+            if (event.text == Key.Return) {
+                StudyActions.accept-suggestion(root.entry.suggestion-id);
+                return accept;
+            }
+            if (event.text == Key.Delete) {
+                StudyActions.dismiss-suggestion(root.entry.suggestion-id);
+                return accept;
+            }
+            if (event.text == Key.UpArrow) { StudyActions.focus-row(root.entry.index - 1); return accept; }
+            if (event.text == Key.DownArrow) { StudyActions.focus-row(root.entry.index + 1); return accept; }
+            reject
         }
     }
 }
 
 component TopicLine inherits Rectangle {
     in property <TopicRowUi> entry;
+    in property <bool> page-active: true;
     height: 32px;
     border-radius: 6px;
-    background: ta.has-hover ? ThemeTokens.selection : transparent;
+    border-color: fs.has-focus ? ThemeTokens.ring : transparent;
+    border-width: fs.has-focus ? 1px : 0;
+    background: ta.has-hover || fs.has-focus || StudyState.focused-row == root.entry.index ? ThemeTokens.selection : transparent;
     ta := TouchArea {
         width: 100%; height: 100%;
+        enabled: root.page-active;
         clicked => {
             if (root.entry.has-children) { StudyActions.toggle-topic(root.entry.id); }
         }
@@ -276,17 +414,33 @@ component TopicLine inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
         }
-        if root.entry.promoted != "" : Chip { label: "promoted from " + root.entry.promoted; }
-        if root.entry.link != "" : Chip { label: root.entry.link; }
+        if root.entry.promoted != "" : Chip { label: "promoted from " + root.entry.promoted; page-active: root.page-active; }
+        if root.entry.link != "" : Chip { label: root.entry.link; page-active: root.page-active; }
         Rectangle { horizontal-stretch: 1; }
+    }
+    fs := FocusScope {
+        width: 100%; height: 100%;
+        enabled: root.page-active;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                if (root.entry.has-children) { StudyActions.toggle-topic(root.entry.id); }
+                return accept;
+            }
+            if (event.text == Key.UpArrow) { StudyActions.focus-row(root.entry.index - 1); return accept; }
+            if (event.text == Key.DownArrow) { StudyActions.focus-row(root.entry.index + 1); return accept; }
+            reject
+        }
     }
 }
 
 component TopicTree inherits Rectangle {
+    in property <bool> page-active: true;
     VerticalLayout {
         padding-right: 10px;
         spacing: 6px;
-        HorizontalLayout {
+        // FlexboxLayout wraps instead of clipping "Dismiss all" at 640px.
+        FlexboxLayout {
+            flex-wrap: wrap;
             spacing: 6px;
             Text {
                 text: "Topics";
@@ -296,30 +450,32 @@ component TopicTree inherits Rectangle {
                 color: ThemeTokens.muted-foreground;
                 vertical-alignment: center;
             }
-            Rectangle { horizontal-stretch: 1; }
             if StudyState.suggestions-label != "" : SmallButton {
                 label: StudyState.suggestions-label;
+                page-active: root.page-active;
                 clicked => { StudyActions.toggle-ghosts(); }
             }
             if StudyState.ghosts-visible && StudyState.suggestions-label != "" : SmallButton {
                 label: "Add all";
                 enabled: !StudyState.busy;
+                page-active: root.page-active;
                 clicked => { StudyActions.accept-all(); }
             }
             if StudyState.ghosts-visible && StudyState.suggestions-label != "" : SmallButton {
                 label: "Dismiss all";
                 enabled: !StudyState.busy;
+                page-active: root.page-active;
                 clicked => { StudyActions.dismiss-all(); }
             }
         }
         Flickable {
-            content-height: Math.max(root.height - 34px, 30px + StudyState.topic-rows.length * 34px);
+            content-height: Math.max(root.height - 80px, 30px + StudyState.topic-rows.length * 38px);
             VerticalLayout {
                 spacing: 3px;
                 alignment: start;
                 for row in StudyState.topic-rows : Rectangle {
-                    if row.kind == "ghost" : GhostRow { entry: row; }
-                    if row.kind != "ghost" : TopicLine { entry: row; }
+                    if row.kind == "ghost" : GhostRow { entry: row; page-active: root.page-active; }
+                    if row.kind != "ghost" : TopicLine { entry: row; page-active: root.page-active; }
                 }
             }
         }
@@ -330,21 +486,22 @@ component TopicTree inherits Rectangle {
             font-weight: 600;
             color: ThemeTokens.muted-foreground;
         }
-        HorizontalLayout {
+        FlexboxLayout {
+            flex-wrap: wrap;
             spacing: 6px;
-            for chip in StudyState.link-chips : Chip { label: chip.label; }
+            for chip in StudyState.link-chips : Chip { label: chip.label; target: chip.target; page-active: root.page-active; }
         }
     }
 }
 
 component FileLine inherits Rectangle {
     in property <FileRowUi> file;
+    in property <bool> page-active: true;
     height: 46px;
-    
-    
-    background: ta.has-hover ? ThemeTokens.selection : transparent;
+    background: ta.has-hover || fs.has-focus ? ThemeTokens.selection : transparent;
     ta := TouchArea {
         width: 100%; height: 100%;
+        enabled: root.page-active;
         clicked => { StudyActions.open-file(root.file.id); }
     }
     HorizontalLayout {
@@ -377,9 +534,22 @@ component FileLine inherits Rectangle {
             }
         }
     }
+    fs := FocusScope {
+        width: 100%; height: 100%;
+        enabled: root.page-active;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                StudyActions.open-file(root.file.id);
+                return accept;
+            }
+            reject
+        }
+    }
 }
 
 component FilesPanel inherits Rectangle {
+    in property <bool> page-active: true;
+    min-width: 240px;
     border-radius: 10px;
     border-width: 1px;
     border-color: ThemeTokens.border;
@@ -407,7 +577,7 @@ component FilesPanel inherits Rectangle {
             content-height: Math.max(root.height - 60px, 10px + StudyState.files.length * 47px);
             VerticalLayout {
                 alignment: start;
-                for file in StudyState.files : FileLine { file: file; }
+                for file in StudyState.files : FileLine { file: file; page-active: root.page-active; }
             }
         }
     }
@@ -418,11 +588,13 @@ export component SubjectPage inherits Rectangle {
     visible: root.active;
     background: ThemeTokens.background;
     VerticalLayout {
+        x: 0px; y: 0px;
         padding: 20px;
         spacing: 12px;
-        HorizontalLayout {
+        FlexboxLayout {
+            flex-wrap: wrap;
             spacing: 10px;
-            SmallButton { label: "← Subjects"; clicked => { StudyActions.back(); } }
+            SmallButton { label: "← Subjects"; page-active: root.active; clicked => { StudyActions.back(); } }
             Text {
                 text: StudyState.title;
                 font-family: ThemeTokens.font-family;
@@ -431,7 +603,7 @@ export component SubjectPage inherits Rectangle {
                 color: ThemeTokens.foreground;
                 overflow: elide;
             }
-            Rectangle { horizontal-stretch: 1; }
+            Rectangle { horizontal-stretch: 1; min-width: 8px; }
             Text {
                 text: StudyState.subject-meta;
                 font-family: ThemeTokens.font-family;
@@ -445,17 +617,32 @@ export component SubjectPage inherits Rectangle {
             font-size: 11px;
             color: ThemeTokens.warning;
         }
-        HorizontalLayout {
+        // At narrow widths the panels stack (the web does the same at
+        // max-lg); at design width the topic column keeps a preferred width.
+        if root.width >= 900px : HorizontalLayout {
             spacing: 14px;
             Rectangle {
-                width: 360px;
+                min-width: 300px;
+                preferred-width: 380px;
                 border-radius: 10px;
                 border-width: 1px;
                 border-color: ThemeTokens.border;
                 background: ThemeTokens.card;
-                TopicTree { }
+                TopicTree { page-active: root.active; }
             }
-            FilesPanel { }
+            FilesPanel { page-active: root.active; }
+        }
+        if root.width < 900px : VerticalLayout {
+            spacing: 12px;
+            Rectangle {
+                min-height: 240px;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: ThemeTokens.border;
+                background: ThemeTokens.card;
+                TopicTree { page-active: root.active; }
+            }
+            FilesPanel { page-active: root.active; min-height: 200px; }
         }
     }
 }
@@ -463,17 +650,30 @@ export component SubjectPage inherits Rectangle {
 // ── Markdown reader ───────────────────────────────────────────────────────────
 
 component EditButton inherits Rectangle {
+    in property <bool> page-active: true;
     width: 60px; height: 26px;
     border-radius: 6px;
     border-width: 1px;
     border-color: ThemeTokens.border;
     background: ThemeTokens.raised;
+    opacity: 0.6;
     Text { text: "Edit"; font-family: ThemeTokens.font-family; font-size: 11px; color: ThemeTokens.text-faint; }
-    hover-area := TouchArea { width: 100%; height: 100%; }
-    // Slint has no native tooltip: show one on hover. Editing is a later lane.
-    if hover-area.has-hover : Rectangle {
-        y: 30px; x: -70px;
-        width: 200px; height: 24px;
+    hover-area := TouchArea { width: 100%; height: 100%; enabled: root.page-active; }
+    fs := FocusScope {
+        width: 100%; height: 100%;
+        enabled: root.page-active;
+        accessible-role: button;
+        accessible-label: "Edit (disabled): editing comes in a later lane";
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { return accept; }
+            reject
+        }
+    }
+    // Slint has no native tooltip: show one on hover or keyboard focus,
+    // positioned inside the window instead of off its right edge.
+    if hover-area.has-hover || fs.has-focus : Rectangle {
+        x: root.width - 160px; y: 30px;
+        width: 160px; height: 24px;
         border-radius: 5px;
         background: ThemeTokens.card;
         border-width: 1px;
@@ -483,6 +683,8 @@ component EditButton inherits Rectangle {
             font-family: ThemeTokens.font-family;
             font-size: 10px;
             color: ThemeTokens.muted-foreground;
+            horizontal-alignment: center;
+            vertical-alignment: center;
         }
     }
 }
@@ -494,9 +696,10 @@ export component MarkdownReader inherits Rectangle {
     VerticalLayout {
         padding: 20px;
         spacing: 10px;
-        HorizontalLayout {
+        FlexboxLayout {
+            flex-wrap: wrap;
             spacing: 10px;
-            SmallButton { label: "← Subject"; clicked => { StudyActions.back(); } }
+            SmallButton { label: "← Subject"; page-active: root.active; clicked => { StudyActions.back(); } }
             Text {
                 text: StudyState.reader-title;
                 font-family: ThemeTokens.font-family;
@@ -505,33 +708,79 @@ export component MarkdownReader inherits Rectangle {
                 color: ThemeTokens.foreground;
                 overflow: elide;
             }
-            Rectangle { horizontal-stretch: 1; }
-            EditButton { }
+            Rectangle { horizontal-stretch: 1; min-width: 8px; }
+            EditButton { page-active: root.active; }
         }
         Flickable {
-            content-height: Math.max(root.height - 66px, StudyState.reader-height);
-            VerticalLayout {
+            // Two-way binding lets Rust reset the offset on file change and
+            // lets the user scroll normally.
+            content-y: StudyState.reader-viewport-y;
+            animate content-y {
+                duration: ThemeTokens.base;
+                easing: cubic-bezier(0.2, 0.8, 0.2, 1);
+            }
+            // Height comes from the laid-out content: wrapped text and 130px
+            // image rows are taller than a flat per-run estimate.
+            content-height: Math.max(root.height - 66px, reader-content.preferred-height + 40px);
+            reader-content := VerticalLayout {
+                width: root.width;
                 padding: 20px;
                 spacing: 8px;
                 alignment: start;
-                for run in StudyState.md-runs : Rectangle {
+                for run[i] in StudyState.md-runs : Rectangle {
                     VerticalLayout {
-                        if run.kind == "heading" : Text {
-                            text: run.text;
-                            font-family: ThemeTokens.font-family;
-                            font-size: run.level <= 1 ? 22px : run.level == 2 ? 18px : 15px;
-                            font-weight: 600;
-                            color: ThemeTokens.foreground;
-                            wrap: word-wrap;
+                        spacing: 2px;
+                        if run.kind == "heading" : FlexboxLayout {
+                            flex-wrap: wrap;
+                            spacing: 0px;
+                            for span in StudyState.inline-spans : Rectangle {
+                                if span.run == i : Rectangle {
+                                    Text {
+                                        text: span.text;
+                                        font-family: span.code ? "Consolas" : ThemeTokens.font-family;
+                                        font-size: run.level <= 1 ? 22px : run.level == 2 ? 18px : 15px;
+                                        font-weight: span.bold ? 700 : 600;
+                                        font-italic: span.italic;
+                                        color: span.href != "" ? ThemeTokens.ring : ThemeTokens.foreground;
+                                    }
+                                    if span.href != "" : Rectangle {
+                                        y: parent.height - 1px;
+                                        width: 100%; height: 1px;
+                                        background: ThemeTokens.ring;
+                                    }
+                                    heading-link-ta := TouchArea {
+                                        width: 100%; height: 100%;
+                                        enabled: span.href != "";
+                                        clicked => { StudyActions.open-link(span.href); }
+                                    }
+                                }
+                            }
                         }
-                        if run.kind == "paragraph" || run.kind == "list" || run.kind == "task-done" || run.kind == "task-open" || run.kind == "quote" : Text {
-                            text: run.text;
-                            font-family: run.code ? "Consolas" : ThemeTokens.font-family;
-                            font-size: 13px;
-                            font-weight: run.bold ? 700 : 400;
-                            font-italic: run.italic;
-                            color: run.link ? ThemeTokens.ring : run.kind == "quote" ? ThemeTokens.muted-foreground : ThemeTokens.foreground;
-                            wrap: word-wrap;
+                        if run.kind == "paragraph" || run.kind == "list" || run.kind == "task-done" || run.kind == "task-open" || run.kind == "quote" : FlexboxLayout {
+                            flex-wrap: wrap;
+                            spacing: 0px;
+                            for span in StudyState.inline-spans : Rectangle {
+                                if span.run == i : Rectangle {
+                                    Text {
+                                        text: span.text;
+                                        font-family: span.code ? "Consolas" : ThemeTokens.font-family;
+                                        font-size: 13px;
+                                        font-weight: span.bold ? 700 : 400;
+                                        font-italic: span.italic;
+                                        color: span.href != "" ? ThemeTokens.ring : run.kind == "quote" ? ThemeTokens.muted-foreground : ThemeTokens.foreground;
+                                    }
+                                    if span.href != "" : Rectangle {
+                                        y: parent.height - 1px;
+                                        width: 100%; height: 1px;
+                                        background: ThemeTokens.ring;
+                                    }
+                                    link-ta := TouchArea {
+                                        width: 100%; height: 100%;
+                                        enabled: span.href != "";
+                                        clicked => { StudyActions.open-link(span.href); }
+                                    }
+                                }
+                            }
                         }
                         if run.kind == "code" : Rectangle {
                             border-radius: 6px;
@@ -611,5 +860,3 @@ export component StudyPage inherits Rectangle {
     SubjectPage { active: StudyState.in-subject && !StudyState.in-reader; }
     MarkdownReader { active: StudyState.in-reader; }
 }
-
-

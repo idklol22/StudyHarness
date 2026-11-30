@@ -90,6 +90,10 @@ fn write_response(out: &mut impl Write, request: &Request, study_library: &mut V
             let page = parts.next().and_then(|raw| raw.split('?').next()).and_then(|raw| raw.parse().ok()).unwrap_or(0);
             fixtures::note_page(material, page)
         }
+        // The client streams attachment bytes; the fixture is a real 1×1 PNG
+        // so the native reader can decode an image sourced from an API URL.
+        ("POST", "/api/study/note-image") => return write_bytes(out, request.id, &base64::engine::general_purpose::STANDARD
+            .decode(fixtures::NOTE_IMAGE_BASE64).unwrap_or_default()),
         ("POST", "/api/echo") => return write_stream(out, request),
         _ => None,
     };
@@ -109,6 +113,14 @@ fn write_json(out: &mut impl Write, id: u64, status: u16, body: Value) -> io::Re
             body: body.to_string(),
         }),
     )
+}
+
+fn write_bytes(out: &mut impl Write, id: u64, bytes: &[u8]) -> io::Result<()> {
+    for chunk in bytes.chunks(8) {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(chunk);
+        write_line(out, &json!({"id": id, "chunk": encoded}))?;
+    }
+    write_line(out, &json!({"id": id, "end": true}))
 }
 
 fn write_stream(out: &mut impl Write, request: &Request) -> io::Result<()> {
