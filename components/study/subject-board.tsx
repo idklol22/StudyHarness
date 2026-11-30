@@ -6,9 +6,10 @@
  * cards payload is fetched here; the library and chat list already belong to the scope page.
  */
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useServerEvent } from "@/components/server-events";
-import { buildSubjectBoard, timeAgo, topicsOf, type BoardTile, type Card, type ChatPlacement, type Library } from "@/src/core";
+import { buildSubjectBoard, sameGroup, timeAgo, topicsOf, type BoardTile, type Card, type ChatPlacement, type Library } from "@/src/core";
+import { useStudyLinks } from "./use-study-links";
 
 const GRID = "mt-3 grid gap-2";
 const GRID_STYLE = { gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))" } as const;
@@ -62,7 +63,40 @@ export function SubjectBoard({ subjectId, library, chats }: {
 	chats: ReadonlyArray<{ updatedAt: string; placement?: ChatPlacement }>;
 }) {
 	const [cards, setCards] = useState<Card[] | null>(null);
+	const [peerCards, setPeerCards] = useState<Card[]>([]);
 	const [failed, setFailed] = useState(false);
+	const { links } = useStudyLinks();
+
+	// `same` peers in other subjects are missing from `?subjectId=…`, so board.ts's
+	// per-topic stats would have no rows to merge. Fetch those topic scopes too.
+	const peers = useMemo(() => {
+		if (!links.length) return [] as Array<{ subjectId: string; topicId: string }>;
+		const ids = new Set<string>();
+		for (const topic of topicsOf(library, subjectId)) {
+			for (const id of sameGroup(links, topic.id)) if (id !== topic.id) ids.add(id);
+		}
+		return [...ids].flatMap((id) => {
+			const topic = library.topics.find((t) => t.id === id);
+			return topic && topic.subjectId !== subjectId ? [{ subjectId: topic.subjectId, topicId: topic.id }] : [];
+		});
+	}, [library, links, subjectId]);
+	const peerKey = peers.map((p) => `${p.subjectId}:${p.topicId}`).join("|");
+
+	const loadPeers = useCallback(async () => {
+		if (!peerKey) { setPeerCards([]); return; }
+		try {
+			const lists = await Promise.all(peers.map(async (p) => {
+				try {
+					const res = await fetch(`/api/study/cards?subjectId=${encodeURIComponent(p.subjectId)}&topicId=${encodeURIComponent(p.topicId)}`, { cache: "no-store" });
+					const data = await res.json() as { cards?: Card[] };
+					return Array.isArray(data.cards) ? data.cards : [];
+				} catch { return []; }
+			}));
+			const seen = new Set<string>(), all: Card[] = [];
+			for (const card of lists.flat()) { if (!seen.has(card.id)) { seen.add(card.id); all.push(card); } }
+			setPeerCards(all);
+		} catch { setPeerCards([]); }
+	}, [peerKey, peers]);
 
 	const load = useCallback(async () => {
 		try {
@@ -73,9 +107,16 @@ export function SubjectBoard({ subjectId, library, chats }: {
 		} catch { setCards([]); setFailed(true); }
 	}, [subjectId]);
 	useEffect(() => { void load(); }, [load]);
-	useServerEvent("sources-changed", load);
+	useEffect(() => { void loadPeers(); }, [loadPeers]);
+	useServerEvent("sources-changed", () => { void load(); void loadPeers(); });
 
-	const tiles = buildSubjectBoard({ subjectId, library, cards: cards ?? [], chats });
+	// One scope's board: its own cards plus the merged peers' cards, both labelled by topic name.
+	const boardCards = useMemo(() => {
+		const seen = new Set<string>(), all: Card[] = [];
+		for (const card of [...(cards ?? []), ...peerCards]) { if (!seen.has(card.id)) { seen.add(card.id); all.push(card); } }
+		return all;
+	}, [cards, peerCards]);
+	const tiles = buildSubjectBoard({ subjectId, library, cards: boardCards, chats }, links);
 	const count = topicsOf(library, subjectId).length;
 
 	return (

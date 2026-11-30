@@ -14,27 +14,40 @@ import {
 } from "@/src/core";
 
 let cache: StudyLink[] | null = null;
+/** One GET for every mounted consumer. A failed refresh keeps the last good payload. */
+let inflight: Promise<StudyLink[]> | null = null;
 
 /** Current shared payload (null = never loaded). Also a test seam for static renders. */
 export function cachedStudyLinks(): StudyLink[] | null { return cache; }
 export function primeStudyLinks(links: StudyLink[] | null): void { cache = links ? [...links] : null; }
 
-export function useStudyLinks(): { links: StudyLink[]; refresh: () => Promise<void> } {
-	// No placeholder and no flicker: the cache is read synchronously on first render;
-	// before anything has loaded the list is simply empty.
-	const [links, setLinks] = useState<StudyLink[]>(() => cache ?? []);
-	const refresh = useCallback(async () => {
+function loadStudyLinks(): Promise<StudyLink[]> {
+	if (inflight) return inflight;
+	inflight = (async () => {
 		try {
 			const response = await fetch("/api/study/links", { cache: "no-store" });
 			if (!response.ok) throw new Error("bad");
 			const data = (await response.json()) as { links?: unknown };
 			const next = parseLinks({ version: 1, links: Array.isArray(data.links) ? data.links : [] }).links;
 			cache = next;
-			setLinks(next);
+			return next;
 		} catch {
-			cache = [];
-			setLinks([]);
+			// Silent empty only when nothing was ever loaded: never wipe a good cache.
+			if (cache === null) cache = [];
+			return cache ?? [];
+		} finally {
+			inflight = null;
 		}
+	})();
+	return inflight;
+}
+
+export function useStudyLinks(): { links: StudyLink[]; refresh: () => Promise<void> } {
+	// No placeholder and no flicker: the cache is read synchronously on first render;
+	// before anything has loaded the list is simply empty.
+	const [links, setLinks] = useState<StudyLink[]>(() => cache ?? []);
+	const refresh = useCallback(async () => {
+		setLinks(await loadStudyLinks());
 	}, []);
 	useEffect(() => { void refresh(); }, [refresh]);
 	useServerEvent("sources-changed", () => { void refresh(); });

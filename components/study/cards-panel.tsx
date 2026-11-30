@@ -61,6 +61,8 @@ export function CardsPanel({ subjectId, topicId }: { subjectId: string; topicId?
 	const { links } = useStudyLinks();
 	const { library, refresh: refreshLibrary } = useLibrary();
 	const [shared, setShared] = useState<{ label: string; cards: Card[] } | null>(null);
+	/** Bumped on `sources-changed` so peer cards are refetched with local cards and the library. */
+	const [cardRev, setCardRev] = useState(0);
 
 	const load = useCallback(async () => {
 		try {
@@ -70,7 +72,7 @@ export function CardsPanel({ subjectId, topicId }: { subjectId: string; topicId?
 		} catch { setError("Could not reach the app."); }
 	}, [query]);
 	useEffect(() => { void load(); }, [load]);
-	useServerEvent("sources-changed", () => { void load(); void refreshLibrary(); });
+	useServerEvent("sources-changed", () => { void load(); void refreshLibrary(); setCardRev((n) => n + 1); });
 
 	// Only `same` peers merge; the peer's cards stay filed under their own subject/scope,
 	// this panel just shows the deduped union beside the local ones.
@@ -95,7 +97,7 @@ export function CardsPanel({ subjectId, topicId }: { subjectId: string; topicId?
 			})
 			.catch(() => { if (alive) setShared(null); });
 		return () => { alive = false; };
-	}, [peerKey, linksKey]);
+	}, [peerKey, linksKey, cardRev]);
 
 	const shown = useMemo(() => {
 		const base = data?.cards ?? [];
@@ -109,6 +111,10 @@ export function CardsPanel({ subjectId, topicId }: { subjectId: string; topicId?
 		return all.sort((x, y) => weakness([y]) - weakness([x]) || x.id.localeCompare(y.id));
 	}, [data, shared]);
 	const groups = useMemo(() => groupSummaries(shown), [shown]);
+	// `same` is a display-only merge: peer cards stay in their own scope, so they get
+	// no local Remove button and cannot become study topics in this scope.
+	const localIds = useMemo(() => new Set((data?.cards ?? []).map((c) => c.id)), [data]);
+	const localGroups = useMemo(() => new Set(groupSummaries(data?.cards ?? []).map((g) => g.group)), [data]);
 
 	const act = async (body: Record<string, unknown>) => {
 		const r = await call({ ...scope, ...body });
@@ -117,7 +123,7 @@ export function CardsPanel({ subjectId, topicId }: { subjectId: string; topicId?
 		return true;
 	};
 	const study = async (mode: StudyMode) => {
-		const topics = [...picked];
+		const topics = [...picked].filter((name) => localGroups.has(name));
 		const label = MODES.find((m) => m[0] === mode)![1];
 		const title = `Practice my flashcards in ${label} mode${topics.length ? ` for: ${topics.join(", ")}` : ""}.`;
 		try { router.push(await new SessionStarter().start({ title, kind: "practice", placement: { ...scope, startMode: "check" } }, fetch)); }
@@ -141,13 +147,13 @@ export function CardsPanel({ subjectId, topicId }: { subjectId: string; topicId?
 					<button type="submit" disabled={!q.trim() || !a.trim()} className={`${btn} self-start`}>Save card</button>
 				</form>
 			)}
-			{shared && <p className="mb-2 flex items-center gap-1.5 text-[11px] leading-4 text-muted-foreground" data-testid="shared-cards-header"><Link2Icon size={12} className="size-3 shrink-0" aria-hidden="true" />Shared with {shared.label} (same)</p>}
+			{shared && data && <p className="mb-2 flex items-center gap-1.5 text-[11px] leading-4 text-muted-foreground" data-testid="shared-cards-header"><Link2Icon size={12} className="size-3 shrink-0" aria-hidden="true" />Shared with {shared.label} (same)</p>}
 			{!data ? <p className="text-sm text-muted-foreground">Loading…</p>
 				: total === 0 ? <p className="text-sm text-muted-foreground">No cards yet. The tutor adds them as you learn, or add your own.</p>
 				: groups.map((g) => (
 					<div key={g.group} className="mb-2 rounded-lg border">
 						<label className="flex items-center gap-2 px-3 py-2 text-sm">
-							<input type="checkbox" checked={picked.has(g.group)} onChange={() => setPicked((p) => { const n = new Set(p); if (n.has(g.group)) n.delete(g.group); else n.add(g.group); return n; })} aria-label={`Study ${g.group}`} />
+							<input type="checkbox" checked={picked.has(g.group)} disabled={!localGroups.has(g.group)} title={localGroups.has(g.group) ? undefined : "Shared cards are read-only"} onChange={() => { if (!localGroups.has(g.group)) return; setPicked((p) => { const n = new Set(p); if (n.has(g.group)) n.delete(g.group); else n.add(g.group); return n; }); }} aria-label={`Study ${g.group}`} />
 							<span className="min-w-0 flex-1 truncate font-medium">{g.group}</span>
 							<span className="text-xs text-muted-foreground">{g.total} card{g.total === 1 ? "" : "s"}{g.due ? ` · ${g.due} due` : ""}</span>
 						</label>
@@ -155,7 +161,7 @@ export function CardsPanel({ subjectId, topicId }: { subjectId: string; topicId?
 							{shown.filter((c) => c.group === g.group).map((c) => (
 								<li key={c.id} className="group flex items-start gap-2 border-b px-3 py-2 text-sm last:border-b-0">
 									<div className="min-w-0 flex-1"><div><RichText text={c.q} /></div><div className="text-muted-foreground"><RichText text={c.a} /></div></div>
-									<button type="button" aria-label="Remove card" title="Remove" className="opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100 max-sm:opacity-100" onClick={() => void act({ action: "remove", id: c.id })}><Trash2Icon className="size-3.5" /></button>
+									{localIds.has(c.id) && <button type="button" aria-label="Remove card" title="Remove" className="opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100 max-sm:opacity-100" onClick={() => void act({ action: "remove", id: c.id })}><Trash2Icon className="size-3.5" /></button>}
 								</li>
 							))}
 						</ul>
