@@ -247,3 +247,56 @@ choices were made and are recorded here for the owner to overrule:
 * Pages stay "empty but real": a title plus an honest caption derived from the
   cached snapshot (Settings adds the three minimal theme toggles); no feature
   content and no loading indicators.
+
+## T178 — Workspace UI on the Rust layout engine
+
+Phase 4's native Workspace replaces the placeholder page with a real
+`ui/workspace.slint` + `lh-app/src/workspace.rs`, both owned by this lane.
+`app.slint` gains one import and one page swap; `main.rs` adds `mod workspace`,
+three calls (`install`, `wire`, and a repaint inside `apply_snapshot`) and no
+shell geometry changes. `components/workspace.tsx` is untouched.
+
+* **Paint inputs** come from `<data-dir>/native/settings.json` (layout and
+  shortcut bindings) plus the lh-core snapshot (subject folders, materials and
+  cached note pages). Both are read synchronously before the first frame; a
+  quiet refresh only repaints from the snapshot, so no loading state exists.
+* **Strip geometry** is measured once by `lh_app::workspace::measure` from the
+  pure reducer: `rows_of` + `fill_strip_widths` (half-width default, 240px
+  floor, horizontal scroll), stacked `TabGroup`s with 34px title bars and
+  28px Chrome-style tab strips, and `overview::overview_boxes` for the zoomed
+  card stage. The same rectangles feed `dnd::DndGeometry`, so the painted
+  feedback and the applied drop always agree.
+* **Pointer DnD** maps `TouchArea.mouse-x/y` to a `Point`, classifies it with
+  `dnd::drop_target_at`, paints `DndTarget` markers (120px expanded gap, 2px
+  tab insertion line, top/bottom stack halves, row edges) and commits with
+  `dnd::apply_drop`. Column edges use `width_from_pointer`,
+  `width_from_left_pointer` and `width_from_free_pointer`; stacked groups use
+  `resize_group_heights`. Every mutation goes through `layout::apply` on the
+  active workflow and is persisted immediately.
+* **Shortcuts** use `shortcut_map::resolve_workspace_shortcut` for the tiling
+  chords and `shortcuts::study_space_shortcut_action` for the gallery, with
+  custom `{actionId: binding}` overrides honored on both paths. `Ctrl+/`
+  toggles a searchable gallery; rebinding captures the next key, rejects
+  conflicts and writes the overrides to the native settings file.
+* **Tiles** host the real Markdown note renderer (`lh-md`) for `note` tiles.
+  PDF, slides, chat and generated tiles are tidy tiles naming their kind:
+  NF (PDF) and NH (chat) are not merged into this branch. The seams are
+  already kind-dispatched, so those renderers can be hosted without changing
+  the strip or the reducer.
+* **Import** is a toolbar menu action with two inputs: pasted JSON or a file
+  path. Both feed `workflows::parse_workflow_state`, the exact reader for the
+  web's `lh.studyspace.v2` root (v1 grids are migrated in place); invalid
+  input leaves the current layout untouched.
+
+Documented assumptions (the interactive design-question tool was unavailable):
+
+* The app had no native settings file of its own — settings writes go through
+  the sidecar to the shared `data/settings.json`. T178 therefore creates
+  `<data-dir>/native/settings.json`, version 1, with a namespaced
+  `{"workspace":{"workflow":<v2 root>,"shortcuts":{...}}}` section. It never
+  touches the shared file and keeps the web's exact v2 bytes inside.
+* Only Markdown/notes can be a real hosted view on this branch, so other
+  kinds use the "… opens here" tile rather than an error or an empty panel.
+* Drag geometry is captured at drag start from the current viewport width; a
+  scroll during a drag does not re-measure the strip, matching the reducer's
+  pure `DndGeometry` input.

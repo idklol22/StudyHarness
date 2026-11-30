@@ -2210,6 +2210,8 @@ dependencies = [
  "lh-core",
  "lh-md",
  "lh-study",
+ "lh-workspace",
+ "serde",
  "serde_json",
  "slint",
  "slint-build",

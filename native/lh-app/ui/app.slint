@@ -6,36 +6,9 @@ export { SettingsState, ThemeRow, ModelRow, ProviderRow, KeyRow, PromptRow } fro
 import { StudyPage } from "study.slint";
 // T173 plugs the study lane in without moving any shell geometry.
 export { StudyState, StudyActions, SubjectTile, TopicRowUi, FileRowUi, LinkChipUi, SpanUi, MdRunUi } from "study.slint";
-
-// A page is always instantiated; `visible` toggles without a transition, so
-// switching is instant and no page state is lost (no loading states).
-component PageFrame inherits Rectangle {
-    in property <string> title;
-    in property <string> detail;
-    in property <bool> active;
-
-    background: ThemeTokens.background;
-    visible: active;
-
-    VerticalLayout {
-        padding: 28px;
-        spacing: 10px;
-        Text {
-            text: root.title;
-            font-family: ThemeTokens.font-family;
-            font-size: 20px;
-            font-weight: 600;
-            color: ThemeTokens.foreground;
-        }
-        Text {
-            text: root.detail;
-            font-family: ThemeTokens.font-family;
-            font-size: 12px;
-            color: ThemeTokens.muted-foreground;
-            wrap: word-wrap;
-        }
-    }
-}
+// T178 plugs the Workspace lane in with one import and one page swap.
+import { WorkspacePage } from "workspace.slint";
+export { WorkspaceState, WorkspaceActions, WorkspaceCardUi, WorkspaceTabUi, WorkspaceColumnUi, WorkspaceRowUi, WorkspaceEntryUi, WorkspaceShortcutUi, WorkspaceWorkflowUi, WorkspaceOverviewUi, WorkspaceMarkerUi, WorkspaceSplitUi, WorkspaceHandleUi, WorkspaceRunUi } from "workspace.slint";
 
 // Each rail row owns its own indicator and its own focus scope. The bar fades
 // in on the selected row instead of being positioned from a hard-coded brand
@@ -126,6 +99,12 @@ export component App inherits Window {
         root.focus-item(root.page);
     }
 
+    // T178 review fix: the Workspace owns a page-scoped key scope. Hand it
+    // focus when the page becomes active so chords arrive without a click.
+    public function focus-workspace-keys() {
+        workspace-page.focus-keys();
+    }
+
     public function toggle-dark() {
         ThemeTokens.dark = !ThemeTokens.dark;
     }
@@ -212,8 +191,7 @@ export component App inherits Window {
             StudyPage {
                 active: root.page == 1;
             }
-            PageFrame {
-                title: "Workspace";
+            workspace-page := WorkspacePage {
                 detail: root.workspace-detail;
                 active: root.page == 2;
             }

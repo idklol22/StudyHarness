@@ -12,7 +12,7 @@ pub mod snapshot;
 pub mod theme;
 pub mod today;
 
-pub use data::{data_dir, snapshot_path};
+pub use data::{data_dir, native_settings_path, snapshot_path};
 pub use model::{Look, Mode, Page, SNAPSHOT_PATHS};
 pub use settings::{decode_keys, decode_models, decode_prompts, decode_themes, mask_key, KeyDraft, SettingsDraft, UsageReport};
 pub use snapshot::Snapshot;
