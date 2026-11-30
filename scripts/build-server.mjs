@@ -41,6 +41,30 @@ if (exists(path.join(ROOT, "public"))) {
 	copyTree(path.join(ROOT, "public"), path.join(STANDALONE, "public"));
 }
 
+// 1b) Windows Turbopack can trace the ENTIRE project into standalone (the
+// forward-slash outputFileTracingExcludes globs do not match Windows paths).
+// That swept in src-tauri/target (gigabytes of Rust artifacts), the repo's
+// real data/, dev credentials and .git — none of which belong in a desktop
+// bundle. Remove the traced copies here; the guards below still fail loudly
+// if anything unsafe survives. The originals in ROOT are never touched.
+for (const traced of [
+	"src-tauri", "tests", "docs", "dist", "build", "data", "electron",
+	"examples", "lib", ".github", ".cargo", ".git",
+]) {
+	const target = path.join(STANDALONE, traced);
+	if (exists(target)) {
+		fs.rmSync(target, { recursive: true, force: true });
+		console.log(`[build-server] removed traced build-only payload: ${traced}`);
+	}
+}
+for (const secret of ["auth.json", "chatgpt-credentials.json", "github-copilot-credentials.json", "xai-credentials.json", ".env", ".env.local", "tsconfig.tsbuildinfo"]) {
+	const target = path.join(STANDALONE, secret);
+	if (exists(target)) {
+		fs.rmSync(target, { force: true });
+		console.log(`[build-server] removed traced credential/build file: ${secret}`);
+	}
+}
+
 // 2) Safety: the repo's real data/ must NEVER ride along in the bundle.
 const leakedData = path.join(STANDALONE, "data");
 if (exists(leakedData)) {
@@ -97,6 +121,29 @@ for (const extra of ["plugins", "dist", path.join("node_modules", "electron")]) 
 		fs.rmSync(target, { recursive: true, force: true });
 		console.log(`[build-server] removed build-only payload: ${extra}`);
 	}
+}
+
+// 2d) shiki (pulled in by @streamdown/code) is externalized by Turbopack into
+// .next/node_modules/shiki-<hash>/, but the tracer misses its runtime
+// @shikijs/* dependencies (npm nests them under @streamdown/code). Without
+// them bundle-full.mjs throws ERR_MODULE_NOT_FOUND on first render. Copy the
+// resolved @shikijs tree next to the stub so Node can resolve it.
+const nextDeps = path.join(STANDALONE, ".next", "node_modules");
+const shikiStub = exists(nextDeps)
+	? fs.readdirSync(nextDeps).find((name) => /^shiki-/.test(name))
+	: undefined;
+if (shikiStub) {
+	const sources = [
+		path.join(ROOT, "node_modules", "@streamdown", "code", "node_modules", "@shikijs"),
+		path.join(ROOT, "node_modules", "@shikijs"),
+	];
+	const source = sources.find((dir) => exists(path.join(dir, "core")));
+	if (!source) {
+		console.error("[build-server] REFUSING: shiki stub has no @shikijs/core dependency to bundle.");
+		process.exit(1);
+	}
+	copyTree(source, path.join(nextDeps, "@shikijs"));
+	console.log("[build-server] bundled @shikijs runtime next to the shiki stub");
 }
 
 // 3) Sanity: the runtime-read prompt assets must be present (the teacher

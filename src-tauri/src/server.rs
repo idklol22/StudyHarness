@@ -195,6 +195,24 @@ fn find_node() -> Result<PathBuf, String> {
         }
     }
     let name = if cfg!(windows) { "node.exe" } else { "node" };
+
+    // Self-contained builds ship Node beside the executable, so the desktop
+    // app works on machines without a system Node install. Check the exe's
+    // directory and its common resource layout before falling back to PATH.
+    let mut bundled = Vec::new();
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            bundled.push(dir.join(name));
+            bundled.push(dir.join("node").join(name));
+            bundled.push(dir.join("resources").join(name));
+        }
+    }
+    for candidate in bundled {
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+
     if let Some(paths) = env::var_os("PATH") {
         for dir in env::split_paths(&paths) {
             let candidate = dir.join(name);
