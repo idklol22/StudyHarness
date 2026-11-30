@@ -110,6 +110,16 @@ export async function POST(request: Request) {
 				break;
 			}
 			case "remove-material": study.removeMaterial(text(raw.id, "id")); break;
+			case "set-tags": {
+				if (!Array.isArray(raw.ids) || raw.ids.some((x: unknown) => typeof x !== "string")) throw new StudyInputError("ids must be a list of file ids.");
+				study.setMaterialTags(raw.ids, raw.tags ?? {});
+				break;
+			}
+			case "suggest-batch": {
+				if (!Array.isArray(raw.proposals)) throw new StudyInputError("proposals must be a list.");
+				study.suggestBatch(text(raw.batchId, "batchId"), raw.proposals);
+				break;
+			}
 			case "set-meta": study.setMaterialMeta(text(raw.id, "id"), raw.meta); break;
 			case "move-material":
 				study.moveMaterial(text(raw.id, "id"), { subjectId: text(raw.subjectId, "subjectId"), ...(typeof raw.topicId === "string" ? { topicId: raw.topicId } : {}) });
