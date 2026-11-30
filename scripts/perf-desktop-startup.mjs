@@ -30,8 +30,10 @@ import { createContext, runInContext } from "node:vm";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const MAIN = process.env.LH_PERF_MAIN ? path.resolve(process.env.LH_PERF_MAIN) : path.join(ROOT, "electron", "main.cjs");
-// Baseline measurement: suppress the child's stdout "listening" line so the
-// shell falls back to its bounded 200ms poll — the pre-T165 orchestration.
+// Approximate the OLD orchestration in the offline harness: suppress the
+// child's stdout "listening" line so the shell falls back to its bounded 200ms
+// poll. This is NOT a pre-T165 packaged build — it only models the readiness
+// path; real packaged numbers need LH_PERF_APP against an installed app.
 const NO_SIGNAL = process.env.LH_PERF_NO_SIGNAL === "1";
 const ORDER = [
 	"process-start", "app-ready", "window-created", "server-spawned",
@@ -110,7 +112,7 @@ async function runStub() {
 		kill() { return true; },
 	});
 	class FakeWebContents extends EventEmitter {
-		constructor(win) { super(); this.win = win; }
+		constructor(win) { super(); this.win = win; this.mainFrame = { url: "http://127.0.0.1/" }; }
 		send() {}
 		getZoomFactor() { return 1; }
 		setZoomFactor() {}
@@ -119,7 +121,11 @@ async function runStub() {
 		isDestroyed() { return false; }
 		loadURL(url) {
 			this.win.urls.push(url);
+			this.mainFrame = { url };
 			queueMicrotask(() => { this.emit("did-finish-load"); this.win.emit("ready-to-show"); });
+			// The REAL app reports hydration through preload's IPC. A macrotask
+			// lets main() finish registering its IPC handlers first.
+			setTimeout(() => electron.ipcMain.emit("lh:interactive", { sender: this, senderFrame: this.mainFrame }), 0);
 		}
 	}
 	class FakeWindow extends EventEmitter {
@@ -187,7 +193,8 @@ async function runStub() {
 		"./dev-server-readiness.cjs": { waitForDevServer: async () => {} },
 		"./chatgpt.cjs": { createChatGPT: () => ({ close() {}, pause() {}, resume() {} }), fileStore: () => ({}) },
 		"./subscriptions.cjs": { createSubscriptions: () => ({ ready: Promise.resolve(), pause() {}, resume() {}, close() {} }), loadSubscriptionSDK: () => ({}) },
-		"./chatgpt-ipc.cjs": { attachChatGPTChild: () => ({ send() {}, dispose() {} }) },
+		// The real trusted-sender check must run for the interactive IPC.
+		"./chatgpt-ipc.cjs": { ...mainRequire("./chatgpt-ipc.cjs"), attachChatGPTChild: () => ({ send() {}, dispose() {} }) },
 		"./subscription-ipc.cjs": { attachSubscriptionChild: () => ({ send() {}, dispose() {} }) },
 	};
 	const context = createContext({

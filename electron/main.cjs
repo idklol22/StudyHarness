@@ -178,14 +178,15 @@ let powerState = "power";
 let runtimeDataDir = null;
 const trustedAppWindows = new Set();
 
-/** Non-critical boot work waits for the FIRST PAINT barrier — a window event,
- *  never a timer. Tests stub the window events to prove nothing runs early. */
+/** Non-critical boot work waits for the FIRST PAINT barrier — the real app
+ *  window's ready-to-show, never a timer or a stand-in page. Tests stub that
+ *  event to prove nothing runs early. */
 let resolveFirstPaint;
 const firstPaint = new Promise((resolve) => { resolveFirstPaint = resolve; });
 function afterFirstPaint(task) {
 	firstPaint.then(() => {
 		// A macrotask, not a microtask: even loading electron-updater's module
-		// graph must not sit between the splash paint and the app's first load.
+		// graph must not sit between the app's first paint and its first load.
 		const later = typeof setTimeout === "function" ? setTimeout : (fn) => queueMicrotask(fn);
 		later(() => { Promise.resolve().then(() => task()); });
 	}, () => {});
@@ -195,11 +196,20 @@ function markFirstPaint() {
 	try { resolveFirstPaint(); } catch { /* already resolved */ }
 }
 
+/** The renderer reports hydration with "lh:interactive" (sent by preload from
+ *  a DOM event). That is the real first-interactive-route milestone — not an
+ *  alias of did-finish-load, which only means the document finished loading. */
+function markInteractive() {
+	perfMark("first-interactive-route");
+}
+
 /** Chromium's battery-friendly background throttling stays at its default
- *  except while a lesson/chat response is actually streaming. Detected from
- *  the server-bound requests in main — no new renderer IPC surface. */
+ *  except while a lesson/chat response is actually streaming. The live turn
+ *  stream is GET /api/chats/:id/stream (post-submit AND reattach), with
+ *  /api/lessons/:id/stream reserved for the same shape. /api/chat/… and
+ *  /api/events/… are the older SSE paths. */
 const activeStreams = new Set();
-const STREAM_PATH = /^\/api\/(?:chat(?:\/|$)|events(?:\/|$))/;
+const STREAM_PATH = /^\/api\/(?:chats\/[^/]+\/stream|lessons\/[^/]+\/stream|chat(?:\/|$)|events(?:\/|$))/;
 function isStreamRequest(details) {
 	try { return STREAM_PATH.test(new URL(details.url).pathname); } catch { return false; }
 }
@@ -306,6 +316,26 @@ function trackStream(details, active) {
 	updateStreamThrottling();
 }
 
+/** Installed once at boot, NOT per window: macOS reopen would otherwise
+ *  stack another permanent set of global webRequest listeners on every
+ *  activate. The three listeners share the deny-by-default session used by
+ *  the desktop-API header gate; fixtures/older Electron are a safe no-op. */
+function installStreamDetection() {
+	const webRequest = session.defaultSession.webRequest;
+	if (typeof webRequest?.onBeforeRequest === "function") {
+		webRequest.onBeforeRequest({ urls: ["<all_urls>"] }, (details, callback) => {
+			trackStream(details, true);
+			callback({ cancel: false });
+		});
+	}
+	if (typeof webRequest?.onCompleted === "function") {
+		webRequest.onCompleted({ urls: ["<all_urls>"] }, (details) => trackStream(details, false));
+	}
+	if (typeof webRequest?.onErrorOccurred === "function") {
+		webRequest.onErrorOccurred({ urls: ["<all_urls>"] }, (details) => trackStream(details, false));
+	}
+}
+
 /** Update the snapshot, push to every window (a closing one can throw), and
  *  persist it. Last event wins on rapid AC↔battery flips. */
 function publishPowerState(state) {
@@ -344,7 +374,10 @@ function startServer(port) {
 		// 22+ (Electron 44 bundles a newer Node) reuses it to skip recompiling
 		// the whole server module graph on every launch.
 		const cacheDir = path.join(app.getPath("userData"), "v8-code-cache");
-		try { fs.mkdirSync(cacheDir, { recursive: true }); } catch { /* best effort */ }
+		// Never on the synchronous boot path: Node creates the cache dir itself
+		// when needed, and this mkdir only guarantees it exists beforehand.
+		if (typeof fs.promises?.mkdir === "function") void fs.promises.mkdir(cacheDir, { recursive: true }).catch(() => {});
+		else fs.mkdirSync(cacheDir, { recursive: true });
 		let signalListening;
 		const listening = new Promise((r) => { signalListening = r; });
 		const child = spawn(
@@ -571,27 +604,9 @@ function trustedDesktopSender(event, origin) {
 	} catch { return false; }
 }
 
-/** Inline themed splash (data URL): paints with the same palette as the
- *  native window background, so there is no white flash and never a blank
- *  surface while the server boots. No scripts, no network, no bridge. */
-function splashURL() {
-	const { color, symbolColor } = chromeColors(appearance);
-	const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="color-scheme" content="${appearance.mode}"><style>
-html,body{margin:0;height:100%;background:${color};color:${symbolColor};font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;overflow:hidden}
-.splash{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;opacity:.9}
-.mark{font-size:15px;font-weight:650;letter-spacing:.18em}
-.bars{display:flex;flex-direction:column;gap:9px;width:340px}
-.bar{height:9px;border-radius:5px;background:currentColor;opacity:.13;animation:pulse 1.2s ease-in-out infinite}
-.bar:nth-child(2){width:78%;animation-delay:.15s}.bar:nth-child(3){width:55%;animation-delay:.3s}
-@keyframes pulse{0%,100%{opacity:.1}50%{opacity:.24}}
-@media(prefers-reduced-motion:reduce){.bar{animation:none}}
-</style></head><body><div class="splash"><div class="mark">LH</div><div class="bars"><div class="bar"></div><div class="bar"></div><div class="bar"></div></div></div></body></html>`;
-	return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
-}
-
 /** App-origin navigation guards are installed on the window that hosts the
- *  real app, not on the inline data-URL splash. Deny-by-default as before:
- *  external links go to the OS browser via openExternalLink. */
+ *  real app. Deny-by-default as before: external links go to the OS browser
+ *  via openExternalLink. */
 function attachAppGuards(win, url) {
 	if (win.__lhGuards) return;
 	win.__lhGuards = true;
@@ -608,9 +623,11 @@ function attachAppGuards(win, url) {
 	});
 }
 
-/** Swap the already painted splash window to the app URL in place — one
- *  window for the whole boot, one server process across macOS reopen. */
-function swapToApp(win, url) {
+/** Point an already-created, still hidden window at the REAL app. Kept
+ *  separate from createWindow so the native surface can be built in parallel
+ *  with server boot and only navigated once the server listens — one window
+ *  for the whole boot, no splash, no blank surface, no second load. */
+function loadAppWindow(win, url) {
 	if (!win || (typeof win.isDestroyed === "function" && win.isDestroyed())) return null;
 	trustedAppWindows.add(win);
 	attachAppGuards(win, url);
@@ -618,7 +635,6 @@ function swapToApp(win, url) {
 		win.__lhAppLoad = true;
 		win.webContents.on("did-finish-load", () => {
 			perfMark("did-finish-load");
-			perfMark("first-interactive-route");
 			win.webContents.send("lh:zoom", win.webContents.getZoomFactor());
 			win.webContents.send("lh:power-state", powerState);
 		});
@@ -635,7 +651,7 @@ function swapToApp(win, url) {
  *  - will-navigate pinned to the app origin; window.open always denied —
  *    external links go to the real browser via shell.openExternal, for
  *    http, https and mailto only (openExternalLink). */
-function createWindow(url, { splash = false } = {}) {
+function createWindow(url) {
 	const win = new BrowserWindow({
 		width: 1440,
 		height: 900,
@@ -688,25 +704,10 @@ function createWindow(url, { splash = false } = {}) {
 		minHeight: 600,
 	});
 
-	if (!splash) trustedAppWindows.add(win);
+	trustedAppWindows.add(win);
 	perfMark("window-created");
 	applyBackgroundThrottling(win);
 	win.once("closed", () => trustedAppWindows.delete(win));
-	// Stream detection uses the same deny-by-default session as the desktop
-	// API header gate; guard the API for fixtures/older Electron builds.
-	const webRequest = session.defaultSession.webRequest;
-	if (typeof webRequest?.onBeforeRequest === "function") {
-		webRequest.onBeforeRequest({ urls: ["<all_urls>"] }, (details, callback) => {
-			trackStream(details, true);
-			callback({ cancel: false });
-		});
-	}
-	if (typeof webRequest?.onCompleted === "function") {
-		webRequest.onCompleted({ urls: ["<all_urls>"] }, (details) => trackStream(details, false));
-	}
-	if (typeof webRequest?.onErrorOccurred === "function") {
-		webRequest.onErrorOccurred({ urls: ["<all_urls>"] }, (details) => trackStream(details, false));
-	}
 	const allowedOrigin = () => new URL(url).origin;
 	// Deny-by-default; the ONLY grants are media (mic/STT groundwork) and
 	// clipboard-sanitized-write — the copy affordances in the transcript
@@ -727,21 +728,11 @@ function createWindow(url, { splash = false } = {}) {
 		return fromOwnOrigin(origin, permission);
 	});
 
-	if (!splash) attachAppGuards(win, url);
-
-	void win.loadURL(splash ? splashURL() : url);
 	// Zoom truth reaches the renderer for EVERY load (reload, nav): the
 	// renderer's --lh-zoom must never go stale. The fallback catcher below
 	// covers ⌘= / layout variants the menu's ⌘Plus may not claim — menu-
 	// claimed keys never reach before-input-event, so exactly one of the
 	// two applies any given zoom keypress.
-	if (!splash) win.webContents.on("did-finish-load", () => {
-		perfMark("did-finish-load");
-		perfMark("first-interactive-route");
-		win.webContents.send("lh:zoom", win.webContents.getZoomFactor());
-		// Late loads (reload, reopen) get the current power state too.
-		win.webContents.send("lh:power-state", powerState);
-	});
 	win.webContents.on("before-input-event", (event, input) => {
 		if (input.type !== "keyDown" || !(input.meta || input.control)) return;
 		if (input.key === "=" || input.key === "+") zoomStep(win, +1);
@@ -751,9 +742,9 @@ function createWindow(url, { splash = false } = {}) {
 		event.preventDefault();
 	});
 
-	// The window is created with the themed background + inline splash and is
-	// revealed as soon as the splash paints — never blank, never white. The
-	// same event releases deferred boot work.
+	// The window is hidden with its themed background from construction and
+	// revealed only when the REAL app has painted (after loadAppWindow). No
+	// splash, no blank/white surface. The same event releases deferred work.
 	win.once("ready-to-show", () => { markFirstPaint(); win.show(); });
 	return win;
 }
@@ -1020,6 +1011,9 @@ async function main() {
 	});
 	appearance = readAppearance(runtimeDataDir);
 	nativeTheme.themeSource = themeSourceFor(appearance.mode);
+	// One global set of stream listeners for the whole process — macOS reopen
+	// must not stack more on every activate.
+	installStreamDetection();
 
 	// T24: the power monitor, the first update check and the credential hubs
 	// are all non-critical — defer them past first paint. Optional-chained so a
@@ -1076,11 +1070,12 @@ async function main() {
 		});
 		log(`starting server: ${serverEntry()}`);
 		log(`data dir: ${DATA_DIR()}`);
-		// startServer's executor spawns synchronously. The themed window is
-		// created immediately after, in parallel with the server's boot.
+		// startServer's executor spawns synchronously. Create the hidden,
+		// themed native window IMMEDIATELY afterwards — in parallel with the
+		// server's boot — and defer only loadURL until the server listens.
 		serverBoot = startServer(new URL(url).port);
-		try { bootWindow = createWindow(url, { splash: true }); }
-		catch (error) { log(`splash window unavailable: ${error?.message ?? error}`); }
+		try { bootWindow = createWindow(url); }
+		catch (error) { log(`window unavailable: ${error?.message ?? error}`); }
 		const listening = (await serverBoot).listening;
 		// Same cancellation contract as the dev path: a quit during startup
 		// must stop the poll (and its timers), not race a late window.
@@ -1091,8 +1086,12 @@ async function main() {
 			await waitUntilUp(url, { signal: startup.signal, serverAlive: () => serverProcess !== null, listening });
 			if (startup.signal.aborted) return;
 			log(`server up: ${url}`);
-			// Warm the first route and its Today data while the window is being
-			// constructed. Fire-and-forget: a slow route never delays the paint.
+			// The native surface already exists; only now point it at the real
+			// app. ready-to-show (and the deferred-work barrier) fires on the
+			// app's own first frame — never on a splash or a blank surface.
+			loadAppWindow(bootWindow, url);
+			// Warm the first route and its Today data. Fire-and-forget: a slow
+			// route never delays the paint.
 			void warmRoutes(url);
 		} catch (error) {
 			if (!startup.signal.aborted) {
@@ -1104,8 +1103,10 @@ async function main() {
 			app.removeListener("before-quit", cancelStartup);
 		}
 	} else {
-		try { bootWindow = createWindow(url, { splash: true }); }
-		catch (error) { log(`splash window unavailable: ${error?.message ?? error}`); }
+		// Same hidden, themed surface in dev — created in parallel with the
+		// dev-server readiness probe, loaded only once that probe succeeds.
+		try { bootWindow = createWindow(url); }
+		catch (error) { log(`window unavailable: ${error?.message ?? error}`); }
 		log(`dev mode: ${devUrl} — waiting for server`);
 		const { waitForDevServer } = require("./dev-server-readiness.cjs");
 		const startup = new AbortController();
@@ -1115,6 +1116,7 @@ async function main() {
 			await waitForDevServer(devUrl, { signal: startup.signal });
 			if (startup.signal.aborted) return;
 			log(`dev server ready: ${devUrl}`);
+			loadAppWindow(bootWindow, url);
 		} catch (error) {
 			if (!startup.signal.aborted) {
 				log(`dev server startup failed: ${error?.message ?? error}`);
@@ -1125,6 +1127,14 @@ async function main() {
 			app.removeListener("before-quit", cancelStartup);
 		}
 	}
+
+	// The renderer dispatches "lh:interactive" once React has hydrated; preload
+	// forwards it here. Same trusted-main-frame guard as every other channel.
+	// This is the real first-interactive-route mark (did-finish-load is only
+	// "document loaded", not "app usable").
+	ipcMain.on("lh:interactive", (event) => {
+		if (trustedDesktopSender(event, new URL(url).origin)) markInteractive();
+	});
 
 	// Renderer controls contain no token/URL/code operation. The separate server
 	// child is the only recipient of credential leases over inherited IPC.
@@ -1190,7 +1200,7 @@ async function main() {
 
 	// Auto-update (Wave C/T165): wiring, the first check and the 24h interval
 	// are all deferred until after first paint — the updater's module graph is
-	// large enough to sit between the splash paint and the app's first load.
+	// large enough to sit between the app's first paint and its first load.
 	// The snapshot channels are already live and return "idle" until then.
 	// Preload runs in every frame, including cross-origin iframes. Only the
 	// app window's own main frame may kill the server and quit-and-install.
@@ -1239,17 +1249,20 @@ async function main() {
 		nativeTheme.themeSource = themeSourceFor(appearance.mode);
 		for (const win of BrowserWindow.getAllWindows()) applyChrome(win);
 	});
-	reopenWindow = () => { chatgpt?.resume(); subscriptions?.resume(); return createWindow(url); };
+	reopenWindow = () => {
+		chatgpt?.resume();
+		subscriptions?.resume();
+		// Reuse the SAME server child; only the window is recreated on macOS.
+		const win = createWindow(url);
+		loadAppWindow(win, url);
+		return win;
+	};
 	app.on("activate", () => {
 		if (BrowserWindow.getAllWindows().length === 0) reopenWindow();
 	});
-	// Swap the already painted splash window to the app in place — one window
-	// for the whole boot, one server process across macOS close/reopen.
-	if (bootWindow) swapToApp(bootWindow, url);
-	else { createWindow(url); log(`window open: ${url}`); }
 	// Startup + 24h checks stay main-owned and read the current preference.
 	// They are deliberately the LAST work of boot: a feed request must never
-	// compete with the first paint. No renderer subscription is required;
+	// compete with the app's first paint. No renderer subscription is required;
 	// late loads retrieve the snapshot.
 	afterFirstPaint(() => {
 		setupAutoUpdater();

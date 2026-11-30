@@ -42,14 +42,14 @@ function windowOptions(platform: string, env: Record<string, string> = {}, repor
 }
 
 describe("desktop development startup", () => {
-	it("shows only a themed splash until the development server responds", async () => {
+	it("does not open the window until the development server responds", async () => {
 		const devUrl = "http://localhost:3000";
 		const loaded: string[] = [];
 		let respond: (() => void) | undefined;
 		class FakeWindow {
 			static getAllWindows() { return []; }
 			webContents = { on() {}, setWindowOpenHandler() {} };
-			loadURL(url: string) { loaded.push(url.startsWith("data:text/html") ? "splash" : url); }
+			loadURL(url: string) { loaded.push(url); }
 			once() {}
 		}
 		const electron = {
@@ -81,11 +81,11 @@ describe("desktop development startup", () => {
 		runInNewContext(mainSource, context, { filename: mainFile });
 		const boot = runInNewContext("main()", context) as Promise<void>;
 		await new Promise<void>(resolve => setImmediate(resolve));
-		assert.deepEqual(loaded, ["splash"], "a slow server shows only the themed splash, never a failed app navigation");
+		assert.deepEqual(loaded, [], "a slow server must not leave a failed navigation in the window");
 		assert.ok(respond, "startup probes the configured development server");
 		respond();
 		await boot;
-		assert.deepEqual(loaded, ["splash", devUrl], "the splash window navigates to the app once the server responds");
+		assert.deepEqual(loaded, [devUrl], "the window navigates once the server responds");
 	});
 });
 
@@ -198,6 +198,25 @@ describe("desktop window chrome", () => {
 		const action = "/api/subscriptions/browser?id=00000000-0000-4000-8000-000000000001";
 		await bridge.openSubscriptionBrowser(action);
 		assert.deepEqual(invoked, [["lh:subscriptions:web-browser", action]]);
+	});
+
+	it("forwards the renderer's hydration signal once, without widening window.lh", () => {
+		let interactive: (() => void) | undefined;
+		const sent: unknown[][] = [];
+		runInNewContext(readFileSync(new URL("../electron/preload.cjs", import.meta.url), "utf8"), {
+			process: { platform: "darwin" },
+			window: { addEventListener: (name: string, listener: () => void) => {
+				if (name === "lh:interactive") interactive = listener;
+			} },
+			require: () => ({
+				contextBridge: { exposeInMainWorld() {} },
+				ipcRenderer: { on() {}, send: (...args: unknown[]) => sent.push(args) },
+			}),
+		});
+		assert.ok(interactive, "preload listens for the renderer's DOM signal");
+		interactive!();
+		interactive!();
+		assert.deepEqual(sent, [["lh:interactive"]], "one mark per renderer, no repeated IPC");
 	});
 
 	it("preload exposes OS identity without exposing Node/Electron to the renderer", () => {

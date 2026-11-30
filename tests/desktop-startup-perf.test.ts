@@ -34,7 +34,9 @@ function boot({
 	const created: string[] = [];
 	const spawned: { env: Record<string, string> }[] = [];
 	let checks = 0;
-	const windows: { options: Record<string, any>; urls: string[]; contents: EventEmitter }[] = [];
+	const streamListeners: Record<string, unknown> = {};
+	const streamRegistrations = { before: 0, completed: 0, failed: 0 };
+	const windows: { options: Record<string, any>; urls: string[]; contents: FakeWebContents }[] = [];
 	const app = Object.assign(new EventEmitter(), {
 		isPackaged: true, name: "LearnHarness",
 		setName() {}, getPath: () => "/fixture/userData", setPath() {},
@@ -48,10 +50,12 @@ function boot({
 		send(_: unknown, callback?: () => void) { callback?.(); }, kill() { return true; },
 	});
 	class FakeWebContents extends EventEmitter {
+		mainFrame = { url: "http://127.0.0.1:41234/" };
+		throttling: boolean[] = [];
 		send() {}
 		getZoomFactor() { return 1; }
 		setZoomFactor() {}
-		setBackgroundThrottling() {}
+		setBackgroundThrottling(value: boolean) { this.throttling.push(value); }
 		setWindowOpenHandler() {}
 	}
 	class FakeWindow extends EventEmitter {
@@ -73,14 +77,17 @@ function boot({
 		static fromWebContents(contents: EventEmitter) { return windows.find(w => w.contents === contents) as any; }
 	}
 	const webRequest = {
-		onBeforeSendHeaders() {}, onBeforeRequest() {}, onCompleted() {}, onErrorOccurred() {},
+		onBeforeSendHeaders() {},
+		onBeforeRequest(_filter: unknown, listener: unknown) { streamRegistrations.before++; streamListeners.before = listener; },
+		onCompleted(_filter: unknown, listener: unknown) { streamRegistrations.completed++; streamListeners.completed = listener; },
+		onErrorOccurred(_filter: unknown, listener: unknown) { streamRegistrations.failed++; streamListeners.failed = listener; },
 	};
 	const electron = {
 		app, BrowserWindow: FakeWindow,
 		powerMonitor: { isOnBatteryPower: () => false, on() {} },
 		nativeTheme: { themeSource: "system" },
 		Menu: { buildFromTemplate: (value: unknown) => value, setApplicationMenu() {} },
-		ipcMain: Object.assign(new EventEmitter(), { handle() {}, on() {} }),
+		ipcMain: Object.assign(new EventEmitter(), { handle() {} }),
 		session: { defaultSession: {
 			webRequest,
 			setPermissionRequestHandler() {}, setPermissionCheckHandler() {},
@@ -117,7 +124,9 @@ function boot({
 		"./dev-server-readiness.cjs": { waitForDevServer: async () => {} },
 		"./chatgpt.cjs": { createChatGPT: () => { created.push("chatgpt"); return { close() {}, pause() {}, resume() {} }; }, fileStore: () => ({}) },
 		"./subscriptions.cjs": { createSubscriptions: () => { created.push("subscriptions"); return { ready: Promise.resolve(), close() {}, pause() {}, resume() {} }; }, loadSubscriptionSDK: () => ({}) },
-		"./chatgpt-ipc.cjs": { attachChatGPTChild: () => ({ send() {}, dispose() {} }) },
+		// Keep the REAL trusted-sender check: the interactive IPC must fail
+		// closed for untrusted frames, exactly like every other channel.
+		"./chatgpt-ipc.cjs": { ...mainRequire("./chatgpt-ipc.cjs"), attachChatGPTChild: () => ({ send() {}, dispose() {} }) },
 		"./subscription-ipc.cjs": { attachSubscriptionChild: () => ({ send() {}, dispose() {} }) },
 	};
 	const context = createContext({
@@ -139,10 +148,18 @@ function boot({
 	runInContext(mainSource, context, { filename: mainFile });
 	return {
 		context, calls, created, spawned, windows, child, app, checks: () => checks,
+		streamListeners, streamRegistrations,
 		run: (code: string) => runInContext(code, context),
 		start: () => runInContext("main()", context) as Promise<void>,
 		marks: () => runInContext("perfMarks", context) as { name: string; ms: number }[],
 		firstPaint: () => (windows[0] as unknown as EventEmitter | undefined)?.emit("ready-to-show"),
+		interactive: () => {
+			const win = windows[0];
+			if (!win) return;
+			const sender = win.contents;
+			sender.mainFrame = { url: win.urls[0] ?? "http://127.0.0.1:41234/" };
+			electron.ipcMain.emit("lh:interactive", { sender, senderFrame: sender.mainFrame });
+		},
 	};
 }
 
@@ -189,18 +206,65 @@ describe("T165 deferred work and window reveal", () => {
 		assert.ok(f.marks().some(m => m.name === "first-paint"));
 	});
 
-	it("creates one themed window, paints an inline splash first, then loads the app in place", async () => {
-		const f = boot();
-		await f.start();
+	it("creates one hidden themed window in parallel with boot and loads only the real app URL", async () => {
+		// Hold the readiness signal AND the first probe so the window is
+		// observable before the server can possibly be up.
+		const f = boot({ emitListening: false, reply: (n) => n > 1 });
+		const started = f.start();
+		// The window is constructed while the server is still booting — before
+		// the "listening" signal and the readiness probe have resolved.
+		await delay(0);
+		assert.equal(f.windows.length, 1, "the native surface is built in parallel with the child");
+		assert.equal(f.windows[0]!.urls.length, 0, "no splash and no navigation before listening");
+		await started;
 		const win = f.windows[0]!;
 		assert.equal(win.options.show, false, "the native surface is revealed only after its own paint");
 		assert.ok(win.options.backgroundColor, "the themed background is set before first paint");
 		assert.equal(win.options.webPreferences.contextIsolation, true);
 		assert.equal(win.options.webPreferences.sandbox, true);
 		assert.equal(win.options.webPreferences.nodeIntegration, false);
-		assert.ok(win.urls[0]!.startsWith("data:text/html"), "the lightweight splash paints immediately");
-		assert.ok(win.urls.some(url => url.startsWith("http://127.0.0.1:")), "the same window swaps to the app URL");
+		assert.deepEqual(win.urls, win.urls.filter(url => url.startsWith("http://127.0.0.1:")));
+		assert.equal(win.urls.length, 1, "exactly one app load — no splash, no swap");
 		assert.equal(f.windows.length, 1, "no second window surface");
+	});
+
+	it("marks first-interactive-route from the renderer's trusted hydration signal", async () => {
+		const f = boot();
+		await f.start();
+		assert.equal(f.marks().some(m => m.name === "first-interactive-route"), false, "did-finish-load is not interactive");
+		f.windows[0]!.contents.emit("did-finish-load");
+		assert.equal(f.marks().some(m => m.name === "first-interactive-route"), false);
+		f.interactive();
+		assert.ok(f.marks().some(m => m.name === "first-interactive-route"));
+	});
+
+	it("detects the live chat SSE stream and restores throttling when it ends", async () => {
+		const f = boot();
+		await f.start();
+		const contents = f.windows[0]!.contents;
+		assert.deepEqual(contents.throttling, [true], "default (battery-friendly) throttling at boot");
+		const before = f.streamListeners.before as (details: unknown, callback: (result: unknown) => void) => void;
+		const completed = f.streamListeners.completed as (details: unknown) => void;
+		assert.ok(typeof before === "function" && typeof completed === "function");
+		const details = { url: "http://127.0.0.1:41234/api/chats/chat-1/stream", method: "GET", webContentsId: 1 };
+		let cancelled: unknown;
+		before(details, (result) => { cancelled = result; });
+		assert.equal((cancelled as { cancel?: boolean } | undefined)?.cancel, false, "the stream request is allowed through");
+		assert.equal(contents.throttling.at(-1), false, "throttling is off while the SSE stream is active");
+		completed(details);
+		assert.equal(contents.throttling.at(-1), true, "throttling returns to its default after the stream");
+		before({ ...details, url: "http://127.0.0.1:41234/api/today" }, () => {});
+		assert.equal(contents.throttling.length, 3, "an ordinary request does not touch throttling");
+	});
+
+	it("registers stream listeners once at boot, not again on macOS reopen", async () => {
+		const f = boot();
+		await f.start();
+		assert.deepEqual(f.streamRegistrations, { before: 1, completed: 1, failed: 1 });
+		f.windows.length = 0;
+		f.app.emit("activate");
+		assert.ok(f.windows.length >= 1, "activate reopens a window");
+		assert.deepEqual(f.streamRegistrations, { before: 1, completed: 1, failed: 1 }, "reopen adds no global listeners");
 	});
 
 	it("uses a userData V8 code cache and keeps a single server across reopen", async () => {

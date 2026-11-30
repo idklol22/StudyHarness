@@ -5,6 +5,7 @@ import "katex/dist/katex.min.css";
 import "./globals.css";
 import { AppShell, SidebarProvider } from "@/components/sidebar";
 import { TauriBridgeBootstrap } from "@/components/tauri-bridge";
+import { DesktopInteractive } from "@/components/desktop-interactive";
 import { ActivityProvider } from "@/components/activity-dock";
 import { ServerEventsProvider } from "@/components/server-events";
 import { AppearanceProvider } from "@/components/settings/appearance";
@@ -50,6 +51,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 			<body className="min-h-dvh antialiased">
 			{/* Installs window.lh in Tauri before hydration; a no-op in browsers. */}
 			<TauriBridgeBootstrap />
+			{/* T165: tells the Electron shell when React has actually hydrated. */}
+			<DesktopInteractive />
 			{/* The notification channel rides OUTSIDE everything: sidebar, dock,
 				 and pages all subscribe as the polls retire (push S3, 2026-10-02). */}
 			<ServerEventsProvider>

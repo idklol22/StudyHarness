@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import { TodayScreen } from "@/components/today/today-screen";
 import { readSettingsRecord } from "@/src/server";
-import { getToday } from "@/src/server/today";
+import { getTodaySnapshot } from "@/src/server/today";
 import { localDateISO } from "@/src/core/today/date";
 import { resolveSettings, slotsConfigured, todayViewForParam } from "@/src/core";
 
@@ -30,10 +30,12 @@ export default async function HomePage({
 	// section / absent key → factory default on); re-read per navigation.
 	const rendering = resolveSettings(record ?? null).graph.rendering;
 	const configured = slotsConfigured(record?.models);
-	// OWNER RULE (no loading, anywhere): inline the startup route's data at
-	// server render so the window's first painted frame is the real Today
-	// screen. The client effect below still refreshes quietly in place.
+	// OWNER RULE (no loading, anywhere): inline a LOCAL-ONLY snapshot at server
+	// render so the first painted frame is the real Today screen. getToday()
+	// would await a hub pull and write cache files here — that belongs to the
+	// client's quiet refresh, never to first paint.
 	const date = localDateISO();
-	const initialData = await getToday(date).catch(() => null);
+	let initialData = null;
+	try { initialData = getTodaySnapshot(date); } catch { /* degraded offline boot: the client effect recovers */ }
 	return <TodayScreen initialConfigured={configured} rendering={rendering} initialDate={date} initialData={initialData} />;
 }

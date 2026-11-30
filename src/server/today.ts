@@ -200,6 +200,32 @@ export async function getToday(date: string, deps: TodayDeps = {}): Promise<Toda
 	};
 }
 
+/**
+ * Local-only snapshot for the server render of `/` (owner rule: first paint
+ * must never wait on a hub round-trip or an AI call). Reads exactly the same
+ * device files `getToday` uses, but NEVER calls `resolved.hub`, NEVER writes
+ * and NEVER touches the in-process pull gate. The client effect owns the
+ * quiet background refresh through GET /api/today.
+ */
+export function getTodaySnapshot(date: string, deps: TodayDeps = {}): TodayResponse {
+	const resolved = resolve(deps);
+	const now = resolved.now();
+	const cache = parseTodayCache(readText(resolved.cacheFile));
+	const local = parseTodayLocalStore(readText(resolved.tasksFile));
+	const rows = storeRows(local);
+	const categories = cacheRows(cache, "category");
+	const { year, month } = yearMonthOf(date);
+	const studyData = studyPayload(resolved, now);
+	return {
+		date,
+		synced: false,
+		groups: groupTasks(rows.filter((row) => row.date === date), categories, studyData.library),
+		month: buildMonthMarks(rows, studyData.deadlines, year, month),
+		comingUp: comingUp(rows, studyData.deadlines, now),
+		widgets: buildWidgets(studyData),
+	};
+}
+
 function loadAll(resolved: Resolved): { cache: ReturnType<typeof parseTodayCache>; local: ReturnType<typeof parseTodayLocalStore> } {
 	return {
 		cache: parseTodayCache(readText(resolved.cacheFile)),
