@@ -1,0 +1,1214 @@
+// T178 — Workspace on the Rust layout engine (native/lh-workspace).
+//
+// Everything in this file is owned by the Workspace lane: app.slint only
+// imports WorkspacePage and re-exports the globals/structs below. All geometry
+// is precomputed by the host from the pure reducer, so Slint just paints the
+// measured rectangles and forwards pointer/key events. No page ever shows a
+// spinner or an empty loading panel: the first frame paints from the native
+// settings file plus the lh-core snapshot.
+
+import { ThemeTokens } from "theme.slint";
+import { FocusButton } from "controls.slint";
+
+export struct WorkspaceColumnUi {
+    id: string,
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    name: string,
+}
+
+export struct WorkspaceCardUi {
+    id: string,
+    column-id: string,
+    tab-id: string,
+    title: string,
+    kind: string,
+    preview: string,
+    header-height: length,
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    focused: bool,
+}
+
+export struct WorkspaceTabUi {
+    id: string,
+    card-id: string,
+    title: string,
+    kind: string,
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    active: bool,
+}
+
+export struct WorkspaceHandleUi {
+    column-id: string,
+    edge: string,
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+}
+
+export struct WorkspaceSplitUi {
+    column-id: string,
+    index: int,
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+}
+
+export struct WorkspaceRowUi {
+    id: string,
+    name: string,
+    y: length,
+    height: length,
+}
+
+// One files-panel row: either a subject folder or a material inside an open
+// folder. Keeping them in a single ordered model preserves the web's folder
+// then files order without nested models.
+export struct WorkspaceEntryUi {
+    id: string,
+    kind: string,
+    folder-id: string,
+    name: string,
+    detail: string,
+    color: color,
+    expanded: bool,
+    count: int,
+    current: bool,
+}
+
+export struct WorkspaceShortcutUi {
+    id: string,
+    label: string,
+    binding: string,
+    group: string,
+    description: string,
+    capturing: bool,
+    legacy: bool,
+}
+
+export struct WorkspaceWorkflowUi {
+    id: string,
+    name: string,
+    active: bool,
+    summary: string,
+}
+
+export struct WorkspaceOverviewUi {
+    id: string,
+    label: string,
+    summary: string,
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    focused: bool,
+}
+
+export struct WorkspaceMarkerUi {
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    label: string,
+    kind: string,
+}
+
+export struct WorkspaceRunUi {
+    tile-id: string,
+    kind: string,
+    text: string,
+    level: int,
+    bold: bool,
+    italic: bool,
+    code: bool,
+}
+
+// The host pushes every paint input here; the page never fetches on its own.
+export global WorkspaceState {
+    in-out property <[WorkspaceColumnUi]> columns;
+    in-out property <[WorkspaceCardUi]> cards;
+    in-out property <[WorkspaceTabUi]> tabs;
+    in-out property <[WorkspaceHandleUi]> handles;
+    in-out property <[WorkspaceSplitUi]> splits;
+    in-out property <[WorkspaceRowUi]> rows;
+    in-out property <[WorkspaceEntryUi]> entries;
+    in-out property <[WorkspaceShortcutUi]> shortcuts;
+    in-out property <[WorkspaceWorkflowUi]> workflows;
+    in-out property <[WorkspaceOverviewUi]> overview-cards;
+    in-out property <[WorkspaceMarkerUi]> markers;
+    in-out property <[WorkspaceRunUi]> runs;
+
+    in-out property <string> title: "Workspace";
+    in-out property <string> detail: "";
+    in-out property <string> status-message: "";
+    in-out property <string> drag-label: "";
+    in-out property <string> zoom: "grid";
+    in-out property <string> zoom-label: "Overview";
+    in-out property <string> file-filter: "";
+    in-out property <string> gallery-query: "";
+    in-out property <string> capture-label: "";
+    in-out property <string> conflict-text: "";
+    in-out property <string> import-text: "";
+    in-out property <string> import-path: "";
+    in-out property <string> focused-kind: "";
+
+    in-out property <bool> gallery-open: false;
+    in-out property <bool> import-open: false;
+    in-out property <bool> fullscreen: false;
+    in-out property <bool> files-collapsed: false;
+
+    in-out property <length> files-width: 280px;
+    in-out property <length> viewport-width: 920px;
+    in-out property <length> content-width: 920px;
+    in-out property <length> content-height: 360px;
+}
+
+export global WorkspaceActions {
+    callback set-viewport-width(length);
+    callback open-file(string);
+    callback set-file-filter(string);
+    callback activate-tab(string, string);
+    callback toggle-entry(string, string);
+    callback close-tab(string);
+    callback cycle-width(string);
+    callback new-note(string);
+    callback new-chat();
+    callback add-row();
+    callback cycle-zoom();
+    callback zoom-in();
+    callback select-workflow(string);
+    callback create-workflow();
+    callback duplicate-workflow(string);
+    callback delete-workflow(string);
+    callback toggle-files();
+    callback reset-files-width();
+    callback toggle-fullscreen();
+    callback exit-fullscreen();
+    callback open-gallery();
+    callback close-gallery();
+    callback rebind(string);
+    callback reset-shortcut(string);
+    callback reset-all-shortcuts();
+    callback set-gallery-query(string);
+    callback open-import();
+    callback close-import();
+    callback set-import-text(string);
+    callback import-text();
+    callback import-file();
+    callback files-resize-start(length);
+    callback files-resize-move(length);
+    callback key-event(string, bool, bool, bool, bool);
+    callback drag-tab(string, string, length, length);
+    callback drag-window(string, length, length);
+    callback drag-move(length, length);
+    callback drag-end();
+    callback drag-cancel();
+    callback overview-drop(string, length, length);
+    callback resize-start(string, string, length);
+    callback resize-move(length);
+    callback resize-end();
+    callback split-start(string, int, length);
+    callback split-move(length);
+    callback split-end();
+}
+
+// ── Small shared controls ────────────────────────────────────────────────────
+
+component ToolButton inherits FocusButton {
+    accessible-role: button;
+    width: 30px;
+    height: 28px;
+    font-size: 14px;
+    radius: 6px;
+}
+
+component WideButton inherits FocusButton {
+    accessible-role: button;
+    height: 28px;
+    min-width: 96px;
+    font-size: 11px;
+    radius: 6px;
+}
+
+// ── Files panel with subject folders ────────────────────────────────────────
+
+component FileEntry inherits Rectangle {
+    in property <WorkspaceEntryUi> entry;
+    in property <bool> page-active: true;
+    height: 32px;
+    border-radius: 6px;
+    background: hover.has-hover || focus.has-focus ? ThemeTokens.accent : transparent;
+
+    HorizontalLayout {
+        padding-left: entry.kind == "file" ? 14px : 6px;
+        padding-right: 6px;
+        spacing: 6px;
+
+        if entry.kind == "folder": Text {
+            width: 16px;
+            text: entry.expanded ? "▾" : "▸";
+            font-size: 12px;
+            color: ThemeTokens.muted-foreground;
+            vertical-alignment: center;
+        }
+        if entry.kind == "folder": Rectangle {
+            width: 6px;
+            height: 6px;
+            border-radius: 3px;
+            background: entry.color;
+            vertical-stretch: 0;
+        }
+        Text {
+            text: entry.name;
+            font-family: ThemeTokens.font-family;
+            font-size: 12px;
+            font-weight: entry.kind == "folder" ? 600 : 400;
+            color: entry.kind == "folder" ? ThemeTokens.foreground : ThemeTokens.muted-foreground;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: entry.kind == "folder" ? entry.detail : entry.detail;
+            font-family: ThemeTokens.font-family;
+            font-size: 10px;
+            color: ThemeTokens.text-faint;
+            vertical-alignment: center;
+        }
+    }
+
+    focus := FocusScope {
+        width: 100%;
+        height: 100%;
+        enabled: root.page-active;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                if (root.entry.kind == "folder") { WorkspaceActions.toggle-entry(root.entry.id, root.entry.folder-id); }
+                else { WorkspaceActions.open-file(root.entry.id); }
+                return accept;
+            }
+            reject
+        }
+    }
+    hover := TouchArea {
+        width: 100%;
+        height: 100%;
+        enabled: root.page-active;
+        clicked => {
+            if (root.entry.kind == "folder") { WorkspaceActions.toggle-entry(root.entry.id, root.entry.folder-id); }
+            else { WorkspaceActions.open-file(root.entry.id); }
+        }
+    }
+}
+
+component FilesPanel inherits Rectangle {
+    in property <bool> page-active: true;
+    width: WorkspaceState.files-collapsed ? 40px : WorkspaceState.files-width;
+    height: 100%;
+    background: ThemeTokens.card;
+
+    VerticalLayout {
+        padding-top: 8px;
+        spacing: 4px;
+
+        if WorkspaceState.files-collapsed: VerticalLayout {
+            ToolButton {
+                text: "»";
+                accessible-label: "Show files";
+                clicked => { WorkspaceActions.toggle-files(); }
+            }
+            Text {
+                text: "Files";
+                font-family: ThemeTokens.font-family;
+                font-size: 11px;
+                letter-spacing: 1px;
+                color: ThemeTokens.muted-foreground;
+                horizontal-alignment: center;
+            }
+        }
+
+        if !WorkspaceState.files-collapsed: HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 6px;
+            spacing: 4px;
+            Text {
+                text: "FILES";
+                font-family: ThemeTokens.font-family;
+                font-size: 11px;
+                font-weight: 600;
+                letter-spacing: 1px;
+                color: ThemeTokens.muted-foreground;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            ToolButton {
+                text: "«";
+                accessible-label: "Hide files";
+                clicked => { WorkspaceActions.toggle-files(); }
+            }
+        }
+
+        if !WorkspaceState.files-collapsed: HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            Rectangle {
+            height: 28px;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: ThemeTokens.border;
+            background: ThemeTokens.background;
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                Text { text: "⌕"; font-size: 13px; color: ThemeTokens.muted-foreground; vertical-alignment: center; }
+                TextInput {
+                    text <=> WorkspaceState.file-filter;
+                    font-family: ThemeTokens.font-family;
+                    font-size: 11px;
+                    color: ThemeTokens.foreground;
+                    vertical-alignment: center;
+                    enabled: root.page-active;
+                    changed text => { WorkspaceActions.set-file-filter(WorkspaceState.file-filter); }
+                }
+            }
+            }
+        }
+
+        if !WorkspaceState.files-collapsed: Flickable {
+            vertical-stretch: 1;
+            content-height: Math.max(root.height - 76px, WorkspaceState.entries.length * 32px);
+            VerticalLayout {
+                padding: 6px;
+                spacing: 0px;
+                for entry in WorkspaceState.entries: FileEntry { entry: entry; page-active: root.page-active; }
+                if WorkspaceState.entries.length == 0: Text {
+                    text: "No files yet. Add subjects and materials from Subjects.";
+                    font-family: ThemeTokens.font-family;
+                    font-size: 11px;
+                    color: ThemeTokens.muted-foreground;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        if !WorkspaceState.files-collapsed: Rectangle {
+            height: 26px;
+            HorizontalLayout {
+                padding-left: 10px;
+                spacing: 6px;
+                WideButton {
+                    text: "New note";
+                    accessible-label: "New note in the current subject";
+                    clicked => { WorkspaceActions.new-note(""); }
+                }
+                WideButton {
+                    text: "New chat";
+                    accessible-label: "New chat tile";
+                    clicked => { WorkspaceActions.new-chat(); }
+                }
+            }
+        }
+    }
+
+    // Right-edge rail resizer: arrows and drag both reach the host.
+    if !WorkspaceState.files-collapsed: Rectangle {
+        x: parent.width - 2px;
+        width: 4px;
+        height: 100%;
+        background: files-resize-ta.has-hover ? ThemeTokens.border-strong : transparent;
+        files-resize-ta := TouchArea {
+            width: 100%;
+            height: 100%;
+            enabled: root.page-active;
+            mouse-cursor: ew-resize;
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down) {
+                    WorkspaceActions.files-resize-start(files-resize-ta.mouse-x);
+                } else if (event.kind == PointerEventKind.move) {
+                    WorkspaceActions.files-resize-move(files-resize-ta.mouse-x);
+                }
+                return;
+            }
+        }
+    }
+
+    Rectangle {
+        x: parent.width - 1px;
+        width: 1px;
+        height: 100%;
+        background: ThemeTokens.border;
+    }
+}
+
+// ── A chrome-style tabbed window in the strip ───────────────────────────────
+
+component WindowCard inherits Rectangle {
+    in property <WorkspaceCardUi> card;
+    in property <bool> page-active: true;
+    x: root.card.x;
+    y: root.card.y;
+    width: root.card.width;
+    height: root.card.height;
+    border-width: 1px;
+    border-radius: 10px;
+    border-color: root.card.focused ? ThemeTokens.ring : ThemeTokens.border;
+    background: ThemeTokens.card;
+    clip: true;
+
+    Rectangle {
+        width: 100%;
+        height: 34px;
+        background: root.card.focused ? ThemeTokens.accent : ThemeTokens.surface-2;
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 6px;
+            spacing: 6px;
+            Text {
+                text: "◫";
+                font-size: 10px;
+                color: ThemeTokens.muted-foreground;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.card.title;
+                font-family: ThemeTokens.font-family;
+                font-size: 13px;
+                font-weight: 500;
+                color: ThemeTokens.card-foreground;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            ToolButton {
+                text: "⊡";
+                accessible-label: "Cycle column width";
+                clicked => { WorkspaceActions.cycle-width(root.card.id); }
+            }
+            ToolButton {
+                text: "×";
+                accessible-label: "Close tile";
+                clicked => { WorkspaceActions.close-tab(root.card.tab-id); }
+            }
+        }
+        title-ta := TouchArea {
+            width: 100%;
+            height: 100%;
+            enabled: root.page-active;
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down) {
+                    WorkspaceActions.drag-window(root.card.id, root.card.x + title-ta.mouse-x, root.card.y + title-ta.mouse-y);
+                } else if (event.kind == PointerEventKind.move) {
+                    WorkspaceActions.drag-move(root.card.x + title-ta.mouse-x, root.card.y + title-ta.mouse-y);
+                } else if (event.kind == PointerEventKind.up) {
+                    WorkspaceActions.drag-end();
+                }
+                return;
+            }
+        }
+    }
+
+    Rectangle {
+        x: 0;
+        y: root.card.header-height;
+        width: 100%;
+        height: Math.max(0px, root.height - root.card.header-height);
+        if root.card.kind == "note" && root.card.focused: VerticalLayout {
+            padding: 12px;
+            spacing: 4px;
+            for run in WorkspaceState.runs: Text {
+                text: run.text;
+                font-family: ThemeTokens.font-family;
+                font-size: run.level == 1 ? 20px : run.level == 2 ? 16px : 12px;
+                font-weight: run.bold ? 600 : 400;
+                font-italic: run.italic;
+                color: run.code ? ThemeTokens.warning : ThemeTokens.card-foreground;
+                wrap: word-wrap;
+            }
+            if root.card.preview != "" && WorkspaceState.runs.length == 0: Text {
+                text: root.card.preview;
+                font-family: ThemeTokens.font-family;
+                font-size: 12px;
+                color: ThemeTokens.muted-foreground;
+                wrap: word-wrap;
+            }
+        }
+        if root.card.kind == "note" && !root.card.focused: Text {
+            text: root.card.preview;
+            font-family: ThemeTokens.font-family;
+            font-size: 12px;
+            color: ThemeTokens.muted-foreground;
+            wrap: word-wrap;
+        }
+        if root.card.kind != "note": VerticalLayout {
+            padding: 16px;
+            spacing: 8px;
+            Text {
+                text: "▤";
+                font-size: 28px;
+                color: ThemeTokens.muted-foreground;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: root.card.title;
+                font-family: ThemeTokens.font-family;
+                font-size: 13px;
+                color: ThemeTokens.card-foreground;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: root.card.kind + " opens here";
+                font-family: ThemeTokens.font-family;
+                font-size: 11px;
+                color: ThemeTokens.muted-foreground;
+                horizontal-alignment: center;
+            }
+        }
+    }
+}
+
+component TabChip inherits Rectangle {
+    in property <WorkspaceTabUi> tab;
+    in property <bool> page-active: true;
+    x: root.tab.x;
+    y: root.tab.y;
+    width: root.tab.width;
+    height: root.tab.height;
+    background: root.tab.active ? ThemeTokens.card : transparent;
+
+    Rectangle {
+        x: parent.width - 1px;
+        width: 1px;
+        height: 100%;
+        background: ThemeTokens.border;
+    }
+    Rectangle {
+        visible: root.tab.active;
+        y: parent.height - 2px;
+        width: 100%;
+        height: 2px;
+        background: ThemeTokens.ring;
+    }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 4px;
+        spacing: 4px;
+        Text {
+            text: root.tab.kind == "note" ? "▤" : "◇";
+            font-size: 12px;
+            color: root.tab.active ? ThemeTokens.foreground : ThemeTokens.muted-foreground;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.tab.title;
+            font-family: ThemeTokens.font-family;
+            font-size: 11px;
+            color: root.tab.active ? ThemeTokens.foreground : ThemeTokens.muted-foreground;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+    }
+
+    tab-ta := TouchArea {
+        width: 100%;
+        height: 100%;
+        enabled: root.page-active;
+        mouse-cursor: grab;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                WorkspaceActions.activate-tab(root.tab.card-id, root.tab.id);
+                WorkspaceActions.drag-tab(root.tab.id, root.tab.card-id, root.tab.x + tab-ta.mouse-x, root.tab.y + tab-ta.mouse-y);
+            } else if (event.kind == PointerEventKind.move) {
+                WorkspaceActions.drag-move(root.tab.x + tab-ta.mouse-x, root.tab.y + tab-ta.mouse-y);
+            } else if (event.kind == PointerEventKind.up) {
+                WorkspaceActions.drag-end();
+            }
+            return;
+        }
+    }
+}
+
+// ── The Workspace page ───────────────────────────────────────────────────────
+
+export component WorkspacePage inherits Rectangle {
+    in property <bool> active;
+    in property <string> detail;
+    visible: root.active;
+    background: ThemeTokens.background;
+
+    VerticalLayout {
+        // Header: title, quiet status caption, and the toolbar from the web
+        // Workspace (Add chat, New note, Shortcuts, Add row, Overview, Import).
+        Rectangle {
+            height: 44px;
+            background: ThemeTokens.card;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 10px;
+                spacing: 4px;
+                Text {
+                    text: "Workspace · " + WorkspaceState.title;
+                    font-family: ThemeTokens.font-family;
+                    font-size: 17px;
+                    font-weight: 600;
+                    color: ThemeTokens.foreground;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.detail;
+                    font-family: ThemeTokens.font-family;
+                    font-size: 11px;
+                    color: ThemeTokens.muted-foreground;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                ToolButton { text: "☰"; accessible-label: "Toggle files panel"; clicked => { WorkspaceActions.toggle-files(); } }
+                ToolButton { text: "＋"; accessible-label: "New note"; clicked => { WorkspaceActions.new-note(""); } }
+                ToolButton { text: "◇"; accessible-label: "Add chat"; clicked => { WorkspaceActions.new-chat(); } }
+                ToolButton { text: "⌨"; accessible-label: "Shortcuts (Ctrl+/)"; clicked => { WorkspaceActions.open-gallery(); } }
+                ToolButton { text: "+"; accessible-label: "Add row"; clicked => { WorkspaceActions.add-row(); } }
+                ToolButton { text: "⊞"; accessible-label: WorkspaceState.zoom-label; clicked => { WorkspaceActions.cycle-zoom(); } }
+                ToolButton { text: "⇱"; accessible-label: "Import layout"; clicked => { WorkspaceActions.open-import(); } }
+            }
+        }
+
+        // Projected fullscreen view of one tile; Esc restores the layout.
+        if WorkspaceState.fullscreen && WorkspaceState.zoom == "grid": Rectangle {
+            height: 32px;
+            HorizontalLayout {
+                padding-left: 14px;
+                Text {
+                    text: WorkspaceState.focused-kind + " · fullscreen (Esc to exit)";
+                    font-family: ThemeTokens.font-family;
+                    font-size: 11px;
+                    color: ThemeTokens.muted-foreground;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                WideButton { text: "Exit fullscreen"; clicked => { WorkspaceActions.exit-fullscreen(); } }
+            }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+            FilesPanel { page-active: root.active; }
+
+            strip := Rectangle {
+                x: WorkspaceState.files-collapsed ? 40px : WorkspaceState.files-width;
+                width: max(0px, parent.width - self.x);
+                height: 100%;
+                background: ThemeTokens.background;
+                init => { WorkspaceState.viewport-width = strip.width; }
+
+                Flickable {
+                    width: 100%;
+                    height: 100%;
+                    content-width: WorkspaceState.content-width;
+                    content-height: WorkspaceState.content-height;
+                    Rectangle {
+                        width: WorkspaceState.content-width;
+                        height: WorkspaceState.content-height;
+
+                        for row in WorkspaceState.rows: Rectangle {
+                            x: 0px;
+                            y: row.y;
+                            width: parent.width;
+                            height: row.height;
+                            Text {
+                                x: 8px;
+                                y: 2px;
+                                text: row.name;
+                                font-family: ThemeTokens.font-family;
+                                font-size: 10px;
+                                letter-spacing: 1px;
+                                color: ThemeTokens.text-faint;
+                            }
+                        }
+
+                        for col in WorkspaceState.columns: Rectangle {
+                            x: col.x;
+                            y: col.y;
+                            width: col.width;
+                            height: col.height;
+                            border-width: 1px;
+                            border-color: ThemeTokens.border;
+                            border-radius: 8px;
+                            background: transparent;
+                        }
+
+                        for split in WorkspaceState.splits: Rectangle {
+                            x: split.x;
+                            y: split.y;
+                            width: split.width;
+                            height: split.height;
+                            background: split-ta.has-hover ? ThemeTokens.border-strong : transparent;
+                            Rectangle {
+                                y: (parent.height - 1px) / 2;
+                                width: 100%;
+                                height: 1px;
+                                background: ThemeTokens.border-strong;
+                            }
+                            split-ta := TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                enabled: root.active;
+                                mouse-cursor: ns-resize;
+                                pointer-event(event) => {
+                                    if (event.kind == PointerEventKind.down) {
+                                        WorkspaceActions.split-start(split.column-id, split.index, split.y + split-ta.mouse-y);
+                                    } else if (event.kind == PointerEventKind.move) {
+                                        WorkspaceActions.split-move(split.y + split-ta.mouse-y);
+                                    } else if (event.kind == PointerEventKind.up) {
+                                        WorkspaceActions.split-end();
+                                    }
+                                    return;
+                                }
+                            }
+                        }
+
+                        for card in WorkspaceState.cards: WindowCard { card: card; page-active: root.active; }
+                        for tab in WorkspaceState.tabs: TabChip { tab: tab; page-active: root.active; }
+
+                        if WorkspaceState.entries.length == 0 && WorkspaceState.cards.length == 0: Text {
+                            x: 16px;
+                            y: 16px;
+                            text: "Open a file from the left to start your workspace.";
+                            font-family: ThemeTokens.font-family;
+                            font-size: 13px;
+                            color: ThemeTokens.muted-foreground;
+                        }
+
+                        for marker in WorkspaceState.markers: Rectangle {
+                            x: marker.x;
+                            y: marker.y;
+                            width: marker.width;
+                            height: marker.height;
+                            border-width: 2px;
+                            border-color: ThemeTokens.ring;
+                            border-radius: marker.kind == "gap" ? 8px : 2px;
+                            background: marker.kind == "gap" ? ThemeTokens.selection : ThemeTokens.ring;
+                            opacity: marker.kind == "line" ? 0.9 : 0.35;
+                            Text {
+                                text: marker.label;
+                                font-family: ThemeTokens.font-family;
+                                font-size: 10px;
+                                color: ThemeTokens.foreground;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                // Column resize handles: both edges of every column trade
+                // pixels with their neighbour (or free-drag an end column).
+                for handle in WorkspaceState.handles: Rectangle {
+                    x: handle.x;
+                    y: handle.y;
+                    width: handle.width;
+                    height: handle.height;
+                    background: handle-ta.has-hover ? ThemeTokens.ring : transparent;
+                    handle-ta := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        enabled: root.active;
+                        mouse-cursor: ew-resize;
+                        pointer-event(event) => {
+                            if (event.kind == PointerEventKind.down) {
+                                WorkspaceActions.resize-start(handle.column-id, handle.edge, handle.x + handle-ta.mouse-x);
+                            } else if (event.kind == PointerEventKind.move) {
+                                WorkspaceActions.resize-move(handle.x + handle-ta.mouse-x);
+                            } else if (event.kind == PointerEventKind.up) {
+                                WorkspaceActions.resize-end();
+                            }
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            height: 22px;
+            HorizontalLayout {
+                padding-left: 14px;
+                Text {
+                    text: WorkspaceState.status-message;
+                    font-family: ThemeTokens.font-family;
+                    font-size: 11px;
+                    color: ThemeTokens.text-faint;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    // ── Zoom stage 1: overview cards ─────────────────────────────────────────
+    if WorkspaceState.zoom == "overview": Rectangle {
+        width: 100%;
+        height: 100%;
+        background: ThemeTokens.background;
+        Flickable {
+            width: 100%;
+            height: 100%;
+            content-width: WorkspaceState.content-width;
+            content-height: WorkspaceState.content-height;
+            for box in WorkspaceState.overview-cards: Rectangle {
+                x: box.x;
+                y: box.y;
+                width: box.width;
+                height: box.height;
+                border-width: 1px;
+                border-radius: 10px;
+                border-color: box.focused ? ThemeTokens.ring : ThemeTokens.border;
+                background: ThemeTokens.card;
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 4px;
+                    Text {
+                        text: box.label;
+                        font-family: ThemeTokens.font-family;
+                        font-size: 11px;
+                        color: ThemeTokens.muted-foreground;
+                    }
+                    Text {
+                        text: box.summary;
+                        font-family: ThemeTokens.font-family;
+                        font-size: 12px;
+                        color: ThemeTokens.foreground;
+                        wrap: word-wrap;
+                        vertical-stretch: 1;
+                    }
+                }
+                overview-ta := TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    enabled: root.active;
+                    pointer-event(event) => {
+                        if (event.kind == PointerEventKind.down) {
+                            WorkspaceActions.drag-window(box.id, box.x + overview-ta.mouse-x, box.y + overview-ta.mouse-y);
+                        } else if (event.kind == PointerEventKind.move) {
+                            WorkspaceActions.drag-move(box.x + overview-ta.mouse-x, box.y + overview-ta.mouse-y);
+                        } else if (event.kind == PointerEventKind.up) {
+                            WorkspaceActions.overview-drop(box.id, box.x + overview-ta.mouse-x, box.y + overview-ta.mouse-y);
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+        WideButton {
+            x: 14px;
+            y: 12px;
+            text: "Back to grid";
+            clicked => { WorkspaceActions.zoom-in(); }
+        }
+    }
+
+    // ── Zoom stage 2: named workflows ────────────────────────────────────────
+    if WorkspaceState.zoom == "workflows": Rectangle {
+        width: 100%;
+        height: 100%;
+        background: ThemeTokens.background;
+        Flickable {
+            width: 100%;
+            height: 100%;
+            content-height: Math.max(root.height, 120px + WorkspaceState.workflows.length * 220px);
+            VerticalLayout {
+                padding: 24px;
+                spacing: 16px;
+                for wf in WorkspaceState.workflows: Rectangle {
+                    height: 200px;
+                    border-width: wf.active ? 2px : 1px;
+                    border-color: wf.active ? ThemeTokens.ring : ThemeTokens.border;
+                    border-radius: 10px;
+                    background: ThemeTokens.card;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 6px;
+                        Text {
+                            text: wf.name;
+                            font-family: ThemeTokens.font-family;
+                            font-size: 12px;
+                            font-weight: 600;
+                            color: ThemeTokens.foreground;
+                        }
+                        Rectangle {
+                            border-width: 1px;
+                            border-color: ThemeTokens.border;
+                            border-radius: 8px;
+                            background: ThemeTokens.background;
+                            Text {
+                                text: wf.summary;
+                                font-family: ThemeTokens.font-family;
+                                font-size: 11px;
+                                color: ThemeTokens.muted-foreground;
+                                wrap: word-wrap;
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            WideButton { text: "Open"; clicked => { WorkspaceActions.select-workflow(wf.id); } }
+                            WideButton { text: "Duplicate"; clicked => { WorkspaceActions.duplicate-workflow(wf.id); } }
+                            if WorkspaceState.workflows.length > 1: WideButton { text: "Delete"; clicked => { WorkspaceActions.delete-workflow(wf.id); } }
+                        }
+                    }
+                }
+                Rectangle {
+                    height: 80px;
+                    border-width: 1px;
+                    border-color: ThemeTokens.border-strong;
+                    border-radius: 10px;
+                    WideButton { text: "+ New workflow"; clicked => { WorkspaceActions.create-workflow(); } }
+                }
+            }
+        }
+        WideButton {
+            x: 14px;
+            y: 12px;
+            text: "Back to overview";
+            clicked => { WorkspaceActions.zoom-in(); }
+        }
+    }
+
+    // ── Shortcut gallery (Ctrl+/) ────────────────────────────────────────────
+    if WorkspaceState.gallery-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: ThemeTokens.selection;
+        backdrop-ta := TouchArea {
+            width: 100%;
+            height: 100%;
+            clicked => { WorkspaceActions.close-gallery(); }
+        }
+        Rectangle {
+            x: (parent.width - min(920px, parent.width - 48px)) / 2;
+            y: (parent.height - min(760px, parent.height - 48px)) / 2;
+            width: min(920px, parent.width - 48px);
+            height: min(760px, parent.height - 48px);
+            border-width: 1px;
+            border-color: ThemeTokens.border-strong;
+            border-radius: 18px;
+            background: ThemeTokens.card;
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "Shortcuts";
+                        font-family: ThemeTokens.font-family;
+                        font-size: 16px;
+                        font-weight: 600;
+                        color: ThemeTokens.card-foreground;
+                    }
+                    Text {
+                        text: "Search:";
+                        font-family: ThemeTokens.font-family;
+                        font-size: 11px;
+                        color: ThemeTokens.muted-foreground;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        border-width: 1px;
+                        border-color: ThemeTokens.border;
+                        border-radius: 6px;
+                        background: ThemeTokens.background;
+                        TextInput {
+                            text <=> WorkspaceState.gallery-query;
+                            font-family: ThemeTokens.font-family;
+                            font-size: 12px;
+                            color: ThemeTokens.foreground;
+                            changed text => { WorkspaceActions.set-gallery-query(WorkspaceState.gallery-query); }
+                        }
+                    }
+                    WideButton { text: "Reset all"; clicked => { WorkspaceActions.reset-all-shortcuts(); } }
+                    ToolButton { text: "×"; accessible-label: "Close shortcuts"; clicked => { WorkspaceActions.close-gallery(); } }
+                }
+                Text {
+                    text: WorkspaceState.capture-label != "" ? WorkspaceState.capture-label : WorkspaceState.conflict-text;
+                    font-family: ThemeTokens.font-family;
+                    font-size: 11px;
+                    color: WorkspaceState.conflict-text != "" ? ThemeTokens.error : ThemeTokens.muted-foreground;
+                    wrap: word-wrap;
+                }
+                Flickable {
+                    vertical-stretch: 1;
+                    content-height: Math.max(root.height - 120px, WorkspaceState.shortcuts.length * 84px);
+                    FlexboxLayout {
+                        padding: 4px;
+                        spacing: 10px;
+                        for shortcut in WorkspaceState.shortcuts: Rectangle {
+                            width: 190px;
+                            height: 78px;
+                            border-width: 1px;
+                            border-radius: 12px;
+                            border-color: ThemeTokens.border;
+                            background: ThemeTokens.surface-2;
+                            VerticalLayout {
+                                padding: 8px;
+                                spacing: 2px;
+                                Text {
+                                    text: shortcut.label;
+                                    font-family: ThemeTokens.font-family;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    color: ThemeTokens.foreground;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: shortcut.binding;
+                                    font-family: ThemeTokens.font-family;
+                                    font-size: 10px;
+                                    color: ThemeTokens.ring;
+                                }
+                                Text {
+                                    text: shortcut.description;
+                                    font-family: ThemeTokens.font-family;
+                                    font-size: 10px;
+                                    color: ThemeTokens.muted-foreground;
+                                    overflow: elide;
+                                }
+                                HorizontalLayout {
+                                    spacing: 4px;
+                                    WideButton {
+                                        text: shortcut.capturing ? "Press keys…" : (shortcut.legacy ? "Change in Settings" : "Change");
+                                        clicked => { WorkspaceActions.rebind(shortcut.id); }
+                                    }
+                                    if !shortcut.legacy: WideButton { text: "Reset"; clicked => { WorkspaceActions.reset-shortcut(shortcut.id); } }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ── Import from the web's lh.studyspace.v2 JSON ──────────────────────────
+    if WorkspaceState.import-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: ThemeTokens.selection;
+        import-backdrop := TouchArea {
+            width: 100%;
+            height: 100%;
+            clicked => { WorkspaceActions.close-import(); }
+        }
+        Rectangle {
+            x: (parent.width - min(640px, parent.width - 48px)) / 2;
+            y: (parent.height - 360px) / 2;
+            width: min(640px, parent.width - 48px);
+            height: 360px;
+            border-width: 1px;
+            border-color: ThemeTokens.border-strong;
+            border-radius: 12px;
+            background: ThemeTokens.card;
+            VerticalLayout {
+                padding: 18px;
+                spacing: 10px;
+                Text {
+                    text: "Import Workspace layout";
+                    font-family: ThemeTokens.font-family;
+                    font-size: 16px;
+                    font-weight: 600;
+                    color: ThemeTokens.card-foreground;
+                }
+                Text {
+                    text: "Paste the lh.studyspace.v2 JSON from the web app, or load it from a file.";
+                    font-family: ThemeTokens.font-family;
+                    font-size: 11px;
+                    color: ThemeTokens.muted-foreground;
+                    wrap: word-wrap;
+                }
+                Rectangle {
+                    height: 150px;
+                    border-width: 1px;
+                    border-color: ThemeTokens.border;
+                    border-radius: 6px;
+                    background: ThemeTokens.background;
+                    TextInput {
+                        text <=> WorkspaceState.import-text;
+                        font-family: ThemeTokens.font-family;
+                        font-size: 11px;
+                        color: ThemeTokens.foreground;
+                        changed text => { WorkspaceActions.set-import-text(WorkspaceState.import-text); }
+                    }
+                }
+                Rectangle {
+                    height: 28px;
+                    border-width: 1px;
+                    border-color: ThemeTokens.border;
+                    border-radius: 6px;
+                    background: ThemeTokens.background;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        Text {
+                            text: "File:";
+                            font-family: ThemeTokens.font-family;
+                            font-size: 11px;
+                            color: ThemeTokens.muted-foreground;
+                            vertical-alignment: center;
+                        }
+                        TextInput {
+                            text <=> WorkspaceState.import-path;
+                            font-family: ThemeTokens.font-family;
+                            font-size: 11px;
+                            color: ThemeTokens.foreground;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    WideButton { text: "Load file"; clicked => { WorkspaceActions.import-file(); } }
+                    WideButton { text: "Import JSON"; clicked => { WorkspaceActions.import-text(); } }
+                    WideButton { text: "Cancel"; clicked => { WorkspaceActions.close-import(); } }
+                }
+                Text {
+                    text: WorkspaceState.status-message;
+                    font-family: ThemeTokens.font-family;
+                    font-size: 11px;
+                    color: ThemeTokens.muted-foreground;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+
+    // Page-scoped keys: every bound chord is forwarded to the pure shortcut
+    // map. Hidden pages disable this scope, so Tab/keys never reach them.
+    keys := FocusScope {
+        width: 100%;
+        height: 100%;
+        enabled: root.active;
+        key-pressed(event) => {
+            WorkspaceActions.key-event(
+                event.text,
+                event.modifiers.control,
+                event.modifiers.meta,
+                event.modifiers.alt,
+                event.modifiers.shift,
+            );
+            if (event.text == Key.Escape && (WorkspaceState.gallery-open || WorkspaceState.import-open)) {
+                WorkspaceActions.close-gallery();
+                WorkspaceActions.close-import();
+                return accept;
+            }
+            if (event.text == Key.Escape && WorkspaceState.fullscreen) { WorkspaceActions.exit-fullscreen(); return accept; }
+            reject
+        }
+    }
+}

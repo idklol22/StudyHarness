@@ -11,6 +11,9 @@ use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 mod study;
+// T178: the Workspace page owns its layout and persistence; the shell only
+// installs it, paints it from the snapshot and wires its callbacks.
+mod workspace;
 
 slint::include_modules!();
 
@@ -49,8 +52,12 @@ fn main() -> Result<(), slint::PlatformError> {
     let initial = snapshot.unwrap_or_default();
     // The cached first frame includes Today and Settings, not just captions.
     view::apply_snapshot(&app, &initial, &data_dir);
+    // Layout and shortcut bindings come from the native settings file; both
+    // are ready before the first frame, so the Workspace never shows a loader.
+    workspace::install(&data_dir);
     apply_snapshot(&app);
     study::wire(&app);
+    workspace::wire(&app);
     app.invoke_focus_rail();
 
     // Only a lightweight request handle goes to the view model. The Tokio
@@ -189,6 +196,7 @@ fn apply_snapshot(app: &App) {
     app.set_workspace_detail(detail(snapshot, "/api/workspace").into());
     app.set_settings_detail(detail(snapshot, "/api/settings").into());
     study::apply_snapshot(app);
+    workspace::apply_snapshot(app, snapshot);
     app.set_snapshot_status(
         if snapshot.saved_at.is_empty() {
             String::new()
