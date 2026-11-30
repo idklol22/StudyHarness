@@ -89,6 +89,11 @@ describe("packaged e2e: topics job proof", () => {
 		assert.equal(upload.topicsJobStarted({ studyWork: [] }, failed, options).ok, false);
 	});
 
+	it("accepts a keyless failure that reached the model stage, not one that died early", () => {
+		const keyless = { library: { materials: [{ id, digest: { status: "failed", error: "no configured model for role \"extractor\" — set your model slots" } }] } };
+		assert.equal(upload.topicsJobStarted({ studyWork: [] }, keyless, options).ok, true);
+	});
+
 	it("accepts a live activity step for the uploaded file, or a completed digest", () => {
 		const live = upload.topicsJobStarted({
 			studyWork: [{

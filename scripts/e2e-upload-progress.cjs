@@ -19,8 +19,12 @@ function topicsJobStarted(activity, library, { fileName, materialId }) {
 	);
 	const stored = (library?.library?.materials ?? []).find((item) => item?.id === materialId);
 	const digest = String(stored?.digest?.status ?? stored?.digestStatus ?? "");
+	// Keyless (the e2e has no model): text extraction runs, then the topic stage fails fast with the
+	// no-model error and the finished work leaves the activity feed before any poll can see it. That error
+	// is only reachable AFTER extraction, so it proves the job ran to the model stage.
+	const reachedModelStage = digest === "failed" && /no configured model/i.test(String(stored?.digest?.error ?? ""));
 	return {
-		ok: Boolean(realStep) || digest === "done",
+		ok: Boolean(realStep) || digest === "done" || reachedModelStage,
 		live: Boolean(realStep),
 		work: work ? { title: work.title, activity: work.activity, log: steps } : null,
 		digest,
