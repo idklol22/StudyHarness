@@ -119,6 +119,38 @@ describe("route cross-fade (behavioral)", () => {
 		assert.equal(document.querySelector('[data-testid="pending"]')!.textContent, "none");
 	});
 
+	it("does not take the new snapshot before the route commits, even after 2s", async () => {
+		let callback: (() => void | Promise<unknown>) | undefined;
+		Object.defineProperty(dom.document, "startViewTransition", {
+			configurable: true,
+			value: (cb: () => void | Promise<unknown>) => { callback = cb; return { finished: Promise.resolve() }; },
+		});
+
+		function Harness() {
+			const { pending, navigate } = useRouteTransition();
+			return <div>
+				<span data-testid="pending">{pending ?? "none"}</span>
+				<button data-testid="go" onClick={() => navigate("/subjects")}>go</button>
+			</div>;
+		}
+
+		mount(<Harness />);
+		await act(async () => root!.render(<Harness />));
+		await act(async () => { document.querySelector<HTMLElement>('[data-testid="go"]')!.click(); });
+		const waitedOn = callback!();
+		assert.ok(waitedOn instanceof Promise, "the callback returns a promise to the browser");
+		let settled = false;
+		void waitedOn.then(() => { settled = true; });
+		await new Promise((resolve) => setTimeout(resolve, 2100));
+		assert.equal(settled, false, "a backstop timer must not resolve the commit promise early");
+
+		nav.pathname = "/subjects";
+		await act(async () => root!.render(<Harness />));
+		await waitedOn;
+		assert.equal(settled, true, "only the real pathname commit releases the snapshot");
+		assert.equal(document.querySelector('[data-testid="pending"]')!.textContent, "none");
+	});
+
 	it("navigates directly without startViewTransition (silent fallback)", async () => {
 		function Harness() {
 			const { navigate } = useRouteTransition();

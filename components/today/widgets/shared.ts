@@ -88,7 +88,10 @@ export function useAnimatedCanvas(
 	// Observers live in refs so `requestFrame` can nudge the loop from an event
 	// handler without re-subscribing or depending on render state.
 	const stateRef = useRef<AnimateState>({
-		visible: false,
+		// Without IntersectionObserver there is no visibility callback. Assume
+		// visible (the same seam the dino widget uses), or the ambient canvas
+		// would never start its loop and clicks would only paint still frames.
+		visible: typeof IntersectionObserver === "undefined",
 		tabHidden: typeof document !== "undefined" && document.hidden,
 		reducedMotion: false,
 		lowPower: lowPowerNow(),

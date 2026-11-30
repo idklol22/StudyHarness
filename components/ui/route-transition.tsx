@@ -38,17 +38,24 @@ export function useRouteTransition(): RouteTransition {
 	const commitResolve = useRef<(() => void) | null>(null);
 	const pendingRef = useRef<string | null>(null);
 
-	useEffect(() => {
+	/** The one way out of a pending transition: commit, supersede or cancel
+	 *  releases the promise the browser's view transition waits on. A timer
+	 *  must never resolve it: `router.push` commits in its own time, and an
+	 *  early resolution takes the "new" snapshot of the OLD page, which is the
+	 *  exact pop-in this promise exists to prevent. */
+	const clearPending = useCallback((): void => {
 		pendingRef.current = null;
 		setPending(null);
 		const resolve = commitResolve.current;
 		commitResolve.current = null;
 		resolve?.();
-	}, [pathname]);
+	}, []);
+
+	useEffect(() => { clearPending(); }, [pathname, clearPending]);
 
 	// A superseded or abandoned navigation must never leave a transition
 	// waiting for a pathname that will never arrive.
-	useEffect(() => () => { commitResolve.current?.(); }, []);
+	useEffect(() => () => { clearPending(); }, [clearPending]);
 
 	// Warm the static shell of every main route once, at startup. Subsequent
 	// clicks only have to commit a cached tree, never wait on the network.
@@ -59,12 +66,19 @@ export function useRouteTransition(): RouteTransition {
 	}, [router]);
 
 	const navigate = useCallback((href: string): boolean => {
-		if (href === pathname || pendingRef.current === href) return false;
+		if (href === pathname) {
+			// A click on the current door cancels an in-flight transition.
+			// Next may not change pathname at all, so nothing else would ever
+			// release the waiter or the stuck rail highlight.
+			if (pendingRef.current !== null) clearPending();
+			return false;
+		}
+		if (pendingRef.current === href) return false;
+		clearPending(); // a new command supersedes any navigation still waiting
 		// React batches setState; flushSync paints the destination highlight
 		// in THIS frame so it is part of the browser's "old" snapshot.
 		flushSync(() => setPending(href));
 		pendingRef.current = href;
-		commitResolve.current?.();
 		const committed = new Promise<void>((resolve) => { commitResolve.current = resolve; });
 		runViewTransition(() => {
 			router.push(href);
@@ -73,7 +87,7 @@ export function useRouteTransition(): RouteTransition {
 			return committed;
 		});
 		return true;
-	}, [pathname, router]);
+	}, [pathname, router, clearPending]);
 
 	return { pending, navigate };
 }

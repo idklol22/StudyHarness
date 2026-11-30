@@ -120,6 +120,7 @@ export function ThemeCards({
 }) {
 	const fileRef = useRef<HTMLInputElement>(null);
 	const [importError, setImportError] = useState<string | null>(null);
+	const [removeError, setRemoveError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
 
 	const importFile = async (file: File) => {
@@ -152,8 +153,15 @@ export function ThemeCards({
 	};
 
 	const remove = async (theme: Theme) => {
+		setRemoveError(null);
 		const res = await fetch(`/api/themes/${encodeURIComponent(theme.id)}`, { method: "DELETE" }).catch(() => null);
-		if (res?.ok) onRemoved(theme);
+		if (res?.ok) {
+			onRemoved(theme);
+			return;
+		}
+		// A failed/offline delete must say so — silently leaving the card
+		// looks like the removal succeeded and the theme came back.
+		setRemoveError(res ? `Could not remove ${theme.name} (${res.status}).` : `Could not remove ${theme.name}. Check your connection.`);
 	};
 
 	return (
@@ -164,6 +172,7 @@ export function ThemeCards({
 					<span data-testid="theme-hint" className="block text-xs text-muted-foreground/70">
 						{active.name} · {active.mode} · sets every color below
 					</span>
+					{removeError && <span data-testid="theme-remove-error" role="alert" className="block text-xs text-error">{removeError}</span>}
 				</span>
 				<button
 					type="button"

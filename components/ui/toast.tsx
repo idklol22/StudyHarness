@@ -52,12 +52,21 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 		setToasts((current) => [...current.slice(-3), { ...normalized, id }]);
 		// Read long enough to act, then leave on the fast token rather than
 		// disappearing in a frame. Both timers are cleared on unmount.
-		timers.current.push(setTimeout(() => {
+		// Drop each handle once it fires so the ref never grows with the
+		// number of toasts shown during a long session.
+		const after = (fn: () => void, ms: number): void => {
+			const handle = setTimeout(() => {
+				timers.current = timers.current.filter((t) => t !== handle);
+				fn();
+			}, ms);
+			timers.current.push(handle);
+		};
+		after(() => {
 			setToasts((current) => current.map((toast) => toast.id === id ? { ...toast, closing: true } : toast));
-			timers.current.push(setTimeout(() => {
+			after(() => {
 				setToasts((current) => current.filter((toast) => toast.id !== id));
-			}, 120));
-		}, 5000));
+			}, 120);
+		}, 5000);
 	}, []);
 
 	useEffect(() => {

@@ -232,12 +232,17 @@ export function AppearanceProvider({
 		window.lh?.setAppearance?.({ mode, background });
 	}, [mode, background]);
 
+	const refreshSeq = useRef(0);
 	const refreshThemes = useCallback(async () => {
+		// Imports/deletes fire their own refresh. Without a request sequence a
+		// slower earlier response could land last and resurrect a theme the
+		// learner just removed (or hide one they just imported).
+		const id = ++refreshSeq.current;
 		try {
 			const res = await fetch("/api/themes");
-			if (!res.ok) return;
+			if (!res.ok || id !== refreshSeq.current) return;
 			const body = (await res.json()) as { themes?: Theme[] };
-			if (Array.isArray(body.themes)) setThemes(body.themes);
+			if (id === refreshSeq.current && Array.isArray(body.themes)) setThemes(body.themes);
 		} catch {
 			/* the presets stay — not worth a crash */
 		}

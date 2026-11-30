@@ -156,8 +156,11 @@ export function TodayScreen({
 
 	/** T65 write callbacks: the card has already merged its optimistic view,
 	 *  so here we fold the server task into the API data and revalidate once. */
-	const onAdded = useCallback((task: TodayTaskView) => {
-		setState((previous) => (previous.data ? {
+	// A write carries the date it was issued on. A response that lands after
+	// the learner switched dates must never be folded into the NEW date's data
+	// (and then persisted into that date's device snapshot).
+	const onAdded = useCallback((task: TodayTaskView, writeDate: string) => {
+		setState((previous) => (previous.data?.date === writeDate ? {
 			...previous,
 			data: {
 				...previous.data,
@@ -167,8 +170,8 @@ export function TodayScreen({
 		refresh();
 	}, [refresh]);
 
-	const onPatched = useCallback((task: TodayTaskView) => {
-		setState((previous) => (previous.data ? {
+	const onPatched = useCallback((task: TodayTaskView, writeDate: string) => {
+		setState((previous) => (previous.data?.date === writeDate ? {
 			...previous,
 			data: {
 				...previous.data,
