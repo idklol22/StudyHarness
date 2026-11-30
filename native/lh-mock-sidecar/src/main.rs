@@ -10,6 +10,8 @@
 //! `LH_MOCK_EXIT_AFTER=N` exits after N requests so client restart can be
 //! exercised.
 
+mod study_fixtures;
+
 use base64::Engine;
 use lh_core::fixtures;
 use lh_core::protocol::{Request, Response};
@@ -47,6 +49,8 @@ fn main() {
         .and_then(|value| value.parse::<usize>().ok());
     let mut handled = 0usize;
     let state = State::new();
+    // T173: suggestion actions mutate the in-memory fixture for this process.
+    let mut study_library = study_fixtures::library();
 
     let stdin = io::stdin();
     let stdout = io::stdout();
@@ -70,7 +74,7 @@ fn main() {
                 continue;
             }
         };
-        if write_response(&mut out, &request, &state).is_err() {
+        if write_response(&mut out, &request, &state, &mut study_library).is_err() {
             break; // parent closed the pipe
         }
         handled += 1;
@@ -80,7 +84,7 @@ fn main() {
     }
 }
 
-fn write_response(out: &mut impl Write, request: &Request, state: &State) -> io::Result<()> {
+fn write_response(out: &mut impl Write, request: &Request, state: &State, study_library: &mut Value) -> io::Result<()> {
     let (path, query) = match request.path.split_once('?') {
         Some((path, query)) => (path, query),
         None => (request.path.as_str(), ""),
@@ -131,6 +135,30 @@ fn write_response(out: &mut impl Write, request: &Request, state: &State) -> io:
         ("GET", "/api/models") => Some(parse(fixtures::MODELS)),
         ("GET", "/api/subjects") => Some(json!({"status": "12 subjects", "version": 1, "subjects": []})),
         ("GET", "/api/workspace") => Some(json!({"status": "3 columns ready", "version": 1, "columns": []})),
+        // T173: subjects list, subject page, links and note attachments.
+        ("GET", "/api/study/library") => Some(study_library.clone()),
+        ("GET", "/api/study/links") => Some(study_fixtures::links()),
+        ("GET", "/api/note-attachments") => Some(study_fixtures::attachments()),
+        ("POST", "/api/study/library") => {
+            let answer = study_fixtures::apply_library_action(study_library, &request.body);
+            if answer.get("error").is_none() {
+                if let Some(library) = answer.get("library") {
+                    *study_library = library.clone();
+                }
+            }
+            Some(answer)
+        }
+        ("GET", path) if path.starts_with("/api/study/pages/") => {
+            let rest = path.trim_start_matches("/api/study/pages/");
+            let mut parts = rest.split('/');
+            let material = parts.next().unwrap_or_default();
+            let page = parts.next().and_then(|raw| raw.split('?').next()).and_then(|raw| raw.parse().ok()).unwrap_or(0);
+            study_fixtures::note_page(material, page)
+        }
+        // The client streams attachment bytes; the fixture is a real 1×1 PNG
+        // so the native reader can decode an image sourced from an API URL.
+        ("POST", "/api/study/note-image") => return write_bytes(out, request.id, &base64::engine::general_purpose::STANDARD
+            .decode(study_fixtures::NOTE_IMAGE_BASE64).unwrap_or_default()),
         ("POST", "/api/echo") => return write_stream(out, request),
         _ => None,
     };
@@ -224,6 +252,14 @@ fn write_json(out: &mut impl Write, id: u64, status: u16, body: Value) -> io::Re
             body: body.to_string(),
         }),
     )
+}
+
+fn write_bytes(out: &mut impl Write, id: u64, bytes: &[u8]) -> io::Result<()> {
+    for chunk in bytes.chunks(8) {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(chunk);
+        write_line(out, &json!({"id": id, "chunk": encoded}))?;
+    }
+    write_line(out, &json!({"id": id, "end": true}))
 }
 
 fn write_stream(out: &mut impl Write, request: &Request) -> io::Result<()> {

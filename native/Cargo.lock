@@ -2202,9 +2202,12 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 name = "lh-app"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "futures",
  "lh-client",
  "lh-core",
+ "lh-md",
+ "lh-study",
  "serde_json",
  "slint",
  "slint-build",
@@ -2235,6 +2238,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "lh-md"
+version = "0.1.0"
+dependencies = [
+ "pulldown-cmark",
+ "serde",
+]
+
+[[package]]
 name = "lh-mock-sidecar"
 version = "0.1.0"
 dependencies = [
@@ -2243,8 +2254,17 @@ dependencies = [
  "futures",
  "lh-client",
  "lh-core",
+ "lh-study",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "lh-study"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

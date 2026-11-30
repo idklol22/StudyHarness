@@ -3,6 +3,8 @@ resolver = "2"
 members = [
     "lh-core",
     "lh-client",
+    "lh-md",
+    "lh-study",
     "lh-mock-sidecar",
     "lh-app",
 ]

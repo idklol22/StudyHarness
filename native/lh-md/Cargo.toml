@@ -1,0 +1,8 @@
+[package]
+name = "lh-md"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+pulldown-cmark = { version = "=0.13.6", default-features = false }
+serde = { version = "=1.0.229", features = ["derive"] }

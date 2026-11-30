@@ -66,6 +66,11 @@ pub const SNAPSHOT_PATHS: &[&str] = &[
     "/api/models",
     "/api/subjects",
     "/api/workspace",
+    "/api/study/library",
+    "/api/study/links",
+    "/api/note-attachments",
+    // Note pages are fetched quietly for the selected material when a file
+    // opens; no fixture-specific page belongs in the startup cache.
 ];
 
 /// The dispatcher route that fills each snapshot slot. The cache keys stay
@@ -82,6 +87,9 @@ pub fn snapshot_route(path: &str) -> Option<&'static str> {
         "/api/keys" => Some("/api/keys"),
         "/api/themes" => Some("/api/themes"),
         "/api/models" => Some("/api/models"),
+        "/api/study/library" => Some("/api/study/library"),
+        "/api/study/links" => Some("/api/study/links"),
+        "/api/note-attachments" => Some("/api/note-attachments"),
         "/api/today" => Some("/api/today"),
         "/api/subjects" => Some("/api/study/library"),
         "/api/workspace" => Some("/api/graph"),

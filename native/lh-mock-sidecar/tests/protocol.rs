@@ -114,6 +114,22 @@ async fn t172_writes_and_catalogs_use_the_same_protocol() {
 }
 
 #[tokio::test]
+async fn note_pages_are_not_fixture_specific() {
+    let client = SidecarClient::spawn(config()).unwrap();
+    let page: Value = client.get_json("/api/study/pages/another_note/1?format=text").await.unwrap();
+    assert!(page["text"].as_str().unwrap().contains("another_note"));
+}
+
+#[tokio::test]
+async fn note_image_stream_is_a_real_png() {
+    let client = SidecarClient::spawn(config()).unwrap();
+    let stream = client.stream("/api/study/note-image", json!({"url": "/api/study/note-image/abc123"}));
+    let collected: Vec<Bytes> = stream.collect().await;
+    let joined: Vec<u8> = collected.into_iter().flat_map(|chunk| chunk.to_vec()).collect();
+    assert_eq!(&joined[..8], &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
+}
+
+#[tokio::test]
 async fn stream_decodes_bytes() {
     let client = SidecarClient::spawn(config()).unwrap();
     let stream = client.stream("/api/echo", json!({"text": "streamed bytes"}));

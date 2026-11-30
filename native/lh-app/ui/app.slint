@@ -3,6 +3,9 @@ import { TodayPanel } from "today.slint";
 import { SettingsPanel } from "settings.slint";
 export { TodayState, TaskRow, CalendarCell, AgendaRow, WidgetTile } from "today.slint";
 export { SettingsState, ThemeRow, ModelRow, ProviderRow, KeyRow, PromptRow } from "settings.slint";
+import { StudyPage } from "study.slint";
+// T173 plugs the study lane in without moving any shell geometry.
+export { StudyState, StudyActions, SubjectTile, TopicRowUi, FileRowUi, LinkChipUi, SpanUi, MdRunUi } from "study.slint";
 
 // A page is always instantiated; `visible` toggles without a transition, so
 // switching is instant and no page state is lost (no loading states).
@@ -206,9 +209,7 @@ export component App inherits Window {
                 detail: root.today-detail;
                 active: root.page == 0;
             }
-            PageFrame {
-                title: "Subjects";
-                detail: root.subjects-detail;
+            StudyPage {
                 active: root.page == 1;
             }
             PageFrame {

@@ -10,6 +10,8 @@ use serde_json::Value;
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
+mod study;
+
 slint::include_modules!();
 
 mod view;
@@ -40,10 +42,15 @@ fn main() -> Result<(), slint::PlatformError> {
 
     // Synchronous read: the very first frame already shows cached content.
     let snapshot = Snapshot::read_sync(&data_dir);
-    let initial = snapshot.clone().unwrap_or_default();
+    if let Some(snapshot) = snapshot.clone() {
+        // One owner for the cold read, every refresh and POST reconciliation.
+        study::install_snapshot(snapshot);
+    }
+    let initial = snapshot.unwrap_or_default();
     // The cached first frame includes Today and Settings, not just captions.
     view::apply_snapshot(&app, &initial, &data_dir);
-    apply_snapshot(&app, &initial);
+    apply_snapshot(&app);
+    study::wire(&app);
     app.invoke_focus_rail();
 
     // Only a lightweight request handle goes to the view model. The Tokio
@@ -81,28 +88,25 @@ fn main() -> Result<(), slint::PlatformError> {
                     return;
                 }
             };
-            let mut snapshot = initial;
+            study::install_client(client.clone(), tokio::runtime::Handle::current());
             for path in SNAPSHOT_PATHS {
                 // Cache keys stay stable; the real dispatcher needs its own
                 // route names (see lh_core::model::snapshot_route).
                 let route = snapshot_route(path).unwrap_or(path);
                 match client.get_json::<Value>(route).await {
-                    Ok(value) => snapshot.set(*path, value),
+                    Ok(value) => study::refresh_snapshot(path, &value),
                     Err(error) => eprintln!("lh-app: refresh {path} ({route}) failed: {error}"),
                 }
             }
-            snapshot.version = SNAPSHOT_VERSION;
-            snapshot.stamp();
-            if let Err(error) = snapshot.write_atomic(&refresh_dir) {
-                eprintln!("lh-app: cannot write snapshot: {error}");
-            }
+            study::update_snapshot(|snapshot| snapshot.version = SNAPSHOT_VERSION);
+            study::commit_snapshot();
             let weak_for_ui = weak.clone();
-            let snapshot_for_ui = snapshot.clone();
+            let snapshot_for_ui = study::snapshot();
             let dir_for_ui = refresh_dir.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(app) = weak_for_ui.upgrade() {
                     view::apply_snapshot(&app, &snapshot_for_ui, &dir_for_ui);
-                    apply_snapshot(&app, &snapshot_for_ui);
+                    apply_snapshot(&app);
                 }
             });
             // Serve UI writes on the runtime thread. Waiting for the next
@@ -177,11 +181,14 @@ fn apply_visible_message(app: &App, message: &VisibleMessage) {
     app.set_settings_detail(settings.clone().into());
 }
 
-fn apply_snapshot(app: &App, snapshot: &Snapshot) {
+fn apply_snapshot(app: &App) {
+    let snapshot = study::snapshot();
+    let snapshot = &snapshot;
     app.set_today_detail(detail(snapshot, "/api/today").into());
     app.set_subjects_detail(detail(snapshot, "/api/subjects").into());
     app.set_workspace_detail(detail(snapshot, "/api/workspace").into());
     app.set_settings_detail(detail(snapshot, "/api/settings").into());
+    study::apply_snapshot(app);
     app.set_snapshot_status(
         if snapshot.saved_at.is_empty() {
             String::new()
@@ -435,6 +442,10 @@ mod tests {
         }));
         snapshot.set("/api/subjects", json!({"library": {"version": 1, "subjects": [{"id": "a"}, {"id": "b"}], "topics": [], "materials": []}}));
         snapshot.set("/api/workspace", json!({"nodes": [{"id": "n"}], "edges": []}));
+        snapshot.set("/api/study/library", json!({"version": 1, "subjects": [], "topics": [], "materials": []}));
+        snapshot.set("/api/study/links", json!({"version": 1, "links": []}));
+        snapshot.set("/api/note-attachments", json!({"version": 1, "attachments": []}));
+        assert!(!SNAPSHOT_PATHS.iter().any(|path| path.contains("mat_md_guide")), "note pages are fetched per material");
         // Slots the view models read but this test does not caption (NC lane).
         for path in SNAPSHOT_PATHS {
             if snapshot.get(path).is_none() {

@@ -10,6 +10,7 @@ path = "src/main.rs"
 [dependencies]
 base64 = "=0.22.1"
 lh-core = { path = "../lh-core" }
+lh-study = { path = "../lh-study" }
 serde_json = "=1.0.154"
 
 [dev-dependencies]
