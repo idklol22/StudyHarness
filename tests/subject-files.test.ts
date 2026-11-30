@@ -29,7 +29,7 @@ const libraryOf = (subjectIdeas: readonly Idea[] = [], topics: readonly Topic[] 
 });
 
 const topic = (id: string, name: string, ideas: readonly Idea[] = [], order = 0): Topic => ({
-	id, subjectId: "s1", name, order, createdAt: "2026-01-01T00:00:00Z", context: "", ideas: [...ideas],
+	id, subjectId: "s1", name, parentId: null, order, createdAt: "2026-01-01T00:00:00Z", context: "", ideas: [...ideas],
 });
 
 const card = (id: string, extra: Partial<SubjectFileCard> = {}): SubjectFileCard => ({

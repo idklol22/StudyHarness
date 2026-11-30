@@ -59,7 +59,7 @@ interface HarnessOptions {
 function harness(options: HarnessOptions) {
 	const library: Library = emptyLibrary();
 	library.subjects = [{ id: "s1", name: "Subject", createdAt: "2026-01-01T00:00:00Z", context: "" }];
-	library.topics = [{ id: "t1", subjectId: "s1", name: "Topic", order: 0, createdAt: "2026-01-01T00:00:00Z", context: "" }];
+	library.topics = [{ id: "t1", subjectId: "s1", name: "Topic", parentId: null, order: 0, createdAt: "2026-01-01T00:00:00Z", context: "" }];
 	let next = 1;
 	const requests: Array<{ bytes: Buffer; fileName: string; scope: StudyScope }> = [];
 	const adds: Array<{ bytes: Buffer; fileName: string; scope: StudyScope }> = [];

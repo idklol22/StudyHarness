@@ -39,9 +39,9 @@ function library(): Library {
 			{ id: "s2", name: "Biology", createdAt: "2026-01-01T00:00:00Z", context: "" },
 		],
 		topics: [
-			{ id: "t1", subjectId: "s1", name: "Groups", order: 0, createdAt: "2026-01-01T00:00:00Z", context: "" },
-			{ id: "t2", subjectId: "s1", name: "Rings", order: 1, createdAt: "2026-01-01T00:00:00Z", context: "" },
-			{ id: "t3", subjectId: "s2", name: "Cells", order: 0, createdAt: "2026-01-01T00:00:00Z", context: "" },
+			{ id: "t1", subjectId: "s1", name: "Groups", parentId: null, order: 0, createdAt: "2026-01-01T00:00:00Z", context: "" },
+			{ id: "t2", subjectId: "s1", name: "Rings", parentId: null, order: 1, createdAt: "2026-01-01T00:00:00Z", context: "" },
+			{ id: "t3", subjectId: "s2", name: "Cells", parentId: null, order: 0, createdAt: "2026-01-01T00:00:00Z", context: "" },
 		],
 		materials: [
 			// The same hash under a topic and subject-wide: one row, largest count wins.

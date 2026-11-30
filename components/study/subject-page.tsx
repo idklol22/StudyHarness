@@ -26,14 +26,15 @@ import { useServerEvent } from "@/components/server-events";
 import { CardsPanel } from "./cards-panel";
 import { SubjectProgressCard } from "./subject-progress-card";
 import { SubjectPageLeftColumn } from "./subject-page-layout";
+import { TopicTree } from "./topic-tree";
 import { RenameField } from "./rename-field";
 
 const SUBJECT_TAB_IDS: readonly string[] = ["files", "flashcards", "chats"];
 
-async function act(body: unknown): Promise<{ library?: Library; error?: string }> {
+async function act(body: unknown): Promise<{ library?: Library; error?: string; topic?: { id: string; name: string } }> {
 	try {
 		const res = await fetch("/api/study/library", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-		return await res.json() as { library?: Library; error?: string };
+		return await res.json() as { library?: Library; error?: string; topic?: { id: string; name: string } };
 	} catch { return { error: "Could not reach the app." }; }
 }
 
@@ -135,8 +136,9 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 	};
 	const run = async (body: unknown, after?: (lib: Library) => void) => {
 		const r = await act(body);
-		if (r.error || !r.library) { setMessage(r.error ?? "That did not work."); return; }
+		if (r.error || !r.library) { setMessage(r.error ?? "That did not work."); return r; }
 		setLibrary(r.library); setMessage(""); after?.(r.library);
+		return r;
 	};
 	const newChatHere = () => {
 		try { localStorage.setItem(LAST_CHOICE_KEY, JSON.stringify({ subjectId, topicIds: [] })); } catch { /* best-effort */ }
@@ -227,6 +229,12 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 						</>
 					}
 					progress={<SubjectProgressCard totals={totals} pick={pick} />}
+					tree={
+						<>
+							<h2 className="mb-1 text-[11px] font-medium uppercase tracking-widest text-muted-foreground">Topics</h2>
+							<TopicTree library={library} subjectId={subjectId} act={(body) => run(body)} onLibrary={setLibrary} />
+						</>
+					}
 				/>
 				<div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border bg-card max-lg:min-h-[480px]">
 					<ScopeTabs panel tabs={tabs} active={active} onChange={setActiveTab} />

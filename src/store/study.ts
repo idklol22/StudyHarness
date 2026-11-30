@@ -19,6 +19,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { PATHS } from "../../config.ts";
 import { emptyLibrary, SHA256, type Library } from "../core/study/model.ts";
 import { emptyLinks, parseLinks, type LinksFile } from "../core/study/links.ts";
+import { migrateTopicParents } from "../core/study/topic-tree.ts";
 import { MEDIA_EXTENSIONS, type MediaExtension } from "../core/study/media.ts";
 import { emptyMemory, type MaterialMemory } from "../core/study/material-memory.ts";
 import { parseNoteFile, serializeNoteFile, type NoteFileMeta } from "../core/study-space/note-save.ts";
@@ -74,7 +75,9 @@ export function createStudyStore(root: string, announce: () => void = () => {}, 
 			const raw = readJson<Partial<Library> | null>(libraryFile, null);
 			if (!raw) return emptyLibrary();
 			if (raw.version !== 1) throw new Error("This Study library was written by a newer version of the app.");
-			return { version: 1, subjects: raw.subjects ?? [], topics: raw.topics ?? [], materials: raw.materials ?? [], ...(raw.suggestions?.length ? { suggestions: raw.suggestions } : {}), ...(raw.deadlines?.length ? { deadlines: raw.deadlines } : {}) };
+			const library: Library = { version: 1, subjects: raw.subjects ?? [], topics: raw.topics ?? [], materials: raw.materials ?? [], ...(raw.suggestions?.length ? { suggestions: raw.suggestions } : {}), ...(raw.deadlines?.length ? { deadlines: raw.deadlines } : {}), ...(raw.ideaRedirects && Object.keys(raw.ideaRedirects).length ? { ideaRedirects: raw.ideaRedirects } : {}) };
+			// 01-T160: old topics have no parentId; normalise on read. No version bump, no write here.
+			return migrateTopicParents(library);
 		},
 		writeLibrary(library: Library): void {
 			writeJson(libraryFile, library);

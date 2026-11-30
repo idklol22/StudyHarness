@@ -18,7 +18,7 @@ export interface MapIdea {
 }
 /** A chat link shown for a topic: ideas that mention it, its placement topics, and its tag topics all count. */
 export interface MapChatLink { id: string; title: string; href: string }
-export interface MapTopic { id: string; name: string; href: string; ideas: MapIdea[]; chats: MapChatLink[] }
+export interface MapTopic { id: string; name: string; href: string; ideas: MapIdea[]; chats: MapChatLink[]; /** 02-T161: the parent topic of a subtopic. */ parentId?: string }
 export interface MapSubject {
 	id: string;
 	name: string;
@@ -89,7 +89,7 @@ export function buildStudyMap({ library, chats, graph }: MapInput): StudyMap {
 		id: s.id,
 		name: s.name,
 		href: `/subjects/${s.id}`,
-		topics: topicsOf(library, s.id).map((t) => ({ id: t.id, name: t.name, href: `/subjects/${s.id}/${t.id}`, ideas: toMap(s.id, t.ideas), chats: topicChats(t.id, t.ideas ?? []) })),
+		topics: topicsOf(library, s.id).map((t) => ({ id: t.id, name: t.name, href: `/subjects/${s.id}/${t.id}`, ideas: toMap(s.id, t.ideas), chats: topicChats(t.id, t.ideas ?? []), ...(t.parentId ? { parentId: t.parentId } : {}) })),
 		ideas: toMap(s.id, s.ideas),
 		...(s.field ? { field: s.field } : {}),
 		...(s.color !== undefined ? { color: s.color } : {}),

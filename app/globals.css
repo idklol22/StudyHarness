@@ -809,6 +809,18 @@ html[data-theme="contrast"] *:focus-visible {
 		backdrop-filter: blur(14px) saturate(1.15);
 	}
 }
+/* 01-T160 — the topic delete dialog uses the shared glass panel hook above. Minimal (Style = Minimal,
+   data-glass="off") is flat even when the theme's glass effects are on: no blur, solid card surface. */
+html[data-glass="off"] .topic-delete-panel {
+	background: var(--color-card);
+	-webkit-backdrop-filter: none;
+	backdrop-filter: none;
+}
+.topic-delete-panel:focus-visible,
+.topic-delete-panel :focus-visible {
+	outline: 2px solid var(--color-ring);
+	outline-offset: 2px;
+}
 /* A scene needs the page to let it through: the sidebar and the glass tiles
    are the only chrome that is translucent; chat text sits on the veil. */
 html:not([data-scene="none"]) body {

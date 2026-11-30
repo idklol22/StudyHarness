@@ -155,6 +155,15 @@ describe("suggestTopics with a stubbed model (T159)", () => {
 		assert.equal(topics[0]!.from, 1);
 	});
 
+	it("(d) a proposed parentTopicId survives the tool call and the JSON-text fallback", async () => {
+		const withParent = { topics: [{ ...SUBMIT.topics[0], parentTopicId: "top_parent" }] };
+		const tool = await suggestTopics(INPUT, { engine: fauxEngine([toolStep("submit_topics", withParent)]).engine });
+		assert.equal(tool[0]!.parentTopicId, "top_parent");
+		const answer = `Here are the topics:\n\`\`\`json\n${JSON.stringify(withParent)}\n\`\`\``;
+		const text = await suggestTopics(INPUT, { engine: fauxEngine([textStep(answer)]).engine });
+		assert.equal(text[0]!.parentTopicId, "top_parent", "the schema seam keeps the subtopic hint");
+	});
+
 	it("(c) nothing usable → one strict retry → outline fallback, with the error recorded", async () => {
 		const fallbacks: unknown[] = [];
 		const { engine, calls } = fauxEngine([textStep("I cannot do that."), textStep("Still no.")]);
@@ -163,6 +172,7 @@ describe("suggestTopics with a stubbed model (T159)", () => {
 		assert.equal(fallbacks.length, 1);
 		assert.match(String(fallbacks[0]), /The topic finder did not submit/);
 		assert.deepEqual(topics.map((t) => t.name), ["Virtual memory", "Concurrency"]);
+		assert.ok(topics.every((t) => t.parentTopicId === undefined), "the pure outline fallback never invents a parent");
 	});
 });
 

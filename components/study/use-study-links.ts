@@ -6,8 +6,8 @@
  * consumed here. A module-level cache means every card/map/panel on a page shares
  * one payload, and a failed fetch is silent (an empty list, never an error state).
  */
-import { useCallback, useEffect, useState } from "react";
-import { useServerEvent } from "@/components/server-events";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useNotifyHub } from "@/components/server-events";
 import {
 	alsoInLines, endpointKey, linksFor, parseLinks, resolveEndpoint,
 	type AlsoInLine, type Library, type LinkEndpoint, type MapIdea, type StudyLink, type StudyMap,
@@ -50,7 +50,16 @@ export function useStudyLinks(): { links: StudyLink[]; refresh: () => Promise<vo
 		setLinks(await loadStudyLinks());
 	}, []);
 	useEffect(() => { void refresh(); }, [refresh]);
-	useServerEvent("sources-changed", () => { void refresh(); });
+	// Live refresh when a provider is mounted; the cards also render standalone
+	// (SSR/tests), where there is no event channel and the initial GET is enough.
+	const hub = useNotifyHub();
+	const refreshRef = useRef(refresh);
+	refreshRef.current = refresh;
+	useEffect(() => {
+		if (!hub) return;
+		const off = hub.subscribe("sources-changed", () => { void refreshRef.current(); });
+		return () => { off(); };
+	}, [hub]);
 	return { links, refresh };
 }
 
@@ -71,7 +80,7 @@ export function libraryFromStudyMap(map: StudyMap): Library {
 			...(s.ideas.length ? { ideas: s.ideas.map(ideaOf) } : {}),
 		})),
 		topics: map.subjects.flatMap((s) => s.topics.map((t) => ({
-			id: t.id, subjectId: s.id, name: t.name, order: 0, createdAt: "", context: "",
+			id: t.id, subjectId: s.id, name: t.name, parentId: t.parentId ?? null, order: 0, createdAt: "", context: "",
 			...(t.ideas.length ? { ideas: t.ideas.map(ideaOf) } : {}),
 		}))),
 		materials: [],

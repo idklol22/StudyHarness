@@ -20,6 +20,11 @@ export interface MapLayout {
 
 export const SUBJECT_R = 34;
 export const TOPIC_R = 18;
+/** 02-T161: subtopics are smaller topic nodes, placed on a ring around their parent. */
+export const SUBTOPIC_R = 12;
+const SUBTOPIC_RING = 44;
+/** Review 02-T161 #6: sibling subtopics need a full node diameter plus a gap of arc. */
+const SUBTOPIC_ARC = 2 * SUBTOPIC_R + 12;
 export const LEAF_R = 7;
 const BRANCH_SPACING = 64; // arc length per branch on the subject's ring
 const MIN_RING = 130;
@@ -47,37 +52,103 @@ function fanRows(count: number): Array<{ dist: number; n: number; spread: number
 	return rows;
 }
 
+interface Twig {
+	kind: "topic" | "idea";
+	id: string;
+	label: string;
+	href: string;
+	parentId?: string;
+	ideas: Array<{ id: string; label: string }>;
+	children: Twig[];
+}
+
 function layoutCluster(subject: StudyMap["subjects"][number]): Cluster {
 	const nodes: MapNode[] = [{ id: subject.id, kind: "subject", label: subject.name, x: 0, y: 0, r: SUBJECT_R, subjectId: subject.id, href: subject.href }];
 	const edges: MapEdge[] = [];
-	const branches = [
-		...subject.topics.map((t) => ({ kind: "topic" as const, id: t.id, label: t.name, href: t.href, items: t.ideas.map((i) => ({ id: i.id, label: i.name })) })),
-		...subject.ideas.map((i) => ({ kind: "idea" as const, id: i.id, label: i.name, href: "", items: [] as Array<{ id: string; label: string }> })),
+	let extent = SUBJECT_R;
+
+	// 02-T161: build the topic tree from parent ids. Unknown/cyclic parents are treated as top level.
+	const byId = new Map(subject.topics.map((t) => [t.id, t]));
+	const childMap = new Map<string, typeof subject.topics>();
+	for (const t of subject.topics) {
+		const pid = t.parentId && byId.has(t.parentId) && byId.get(t.parentId)!.id !== t.id ? t.parentId : null;
+		if (pid) childMap.set(pid, [...(childMap.get(pid) ?? []), t]);
+	}
+	const twigOf = (t: StudyMap["subjects"][number]["topics"][number], depth: number): Twig => ({
+		kind: "topic", id: t.id, label: t.name, href: t.href, parentId: t.parentId,
+		ideas: t.ideas.map((i) => ({ id: i.id, label: i.name })),
+		children: depth < 3 ? (childMap.get(t.id) ?? []).map((c) => twigOf(c, depth + 1)) : [],
+	});
+	const branches: Twig[] = [
+		...subject.topics.filter((t) => !t.parentId || !byId.has(t.parentId) || byId.get(t.parentId)!.id === t.id).map((t) => twigOf(t, 1)),
+		...subject.ideas.map((i) => ({ kind: "idea" as const, id: i.id, label: i.name, href: "", ideas: [] as Twig["ideas"], children: [] as Twig[] })),
 	];
-	// Each branch claims a wedge as wide as its fan of ideas (plus label room), so neighbouring fans never meet.
-	const fans = branches.map((b) => fanRows(b.items.length));
+
+	/** A topic's ideas as fan rows, compressed into an angular cone so neighbouring branches never meet. */
+	const placeIdeas = (ideas: Twig["ideas"], x: number, y: number, axis: number, parentId: string, coneHalf: number) => {
+		let j = 0;
+		for (const row of fanRows(ideas.length)) {
+			for (let i = 0; i < row.n; i++, j++) {
+				const raw = row.n === 1 ? axis : axis - row.spread / 2 + (row.spread * i) / (row.n - 1);
+				const phi = !Number.isFinite(coneHalf) || row.spread === 0 ? raw : axis + (raw - axis) * Math.min(1, coneHalf / Math.max(row.spread / 2, 1e-6));
+				const ix = x + Math.cos(phi) * row.dist, iy = y + Math.sin(phi) * row.dist;
+				const item = ideas[j]!;
+				nodes.push({ id: item.id, kind: "idea", label: item.label, x: ix, y: iy, r: LEAF_R, subjectId: subject.id, href: "", parentId });
+				edges.push({ from: parentId, to: item.id, subjectId: subject.id });
+				extent = Math.max(extent, Math.hypot(ix, iy) + LEAF_R);
+			}
+		}
+	};
+
+	/** Place one topic (or subject-wide idea branch), then its child subtopics and its own idea fan. */
+	const placeTwig = (twig: Twig, x: number, y: number, axis: number, coneHalf: number, depth: number) => {
+		const r = twig.kind === "idea" ? LEAF_R + 2 : depth === 1 ? TOPIC_R : SUBTOPIC_R;
+		nodes.push({ id: twig.id, kind: twig.kind, label: twig.label, x, y, r, subjectId: subject.id, href: twig.href, ...(depth > 1 && twig.parentId ? { parentId: twig.parentId } : {}) });
+		if (depth > 1 && twig.parentId) edges.push({ from: twig.parentId, to: twig.id, subjectId: subject.id });
+		extent = Math.max(extent, Math.hypot(x, y) + r);
+		const slots = twig.children.length + (twig.ideas.length ? 1 : 0);
+		if (slots <= 1) {
+			if (twig.children.length) {
+				const child = twig.children[0]!;
+				placeTwig(child, x + Math.cos(axis) * SUBTOPIC_RING, y + Math.sin(axis) * SUBTOPIC_RING, axis, coneHalf, depth + 1);
+			} else if (twig.ideas.length) {
+				placeIdeas(twig.ideas, x, y, axis, twig.id, coneHalf);
+			}
+			return;
+		}
+		const slot = (2 * coneHalf) / slots;
+		// Widen the ring when the wedge is too narrow for the children: with three siblings
+		// a 44px ring at an idea-sized cone leaves them overlapping. The arc between two
+		// neighbours at radius `ring` is `2*ring*sin(slot/2)`, so solve for the radius that
+		// guarantees at least SUBTOPIC_ARC between every pair.
+		const childRing = twig.children.length > 1
+			? Math.max(SUBTOPIC_RING, SUBTOPIC_ARC / (2 * Math.sin(Math.min(Math.PI / 2, slot / 2))))
+			: SUBTOPIC_RING;
+		twig.children.forEach((child, i) => {
+			const a = axis - coneHalf + slot * (i + 0.5);
+			placeTwig(child, x + Math.cos(a) * childRing, y + Math.sin(a) * childRing, a, slot / 2, depth + 1);
+		});
+		if (twig.ideas.length) {
+			const a = axis - coneHalf + slot * (twig.children.length + 0.5);
+			placeIdeas(twig.ideas, x, y, a, twig.id, slot / 2);
+		}
+	};
+
+	// Each branch claims a wedge as wide as its whole subtree's fan (plus label room), so neighbouring fans never meet.
+	const totalIdeas = (b: Twig): number => b.ideas.length + b.children.reduce((n, c) => n + totalIdeas(c), 0);
+	const fans = branches.map((b) => fanRows(totalIdeas(b)));
 	const widths = fans.map((rows) => Math.max(BRANCH_SPACING, ...rows.map((r) => 2 * r.dist * Math.sin(Math.min(Math.PI / 2, r.spread / 2)) + 70)));
 	const total = widths.reduce((a, b) => a + b, 0);
 	const ring = Math.max(MIN_RING, total / (2 * Math.PI));
-	let extent = branches.length ? ring + TOPIC_R : SUBJECT_R;
+	extent = branches.length ? ring + TOPIC_R : SUBJECT_R;
 	let before = 0;
 	branches.forEach((branch, k) => {
 		const theta = -Math.PI / 2 + (2 * Math.PI * (before + widths[k]! / 2)) / Math.max(total, 1);
 		before += widths[k]!;
 		const bx = Math.cos(theta) * ring, by = Math.sin(theta) * ring;
-		nodes.push({ id: branch.id, kind: branch.kind, label: branch.label, x: bx, y: by, r: branch.kind === "topic" ? TOPIC_R : LEAF_R + 2, subjectId: subject.id, href: branch.href });
+		const half = widths[k]! / (2 * ring);
+		placeTwig(branch, bx, by, theta, branch.children.length ? half : Infinity, 1);
 		edges.push({ from: subject.id, to: branch.id, subjectId: subject.id });
-		let j = 0;
-		for (const row of fans[k]!) {
-			for (let i = 0; i < row.n; i++, j++) {
-				const item = branch.items[j]!;
-				const phi = row.n === 1 ? theta : theta - row.spread / 2 + (row.spread * i) / (row.n - 1);
-				const x = bx + Math.cos(phi) * row.dist, y = by + Math.sin(phi) * row.dist;
-				nodes.push({ id: item.id, kind: "idea", label: item.label, x, y, r: LEAF_R, subjectId: subject.id, href: "", parentId: branch.id });
-				edges.push({ from: branch.id, to: item.id, subjectId: subject.id });
-				extent = Math.max(extent, Math.hypot(x, y) + LEAF_R);
-			}
-		}
 	});
 	return { subjectId: subject.id, nodes, edges, radius: extent + 50 /* label room */ };
 }

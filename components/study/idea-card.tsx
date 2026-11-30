@@ -12,7 +12,9 @@ import Link from "next/link";
 import { Link2Icon } from "lucide-react";
 import {
 	endpointKey,
+	ideaTargetHref,
 	type AlsoInLine,
+	type Library,
 	type LinkEndpoint,
 	type LinkRelation,
 	type SameSuggestion,
@@ -235,7 +237,9 @@ function LinkSuggestion({ endpoint, suggestions, resolve, onLink }: {
 	);
 }
 
-export function IdeaCard({ picked, onClose }: { picked: { idea: MapIdea; subject: MapSubject; topic?: MapTopic }; onClose: () => void }) {
+export function IdeaCard({ picked, library, onClose }: { picked: { idea: MapIdea; subject: MapSubject; topic?: MapTopic }; library?: Library; onClose: () => void }) {
+	// 02-T161: clicking a redirected idea id opens the topic it was promoted into; unknown ids stay plain.
+	const topicHref = library ? ideaTargetHref(library, picked.idea.id) : undefined;
 	const own = useMemo<LinkEndpoint>(() => ({ kind: "idea", id: picked.idea.id }), [picked.idea.id]);
 	const { suggestions, map, candidates, resolve, refresh } = useLinkData();
 	const { links } = useStudyLinks();
@@ -257,6 +261,9 @@ export function IdeaCard({ picked, onClose }: { picked: { idea: MapIdea; subject
 				</div>
 			</div>
 			<LinkSuggestion endpoint={own} suggestions={suggestions} resolve={resolve} onLink={(other) => void add(other, "same")} />
+			{topicHref && (
+				<Link href={topicHref} data-testid="idea-open-topic" className="mt-2 inline-flex w-fit items-center gap-1 rounded-md border px-3 py-1.5 text-xs text-foreground hover:bg-accent">Open topic</Link>
+			)}
 			{picked.idea.summary && <p className="py-3 leading-relaxed text-muted-foreground">{picked.idea.summary}</p>}
 			<section className="border-t py-3">
 				<div className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">Files · {picked.idea.files.length}</div>

@@ -12,7 +12,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { EllipsisIcon, MessageSquarePlusIcon, Trash2Icon, UploadIcon } from "lucide-react";
 import { TopBar } from "@/components/top-bar";
-import { materialsIn, materialsUnder, subjectOf, topicOf, topicsOf, type Library, type Material } from "@/src/core";
+import { materialsUnder, subjectOf, topicOf, topicsOf, type Library, type Material } from "@/src/core";
 import type { ChatListItem } from "@/src/core";
 import { LAST_CHOICE_KEY } from "./placement";
 import { groupChats } from "./group-chats";
@@ -25,6 +25,7 @@ import { useServerEvent } from "@/components/server-events";
 import { CardsPanel } from "./cards-panel";
 import { SubjectOverview } from "./subject-overview";
 import { SubjectBoard } from "./subject-board";
+import { TopicTree } from "./topic-tree";
 import { RenameField } from "./rename-field";
 
 const SUBJECT_TABS = [
@@ -48,15 +49,10 @@ const ALL_TABS: readonly string[] = [...SUBJECT_TABS.map((t) => t.id), ...TOPIC_
 
 interface NotebookCover { id: string; title: string; createdAt: string; scopeName: string; href: string; topicId?: string; covers?: Array<{ materialId: string; from: number; to: number }> }
 
-const fmtDate = (value: string) => {
-	const d = new Date(value);
-	return Number.isNaN(d.getTime()) ? "—" : d.toLocaleDateString();
-};
-
-async function act(body: unknown): Promise<{ library?: Library; error?: string }> {
+async function act(body: unknown): Promise<{ library?: Library; error?: string; topic?: { id: string; name: string } }> {
 	try {
 		const res = await fetch("/api/study/library", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-		return await res.json() as { library?: Library; error?: string };
+		return await res.json() as { library?: Library; error?: string; topic?: { id: string; name: string } };
 	} catch { return { error: "Could not reach the app." }; }
 }
 
@@ -138,8 +134,9 @@ export function ScopePage({ subjectId, topicId }: { subjectId: string; topicId?:
 	};
 	const run = async (body: unknown, after?: (lib: Library) => void) => {
 		const r = await act(body);
-		if (r.error || !r.library) { setMessage(r.error ?? "That did not work."); return; }
+		if (r.error || !r.library) { setMessage(r.error ?? "That did not work."); return r; }
 		setLibrary(r.library); setMessage(""); after?.(r.library);
+		return r;
 	};
 	const newChatHere = () => {
 		try { localStorage.setItem(LAST_CHOICE_KEY, JSON.stringify({ subjectId, topicIds: topic ? [topic.id] : [] })); } catch { /* best-effort */ }
@@ -199,7 +196,13 @@ export function ScopePage({ subjectId, topicId }: { subjectId: string; topicId?:
 					{!topic && ((subject.ideas?.length ?? 0) > 0 || topicsOf(library, subjectId).length > 0) && (
 						<section className="mb-1" data-testid="subject-map-section">
 							<h2 className={h}>Map of {subject.name}</h2>
-							<div className="relative h-[360px] w-full overflow-hidden rounded-xl border bg-card/40"><SubjectMap subjectId={subjectId} compact /></div>
+							<div className="relative h-[360px] w-full overflow-hidden rounded-xl border bg-card/40"><SubjectMap subjectId={subjectId} compact library={library} /></div>
+						</section>
+					)}
+
+					{topic && (
+						<section className="mt-3 max-h-[240px] overflow-y-auto rounded-lg border bg-card p-3" data-testid="topic-tree-section">
+							<TopicTree compact library={library} subjectId={subjectId} activeTopicId={topic.id} act={(body) => run(body)} onLibrary={setLibrary} />
 						</section>
 					)}
 
@@ -222,31 +225,7 @@ export function ScopePage({ subjectId, topicId }: { subjectId: string; topicId?:
 						{active === "topics" && !topic && (
 							<section className={section} data-testid="topics-section">
 								<h2 className={h}>Topics</h2>
-								<ul className="flex flex-col gap-1">
-									{topicsOf(library, subjectId).map((t) => {
-										const tFiles = materialsIn(library, { subjectId, topicId: t.id }).length;
-										const tIdeas = t.ideas?.length ?? 0;
-										const lastChat = group?.topics.find((gt) => gt.topic.id === t.id)?.chats[0];
-										return (
-											<li key={t.id} className="rounded-lg border transition-colors hover:bg-accent/40">
-													<Link href={`/subjects/${subjectId}/${t.id}`} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 px-3 py-2 text-sm">
-														<span className="min-w-0 truncate font-medium">{t.name}</span>
-														<span className="flex flex-wrap items-center gap-x-3 text-xs text-muted-foreground">
-															<span>{tFiles} files</span><span>{tIdeas} ideas</span>
-															<span>{lastChat ? `Chat · ${fmtDate(lastChat.updatedAt)}` : "No chats yet"}</span>
-														</span>
-													</Link>
-													{tIdeas > 0 && (
-														<div className="flex flex-wrap gap-1 px-3 pb-2" data-testid="topic-ideas">
-															{(t.ideas ?? []).slice(0, 8).map((i) => <Link key={i.id} href={`/subjects/${subjectId}/${t.id}#ideas`} title={i.summary} className="rounded-full border px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground">{i.name}</Link>)}
-															{tIdeas > 8 && <Link href={`/subjects/${subjectId}/${t.id}#ideas`} className="px-1 py-0.5 text-[11px] text-muted-foreground hover:text-foreground">+{tIdeas - 8} more</Link>}
-														</div>
-													)}
-												</li>
-										);
-									})}
-									{topicsOf(library, subjectId).length === 0 && <li className="text-sm text-muted-foreground">No topics yet. A topic groups one part of the subject: its files and chats.</li>}
-								</ul>
+								<TopicTree library={library} subjectId={subjectId} act={(body) => run(body)} onLibrary={setLibrary} showRootAdd={false} />
 								<form className="mt-2 flex gap-2" onSubmit={(e) => { e.preventDefault(); if (newTopic.trim()) void run({ action: "create-topic", subjectId, name: newTopic }, () => setNewTopic("")); }}>
 									<input value={newTopic} onChange={(e) => setNewTopic(e.target.value)} placeholder="New topic" aria-label="New topic name" maxLength={120} className="h-8 flex-1 rounded-md border border-border bg-background px-2 text-sm outline-none focus-visible:border-ring" />
 									<button type="submit" disabled={!newTopic.trim()} className={btn}>Add topic</button>
@@ -274,7 +253,7 @@ export function ScopePage({ subjectId, topicId }: { subjectId: string; topicId?:
 						)}
 
 						{active === "ideas" && topic && (
-							<IdeasSection library={library} subjectId={subjectId} topicId={topic.id} chatTitles={new Map(chats.map((c) => [c.id, c.title]))} act={async (body) => { await run(body); }} />
+							<IdeasSection library={library} subjectId={subjectId} topicId={topic.id} chatTitles={new Map(chats.map((c) => [c.id, c.title]))} act={(body) => run(body)} />
 						)}
 
 						{active === "flashcards" && <div className={section}><CardsPanel subjectId={subjectId} topicId={topicId} /></div>}
@@ -293,7 +272,7 @@ export function ScopePage({ subjectId, topicId }: { subjectId: string; topicId?:
 
 						{active === "knowledge" && (
 							<>
-								<IdeasSection library={library} subjectId={subjectId} topicId={topic?.id} chatTitles={new Map(chats.map((c) => [c.id, c.title]))} act={async (body) => { await run(body); }} />
+								<IdeasSection library={library} subjectId={subjectId} topicId={topic?.id} chatTitles={new Map(chats.map((c) => [c.id, c.title]))} act={(body) => run(body)} />
 								<section className={section} data-testid="context-section">
 									<details className="group rounded-lg border bg-card">
 										<summary className="cursor-pointer px-3 py-2 text-[11px] font-medium uppercase tracking-widest text-muted-foreground">What the agent knows here</summary>

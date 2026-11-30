@@ -11,12 +11,13 @@ import type { LinkTarget } from "./links.ts";
 export interface OutlineTopic {
 	name: string;
 	existingTopicId?: string;
+	/** 02-T161: an existing topic this should sit under (the outline fallback never sets it). */
+	parentTopicId?: string;
 	from: number;
 	to: number;
 	summary: string;
 	ideas: Array<{ name: string; summary: string; pages?: string }>;
 	/** Types only — BU owns actually emitting these from the topic finder. */
-	parentTopicId?: string;
 	linkTo?: LinkTarget;
 }
 

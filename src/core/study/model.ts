@@ -16,6 +16,8 @@
  * keeper (see context.ts), injected into chats instead of raw material.
  */
 import type { LinkTarget, StudyLink } from "./links.ts";
+import { uniqueMaterialsByHash } from "./reading-totals.ts";
+import { MAX_TOPIC_DEPTH, descendantTopicIds, topicDepth, type DeleteMode } from "./topic-tree.ts";
 
 export interface StudyScope {
 	subjectId: string;
@@ -42,6 +44,8 @@ export interface Topic {
 	id: string;
 	subjectId: string;
 	name: string;
+	/** Null = top level. Subtopics are at most three levels deep (see topic-tree.ts). */
+	parentId: string | null;
 	order: number;
 	createdAt: string;
 	/** Compact running context for this topic. */
@@ -49,8 +53,8 @@ export interface Topic {
 	contextUpdatedAt?: string;
 	/** The key ideas this topic covers, each linked to the files (pages) and chats about it (see ideas.ts). */
 	ideas?: Idea[];
-	/** Parent topic (same subject); null/absent = top level. Max depth 3. */
-	parentId?: string | null;
+	/** 02-T161: the idea id this topic was promoted from (its files/notes/cards came along). */
+	promotedFrom?: string;
 }
 
 /** A key idea of a topic or subject, linked to where it is covered. */
@@ -67,11 +71,11 @@ export interface SuggestedTopic {
 	name: string;
 	/** An existing topic this matches (accepting adds to it instead of creating one). */
 	topicId?: string;
+	/** 02-T161: create this topic under here (same subject, room below it); a stale id falls back to top level on accept. */
+	parentTopicId?: string;
 	pages: { from: number; to: number };
 	summary: string;
 	ideas: Array<{ name: string; summary: string; pages?: string }>;
-	/** Suggested parent topic (same subject); a stale id falls back to top level on accept. */
-	parentTopicId?: string;
 	/** "Same" concept elsewhere in the library, resolved against ANY subject. */
 	linkTo?: LinkTarget;
 }
@@ -136,6 +140,8 @@ export interface Library {
 	deadlines?: Deadline[];
 	/** Cross-topic concept links (see links.ts). */
 	links?: StudyLink[];
+	/** 02-T161: a promoted idea id → its new topic id, so old links keep working. */
+	ideaRedirects?: Record<string, string>;
 }
 
 export const emptyLibrary = (): Library => ({ version: 1, subjects: [], topics: [], materials: [] });
@@ -160,15 +166,23 @@ export const subjectOf = (lib: Library, id: string): Subject | undefined => lib.
 export const topicOf = (lib: Library, id: string): Topic | undefined => lib.topics.find((t) => t.id === id);
 export const topicsOf = (lib: Library, subjectId: string): Topic[] =>
 	lib.topics.filter((t) => t.subjectId === subjectId).sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
+/** The subject's top-level topics only; subtopics are folded into their parent's tile/list. */
+export const topLevelTopicsOf = (lib: Library, subjectId: string): Topic[] =>
+	topicsOf(lib, subjectId).filter((t) => (t.parentId ?? null) === null);
 export const materialsIn = (lib: Library, scope: StudyScope): Material[] =>
 	lib.materials.filter((m) => m.scope.subjectId === scope.subjectId && (m.scope.topicId ?? null) === (scope.topicId ?? null));
 
 /**
- * Everything a scope holds, rolled up: a topic's own files; a subject's own files PLUS every topic's.
- * (Owner: whatever appears in a topic also appears in the subject's files.)
+ * Everything a scope holds, rolled up: a topic's own files PLUS every descendant's, deduped by hash
+ * (largest page count wins, so a shared file is never counted twice); a subject's own files PLUS every
+ * topic's. `materialsIn` still reads the exact scope only.
+ * (Owner: whatever appears in a subtopic also appears in its parent's, and in the subject's files.)
  */
-export const materialsUnder = (lib: Library, scope: StudyScope): Material[] =>
-	scope.topicId ? materialsIn(lib, scope) : lib.materials.filter((m) => m.scope.subjectId === scope.subjectId);
+export const materialsUnder = (lib: Library, scope: StudyScope): Material[] => {
+	if (!scope.topicId) return lib.materials.filter((m) => m.scope.subjectId === scope.subjectId);
+	const ids = new Set([scope.topicId, ...descendantTopicIds(lib, scope.topicId)]);
+	return uniqueMaterialsByHash(lib.materials.filter((m) => m.scope.topicId && ids.has(m.scope.topicId)));
+};
 
 /** Where a material lives, for labels: the topic's name, or "" for a subject-wide file. */
 export const materialTopicName = (lib: Library, m: Material): string => (m.scope.topicId ? topicOf(lib, m.scope.topicId)?.name ?? "" : "");
@@ -197,14 +211,29 @@ export function createSubject(lib: Library, name: unknown, make?: () => Fresh): 
 	return { library: { ...lib, subjects: [...lib.subjects, subject] }, subject, created: true };
 }
 
-export function createTopic(lib: Library, subjectId: string, name: unknown, make?: () => Fresh): { library: Library; topic: Topic; created: boolean } {
+/**
+ * Create a topic under `parentId` (omitted/null = top level, as before). The parent must exist in this
+ * subject and a new child may not exceed MAX_TOPIC_DEPTH. Top-level create-on-the-spot stays idempotent;
+ * under a parent a same-name sibling is refused, exactly as `validateMove` refuses it.
+ */
+export function createTopic(lib: Library, subjectId: string, name: unknown, parentId?: string | null, make?: () => Fresh): { library: Library; topic: Topic; created: boolean } {
 	if (!subjectOf(lib, subjectId)) fail("That subject no longer exists.");
 	const clean = cleanName(name, "Topic name");
-	const existing = lib.topics.find((t) => t.subjectId === subjectId && same(t.name, clean));
-	if (existing) return { library: lib, topic: existing, created: false };
+	let target: string | null = null;
+	if (parentId !== undefined && parentId !== null) {
+		const parent = topicOf(lib, parentId) ?? fail("That topic no longer exists.");
+		if (parent.subjectId !== subjectId) fail("That topic belongs to another subject.");
+		if (topicDepth(lib, parentId) >= MAX_TOPIC_DEPTH) fail(`A topic can be at most ${MAX_TOPIC_DEPTH} levels deep.`);
+		target = parentId;
+	}
+	const existing = lib.topics.find((t) => t.subjectId === subjectId && (t.parentId ?? null) === target && same(t.name, clean));
+	if (existing) {
+		if (target !== null) fail("A topic with that name already exists here.");
+		return { library: lib, topic: existing, created: false };
+	}
 	const f = fresh("top", make);
 	const order = Math.max(-1, ...lib.topics.filter((t) => t.subjectId === subjectId).map((t) => t.order)) + 1;
-	const topic: Topic = { id: f.id, subjectId, name: clean, order, createdAt: f.at, context: "" };
+	const topic: Topic = { id: f.id, subjectId, name: clean, parentId: target, order, createdAt: f.at, context: "" };
 	return { library: { ...lib, topics: [...lib.topics, topic] }, topic, created: true };
 }
 
@@ -218,7 +247,8 @@ export function renameSubject(lib: Library, id: string, name: unknown): Library 
 export function renameTopic(lib: Library, id: string, name: unknown): Library {
 	const clean = cleanName(name, "Topic name");
 	const topic = topicOf(lib, id) ?? fail("That topic no longer exists.");
-	if (lib.topics.some((t) => t.id !== id && t.subjectId === topic.subjectId && same(t.name, clean))) fail("Another topic in this subject already has that name.");
+	// Names are unique among siblings, not across the whole subject: the same name may live in another branch.
+	if (lib.topics.some((t) => t.id !== id && t.subjectId === topic.subjectId && (t.parentId ?? null) === (topic.parentId ?? null) && same(t.name, clean))) fail("Another topic in this subject already has that name.");
 	return { ...lib, topics: lib.topics.map((t) => (t.id === id ? { ...t, name: clean } : t)) };
 }
 
@@ -255,15 +285,81 @@ export function deleteSubject(lib: Library, id: string): Removal {
 	});
 }
 
-/** Delete a topic with its materials and topic deadlines; subject-wide deadlines stay. */
-export function deleteTopic(lib: Library, id: string): Removal {
-	if (!topicOf(lib, id)) fail("That topic no longer exists.");
-	return reclaim(lib, {
+/**
+ * Case-insensitively unique sibling name, using the same ` (2)`, ` (3)`… convention as note files.
+ * Promote-delete uses it so reparenting can never leave two same-name siblings under one parent —
+ * exactly the invariant `createTopic` and `validateMove` enforce.
+ */
+function uniqueSiblingName(name: string, used: string[]): string {
+	if (!used.some((other) => same(other, name))) return name;
+	const stem = name.slice(0, NAME_MAX);
+	for (let n = 2; ; n++) {
+		const suffix = ` (${n})`;
+		const candidate = `${stem.slice(0, NAME_MAX - suffix.length).trimEnd()}${suffix}`;
+		if (!used.some((other) => same(other, candidate))) return candidate;
+	}
+}
+
+/**
+ * Delete a topic. "promote" (default) removes only that topic: its direct children are reparented to
+ * its parent, its files move to the parent's scope (or subject-wide), and its deadlines follow — nothing
+ * is orphaned. "cascade" removes the topic and every descendant with their files and deadlines; the
+ * service closes over both with `dropScopeDocs` for notes/cards. Stored hashes no longer referenced are
+ * reported in `orphaned` in both modes.
+ */
+export function deleteTopic(lib: Library, id: string, mode: DeleteMode = "promote"): Removal {
+	const topic = topicOf(lib, id) ?? fail("That topic no longer exists.");
+	if (mode === "cascade") {
+		const ids = new Set([id, ...descendantTopicIds(lib, id)]);
+		return reclaim(lib, {
+			...lib,
+			topics: lib.topics.filter((t) => !ids.has(t.id)),
+			materials: lib.materials.filter((m) => !(m.scope.topicId && ids.has(m.scope.topicId))),
+			...(lib.deadlines ? { deadlines: lib.deadlines.filter((d) => !(d.topicId && ids.has(d.topicId))) } : {}),
+		});
+	}
+	const parentId = topic.parentId ?? null;
+	const childIds = new Set(lib.topics.filter((t) => (t.parentId ?? null) === id).map((t) => t.id));
+	// Reparent through the same sibling-name check create/move use: the target parent's existing children
+	// keep their names, and a colliding child gets a unique suffix instead of creating a duplicate sibling.
+	const usedNames = lib.topics.filter((t) => (t.parentId ?? null) === parentId && t.id !== id).map((t) => t.name);
+	const renames = new Map<string, string>();
+	for (const child of lib.topics.filter((t) => childIds.has(t.id))) {
+		const unique = uniqueSiblingName(child.name, usedNames);
+		usedNames.push(unique);
+		if (unique !== child.name) renames.set(child.id, unique);
+	}
+	let next: Library = {
 		...lib,
-		topics: lib.topics.filter((t) => t.id !== id),
-		materials: lib.materials.filter((m) => m.scope.topicId !== id),
-		...(lib.deadlines ? { deadlines: lib.deadlines.filter((d) => d.topicId !== id) } : {}),
-	});
+		topics: lib.topics.filter((t) => t.id !== id).map((t) => childIds.has(t.id)
+			? { ...t, parentId, name: renames.get(t.id) ?? t.name }
+			: t),
+	};
+	const targetScope: StudyScope = parentId ? { subjectId: topic.subjectId, topicId: parentId } : { subjectId: topic.subjectId };
+	// Promote each file to the target scope. A non-note file already there with the same hash stays a single
+	// reference — the copy with the larger page count wins (the roll-up rule); notes keep their own identity.
+	for (const m of lib.materials.filter((m) => (m.scope.topicId ?? null) === id)) {
+		const isNote = m.kind === "text" && /\.md$/i.test(m.fileName);
+		const clash = isNote ? undefined : next.materials.find((x) =>
+			x.id !== m.id && x.sha256 === m.sha256 && x.scope.subjectId === targetScope.subjectId && (x.scope.topicId ?? null) === (targetScope.topicId ?? null));
+		if (!clash) {
+			next = { ...next, materials: next.materials.map((x) => (x.id === m.id ? { ...x, scope: targetScope } : x)) };
+		} else if (m.pageCount > clash.pageCount) {
+			next = { ...next, materials: next.materials.filter((x) => x.id !== clash.id).map((x) => (x.id === m.id ? { ...x, scope: targetScope } : x)) };
+		} else {
+			next = { ...next, materials: next.materials.filter((x) => x.id !== m.id) };
+		}
+	}
+	if (lib.deadlines) {
+		next = {
+			...next,
+			deadlines: lib.deadlines.map((d) => {
+				if ((d.topicId ?? null) !== id) return d;
+				return parentId ? { ...d, topicId: parentId } : (({ topicId: _drop, ...rest }) => rest)(d);
+			}),
+		};
+	}
+	return reclaim(lib, next);
 }
 
 export interface NewMaterial { sha256: string; fileName: string; pageCount: number; bytes: number; scope: StudyScope; kind?: "text" }
