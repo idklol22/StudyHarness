@@ -1,0 +1,689 @@
+// T172 — the Today screen. Pure presentation: every value is set from the
+// lh-core snapshot before the first frame, and every write is a callback into
+// the Rust view model (optimistic there, quiet refresh afterwards).
+import { ThemeTokens } from "theme.slint";
+import { FocusButton } from "controls.slint";
+
+export struct TaskRow {
+    id: string,
+    title: string,
+    done: bool,
+    meta: string,
+    color: string,
+    group: string,
+}
+
+export struct CalendarCell {
+    date: string,
+    day: string,
+    in-month: bool,
+    is-today: bool,
+    selected: bool,
+    marks: string,
+}
+
+export struct AgendaRow {
+    date: string,
+    title: string,
+    kind: string,
+}
+
+export struct WidgetTile {
+    id: string,
+    label: string,
+    value: string,
+    caption: string,
+    // 0 = data, 1 = open in web, 2 = picture.
+    kind: int,
+    progress: int,
+}
+
+// A global is the Rust-facing seam: the shell needs only two import lines and
+// two component swaps, while view.rs can set every value and receive every
+// action without aliasing dozens of properties through app.slint.
+export global TodayState {
+    in-out property <string> greeting: "Today";
+    in-out property <string> date-label: "";
+    in-out property <string> month-label: "";
+    in-out property <string> task-heading: "";
+    in-out property <string> task-date: "";
+    in-out property <string> task-count: "";
+    in-out property <string> search-text: "Search, or ask about your material";
+    in-out property <string> status-text: "";
+    in-out property <bool> synced: true;
+    in-out property <string> focus-text: "25:00";
+    in-out property <string> picture-label: "";
+    in-out property <image> picture;
+    in-out property <int> widget-page: 0;
+    in-out property <string> draft;
+    in-out property <[TaskRow]> tasks;
+    in-out property <[CalendarCell]> cells;
+    in-out property <[AgendaRow]> agenda;
+    in-out property <[WidgetTile]> study-tiles;
+    in-out property <[WidgetTile]> more-tiles;
+
+    callback add-task();
+    callback toggle-task(string);
+    callback delete-task(string);
+    callback select-date(string);
+    callback open-search();
+    callback open-in-web(string);
+    callback previous-month();
+    callback next-month();
+    callback today();
+    callback set-widget-page(int);
+    callback focus-toggle();
+    callback focus-reset();
+    callback next-picture();
+}
+
+component Card inherits Rectangle {
+    background: ThemeTokens.card;
+    border-radius: 12px;
+}
+
+// The one button style for every arrow, cell, tile and row. It inherits the
+// shared keyboard behaviour so Enter/Space and a visible focus ring are never
+// optional in one of the panels.
+component GhostButton inherits FocusButton {
+    font-size: 15px;
+    text-color: ThemeTokens.muted-foreground;
+    radius: 5px;
+    width: 26px;
+    height: 24px;
+}
+
+component Kicker inherits Text {
+    in property <string> label;
+    text: root.label;
+    font-family: ThemeTokens.font-family;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 1px;
+    color: ThemeTokens.muted-foreground;
+}
+
+component TaskLine inherits Rectangle {
+    in property <TaskRow> task-row;
+    callback toggle();
+    callback delete();
+    height: 46px;
+
+    Rectangle {
+        y: 45px;
+        width: 100%;
+        height: 1px;
+        background: ThemeTokens.border;
+    }
+
+    // Checkbox: Tab reaches it, Enter/Space ticks the task.
+    FocusButton {
+        x: 2px;
+        y: 13px;
+        width: 19px;
+        height: 19px;
+        radius: 10px;
+        fill: root.task-row.done ? ThemeTokens.foreground : transparent;
+        text: root.task-row.done ? "✓" : "";
+        text-color: ThemeTokens.background;
+        font-size: 12px;
+        clicked => { root.toggle(); }
+    }
+    Text {
+        x: 30px;
+        y: 12px;
+        width: parent.width - 86px;
+        text: root.task-row.title;
+        font-family: ThemeTokens.font-family;
+        font-size: 15px;
+        color: root.task-row.done ? ThemeTokens.muted-foreground : ThemeTokens.foreground;
+        overflow: elide;
+    }
+    Text {
+        x: parent.width - 56px;
+        y: 14px;
+        text: root.task-row.meta;
+        font-family: ThemeTokens.font-family;
+        font-size: 12px;
+        color: ThemeTokens.muted-foreground;
+        horizontal-alignment: right;
+    }
+    // Delete has its own focus target instead of sharing the row's key handler.
+    FocusButton {
+        x: parent.width - 24px;
+        y: 8px;
+        width: 24px;
+        height: 30px;
+        text: "×";
+        text-color: ThemeTokens.text-faint;
+        font-size: 15px;
+        clicked => { root.delete(); }
+    }
+}
+
+component Tile inherits Card {
+    in property <WidgetTile> tile;
+    in property <image> picture;
+    callback activated(string);
+    border-width: 1px;
+    border-color: ThemeTokens.border;
+    Kicker { label: root.tile.label; }
+    if root.tile.kind == 2: Image {
+        y: 22px;
+        width: parent.width - 24px;
+        height: parent.height - 50px;
+        source: root.picture;
+        image-fit: contain;
+    }
+    if root.tile.kind != 2: Text {
+        y: 22px;
+        width: parent.width - 24px;
+        text: root.tile.value;
+        font-family: ThemeTokens.font-family;
+        font-size: 20px;
+        font-weight: 600;
+        color: ThemeTokens.foreground;
+        overflow: elide;
+        wrap: word-wrap;
+    }
+    if root.tile.kind != 2 && root.tile.progress > 0: Rectangle {
+        y: parent.height - 26px;
+        width: parent.width - 24px;
+        height: 4px;
+        border-radius: 2px;
+        background: ThemeTokens.accent;
+        Rectangle {
+            width: (parent.width * root.tile.progress) / 100;
+            height: 100%;
+            border-radius: 2px;
+            background: ThemeTokens.foreground;
+        }
+    }
+    Text {
+        y: parent.height - 20px;
+        width: parent.width - 24px;
+        text: root.tile.caption;
+        font-family: ThemeTokens.font-family;
+        font-size: 11px;
+        color: ThemeTokens.muted-foreground;
+        overflow: elide;
+    }
+    // Last child: the keyboard/touch target covers the whole tile.
+    FocusButton {
+        width: 100%;
+        height: 100%;
+        radius: 12px;
+        clicked => { root.activated(root.tile.id); }
+    }
+}
+
+// ── The three columns, each defined once and reused in every layout ─────────
+
+component CalendarCard inherits Card {
+    Text {
+        x: 16px;
+        y: 14px;
+        text: TodayState.month-label;
+        font-family: ThemeTokens.font-family;
+        font-size: 17px;
+        font-weight: 600;
+        color: ThemeTokens.foreground;
+    }
+    GhostButton {
+        x: parent.width - 96px;
+        y: 12px;
+        text: "‹";
+        clicked => { TodayState.previous-month(); }
+    }
+    GhostButton {
+        x: parent.width - 66px;
+        y: 12px;
+        text: "›";
+        clicked => { TodayState.next-month(); }
+    }
+    GhostButton {
+        x: parent.width - 36px;
+        y: 12px;
+        width: 34px;
+        text: "•";
+        clicked => { TodayState.today(); }
+    }
+    for label in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]: Text {
+        x: 16px + (label == "Mo" ? 0px : label == "Tu" ? 44px : label == "We" ? 88px : label == "Th" ? 132px : label == "Fr" ? 176px : label == "Sa" ? 220px : 264px);
+        y: 50px;
+        width: 42px;
+        text: label;
+        font-family: ThemeTokens.font-family;
+        font-size: 10px;
+        color: ThemeTokens.text-faint;
+        horizontal-alignment: center;
+    }
+    for cell[index] in TodayState.cells: FocusButton {
+        x: 16px + mod(index, 7) * 44px;
+        y: 70px + floor(index / 7) * 42px;
+        width: 42px;
+        height: 40px;
+        radius: 9px;
+        fill: cell.is-today ? ThemeTokens.foreground : cell.selected ? ThemeTokens.selection : transparent;
+        text: cell.day;
+        text-color: cell.is-today ? ThemeTokens.background : cell.in-month ? ThemeTokens.foreground : ThemeTokens.text-faint;
+        font-size: 13px;
+        clicked => { TodayState.select-date(cell.date); }
+        Text {
+            x: 30px;
+            y: 3px;
+            text: cell.marks;
+            font-family: ThemeTokens.font-family;
+            font-size: 9px;
+            color: ThemeTokens.muted-foreground;
+        }
+    }
+    Rectangle {
+        x: 16px;
+        y: 330px;
+        width: parent.width - 32px;
+        height: 1px;
+        background: ThemeTokens.border;
+    }
+    Kicker {
+        x: 16px;
+        y: 344px;
+        label: "COMING UP";
+    }
+    Flickable {
+        x: 16px;
+        y: 368px;
+        width: parent.width - 32px;
+        height: max(parent.height - 380px, 40px);
+        content-height: max(TodayState.agenda.length * 34px, 40px);
+        VerticalLayout {
+            width: parent.width;
+            for row in TodayState.agenda: FocusButton {
+                height: 34px;
+                Text {
+                    x: 0px;
+                    y: 9px;
+                    width: 52px;
+                    text: row.date;
+                    font-family: ThemeTokens.font-family;
+                    font-size: 12px;
+                    color: ThemeTokens.muted-foreground;
+                }
+                Text {
+                    x: 58px;
+                    y: 8px;
+                    width: parent.width - 58px;
+                    text: row.title;
+                    font-family: ThemeTokens.font-family;
+                    font-size: 13px;
+                    color: row.kind == "exam" ? ThemeTokens.foreground : ThemeTokens.card-foreground;
+                    overflow: elide;
+                }
+                clicked => { TodayState.select-date(row.date); }
+            }
+        }
+    }
+}
+
+component TasksCard inherits Card {
+    Kicker { label: TodayState.task-heading; }
+    Text {
+        y: 18px;
+        text: TodayState.task-date;
+        font-family: ThemeTokens.font-family;
+        font-size: 28px;
+        font-weight: 600;
+        color: ThemeTokens.foreground;
+    }
+    Text {
+        x: parent.width - 120px;
+        y: 28px;
+        width: 96px;
+        text: TodayState.task-count;
+        font-family: ThemeTokens.font-family;
+        font-size: 13px;
+        color: ThemeTokens.muted-foreground;
+        horizontal-alignment: right;
+    }
+    if !TodayState.synced: Text {
+        x: parent.width - 120px;
+        y: 50px;
+        text: "Offline";
+        font-family: ThemeTokens.font-family;
+        font-size: 11px;
+        color: ThemeTokens.muted-foreground;
+    }
+    // The add-task input, count and offline badge are part of this card in
+    // every layout — the stacked form used to drop them entirely.
+    Rectangle {
+        y: 72px;
+        width: parent.width - 48px;
+        height: 48px;
+        Rectangle {
+            y: 47px;
+            width: 100%;
+            height: 1px;
+            background: ThemeTokens.border;
+        }
+        Text {
+            y: 14px;
+            text: "+";
+            font-family: ThemeTokens.font-family;
+            font-size: 14px;
+            color: ThemeTokens.muted-foreground;
+        }
+        if TodayState.draft == "": Text {
+            x: 32px;
+            y: 14px;
+            text: "Add a task";
+            font-family: ThemeTokens.font-family;
+            font-size: 15px;
+            color: ThemeTokens.muted-foreground;
+        }
+        TextInput {
+            x: 30px;
+            y: 6px;
+            width: parent.width - 110px;
+            height: 36px;
+            text <=> TodayState.draft;
+            font-family: ThemeTokens.font-family;
+            font-size: 15px;
+            color: ThemeTokens.foreground;
+            accepted => { TodayState.add-task(); }
+        }
+        Text {
+            x: parent.width - 62px;
+            y: 14px;
+            text: "Enter";
+            font-family: ThemeTokens.font-family;
+            font-size: 11px;
+            color: ThemeTokens.muted-foreground;
+        }
+    }
+    Flickable {
+        y: 126px;
+        width: parent.width - 48px;
+        height: parent.height - 138px;
+        content-height: max(TodayState.tasks.length * 46px, 200px);
+        VerticalLayout {
+            width: parent.width;
+            for task in TodayState.tasks: TaskLine {
+                task-row: task;
+                toggle => { TodayState.toggle-task(task.id); }
+                delete => { TodayState.delete-task(task.id); }
+            }
+        }
+    }
+}
+
+component WidgetRail inherits Rectangle {
+    property <int> visible-count: TodayState.widget-page == 0 ? TodayState.study-tiles.length : TodayState.more-tiles.length;
+
+    // One activation rule for both pages and every layout: pictures advance,
+    // focus toggles, everything else honestly offers the web app.
+    function activate(tile: WidgetTile, id: string) {
+        if (tile.kind == 2) { TodayState.next-picture(); }
+        else if (id == "focus") { TodayState.focus-toggle(); }
+        else { TodayState.open-in-web(id); }
+    }
+
+    Rectangle {
+        y: 0px;
+        width: 100%;
+        height: 28px;
+        Text {
+            x: 4px;
+            y: 6px;
+            text: TodayState.widget-page == 0 ? "STUDY" : "MORE";
+            font-family: ThemeTokens.font-family;
+            font-size: 11px;
+            font-weight: 600;
+            letter-spacing: 1px;
+            color: ThemeTokens.muted-foreground;
+        }
+        Rectangle {
+            x: parent.width / 2 - 14px;
+            y: 11px;
+            width: 6px;
+            height: 6px;
+            border-radius: 3px;
+            background: TodayState.widget-page == 0 ? ThemeTokens.foreground : ThemeTokens.border;
+        }
+        Rectangle {
+            x: parent.width / 2 + 6px;
+            y: 11px;
+            width: 6px;
+            height: 6px;
+            border-radius: 3px;
+            background: TodayState.widget-page == 1 ? ThemeTokens.foreground : ThemeTokens.border;
+        }
+        GhostButton {
+            x: parent.width - 92px;
+            y: 1px;
+            text: "‹";
+            clicked => { TodayState.set-widget-page(0); }
+        }
+        GhostButton {
+            x: parent.width - 60px;
+            y: 1px;
+            text: "›";
+            clicked => { TodayState.set-widget-page(1); }
+        }
+    }
+
+    // Six rows on the More page need ~516px; at the 640×600 minimum the tile
+    // area is shorter, so the grid scrolls instead of colliding with the timer.
+    Flickable {
+        y: 32px;
+        width: 100%;
+        height: parent.height - 66px;
+        content-height: max(floor((root.visible-count + 1) / 2) * 86px, 86px);
+        if TodayState.widget-page == 0: Rectangle {
+            width: 100%;
+            for tile[index] in TodayState.study-tiles: Tile {
+                x: mod(index, 2) * 172px;
+                y: floor(index / 2) * 86px;
+                width: 164px;
+                height: 80px;
+                tile: tile;
+                picture: TodayState.picture;
+                activated(id) => { root.activate(tile, id); }
+            }
+        }
+        if TodayState.widget-page == 1: Rectangle {
+            width: 100%;
+            for tile[index] in TodayState.more-tiles: Tile {
+                x: mod(index, 2) * 172px;
+                y: floor(index / 2) * 86px;
+                width: 164px;
+                height: 80px;
+                tile: tile;
+                picture: TodayState.picture;
+                activated(id) => { root.activate(tile, id); }
+            }
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 34px;
+        width: 100%;
+        height: 30px;
+        Text {
+            x: 4px;
+            y: 7px;
+            text: TodayState.focus-text;
+            font-family: ThemeTokens.font-family;
+            font-size: 15px;
+            color: ThemeTokens.foreground;
+        }
+        GhostButton {
+            x: 92px;
+            text: "⏯";
+            clicked => { TodayState.focus-toggle(); }
+        }
+        GhostButton {
+            x: 124px;
+            text: "↺";
+            clicked => { TodayState.focus-reset(); }
+        }
+        Text {
+            x: 164px;
+            y: 8px;
+            width: parent.width - 170px;
+            text: TodayState.picture-label;
+            font-family: ThemeTokens.font-family;
+            font-size: 11px;
+            color: ThemeTokens.muted-foreground;
+            overflow: elide;
+        }
+    }
+}
+
+export component TodayPanel inherits Rectangle {
+    in property <bool> active;
+    in property <string> detail;
+
+    in-out property <string> greeting <=> TodayState.greeting;
+    in-out property <string> date-label <=> TodayState.date-label;
+    in-out property <string> month-label <=> TodayState.month-label;
+    in-out property <string> task-heading <=> TodayState.task-heading;
+    in-out property <string> task-date <=> TodayState.task-date;
+    in-out property <string> task-count <=> TodayState.task-count;
+    in-out property <string> search-text <=> TodayState.search-text;
+    in-out property <string> status-text <=> TodayState.status-text;
+    in-out property <bool> synced <=> TodayState.synced;
+    in-out property <string> focus-text <=> TodayState.focus-text;
+    in-out property <string> picture-label <=> TodayState.picture-label;
+    in-out property <image> picture <=> TodayState.picture;
+    in-out property <int> widget-page <=> TodayState.widget-page;
+    in-out property <string> draft <=> TodayState.draft;
+    in-out property <[TaskRow]> tasks <=> TodayState.tasks;
+    in-out property <[CalendarCell]> cells <=> TodayState.cells;
+    in-out property <[AgendaRow]> agenda <=> TodayState.agenda;
+    in-out property <[WidgetTile]> study-tiles <=> TodayState.study-tiles;
+    in-out property <[WidgetTile]> more-tiles <=> TodayState.more-tiles;
+
+    // The web's measured ladder (src/core/today/layout.ts), applied to the
+    // content width inside the 20px gutters: 1142 full, 1070 squeezed,
+    // 784 rail-below, then a single stacked column. Tasks never drop below
+    // 420px while there is a second column beside them.
+    property <length> content-width: root.width - 40px;
+    property <bool> three-col: root.content-width >= 1070px;
+    property <bool> two-col: root.content-width >= 784px;
+    property <length> cal-width: root.content-width >= 1142px ? 354px : min(354px, max(330px, root.content-width - 420px - 348px - 20px));
+    property <length> rail-width: root.content-width >= 1142px ? 348px : min(348px, max(300px, root.content-width - 354px - 420px - 20px));
+
+    background: ThemeTokens.background;
+    visible: root.active;
+
+    // Header: greeting, quiet search field and an explicitly sized status
+    // caption. Without a width a right-aligned Text runs off the window edge.
+    Rectangle {
+        y: 0px;
+        width: 100%;
+        height: 64px;
+        Text {
+            x: 20px;
+            y: 18px;
+            text: root.greeting;
+            font-family: ThemeTokens.font-family;
+            font-size: 19px;
+            font-weight: 600;
+            color: ThemeTokens.foreground;
+        }
+        Text {
+            x: 88px;
+            y: 21px;
+            text: root.date-label;
+            font-family: ThemeTokens.font-family;
+            font-size: 12px;
+            color: ThemeTokens.muted-foreground;
+        }
+        Rectangle {
+            x: 230px;
+            y: 6px;
+            width: parent.width - 250px;
+            height: 40px;
+            border-radius: 20px;
+            background: ThemeTokens.card;
+            border-width: 1px;
+            border-color: ThemeTokens.border;
+            TextInput {
+                x: 18px;
+                y: 10px;
+                width: parent.width - 90px;
+                text: root.search-text;
+                font-family: ThemeTokens.font-family;
+                font-size: 14px;
+                color: ThemeTokens.foreground;
+                read-only: true;
+                accepted => { TodayState.open-search(); }
+            }
+            Text {
+                x: parent.width - 64px;
+                y: 12px;
+                text: "Ctrl K";
+                font-family: ThemeTokens.font-family;
+                font-size: 11px;
+                color: ThemeTokens.muted-foreground;
+            }
+            TouchArea { clicked => { TodayState.open-search(); } }
+        }
+        Text {
+            x: 230px;
+            y: 48px;
+            width: parent.width - 250px;
+            text: root.status-text;
+            font-family: ThemeTokens.font-family;
+            font-size: 10px;
+            color: ThemeTokens.text-faint;
+            horizontal-alignment: right;
+            overflow: elide;
+        }
+    }
+
+    if root.three-col: HorizontalLayout {
+        x: 20px;
+        y: 64px;
+        width: parent.width - 40px;
+        height: parent.height - 72px;
+        spacing: 10px;
+        CalendarCard { width: root.cal-width; }
+        TasksCard { min-width: 420px; }
+        WidgetRail { width: root.rail-width; }
+    }
+
+    if !root.three-col && root.two-col: Flickable {
+        x: 20px;
+        y: 64px;
+        width: parent.width - 40px;
+        height: parent.height - 72px;
+        content-height: 732px;
+        VerticalLayout {
+            width: parent.width;
+            spacing: 12px;
+            HorizontalLayout {
+                height: 420px;
+                spacing: 10px;
+                CalendarCard { width: 354px; }
+                TasksCard { min-width: 420px; }
+            }
+            WidgetRail { height: 300px; }
+        }
+    }
+
+    if !root.two-col: Flickable {
+        x: 20px;
+        y: 64px;
+        width: parent.width - 40px;
+        height: parent.height - 72px;
+        content-height: 1300px;
+        VerticalLayout {
+            width: parent.width;
+            spacing: 12px;
+            CalendarCard { height: 340px; }
+            TasksCard { height: 460px; }
+            WidgetRail { height: 430px; }
+        }
+    }
+}

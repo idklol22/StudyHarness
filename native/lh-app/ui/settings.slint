@@ -1,0 +1,492 @@
+// T172 — Settings, ported from components/settings/*. Every control writes
+// immediately; the Rust view model owns the optimistic diff and acknowledgement.
+// Key values are masked before they ever reach a label or a log line.
+import { ThemeTokens } from "theme.slint";
+import { FocusButton } from "controls.slint";
+
+export struct ThemeRow {
+    id: string,
+    name: string,
+    mode: string,
+    selected: bool,
+}
+
+export struct ModelRow {
+    id: string,
+    name: string,
+    provider: string,
+    selected: bool,
+}
+
+export struct ProviderRow {
+    id: string,
+    label: string,
+    present: bool,
+}
+
+export struct KeyRow {
+    id: string,
+    label: string,
+    masked: string,
+    present: bool,
+}
+
+export struct PromptRow {
+    path: string,
+    label: string,
+    enabled: bool,
+}
+
+// Rust-facing seam (see today.slint): the shell only imports and instantiates
+// SettingsPanel; all data and actions live in this global.
+export global SettingsState {
+    in-out property <int> section: 0;
+    in-out property <string> theme: "default";
+    in-out property <string> style: "glass";
+    in-out property <bool> reduced-motion: false;
+    in-out property <string> model-slot: "strong";
+    in-out property <string> key-id: "";
+    in-out property <string> key-value;
+    in-out property <string> status-text: "";
+    in-out property <[ThemeRow]> themes;
+    in-out property <[ModelRow]> models;
+    in-out property <[ProviderRow]> providers;
+    in-out property <[KeyRow]> keys;
+    in-out property <[PromptRow]> prompts;
+
+    callback choose-section(int);
+    callback choose-theme(string);
+    callback choose-style(string);
+    callback toggle-reduced();
+    callback choose-model(string, string);
+    callback save-key();
+    callback delete-key(string);
+    callback toggle-prompt(string, bool);
+}
+
+component SectionButton inherits FocusButton {
+    in property <bool> selected;
+    height: 40px;
+    width: 180px;
+    radius: 7px;
+    font-size: 13px;
+    text-color: root.selected ? ThemeTokens.foreground : ThemeTokens.muted-foreground;
+    fill: root.selected ? ThemeTokens.selection : transparent;
+}
+
+component ChoiceRow inherits Rectangle {
+    in property <string> label;
+    in property <string> detail;
+    in property <bool> selected;
+    callback clicked();
+    height: 34px;
+    Rectangle {
+        y: 33px;
+        width: 100%;
+        height: 1px;
+        background: ThemeTokens.border;
+    }
+    Rectangle {
+        x: 0px;
+        y: 11px;
+        width: 12px;
+        height: 12px;
+        border-radius: 7px;
+        border-width: 1px;
+        border-color: root.selected ? ThemeTokens.ring : ThemeTokens.border-strong;
+        background: root.selected ? ThemeTokens.foreground : transparent;
+    }
+    Text {
+        x: 22px;
+        y: 7px;
+        text: root.label;
+        font-family: ThemeTokens.font-family;
+        font-size: 13px;
+        color: ThemeTokens.foreground;
+    }
+    Text {
+        x: parent.width - 210px;
+        y: 8px;
+        width: 200px;
+        text: root.detail;
+        font-family: ThemeTokens.font-family;
+        font-size: 11px;
+        color: ThemeTokens.muted-foreground;
+        horizontal-alignment: right;
+        overflow: elide;
+    }
+    FocusButton {
+        width: 100%;
+        height: 100%;
+        radius: 7px;
+        clicked => { root.clicked(); }
+    }
+}
+
+component ToggleRow inherits Rectangle {
+    in property <string> label;
+    in property <bool> value;
+    callback clicked();
+    height: 36px;
+    Text {
+        x: 0px;
+        y: 9px;
+        text: root.label;
+        font-family: ThemeTokens.font-family;
+        font-size: 13px;
+        color: ThemeTokens.foreground;
+    }
+    Rectangle {
+        x: parent.width - 44px;
+        y: 9px;
+        width: 34px;
+        height: 18px;
+        border-radius: 9px;
+        background: root.value ? ThemeTokens.foreground : ThemeTokens.accent;
+        Rectangle {
+            x: root.value ? 17px : 1px;
+            y: 1px;
+            width: 16px;
+            height: 16px;
+            border-radius: 8px;
+            background: root.value ? ThemeTokens.background : ThemeTokens.border-strong;
+            animate x { duration: ThemeTokens.fast; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+        }
+    }
+    FocusButton {
+        width: 100%;
+        height: 100%;
+        radius: 7px;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component SettingsPanel inherits Rectangle {
+    in property <bool> active;
+    in property <string> detail;
+
+    in-out property <int> section <=> SettingsState.section;
+    in-out property <string> theme <=> SettingsState.theme;
+    in-out property <string> style <=> SettingsState.style;
+    in-out property <bool> reduced-motion <=> SettingsState.reduced-motion;
+    in-out property <string> model-slot <=> SettingsState.model-slot;
+    in-out property <string> key-id <=> SettingsState.key-id;
+    in-out property <string> key-value <=> SettingsState.key-value;
+    in-out property <string> status-text <=> SettingsState.status-text;
+    in-out property <[ThemeRow]> themes <=> SettingsState.themes;
+    in-out property <[ModelRow]> models <=> SettingsState.models;
+    in-out property <[ProviderRow]> providers <=> SettingsState.providers;
+    in-out property <[KeyRow]> keys <=> SettingsState.keys;
+    in-out property <[PromptRow]> prompts <=> SettingsState.prompts;
+
+    // Lists come from catalogs, so their length is data, not a constant. The
+    // viewport grows with every row and the editor/status follow the list in
+    // the same VerticalLayout instead of being pinned to fixed y offsets.
+    property <length> appearance-height: 220px + root.themes.length * 40px;
+    property <length> models-height: 240px + (root.models.length + root.providers.length) * 40px;
+    property <length> keys-height: 210px + root.keys.length * 40px;
+    property <length> prompts-height: 90px + root.prompts.length * 40px;
+    property <length> page-height: root.section == 0 ? root.appearance-height : root.section == 1 ? root.models-height : root.section == 2 ? root.keys-height : root.prompts-height;
+
+    background: ThemeTokens.background;
+    visible: root.active;
+
+    Rectangle {
+        x: 0px;
+        width: 200px;
+        height: 100%;
+        background: ThemeTokens.card;
+        Text {
+            x: 18px;
+            y: 20px;
+            text: "SETTINGS";
+            font-family: ThemeTokens.font-family;
+            font-size: 11px;
+            letter-spacing: 1px;
+            color: ThemeTokens.text-faint;
+        }
+        SectionButton {
+            y: 56px;
+            x: 10px;
+            text: "Appearance";
+            selected: root.section == 0;
+            clicked => { SettingsState.choose-section(0); }
+        }
+        SectionButton {
+            y: 100px;
+            x: 10px;
+            text: "Models & providers";
+            selected: root.section == 1;
+            clicked => { SettingsState.choose-section(1); }
+        }
+        SectionButton {
+            y: 144px;
+            x: 10px;
+            text: "Keys";
+            selected: root.section == 2;
+            clicked => { SettingsState.choose-section(2); }
+        }
+        SectionButton {
+            y: 188px;
+            x: 10px;
+            text: "Prompts";
+            selected: root.section == 3;
+            clicked => { SettingsState.choose-section(3); }
+        }
+        Text {
+            x: 18px;
+            y: parent.height - 54px;
+            width: 164px;
+            text: root.detail;
+            font-family: ThemeTokens.font-family;
+            font-size: 10px;
+            color: ThemeTokens.text-faint;
+            wrap: word-wrap;
+        }
+    }
+
+    Rectangle {
+        x: 216px;
+        y: 16px;
+        width: parent.width - 240px;
+        height: parent.height - 48px;
+        Flickable {
+            width: 100%;
+            height: 100%;
+            content-height: root.page-height;
+
+            if root.section == 0: VerticalLayout {
+                width: parent.width;
+                spacing: 4px;
+                Text {
+                    height: 26px;
+                    text: "Appearance";
+                    font-family: ThemeTokens.font-family;
+                    font-size: 20px;
+                    font-weight: 600;
+                    color: ThemeTokens.foreground;
+                }
+                Text {
+                    height: 16px;
+                    text: "THEME";
+                    font-family: ThemeTokens.font-family;
+                    font-size: 11px;
+                    letter-spacing: 1px;
+                    color: ThemeTokens.muted-foreground;
+                }
+                for item in root.themes: ChoiceRow {
+                    label: item.name;
+                    detail: item.mode;
+                    selected: item.selected;
+                    clicked => { SettingsState.choose-theme(item.id); }
+                }
+                Text {
+                    height: 16px;
+                    text: "LOOK";
+                    font-family: ThemeTokens.font-family;
+                    font-size: 11px;
+                    letter-spacing: 1px;
+                    color: ThemeTokens.muted-foreground;
+                }
+                ChoiceRow {
+                    label: "Glass";
+                    detail: "Translucent cards";
+                    selected: root.style == "glass";
+                    clicked => { SettingsState.choose-style("glass"); }
+                }
+                ChoiceRow {
+                    label: "Minimal";
+                    detail: "Flat and opaque";
+                    selected: root.style == "minimal";
+                    clicked => { SettingsState.choose-style("minimal"); }
+                }
+                ToggleRow {
+                    label: "Reduced motion";
+                    value: root.reduced-motion;
+                    clicked => { SettingsState.toggle-reduced(); }
+                }
+                Text {
+                    height: 16px;
+                    text: root.status-text;
+                    font-family: ThemeTokens.font-family;
+                    font-size: 11px;
+                    color: ThemeTokens.muted-foreground;
+                }
+            }
+
+            if root.section == 1: VerticalLayout {
+                width: parent.width;
+                spacing: 4px;
+                Text {
+                    height: 26px;
+                    text: "Models & providers";
+                    font-family: ThemeTokens.font-family;
+                    font-size: 20px;
+                    font-weight: 600;
+                    color: ThemeTokens.foreground;
+                }
+                Text {
+                    height: 16px;
+                    text: "SLOT";
+                    font-family: ThemeTokens.font-family;
+                    font-size: 11px;
+                    letter-spacing: 1px;
+                    color: ThemeTokens.muted-foreground;
+                }
+                ChoiceRow {
+                    label: "Strong";
+                    detail: "Deep work";
+                    selected: root.model-slot == "strong";
+                    clicked => { root.model-slot = "strong"; }
+                }
+                ChoiceRow {
+                    label: "Cheap";
+                    detail: "Small tasks";
+                    selected: root.model-slot == "cheap";
+                    clicked => { root.model-slot = "cheap"; }
+                }
+                ChoiceRow {
+                    label: "Vision";
+                    detail: "Images";
+                    selected: root.model-slot == "vision";
+                    clicked => { root.model-slot = "vision"; }
+                }
+                Text {
+                    height: 16px;
+                    text: "MODELS · click to assign to the selected slot";
+                    font-family: ThemeTokens.font-family;
+                    font-size: 11px;
+                    letter-spacing: 1px;
+                    color: ThemeTokens.muted-foreground;
+                }
+                for item in root.models: ChoiceRow {
+                    label: item.name;
+                    detail: item.provider;
+                    selected: item.selected;
+                    clicked => { SettingsState.choose-model(root.model-slot, item.id); }
+                }
+                Text {
+                    height: 16px;
+                    text: "PROVIDERS";
+                    font-family: ThemeTokens.font-family;
+                    font-size: 11px;
+                    letter-spacing: 1px;
+                    color: ThemeTokens.muted-foreground;
+                }
+                for item in root.providers: ChoiceRow {
+                    label: item.label;
+                    detail: item.present ? "Key present" : "No key";
+                    selected: false;
+                    clicked => { }
+                }
+                Text {
+                    height: 16px;
+                    text: root.status-text;
+                    font-family: ThemeTokens.font-family;
+                    font-size: 11px;
+                    color: ThemeTokens.muted-foreground;
+                }
+            }
+
+            if root.section == 2: VerticalLayout {
+                width: parent.width;
+                spacing: 4px;
+                Text {
+                    height: 26px;
+                    text: "Keys";
+                    font-family: ThemeTokens.font-family;
+                    font-size: 20px;
+                    font-weight: 600;
+                    color: ThemeTokens.foreground;
+                }
+                Text {
+                    height: 16px;
+                    text: "Values are masked. A key is never printed or logged.";
+                    font-family: ThemeTokens.font-family;
+                    font-size: 11px;
+                    color: ThemeTokens.muted-foreground;
+                }
+                for item in root.keys: ChoiceRow {
+                    label: item.label;
+                    detail: item.present ? item.masked : "Not set";
+                    selected: item.id == root.key-id;
+                    clicked => { root.key-id = item.id; }
+                }
+                // Editor and status come after the list, so 33+ rows cannot
+                // overlap them.
+                Rectangle {
+                    height: 90px;
+                    border-radius: 8px;
+                    background: ThemeTokens.card;
+                    TextInput {
+                        x: 14px;
+                        y: 14px;
+                        width: parent.width - 28px;
+                        height: 30px;
+                        text <=> root.key-value;
+                        font-family: ThemeTokens.font-family;
+                        font-size: 13px;
+                        color: ThemeTokens.foreground;
+                        accepted => { SettingsState.save-key(); }
+                    }
+                    FocusButton {
+                        x: parent.width - 132px;
+                        y: 52px;
+                        width: 52px;
+                        height: 26px;
+                        text: "Save";
+                        fill: ThemeTokens.accent;
+                        text-color: ThemeTokens.accent-foreground;
+                        font-size: 11px;
+                        radius: 6px;
+                        clicked => { SettingsState.save-key(); }
+                    }
+                    FocusButton {
+                        x: parent.width - 72px;
+                        y: 52px;
+                        width: 52px;
+                        height: 26px;
+                        text: "Delete";
+                        fill: ThemeTokens.accent;
+                        text-color: ThemeTokens.accent-foreground;
+                        font-size: 11px;
+                        radius: 6px;
+                        clicked => { SettingsState.delete-key(root.key-id); }
+                    }
+                }
+                Text {
+                    height: 16px;
+                    text: root.status-text;
+                    font-family: ThemeTokens.font-family;
+                    font-size: 11px;
+                    color: ThemeTokens.muted-foreground;
+                }
+            }
+
+            if root.section == 3: VerticalLayout {
+                width: parent.width;
+                spacing: 4px;
+                Text {
+                    height: 26px;
+                    text: "Prompts";
+                    font-family: ThemeTokens.font-family;
+                    font-size: 20px;
+                    font-weight: 600;
+                    color: ThemeTokens.foreground;
+                }
+                for item in root.prompts: ToggleRow {
+                    label: item.label;
+                    value: item.enabled;
+                    clicked => { SettingsState.toggle-prompt(item.path, !item.enabled); }
+                }
+                Text {
+                    height: 16px;
+                    text: root.status-text;
+                    font-family: ThemeTokens.font-family;
+                    font-size: 11px;
+                    color: ThemeTokens.muted-foreground;
+                }
+            }
+        }
+    }
+}

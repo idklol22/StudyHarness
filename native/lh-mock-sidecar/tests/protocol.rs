@@ -36,7 +36,7 @@ async fn id_multiplexing() {
     let client = SidecarClient::spawn(config().env("LH_MOCK_DELAY_MS", "20")).unwrap();
     let (health, settings) = tokio::join!(client.get_json::<Value>("/api/health"), client.get_json::<Value>("/api/settings"));
     assert_eq!(health.unwrap(), json!({"status": "ok", "version": 1}));
-    assert_eq!(settings.unwrap()["appearance"]["style"], json!("minimal"));
+    assert_eq!(settings.unwrap()["settings"]["appearance"]["glassPanels"], json!(true));
 }
 
 #[tokio::test]
@@ -54,7 +54,7 @@ async fn restart_after_child_exits() {
     assert_eq!(first, json!({"status": "ok", "version": 1}));
     tokio::time::sleep(Duration::from_millis(200)).await;
     let second = client.get_json::<Value>("/api/settings").await.unwrap();
-    assert_eq!(second["version"], json!(1));
+    assert_eq!(second["settings"]["version"], json!(1));
 }
 
 #[tokio::test]
@@ -71,6 +71,46 @@ async fn mock_answers_every_snapshot_path() {
             "{path} has no honest caption value"
         );
     }
+}
+
+#[tokio::test]
+async fn t172_writes_and_catalogs_use_the_same_protocol() {
+    let client = SidecarClient::spawn(config()).unwrap();
+    let created: lh_core::TodayWriteResponse = client
+        .post_json("/api/today/tasks", &json!({"title": "Ship native", "date": "2026-11-30"}))
+        .await
+        .unwrap();
+    assert_eq!(created.task.title, "Ship native");
+
+    let patched: lh_core::TodayWriteResponse = client
+        .patch_json("/api/today/tasks/task_1", &json!({"done": true}))
+        .await
+        .unwrap();
+    assert!(patched.task.done);
+
+    let deleted: Value = client.delete_json("/api/today/tasks/task_1").await.unwrap();
+    assert_eq!(deleted["id"], json!("task_1"));
+
+    let appearance = json!({"theme": "default-light", "glassPanels": false});
+    let saved: Value = client.put_json("/api/settings/appearance", &appearance).await.unwrap();
+    assert_eq!(saved["settings"]["appearance"]["glassPanels"], json!(false));
+
+    let secret = "sk-live-do-not-print-me";
+    let key: Value = client.put_json("/api/keys/OPENROUTER_API_KEY", &json!({"value": secret})).await.unwrap();
+    assert!(!key.to_string().contains(secret), "the sidecar echoed a plaintext key");
+
+    let pictures: Value = client.get_json("/api/today/widget-pictures").await.unwrap();
+    assert_eq!(pictures["pictures"].as_array().unwrap().len(), 2);
+    let usage: lh_core::UsageReport = client.get_json("/api/usage").await.unwrap();
+    assert_eq!(usage.total.calls, 42);
+    let themes = client.get_json::<Value>("/api/themes").await.unwrap();
+    assert_eq!(themes["themes"].as_array().unwrap().len(), 2);
+    let models = client.get_json::<Value>("/api/models").await.unwrap();
+    assert_eq!(models["models"].as_array().unwrap().len(), 2);
+    let prompts = client.get_json::<Value>("/api/settings/prompts").await.unwrap();
+    assert_eq!(prompts["teacher"].as_array().unwrap().len(), 2);
+    let keys = client.get_json::<Value>("/api/keys").await.unwrap();
+    assert!(keys.to_string().contains("••••"));
 }
 
 #[tokio::test]

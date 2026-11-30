@@ -188,6 +188,47 @@ instead of claiming a frame was drawn.
   `<repo>/data/native/snapshot.json` (not the launch directory) and contains
   all five `SNAPSHOT_PATHS` with non-empty captions.
 
+## T172 — Today screen and Settings
+
+Phase 2's first lane adds the real Today and Settings surfaces without touching
+the web app (`components/workspace.tsx` is untouched). All new UI lives in
+`ui/today.slint` and `ui/settings.slint`; `app.slint` only imports them and
+swaps two page instances. Both panels publish a Slint global (`TodayState`,
+`SettingsState`) so Rust can paint and receive actions without aliasing dozens
+of properties through the shell.
+
+* `lh-core::fixtures` is the single source of representative JSON for every
+  endpoint below. `lh-mock-sidecar` returns those bytes; `lh-core`'s tests
+  decode the same constants, so a fixture cannot drift from the view models.
+* `lh-core::today` holds the serde shapes, the pure task reducer
+  (`TaskState`: add/toggle/delete/rollback/rebase), the Monday-first 42-cell
+  calendar and the widget list. `lh-core::settings` holds the settings
+  diff/save (`SettingsDraft`), catalog decoders and length-only key masking.
+* `SNAPSHOT_PATHS` now also covers `/api/settings/prompts`,
+  `/api/today/widget-pictures`, `/api/usage`, `/api/keys`, `/api/themes` and
+  `/api/models`. The first frame paints from these cached responses; the
+  background refresh keeps any cached value that fails and paints quietly.
+* Every write is optimistic: `lh-app/src/view.rs` applies the reducer change
+  immediately, sends it through `lh-client` on the Tokio handle, and rolls the
+  change back by id if the sidecar rejects it. Settings write one whole section
+  per click; a late acknowledgement becomes the new baseline.
+* Keys only exist as an in-memory `KeyDraft` on their way to `PUT /api/keys/:id`.
+  Its `Debug` prints the mask, the status rows are rebuilt from length alone,
+  and neither the client nor the mock sidecar logs a key value.
+
+Documented assumptions (the interactive design-question tool was unavailable):
+
+* The web API has no delete route for Today tasks. The native app extends the
+  same JSON-lines protocol with `DELETE /api/today/tasks/:id`, implemented in
+  the mock sidecar, so delete is optimistic and rollback works like add/tick.
+* The fixtures include a `reducedMotion` appearance flag (the web record does
+  not persist it) and a top-level `status` caption per endpoint, so the shell's
+  honest captions keep working. Unknown fields are ignored by the decoders.
+* Data-backed widgets (readiness, cards due, next exam, continue, least read,
+  date, focus timer, usage and pictures) render natively. The canvas/game/router
+  tiles (map, pond, swirl, clouds, dino, notes, rain) render as a tidy
+  "Open in web" tile, never an error.
+
 ## Phase-1 assumptions (documented, not guessed at implementation time)
 
 The interactive design-question tool was unavailable in this lane, so these

@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 slint::include_modules!();
 
+mod view;
+
 fn main() -> Result<(), slint::PlatformError> {
     let started = Instant::now();
 
@@ -38,15 +40,21 @@ fn main() -> Result<(), slint::PlatformError> {
 
     // Synchronous read: the very first frame already shows cached content.
     let snapshot = Snapshot::read_sync(&data_dir);
-    if let Some(ref snapshot) = snapshot {
-        apply_snapshot(&app, snapshot);
-    }
+    let initial = snapshot.clone().unwrap_or_default();
+    // The cached first frame includes Today and Settings, not just captions.
+    view::apply_snapshot(&app, &initial, &data_dir);
+    apply_snapshot(&app, &initial);
     app.invoke_focus_rail();
+
+    // Only a lightweight request handle goes to the view model. The Tokio
+    // runtime and sidecar client stay on the background thread below, so the
+    // shell wiring remains a few lines and parallel native lanes do not clash.
+    let (requests, receiver) = tokio::sync::mpsc::unbounded_channel();
+    view::wire(&app, view::RequestHandle::new(requests), data_dir.clone());
 
     // Background refresh on a Tokio runtime thread; the UI thread never blocks.
     let weak = app.as_weak();
     let refresh_dir = data_dir.clone();
-    let initial = snapshot.unwrap_or_default();
     std::thread::spawn(move || {
         let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
             Ok(runtime) => runtime,
@@ -90,13 +98,27 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             let weak_for_ui = weak.clone();
             let snapshot_for_ui = snapshot.clone();
+            let dir_for_ui = refresh_dir.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(app) = weak_for_ui.upgrade() {
+                    view::apply_snapshot(&app, &snapshot_for_ui, &dir_for_ui);
                     apply_snapshot(&app, &snapshot_for_ui);
                 }
             });
-            // Keep the supervisor (and the sidecar) alive for later phases.
-            std::future::pending::<()>().await;
+            // Serve UI writes on the runtime thread. Waiting for the next
+            // request also keeps the supervisor (and the sidecar) alive.
+            let mut receiver = receiver;
+            while let Some(request) = receiver.recv().await {
+                let result = match request.method {
+                    "GET" => client.get_json::<Value>(&request.path).await,
+                    "POST" => client.post_json::<Value, Value>(&request.path, &request.body).await,
+                    "PUT" => client.put_json::<Value, Value>(&request.path, &request.body).await,
+                    "PATCH" => client.patch_json::<Value, Value>(&request.path, &request.body).await,
+                    "DELETE" => client.delete_json::<Value>(&request.path).await,
+                    _ => Err(lh_client::Error::HttpStatus { status: 405, body: "unsupported method".into() }),
+                };
+                (request.reply)(result);
+            }
         });
     });
 
@@ -413,6 +435,12 @@ mod tests {
         }));
         snapshot.set("/api/subjects", json!({"library": {"version": 1, "subjects": [{"id": "a"}, {"id": "b"}], "topics": [], "materials": []}}));
         snapshot.set("/api/workspace", json!({"nodes": [{"id": "n"}], "edges": []}));
+        // Slots the view models read but this test does not caption (NC lane).
+        for path in SNAPSHOT_PATHS {
+            if snapshot.get(path).is_none() {
+                snapshot.set(*path, json!({}));
+            }
+        }
         for path in SNAPSHOT_PATHS {
             assert!(snapshot.get(path).is_some(), "no cached response for {path}");
         }

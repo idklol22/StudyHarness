@@ -57,7 +57,13 @@ pub const SNAPSHOT_VERSION: u32 = 1;
 pub const SNAPSHOT_PATHS: &[&str] = &[
     "/api/health",
     "/api/settings",
+    "/api/settings/prompts",
     "/api/today",
+    "/api/today/widget-pictures",
+    "/api/usage",
+    "/api/keys",
+    "/api/themes",
+    "/api/models",
     "/api/subjects",
     "/api/workspace",
 ];
@@ -70,6 +76,12 @@ pub fn snapshot_route(path: &str) -> Option<&'static str> {
     match path {
         "/api/health" => Some("/api/themes"),
         "/api/settings" => Some("/api/settings"),
+        "/api/settings/prompts" => Some("/api/settings/prompts"),
+        "/api/today/widget-pictures" => Some("/api/today/widget-pictures"),
+        "/api/usage" => Some("/api/usage"),
+        "/api/keys" => Some("/api/keys"),
+        "/api/themes" => Some("/api/themes"),
+        "/api/models" => Some("/api/models"),
         "/api/today" => Some("/api/today"),
         "/api/subjects" => Some("/api/study/library"),
         "/api/workspace" => Some("/api/graph"),

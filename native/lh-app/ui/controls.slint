@@ -1,0 +1,60 @@
+// Shared keyboard-activatable control. Every clickable element in the Today
+// and Settings panels is built from this: Tab reaches it, Enter/Space fire
+// `clicked`, and a focus ring makes the keyboard target visible. Keeping the
+// behaviour in one place means the two panels cannot drift apart.
+import { ThemeTokens } from "theme.slint";
+
+export component FocusButton inherits Rectangle {
+    in property <string> text;
+    in property <color> text-color: ThemeTokens.foreground;
+    in property <color> fill: transparent;
+    in property <length> font-size: 13px;
+    in property <int> font-weight: 400;
+    in property <length> radius: 6px;
+    callback clicked();
+
+    background: root.fill;
+    border-radius: root.radius;
+
+    Text {
+        width: 100%;
+        height: 100%;
+        text: root.text;
+        font-family: ThemeTokens.font-family;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        color: root.text-color;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    fs := FocusScope {
+        width: 100%;
+        height: 100%;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == Key.Space || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    // Visible only while focused, so pointer use stays quiet but Tab is clear.
+    Rectangle {
+        visible: fs.has-focus;
+        width: 100%;
+        height: 100%;
+        border-width: 1px;
+        border-color: ThemeTokens.ring;
+        border-radius: root.radius;
+    }
+
+    // The touch target is last so the ring cannot swallow a click.
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { fs.focus(); root.clicked(); }
+    }
+}
