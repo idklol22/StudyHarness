@@ -12,6 +12,7 @@ import UpdateBanner from "@/components/update-banner";
 import { PluginsProvider } from "@/components/plugins";
 import { SearchPalette } from "@/components/search-palette";
 import { ThemeScene } from "@/components/theme-scene";
+import { PerfPreload } from "@/components/perf-preload";
 import { effectiveTune } from "@/src/core";
 import { readLayoutTheme } from "@/src/lib/layout-theme-static";
 import { isStaticExport } from "@/src/lib/static-mode";
@@ -63,6 +64,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 			<TauriBridgeBootstrap />
 			{/* T165: tells the Electron shell when React has actually hydrated. */}
 			<DesktopInteractive />
+			{/* Owner rule: warm the code-split heavy chunks at idle so no route
+			    ever shows a loading state; one import per idle callback. */}
+			<PerfPreload />
 			{/* The notification channel rides OUTSIDE everything: sidebar, dock,
 				 and pages all subscribe as the polls retire (push S3, 2026-10-02). */}
 			<ServerEventsProvider>

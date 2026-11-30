@@ -18,8 +18,9 @@
  * gutter; Windows/Linux WCO gutters are untouched.
  */
 
+import { useCallback, useEffect, useRef } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
 	CalendarIcon,
 	FileCheck2Icon,
@@ -40,13 +41,20 @@ const ACTIVE_CLASS = "bg-accent text-foreground shadow-[inset_2px_0_0_var(--prim
 const ICON_CLASS = "size-[18px]";
 const LABEL_CLASS = "text-[11px] leading-none";
 
+/** The main doors are dynamic server routes: Next skips automatic prefetch
+ *  for them, so the connected rail warms them on intent and on idle. */
+export const MAIN_ROUTES = ["/", "/subjects", "/workspace"] as const;
+
 export interface AppRailViewProps {
 	pathname: string;
 	drawerOpen: boolean;
 	onToggleDrawer: () => void;
+	/** Injected by the connected shell; the pure view stays router-free. */
+	onPrefetch?: (href: string) => void;
 }
 
-export function AppRailView({ pathname, drawerOpen, onToggleDrawer }: AppRailViewProps) {
+export function AppRailView({ pathname, drawerOpen, onToggleDrawer, onPrefetch }: AppRailViewProps) {
+	const prefetch = (href: string) => onPrefetch?.(href);
 	const { open: openSettings } = useSettingsDialog();
 	const onToday = pathname === "/";
 	const onSubjects = pathname === "/subjects" || pathname.startsWith("/subjects/");
@@ -73,25 +81,27 @@ export function AppRailView({ pathname, drawerOpen, onToggleDrawer }: AppRailVie
 					<Link
 						href="/"
 						aria-label="Home"
+						onMouseEnter={() => prefetch("/")}
+						onFocus={() => prefetch("/")}
 						className="lh-no-drag flex size-9 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
 					>
 						<LhMark className="size-6" />
 					</Link>
 				</Hint>
 
-				<Link href="/" aria-label="Today" aria-current={current(onToday)} className={item(onToday)}>
+				<Link href="/" aria-label="Today" aria-current={current(onToday)} onMouseEnter={() => prefetch("/")} onFocus={() => prefetch("/")} className={item(onToday)}>
 					<CalendarIcon className={ICON_CLASS} aria-hidden="true" />
 					<span className={LABEL_CLASS}>Today</span>
 				</Link>
 
-				<Link href="/subjects" aria-label="Subjects" aria-current={current(onSubjects)} className={item(onSubjects)}>
+				<Link href="/subjects" aria-label="Subjects" aria-current={current(onSubjects)} onMouseEnter={() => prefetch("/subjects")} onFocus={() => prefetch("/subjects")} className={item(onSubjects)}>
 					<WaypointsIcon className={ICON_CLASS} aria-hidden="true" />
 					<span className={LABEL_CLASS}>Subjects</span>
 				</Link>
 
 				{/* 01-T124 — the Workspace door. Always mounted like every other
 				    rail item; Today/Subjects gain no new buttons of their own. */}
-				<Link href="/workspace" aria-label="Workspace" aria-current={current(onWorkspace)} className={item(onWorkspace)}>
+				<Link href="/workspace" aria-label="Workspace" aria-current={current(onWorkspace)} onMouseEnter={() => prefetch("/workspace")} onFocus={() => prefetch("/workspace")} className={item(onWorkspace)}>
 					<LayoutPanelLeftIcon className={ICON_CLASS} aria-hidden="true" />
 					<span className={LABEL_CLASS}>Workspace</span>
 				</Link>
@@ -146,7 +156,32 @@ export function AppRailView({ pathname, drawerOpen, onToggleDrawer }: AppRailVie
  */
 export function AppRail() {
 	const pathname = usePathname();
+	const router = useRouter();
 	const { open, toggle } = useSidebar();
-	return <AppRailView pathname={pathname} drawerOpen={open} onToggleDrawer={toggle} />;
+	// The pathname lives in a ref so the callback (and therefore the idle
+	// warm effect) keeps ONE identity: changing the route must not re-prefetch
+	// all three surfaces, only the initial idle pass does that.
+	const pathnameRef = useRef(pathname);
+	pathnameRef.current = pathname;
+	const prefetch = useCallback((href: string) => {
+		if (href === pathnameRef.current) return;
+		try { router.prefetch(href); } catch { /* prefetch is best effort */ }
+	}, [router]);
+	// Warm the three main routes once the shell is idle, so a click switches
+	// without waiting for a dynamic-route server round trip.
+	useEffect(() => {
+		const w = window as Window & {
+			requestIdleCallback?: (cb: () => void, options?: { timeout: number }) => number;
+			cancelIdleCallback?: (handle: number) => void;
+		};
+		const warm = () => { for (const href of MAIN_ROUTES) prefetch(href); };
+		if (typeof w.requestIdleCallback === "function") {
+			const handle = w.requestIdleCallback(warm, { timeout: 1500 });
+			return () => w.cancelIdleCallback?.(handle);
+		}
+		const timer = window.setTimeout(warm, 1200);
+		return () => window.clearTimeout(timer);
+	}, [prefetch]);
+	return <AppRailView pathname={pathname} drawerOpen={open} onToggleDrawer={toggle} onPrefetch={prefetch} />;
 }
 

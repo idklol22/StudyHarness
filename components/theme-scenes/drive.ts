@@ -35,11 +35,20 @@ export function makeDrivePainter(
 	const BODY = mixRgb(bg, accent, 0.35);
 	const TAIL = mixRgb(bg, accent, 0.75);
 	const trim = rgbCss(accent, 0.55);
+	const dashCss = rgbCss(DASH);
+	const darkCss = rgbCss(DARK);
+	const bodyCss = rgbCss(BODY);
+	const shadowCss = rgbCss(accent, 0.22);
+	const glassCss = rgbCss(mixRgb(bg, accent, 0.5));
+	const wireCss = rgbCss(WIRE);
+	const tailCss = rgbCss(TAIL);
+	const inkCss = rgbCss(ink);
 
 	let W = 1, H = 1;
 	let back: HTMLCanvasElement | null = null;
 	let palm: HTMLCanvasElement | null = null;
 	let palms: Array<{ z: number; side: number }> = [];
+	let palmOrder: number[] = [];
 	let dist = 0;
 
 	const resize = (w: number, h: number) => {
@@ -111,6 +120,7 @@ export function makeDrivePainter(
 			}
 		}
 		palms = Array.from({ length: 10 }, (_, i) => ({ z: 1 + (i >> 1) * 2.4, side: i % 2 ? 1 : -1 }));
+		palmOrder = palms.map((_, i) => i);
 	};
 
 	const frame = (tMs: number) => {
@@ -130,11 +140,14 @@ export function makeDrivePainter(
 		for (let i = 0; i < 14; i++) {
 			const z = ((i - dist * 1.4) % 14 + 14) % 14 + 0.9;
 			const y0 = hz + deep / (z + 0.45), y1 = Math.min(H, hz + deep / z), w = Math.max(1, Math.round(5 / z));
-			g.fillStyle = rgbCss(DASH);
+			g.fillStyle = dashCss;
 			g.fillRect(Math.round(cx - w / 2), Math.round(y0), w, Math.max(0, Math.round(y1 - y0)));
 		}
 		for (const p of palms) { p.z -= speed * 0.05; if (p.z < 0.75) p.z += 13 - 1; }
-		for (const p of [...palms].sort((a, c) => c.z - a.z)) {
+		// Sort indices in the preallocated array: no per-frame array clone.
+		palmOrder.sort((a, b) => palms[b]!.z - palms[a]!.z);
+		for (const index of palmOrder) {
+			const p = palms[index]!;
 			const sc = Math.min(3.4, 2.3 / p.z * (H / 430));
 			const w = Math.round(palm.width * sc), h = Math.round(palm.height * sc);
 			const x = cx + p.side * W * 0.55 / p.z, y = hz + deep * 0.9 / p.z;
@@ -150,23 +163,23 @@ export function makeDrivePainter(
 		const cw = Math.round(W * 0.085), chh = Math.round(H * 0.075);
 		const x = Math.round(cx - cw / 2 + Math.sin(t * 0.6) * W * 0.012);
 		const y = Math.round(H * 0.86 + (Math.sin(t * 14) > 0.6 ? 1 : 0));
-		g.fillStyle = rgbCss(accent, 0.22);
+		g.fillStyle = shadowCss;
 		g.fillRect(x - 4, y + chh - 2, cw + 8, 5);
-		g.fillStyle = rgbCss(DARK);
+		g.fillStyle = darkCss;
 		g.fillRect(x + 2, y + chh - 6, 11, 9);
 		g.fillRect(x + cw - 13, y + chh - 6, 11, 9);
-		g.fillStyle = rgbCss(BODY);
+		g.fillStyle = bodyCss;
 		poly(g, [[x + cw * 0.22, y], [x + cw * 0.78, y], [x + cw * 0.9, y + chh * 0.42], [x + cw * 0.1, y + chh * 0.42]]);
-		g.fillStyle = rgbCss(mixRgb(bg, accent, 0.5));
+		g.fillStyle = glassCss;
 		poly(g, [[x + cw * 0.27, y + chh * 0.08], [x + cw * 0.73, y + chh * 0.08], [x + cw * 0.8, y + chh * 0.36], [x + cw * 0.2, y + chh * 0.36]]);
-		g.fillStyle = rgbCss(BODY);
+		g.fillStyle = bodyCss;
 		g.fillRect(x, Math.round(y + chh * 0.4), cw, Math.round(chh * 0.5));
-		g.fillStyle = rgbCss(WIRE);
+		g.fillStyle = wireCss;
 		g.fillRect(x, Math.round(y + chh * 0.4), cw, 1);
-		g.fillStyle = rgbCss(TAIL);
+		g.fillStyle = tailCss;
 		g.fillRect(x + 3, Math.round(y + chh * 0.56), Math.round(cw * 0.27), 3);
 		g.fillRect(x + cw - 3 - Math.round(cw * 0.27), Math.round(y + chh * 0.56), Math.round(cw * 0.27), 3);
-		g.fillStyle = rgbCss(ink);
+		g.fillStyle = inkCss;
 		g.fillRect(Math.round(x + cw * 0.4), Math.round(y + chh * 0.66), Math.round(cw * 0.2), 4);
 	};
 

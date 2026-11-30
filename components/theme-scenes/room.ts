@@ -25,6 +25,22 @@ export function makeRoomPainter(g: CanvasRenderingContext2D, ink: Rgb, bg: Rgb, 
 	const WOOD = A(0.62), WOOD2 = A(0.38), WALL = A(0.3), LAMP = N(0.92), CREAM = A(0.9);
 	const CAT = N(0.62), SKIN = A(0.62), HAIR = A(0.35), SHIRT = N(0.42), LEAF = A(0.48);
 	const RAIN = N(0.55), CITY = A(0.33), RED = N(0.5), DIM = A(0.23);
+	const BEAD = N(0.8), CITY_OFF = A(0.28), CAT_FILL = A(0.4), HEAD_FILL = A(0.15), BOOK_FILL = A(0.22), FLASH = A(0.7);
+
+	// The lamp falloff depends only on grid coordinates. Precompute it once,
+	// then memoise the rgba() strings: the frame loop no longer recomputes a
+	// hypot() and a colour string for every glyph (T166).
+	const CELLS = COLS * ROWS;
+	const FACTOR = new Float32Array(CELLS), GLOW = new Float32Array(CELLS);
+	for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
+		const k = Math.max(0, 1 - Math.hypot(x - lamp[0], (y - lamp[1]) * 1.9) / 74);
+		const i = y * COLS + x;
+		FACTOR[i] = 0.62 + 0.62 * k;
+		GLOW[i] = 0.16 * k * k;
+	}
+	const colourIds = new WeakMap<Rgb, number>();
+	let nextColourId = 0;
+	const cssCache = new Map<number, string>();
 
 	const size = (v: number) => Math.min(255, Math.max(0, Math.round(v)));
 	let W = 1, H = 1, cw = 1, ch = 1, font = "600 12px ui-monospace, monospace";
@@ -35,14 +51,23 @@ export function makeRoomPainter(g: CanvasRenderingContext2D, ink: Rgb, bg: Rgb, 
 	let time = 0, catLook = 0, flash = 0, flip = 0;
 	const rnd = seeded(5);
 
-	const light = (x: number, y: number) => Math.max(0, 1 - Math.hypot(x - lamp[0], (y - lamp[1]) * 1.9) / 74);
 	const lit = (c: Rgb, x: number, y: number) => {
-		const k = light(x, y), f = 0.62 + 0.62 * k, glow = 0.16 * k * k;
-		return rgbCss([
+		let id = colourIds.get(c);
+		if (id === undefined) { id = nextColourId++; colourIds.set(c, id); }
+		const xi = x < 0 ? 0 : x >= COLS ? COLS - 1 : x;
+		const yi = y < 0 ? 0 : y >= ROWS ? ROWS - 1 : y;
+		const i = yi * COLS + xi;
+		const key = id * CELLS + i;
+		const cached = cssCache.get(key);
+		if (cached !== undefined) return cached;
+		const f = FACTOR[i]!, glow = GLOW[i]!;
+		const css = rgbCss([
 			size(c[0] * f + LAMP[0]! * glow),
 			size(c[1] * f + LAMP[1]! * glow),
 			size(c[2] * f + LAMP[2]! * glow),
 		]);
+		if (cssCache.size < 120000) cssCache.set(key, css);
+		return css;
 	};
 	const glyph = (ctx: CanvasRenderingContext2D, x: number, y: number, s: string, c: Rgb) => {
 		ctx.fillStyle = lit(c, x, y);
@@ -194,6 +219,7 @@ export function makeRoomPainter(g: CanvasRenderingContext2D, ink: Rgb, bg: Rgb, 
 			backCtx = back.getContext("2d", { alpha: false });
 			if (!backCtx) return;
 			solid = new Uint8Array(COLS * ROWS);
+			cssCache.clear();
 			for (const ctx of [g, backCtx]) {
 				ctx.font = font; ctx.textAlign = "center"; ctx.textBaseline = "middle";
 			}
@@ -210,7 +236,7 @@ export function makeRoomPainter(g: CanvasRenderingContext2D, ink: Rgb, bg: Rgb, 
 			const wind = 0.25 + 0.75 * sm((Math.sin(tMs / 3200) + 1) / 2);
 			if (flash > 0) {
 				flash -= dt;
-				g.fillStyle = rgbCss(A(0.7), Math.max(0, flash) * 0.9);
+				g.fillStyle = rgbCss(FLASH, Math.max(0, flash) * 0.9);
 				for (let y = GL.y0; y <= GL.y1; y++) for (let x = GL.x0; x <= GL.x1; x++) if (open(x, y)) g.fillRect(x * cw, y * ch, cw + 0.5, ch + 0.5);
 			} else if (wind > 0.8 && Math.random() < dt * 0.12) flash = 0.35;
 			const slant = 0.15 + wind * 0.5, heavy = Math.round(drops.length * Math.min(1, 0.45 + wind * 0.55));
@@ -229,23 +255,23 @@ export function makeRoomPainter(g: CanvasRenderingContext2D, ink: Rgb, bg: Rgb, 
 				if (q.wait > 0) q.wait -= dt; else q.y += dt * 5;
 				if (q.y > GL.y1) { q.y = GL.y0 + rnd() * 8; q.x = GL.x0 + ((rnd() * (GL.x1 - GL.x0)) | 0); q.wait = 1 + rnd() * 7; }
 				const y = Math.floor(q.y);
-				if (open(q.x, y)) glyph(g, q.x, y, q.wait > 0 ? "°" : "o", N(0.8));
+				if (open(q.x, y)) glyph(g, q.x, y, q.wait > 0 ? "°" : "o", BEAD);
 				if (q.wait <= 0 && open(q.x, y - 1)) glyph(g, q.x, y - 1, "·", RAIN);
 			}
-			for (const l of lights) if (Math.sin(time * 0.5 + l.x * 3.1 + l.y) < -0.93) glyph(g, l.x, l.y, "▪", A(0.28));
+			for (const l of lights) if (Math.sin(time * 0.5 + l.x * 3.1 + l.y) < -0.93) glyph(g, l.x, l.y, "▪", CITY_OFF);
 			for (const l of bulbs) { g.globalAlpha = 0.65 + 0.35 * Math.sin(time * 1.6 + l.x); glyph(g, l.x, l.y, "o", l.c); g.globalAlpha = 1; }
 
 			/* the cat on the sill: breathes, flicks its tail, looks round */
 			if (catLook > 0) catLook -= dt; else if (dt && rnd() < dt * 0.07) catLook = 1.5 + rnd() * 2;
-			art(g, 52, 23, catLook > 0 ? CATFACE : CATBACK, CAT, A(0.4));
+			art(g, 52, 23, catLook > 0 ? CATFACE : CATBACK, CAT, CAT_FILL);
 			if (Math.sin(time * 1.8) > 0.55) glyph(g, 56, 27, "‿", CAT);
 			art(g, 59, 29, TAIL[Math.floor(time * (1.4 + wind * 2)) % TAIL.length]!, CAT);
 
 			/* the student: nods over the book, blinks, writes, turns a page */
 			const nod = Math.sin(time * 0.55) > 0.8 ? 1 : 0;
-			art(g, 88 + nod, 22 + nod, HEAD(time % 4.2 < 0.16), HAIR, A(0.15));
+			art(g, 88 + nod, 22 + nod, HEAD(time % 4.2 < 0.16), HAIR, HEAD_FILL);
 			if (flip > 0) flip -= dt; else if (dt && rnd() < dt * 0.09) flip = 0.45;
-			art(g, 113, 29, BOOK[flip > 0 ? 1 : 0]!, CREAM, A(0.22));
+			art(g, 113, 29, BOOK[flip > 0 ? 1 : 0]!, CREAM, BOOK_FILL);
 			const pen = Math.floor(time * 5) % 4;
 			art(g, 116 + (pen > 1 ? 1 : 0), 31, [pen % 2 ? "✎" : "✐"], LAMP);
 

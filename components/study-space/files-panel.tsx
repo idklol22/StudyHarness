@@ -31,6 +31,7 @@ import {
 } from "@/src/core";
 import { subjectColorCss } from "@/components/study/subject-color";
 import { searchNotes, type NoteDocument, type NoteSearchResult } from "@/src/core/study-space/note-search.ts";
+import { VirtualList } from "@/components/virtual-list";
 import { BUILTIN_TEMPLATES, renderTemplate, type NoteTemplate } from "@/src/core/study-space/note-templates.ts";
 import styles from "./study-space.module.css";
 import noteStyles from "./tiles/note-tile.module.css";
@@ -39,6 +40,9 @@ import noteStyles from "./tiles/note-tile.module.css";
 export const FILES_MIN_WIDTH = 220;
 export const FILES_MAX_WIDTH = 360;
 export const FILES_DEFAULT_WIDTH = 280;
+/** Matches `.file { height: 32px }` in study-space.module.css — the window
+ *  maths must use the measured row height, not a guessed one. */
+export const FILE_ROW_HEIGHT = 32;
 
 /** Everything the panel needs; the pure StudySpaceView passes it straight through. */
 export interface FilesPanelState {
@@ -329,7 +333,13 @@ export function FilesPanel({ library, state, onOpenFile, onOpenChat, notes, user
 								</div>
 								{expanded(subjectKey) && (
 									<div className={styles.treeChildren}>
-										{files.map(fileRow)}
+										<VirtualList
+											items={files}
+											rowHeight={FILE_ROW_HEIGHT}
+											height={Math.min(files.length * FILE_ROW_HEIGHT, 480)}
+											getKey={(entry) => entry.id}
+											renderRow={fileRow}
+										/>
 									</div>
 								)}
 							</section>

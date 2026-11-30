@@ -88,6 +88,8 @@ export class Graph3DRenderer {
 	private resizeObserver: ResizeObserver;
 
 	private data: CanvasData | null = null;
+	/** T166: palette/visibility refreshes must not re-heat the force layout. */
+	private graphSignature = "";
 	private settings: GraphRenderSettings | null = null;
 	private visible: ReadonlySet<string> | null = null;
 	private clusterLabelOverride = new Map<string, string | null>();
@@ -121,6 +123,9 @@ export class Graph3DRenderer {
 	private screen: Array<{ x: number; y: number; r: number; depth: number; visible: boolean }> = [];
 	private nodeVisible: boolean[] = [];
 
+	/** T166: pointer moves arrive far faster than frames; coalesce the raycast
+	 *  into the next animation frame instead of picking per event. */
+	private pendingHover: { x: number; y: number } | null = null;
 	private hoverIdx = -1;
 	private hoverT = 0;
 	private hoverTarget = 0;
@@ -239,7 +244,7 @@ export class Graph3DRenderer {
 		const onWindowEnd = () => this.endDrag();
 		window.addEventListener("pointerup", onWindowEnd); window.addEventListener("pointercancel", onWindowEnd);
 		this.cleanup.push(() => { window.removeEventListener("pointerup", onWindowEnd); window.removeEventListener("pointercancel", onWindowEnd); });
-		on(canvas, "pointerleave", () => this.setHover(-1));
+		on(canvas, "pointerleave", () => { this.pendingHover = null; this.setHover(-1); });
 		on(canvas, "contextmenu", (e) => this.onContextMenu(e));
 		on(canvas, "keydown", (e) => this.onKey(e));
 		on(canvas, "dblclick" as keyof HTMLElementEventMap, ((e: MouseEvent) => {
@@ -277,7 +282,22 @@ export class Graph3DRenderer {
 		const firstGroup: (string | null)[] = nodeIds.map(() => null);
 		for (const c of data.clusters) for (const m of c.members) { const i = nodeIndex.get(m); if (i !== undefined && firstGroup[i] === null) firstGroup[i] = c.id; }
 		// 02-T161 review: pass topic ids so the layout can tell a subtopic from an idea twig.
-		this.layout.setGraph(data.nodes.map((n, i) => ({ id: n.id, x: n.x, y: n.y, cluster: firstGroup[i] ?? null, ...(data.parents?.[n.id] ? { parent: data.parents[n.id] } : {}) })), data.edges, new Map(Object.entries(data.anchors ?? {})), this.topicIds);
+		// T166: only re-run setGraph when the graph actually changed. A palette,
+		// label or visibility refresh feeds the same nodes/edges; rebuilding the
+		// tree reheats alpha and makes the whole globe drift for no reason.
+		const anchors = new Map(Object.entries(data.anchors ?? {}));
+		const signature = JSON.stringify([
+			nodeIds,
+			data.edges.map((e) => [e.from, e.to, (e as { kind?: string }).kind ?? ""]),
+			[...anchors].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+			data.parents,
+			[...this.topicIds].sort(),
+		]);
+		const graphChanged = signature !== this.graphSignature;
+		if (graphChanged) {
+			this.graphSignature = signature;
+			this.layout.setGraph(data.nodes.map((n, i) => ({ id: n.id, x: n.x, y: n.y, cluster: firstGroup[i] ?? null, ...(data.parents?.[n.id] ? { parent: data.parents[n.id] } : {}) })), data.edges, anchors, this.topicIds);
+		}
 		// Layout index space: the input nodes first (same order), then the topic hubs, then the centre.
 		const L = this.layout, n = L.count, ids = L.ids, index = new Map(ids.map((id, i) => [id, i]));
 		this.clusterOf = L.group.slice();
@@ -322,7 +342,7 @@ export class Graph3DRenderer {
 		}
 				this.paletteFor(data);
 		this.scene.fog = new THREE.Fog(this.backgroundColor(), 1, 2); // near/far follow the camera each frame
-		this.rebuildMeshes();
+		if (graphChanged) this.rebuildMeshes();
 		this.nodeVisible = ids.map(() => true);
 		this.applyVisible();
 		this.selectedId = this.selectedId && index.has(this.selectedId) ? this.selectedId : null;
@@ -1007,7 +1027,10 @@ export class Graph3DRenderer {
 			return;
 		}
 		if (!d && !e.buttons) {
-			const { x, y } = this.local(e); this.setHover(this.pick(x, y)); this.interacted = true;
+			const { x, y } = this.local(e);
+			this.pendingHover = { x, y };
+			this.interacted = true;
+			this.kick(); // one pick per frame, never one per pointer event
 		}
 	}
 	/** Ends an armed drag wherever it ends (canvas, window, or cancel): resume timer starts now. */
@@ -1135,6 +1158,13 @@ export class Graph3DRenderer {
 		this.raf = null; if (this.destroyed) return;
 		if (document.hidden && this.powerState === "battery") return; // resumes on visibilitychange
 		let again = false;
+		// Hover picking is the only pointer-driven raycast; coalesce a burst of
+		// pointermoves into this one frame so the cost scales with frames, not events.
+		if (this.pendingHover) {
+			const { x, y } = this.pendingHover;
+			this.pendingHover = null;
+			this.setHover(this.pick(x, y));
+		}
 
 		// Centre toggle (T112): re-place the layout and re-frame the camera in the SAME frame. Waiting for
 		// layout.settled made the camera jump after the nodes had already moved; now both glide together.

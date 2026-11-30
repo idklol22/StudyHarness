@@ -43,7 +43,7 @@ export function makeGrovePainter(g: CanvasRenderingContext2D, ink: Rgb, bg: Rgb,
 	const LEAVES = [EMERALD, TEAL, MOSS, SPRUCE, PINK];
 
 	let back: HTMLCanvasElement | null = null;
-	let clumps: Array<{ x: number; y: number; tone: number; ramp: readonly Col[]; spr: HTMLCanvasElement; amp: number; ph: number; tips: Array<{ x: number; y: number; ph: number }> }> = [];
+	let clumps: Array<{ x: number; y: number; tone: number; ramp: readonly Col[]; spr: HTMLCanvasElement; amp: number; ph: number; tipColour: string; tips: Array<{ x: number; y: number; ph: number }> }> = [];
 	let grass: Array<{ x: number; h: number; ph: number; colour: string; flower: string }> = [];
 	let flying: Array<{ x: number; y: number; vx: number; vy: number; ph: number; colour: string }> = [];
 
@@ -137,6 +137,7 @@ export function makeGrovePainter(g: CanvasRenderingContext2D, ink: Rgb, bg: Rgb,
 				const ramp = pink ? PINK : greens[(patch * greens.length) | 0]!;
 				clumps.push({
 					x: cx, y: cy, tone, ramp, spr: sprites.get(ramp)![tone]![(rnd() * 4) | 0]!, amp: S * (0.1 + rnd() * 0.16), ph: rnd() * 6.283,
+					tipColour: rgbCss(ramp[Math.min(ramp.length - 1, tone + 1)]!),
 					tips: [0, 1, 2, 3].map(() => ({ x: (rnd() - 0.5) * S * 2.3, y: (rnd() - 0.5) * S * 1.9, ph: rnd() * 6.283 })),
 				});
 			}
@@ -163,7 +164,7 @@ export function makeGrovePainter(g: CanvasRenderingContext2D, ink: Rgb, bg: Rgb,
 				const pass = wind * (0.75 + 0.25 * Math.sin(time * 1.7 - c.x * 0.025));
 				const dx = Math.round(pass * c.amp * (0.9 + 0.7 * Math.sin(time * 3.6 + c.ph))), dy = Math.round(pass * c.amp * 0.45 * Math.sin(time * 4.9 + c.ph * 1.7));
 				g.drawImage(c.spr, Math.round(c.x - c.spr.width / 2) + dx, Math.round(c.y - c.spr.height / 2) + dy);
-				g.fillStyle = rgbCss(c.ramp[Math.min(c.ramp.length - 1, c.tone + 1)]!);
+				g.fillStyle = c.tipColour;
 				for (const l of c.tips) {
 					const fx = Math.round(pass * 3 * Math.sin(time * 11 + l.ph)), fy = Math.round(pass * 2 * Math.cos(time * 9 + l.ph));
 					const px = Math.round(c.x + l.x) + dx + fx, py = Math.round(c.y + l.y) + dy + fy;
@@ -180,14 +181,17 @@ export function makeGrovePainter(g: CanvasRenderingContext2D, ink: Rgb, bg: Rgb,
 				const c = clumps[(Math.random() * clumps.length) | 0]!;
 				flying.push({ x: c.x, y: c.y, vx: 25 + Math.random() * 45, vy: 4 + Math.random() * 14, ph: Math.random() * 6.283, colour: rgbCss(c.ramp[Math.random() < 0.4 ? 3 : 2]!) });
 			}
-			flying = flying.filter((l) => {
+			// In-place compaction: no fresh array per frame.
+			let kept = 0;
+			for (const l of flying) {
 				l.vx += (12 + wind * 60 - l.vx) * Math.min(1, dt * 1.2);
 				l.x += l.vx * dt; l.y += (l.vy + 14 * (1 - Math.min(1, wind)) + Math.sin(time * 5 + l.ph) * 14) * dt;
 				const flat = Math.sin(time * 8 + l.ph) > 0;
 				g.fillStyle = l.colour;
 				g.fillRect(Math.round(l.x), Math.round(l.y), flat ? 3 : 2, flat ? 1 : 2);
-				return l.x < W + 4 && l.y < H + 4;
-			});
+				if (l.x < W + 4 && l.y < H + 4) flying[kept++] = l;
+			}
+			flying.length = kept;
 		},
 	};
 }

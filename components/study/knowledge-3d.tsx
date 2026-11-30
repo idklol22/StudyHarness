@@ -12,7 +12,7 @@ import { ArrowUpRightIcon, CrosshairIcon, OrbitIcon, SlidersHorizontalIcon, Tras
 import { useServerEvent } from "@/components/server-events";
 import { useAppearance } from "@/components/settings/appearance";
 import { CLUSTER_LIGHTNESS } from "@/components/graph-canvas";
-import { Graph3DRenderer } from "@/components/graph-3d";
+import type { Graph3DRenderer } from "@/components/graph-3d";
 import { tokenHex } from "@/components/graph-view";
 import { DEFAULT_RENDER_SETTINGS, findMapIdea, knowledgeGraph, subjectColor, type Library, type StudyMap } from "@/src/core";
 import { MOTION_MS } from "@/src/core/graph-3d-motion.ts";
@@ -24,6 +24,7 @@ import { hubId, type GraphTuning } from "@/components/graph-3d-layout";
 import type { PlacementState } from "./placement-picker";
 import { SubjectMap } from "./subject-map";
 import { useStudyLinks } from "./use-study-links";
+import { STUDY_MAP_SNAPSHOT_KEY, readLocalSnapshot, writeLocalSnapshot } from "@/lib/local-snapshot";
 
 const CENTRE_KEY = "lh.knowledge.centre.v1";
 const CAMERA_KEY = "lh.knowledge.camera3d.v4";
@@ -55,7 +56,9 @@ export function Knowledge3D({ placement, embedded = false, focusRequest = null, 
 	/** Only a NEW token from a list activation may re-frame via focusSubject. Renderer-originated
 	 *  onFocusChange emits a fresh focusRequest object with the same token; it must not re-glide. */
 	const lastAppliedFocusToken = useRef(0);
-	const [map, setMap] = useState<StudyMap | null>(null);
+	// Owner rule: the graph paints from the last map on this device while the
+	// API refresh lands quietly — no blank panel or loading state on first paint.
+	const [map, setMap] = useState<StudyMap | null>(() => readLocalSnapshot<StudyMap>(STUDY_MAP_SNAPSHOT_KEY));
 	const [noGl, setNoGl] = useState("");
 	const [selected, setSelected] = useState<string | null>(null);
 	const [centre, setCentre] = useState(true);
@@ -134,7 +137,14 @@ export function Knowledge3D({ placement, embedded = false, focusRequest = null, 
 	mapRef.current = map;
 
 	const load = useCallback(async () => {
-		try { const r = await fetch("/api/study/map", { cache: "no-store" }); if (r.ok) setMap(((await r.json()) as { map: StudyMap }).map); } catch { /* keep the last map */ }
+		try {
+			const r = await fetch("/api/study/map", { cache: "no-store" });
+			if (r.ok) {
+				const next = ((await r.json()) as { map: StudyMap }).map;
+				setMap(next);
+				writeLocalSnapshot(STUDY_MAP_SNAPSHOT_KEY, next);
+			}
+		} catch { /* keep the last map */ }
 	}, []);
 	useEffect(() => { void load(); }, [load]);
 	useServerEvent("sources-changed", () => { void load(); });
@@ -177,7 +187,17 @@ export function Knowledge3D({ placement, embedded = false, focusRequest = null, 
 		let canvas: HTMLCanvasElement | null = null;
 		let renderer: Graph3DRenderer | null = null;
 		let timer: ReturnType<typeof setTimeout> | null = null;
-		const init = () => {
+		const init = async () => {
+			if (disposed || !hostRef.current) return;
+			// three.js is a separate chunk: Today, Subjects and every other
+			// route stay light until a 3D renderer is really created here.
+			let Renderer3D: typeof Graph3DRenderer;
+			try {
+				({ Graph3DRenderer: Renderer3D } = await import("@/components/graph-3d"));
+			} catch {
+				setNoGl("Could not load the 3D renderer");
+				return;
+			}
 			if (disposed || !hostRef.current) return;
 			canvas = document.createElement("canvas");
 			canvas.className = "absolute inset-0 block h-full w-full touch-none outline-none";
@@ -185,7 +205,7 @@ export function Knowledge3D({ placement, embedded = false, focusRequest = null, 
 			let camera = null;
 			try { const raw = localStorage.getItem(CAMERA_KEY); if (raw) camera = JSON.parse(raw); } catch { /* frame itself */ }
 			try {
-				renderer = new Graph3DRenderer(canvas, {
+				renderer = new Renderer3D(canvas, {
 					// Topic/idea focus replaces a subject focus: the overview must forget its
 					// focused row so clicking it again frames it instead of opening it.
 					onSelect: (nodeId) => { setSelected(nodeId); applyGraphPick(nodeId); onFocusChange?.(null); },

@@ -35,7 +35,11 @@ export function makeLifePainter(g: CanvasRenderingContext2D, ink: Rgb, bg: Rgb, 
 	let W = 1, H = 1, cols = 1, rows = 1, N = 1;
 	let live = new Uint8Array(1), next = new Uint8Array(1);
 	let age = new Uint16Array(1), ghost = new Uint8Array(1), shown = new Int16Array(1);
-	let gen = 0, lastStep = 0;
+	let gen = 0, lastStep = 0, warmup = 0;
+	// Colour strings are built once per resize. draw() only changes cells,
+	// so allocating an rgba() string per changed cell was pure frame waste.
+	let bgCss = "", dustCss = "";
+	let ageCss: string[] = [], ghostCss: string[] = [];
 
 	const set = (x: number, y: number) => {
 		const i = (((y + rows) % rows) * cols) + (((x + cols) % cols));
@@ -91,15 +95,14 @@ export function makeLifePainter(g: CanvasRenderingContext2D, ink: Rgb, bg: Rgb, 
 			if (code === shown[i]) continue;
 			shown[i] = code;
 			const x = (i % cols) * CELL, y = ((i / cols) | 0) * CELL;
-			g.fillStyle = rgbCss(bg);
+			g.fillStyle = bgCss;
 			g.fillRect(x, y, CELL, CELL);
 			if (!code) {
-				g.fillStyle = rgbCss(mixRgb(bg, ink, 0.18), 0.13);
+				g.fillStyle = dustCss;
 				g.fillRect(x + 1, y + 1, 1, 1);
 				continue;
 			}
-			const c = code >= 10 ? colours.ghost[code - 10]! : colours.age[code - 1]!;
-			g.fillStyle = rgbCss(c);
+			g.fillStyle = code >= 10 ? ghostCss[code - 10]! : ageCss[code - 1]!;
 			const pad = code >= 10 ? 1 : 0;
 			g.fillRect(x + pad, y + pad, CELL - pad * 2, CELL - pad * 2);
 		}
@@ -119,15 +122,27 @@ export function makeLifePainter(g: CanvasRenderingContext2D, ink: Rgb, bg: Rgb, 
 			shown = new Int16Array(N).fill(-1);
 			gen = 0;
 			lastStep = 0;
-			g.fillStyle = rgbCss(bg);
+			bgCss = rgbCss(bg);
+			dustCss = rgbCss(mixRgb(bg, ink, 0.18), 0.13);
+			ageCss = colours.age.map((c) => rgbCss(c));
+			ghostCss = colours.ghost.map((c) => rgbCss(c));
+			g.fillStyle = bgCss;
 			g.fillRect(0, 0, W, H);
 			soup(Math.round(N / 500));
 			stamp(); // gliders/acorn/pulsar are always present from the first frame
-			for (let i = 0; i < 25; i++) step();
+			// Amortise the former 25-step synchronous prewarm: a 20k-cell grid
+			// no longer blocks resize for a whole frame. The remaining steps
+			// run inside the next few frames, so the animation is unchanged.
+			for (let i = 0; i < 5; i++) step();
+			warmup = 20;
 			draw();
 		},
 		frame(tMs) {
-			if (tMs - lastStep < STEP_MS) return;
+			if (tMs - lastStep < STEP_MS && !warmup) return;
+			if (warmup) {
+				for (let i = 0; i < 5 && warmup; i++) { step(); warmup--; }
+				return;
+			}
 			lastStep = tMs;
 			if (rnd() < 0.12) stamp();
 			step();

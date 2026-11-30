@@ -10,15 +10,18 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import dynamic from "next/dynamic";
 import { useServerEvent } from "@/components/server-events";
 import { cn } from "@/lib/utils";
 import { subjectColor, type Library, type MaterialProgress } from "@/src/core";
 import { formatSubjectFileMeta, subjectFileTotals } from "@/src/core";
 import { subjectActivation } from "@/src/core/graph-3d-focus.ts";
-import { Knowledge3D } from "./knowledge-3d";
+/** T166: only the selected graph view is downloaded; the 3D and 2D map
+ *  stacks are mutually exclusive and both are heavy. */
+const Knowledge3D = dynamic(() => import("./knowledge-3d").then((mod) => mod.Knowledge3D), { ssr: false, loading: () => null });
 import { InlineAdd, useLibrary } from "./subject-panel";
 import { subjectColorCss } from "./subject-color";
-import { SubjectMap } from "./subject-map";
+const SubjectMap = dynamic(() => import("./subject-map").then((mod) => mod.SubjectMap), { ssr: false, loading: () => null });
 
 const PANEL_KEY = "lh:subjects.panel-collapsed.v1";
 const VIEW_KEY = "lh.subjects.graph-view.v1";

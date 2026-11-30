@@ -22,15 +22,21 @@ export type { Rgb, Painter } from "./kit.ts";
 
 interface Beacon { x: number; y: number; p: number }
 interface Pane { x: number; y: number; c: Rgb; body: Rgb; dark: boolean }
-interface Sign { cv: HTMLCanvasElement; c: Rgb; x: number; y: number; off: number }
+interface Sign { cv: HTMLCanvasElement; c: Rgb; x: number; y: number; off: number; reflectOn: string[]; reflectOff: string[] }
 interface Drop { x: number; y: number; v: number; near: boolean }
-interface Car { x: number; y: number; v: number; c: Rgb }
+interface Car { x: number; y: number; v: number; c: Rgb; trail: string[] }
 
 export function makeCyberPainter(g: CanvasRenderingContext2D, ink: Rgb, bg: Rgb, accent: Rgb): Painter {
 	let W = 1, H = 1, ground = 1;
 	let back: HTMLCanvasElement | null = null, b: CanvasRenderingContext2D | null = null;
 	const beacons: Beacon[] = [], panes: Pane[] = [], signs: Sign[] = [];
 	let rain: Drop[] = [], cars: Car[] = [];
+	// Frame loops only assign pre-built CSS strings; no per-drop/per-car
+	// mixRgb() or rgba() allocation on the hot path (T166).
+	const nearRainCss = rgbCss(mixRgb(bg, ink, 0.8), 0.42);
+	const farRainCss = rgbCss(mixRgb(bg, accent, 0.6), 0.2);
+	const carBodyCss = rgbCss(mixRgb(bg, ink, 0.12));
+	const horizonCss = rgbCss(mixRgb(bg, accent, 0.4), 0.6);
 
 	/* Dark → bright ramps, all token-derived. */
 	const SKY = Array.from({ length: 5 }, (_, i) => mixRgb(bg, ink, i / 4));
@@ -51,6 +57,7 @@ export function makeCyberPainter(g: CanvasRenderingContext2D, ink: Rgb, bg: Rgb,
 		mixRgb(bg, accent, 0.72),
 	];
 	const RED = mixRgb(accent, ink, 0.6);
+	const redCss = rgbCss(RED);
 	const WARM = mixRgb(accent, ink, 0.85);
 	const STREET = mixRgb(bg, ink, 0.03);
 
@@ -130,10 +137,15 @@ export function makeCyberPainter(g: CanvasRenderingContext2D, ink: Rgb, bg: Rgb,
 			] as const) {
 				const i = signs.length, c = NEON[i % NEON.length]!;
 				const cv = makeSign(n, v, c);
-				signs.push({ cv, c, x: Math.round(fx * W - cv.width / 2), y: Math.round(fy * H - cv.height / 2), off: 0 });
+				const reflectOn = Array.from({ length: 14 }, (_, k) => rgbCss(c, 0.42 * (1 - k / 15)));
+				const reflectOff = Array.from({ length: 14 }, (_, k) => rgbCss(c, 0.12 * (1 - k / 15)));
+				signs.push({ cv, c, x: Math.round(fx * W - cv.width / 2), y: Math.round(fy * H - cv.height / 2), off: 0, reflectOn, reflectOff });
 			}
 			rain = Array.from({ length: Math.max(8, Math.round(W * H / 1100)) }, () => ({ x: rnd() * W, y: rnd() * H, v: 120 + rnd() * 160, near: rnd() < 0.25 }));
-			cars = Array.from({ length: 5 }, (_, i) => ({ x: rnd() * W, y: H * (0.1 + 0.09 * i + rnd() * 0.04), v: (18 + rnd() * 40) * (i % 2 ? -1 : 1), c: NEON[i % 4]! }));
+			cars = Array.from({ length: 5 }, (_, i) => {
+				const c = NEON[i % 4]!;
+				return { x: rnd() * W, y: H * (0.1 + 0.09 * i + rnd() * 0.04), v: (18 + rnd() * 40) * (i % 2 ? -1 : 1), c, trail: Array.from({ length: 22 }, (_, k) => rgbCss(c, 0.55 * (1 - k / 22))) };
+			});
 		},
 		frame(tMs) {
 			if (!back || !b) return;
@@ -149,11 +161,11 @@ export function makeCyberPainter(g: CanvasRenderingContext2D, ink: Rgb, bg: Rgb,
 			for (const c of cars) {
 				c.x = ((c.x + c.v * 0.05 + 60) % (W + 120) + W + 120) % (W + 120) - 60;
 				const x = Math.round(c.x), y = Math.round(c.y + Math.sin(t * 0.8 + c.y) * 2), behind = c.v > 0 ? -1 : 1;
-				g.fillStyle = rgbCss(mixRgb(bg, ink, 0.12)); g.fillRect(x - 5, y - 1, 11, 3);
+				g.fillStyle = carBodyCss; g.fillRect(x - 5, y - 1, 11, 3);
 				g.fillStyle = rgbCss(c.c); g.fillRect(x - behind * 4, y, 2, 1);
-				for (let k = 1; k <= 22; k++) { g.fillStyle = rgbCss(c.c, 0.55 * (1 - k / 22)); g.fillRect(x + behind * (5 + k), y, 1, 1); }
+				for (let k = 1; k <= 22; k++) { g.fillStyle = c.trail[k - 1]!; g.fillRect(x + behind * (5 + k), y, 1, 1); }
 			}
-			for (const p of beacons) if (Math.sin(t * 2.2 + p.p) > 0.2) { g.fillStyle = rgbCss(RED); g.fillRect(p.x - 1, p.y - 1, 3, 2); }
+			for (const p of beacons) if (Math.sin(t * 2.2 + p.p) > 0.2) { g.fillStyle = redCss; g.fillRect(p.x - 1, p.y - 1, 3, 2); }
 			for (const s of signs) {
 				const on = Math.sin(t * 1.7 + s.x * 0.1) > -0.9;
 				g.globalAlpha = on ? 1 : 0.28; g.drawImage(s.cv, s.x, s.y); g.globalAlpha = 1;
@@ -161,7 +173,7 @@ export function makeCyberPainter(g: CanvasRenderingContext2D, ink: Rgb, bg: Rgb,
 					const y = ground + 3 + k * Math.max(2, (H - ground) / 15);
 					const w = s.cv.width * (0.75 - k * 0.035) * (0.6 + 0.4 * Math.sin(k * 2.3 + t * 2 + s.x));
 					if (w < 2) continue;
-					g.fillStyle = rgbCss(s.c, (on ? 0.42 : 0.12) * (1 - k / 15));
+					g.fillStyle = (on ? s.reflectOn : s.reflectOff)[k]!;
 					g.fillRect(Math.round(s.x + s.cv.width / 2 - w / 2 + Math.sin(t * 3 + k + s.y) * 3), Math.round(y), Math.round(w), 1);
 				}
 			}
@@ -169,12 +181,12 @@ export function makeCyberPainter(g: CanvasRenderingContext2D, ink: Rgb, bg: Rgb,
 			for (const r of rain) {
 				r.y += r.v * 0.05; r.x -= r.v * slant * 0.05;
 				if (r.y > H || r.x < -8) { r.y = -8 - ((Math.sin(t + r.x) * 0.5 + 0.5) * 20); r.x = ((Math.sin(t * 3 + r.y) * 0.5 + 0.5) * W * 1.3); }
-				g.fillStyle = r.near ? rgbCss(mixRgb(bg, ink, 0.8), 0.42) : rgbCss(mixRgb(bg, accent, 0.6), 0.2);
+				g.fillStyle = r.near ? nearRainCss : farRainCss;
 				const len = r.near ? 7 : 4;
 				for (let k = 0; k < len; k++) g.fillRect(Math.round(r.x + k * slant), Math.round(r.y - k), 1, 1);
 			}
 			// A crisp horizon line: part of the streetscape, token-derived.
-			g.fillStyle = rgbCss(mixRgb(bg, accent, 0.4), 0.6); line(g, 0, ground, W, ground);
+			g.fillStyle = horizonCss; line(g, 0, ground, W, ground);
 		},
 	};
 }

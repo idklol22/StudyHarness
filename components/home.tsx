@@ -4,8 +4,32 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { SurfaceRegion, usePageSurfaceBoundary, useSurfaceChromeStyle } from "./plugin-surfaces";
 import { CornerDownLeftIcon, DumbbellIcon } from "lucide-react";
-import { Knowledge3D } from "@/components/study/knowledge-3d";
-import { MinimalHome } from "@/components/minimal-home";
+import dynamic from "next/dynamic";
+/** Review / owner rule: never a blank panel. Until the warmed 3D chunk is
+ *  ready, first paint shows the same quiet local-data summary as the no-graph
+ *  home — synchronously from this device, with no spinner or "Loading…".
+ *  The composer and header stay prerendered around it. */
+import { KnowledgeSummary, MinimalHome } from "@/components/minimal-home";
+import { CHATS_SNAPSHOT_KEY, GRAPH_SNAPSHOT_KEY, readLocalSnapshot } from "@/lib/local-snapshot";
+import type { ChatSummary, GraphSnapshot } from "@/src/core";
+
+function KnowledgeGraphFallback() {
+	const snapshot = readLocalSnapshot<GraphSnapshot>(GRAPH_SNAPSHOT_KEY);
+	const chats = readLocalSnapshot<ChatSummary[]>(CHATS_SNAPSHOT_KEY) ?? [];
+	return (
+		<div className="pointer-events-none flex h-full items-center justify-center pb-40">
+			<KnowledgeSummary
+				propositions={snapshot?.propositions.length ?? 0}
+				chains={snapshot?.chains.length ?? 0}
+				teachSessions={chats.filter((c) => c.kind === "teach").length}
+				practiceSessions={chats.filter((c) => c.kind === "practice").length}
+				importedNotes={Object.keys(snapshot?.fileSources ?? {}).length}
+			/>
+		</div>
+	);
+}
+
+const Knowledge3D = dynamic(() => import("@/components/study/knowledge-3d").then((mod) => mod.Knowledge3D), { ssr: false, loading: KnowledgeGraphFallback });
 import { SetupDialog } from "@/components/setup-dialog";
 import { ComposerActions, NodePickerControl } from "@/components/composer-actions";
 import { useModelSetup, selectedModelUnavailable, openModelPicker, ZeroKeysPill } from "@/components/setup-cta";

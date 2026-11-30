@@ -73,7 +73,7 @@ import { CircleDotIcon, FileTextIcon, ListTreeIcon, Loader2Icon, LocateFixedIcon
 import { incrementalLayout, propositionSessionHref, type GraphCostSummary, type GraphNode, type GraphSnapshot } from "@/src/core";
 import { planCostLabel } from "@/components/usage-format";
 import { CLUSTER_LIGHTNESS, GraphCanvasRenderer, type GraphRenderSettings, type RendererCallbacks } from "./graph-canvas.ts";
-import { Graph3DRenderer, type Camera3DState } from "./graph-3d.ts";
+import type { Graph3DRenderer, Camera3DState } from "./graph-3d.ts";
 import { clusterHue } from "./cluster-geometry.ts";
 import { useAppearance } from "@/components/settings/appearance";
 import { usePopoverDismiss } from "@/components/popover-dismiss";
@@ -1156,6 +1156,11 @@ export function GraphView({
 	// changes (its camera is never reset by either); `posRef` carries the
 	// frozen layout out of the layout effect.
 	const rendererRef = useRef<GraphRenderer | null>(null);
+	/** Bumped once the deferred 3D renderer is assigned. Every feed below
+	 *  depends on it: on first mount the async import has not resolved yet, so
+	 *  their ordinary deps would otherwise all fire against a null renderer and
+	 *  never re-fire — a blank globe (same contract as Knowledge3D). */
+	const [rendererReady, setRendererReady] = useState(0);
 	// The globe needs WebGL; when it is unavailable (or the context is lost) the view
 	// falls back to the 2D graph and says why.
 	const [gl3dProblem, setGl3dProblem] = useState<string | null>(null);
@@ -1553,31 +1558,43 @@ export function GraphView({
 					}).catch((err) => console.error("[graph] positions commit failed", err));
 				},
 		};
-		let renderer: GraphRenderer;
+		let renderer: GraphRenderer | null = null;
 		let camera3dTimer: ReturnType<typeof setTimeout> | null = null;
-		if (gl3dProblem === null) {
-			let camera3d: Camera3DState | null = null;
-			try {
-				const stored = JSON.parse(localStorage.getItem(CAMERA3D_STORAGE_KEY) ?? "null") as Camera3DState | null;
-				if (stored && Array.isArray(stored.position) && Array.isArray(stored.target)) camera3d = stored;
-			} catch { /* corrupt entry: the globe frames itself */ }
-			try {
-				renderer = new Graph3DRenderer(canvas, {
-					...callbacks,
-					onCamera3D: (state) => {
-						if (camera3dTimer) clearTimeout(camera3dTimer);
-						camera3dTimer = setTimeout(() => { try { localStorage.setItem(CAMERA3D_STORAGE_KEY, JSON.stringify(state)); } catch { /* best-effort */ } }, 250);
-					},
-					onUnavailable: (reason) => setGl3dProblem(reason),
-				}, camera3d);
-			} catch (error) {
-				// No WebGL (or it failed to start): fall back to the 2D graph and say why.
-				setGl3dProblem(error instanceof Error ? error.message : "WebGL is not available");
-				return;
-			}
-		} else renderer = new GraphCanvasRenderer(canvas, callbacks, initialCamera);
-		rendererRef.current = renderer;
+		let disposed = false;
+		// three.js and every 3D helper live in their own chunk: the 2D graph
+		// and every non-graph route never download them. The import is inside
+		// the effect, so it happens only when a WebGL view is actually needed.
+		const build = async () => {
+			if (gl3dProblem === null) {
+				let camera3d: Camera3DState | null = null;
+				try {
+					const stored = JSON.parse(localStorage.getItem(CAMERA3D_STORAGE_KEY) ?? "null") as Camera3DState | null;
+					if (stored && Array.isArray(stored.position) && Array.isArray(stored.target)) camera3d = stored;
+				} catch { /* corrupt entry: the globe frames itself */ }
+				const { Graph3DRenderer: Renderer3D } = await import("./graph-3d.ts");
+				if (disposed) return;
+				try {
+					renderer = new Renderer3D(canvas, {
+						...callbacks,
+						onCamera3D: (state) => {
+							if (camera3dTimer) clearTimeout(camera3dTimer);
+							camera3dTimer = setTimeout(() => { try { localStorage.setItem(CAMERA3D_STORAGE_KEY, JSON.stringify(state)); } catch { /* best-effort */ } }, 250);
+						},
+						onUnavailable: (reason) => setGl3dProblem(reason),
+					}, camera3d);
+				} catch (error) {
+					// No WebGL (or it failed to start): fall back to the 2D graph and say why.
+					setGl3dProblem(error instanceof Error ? error.message : "WebGL is not available");
+					return;
+				}
+			} else renderer = new GraphCanvasRenderer(canvas, callbacks, initialCamera);
+			if (disposed) { renderer?.destroy(); return; }
+			rendererRef.current = renderer;
+			setRendererReady((n) => n + 1);
+		};
+		void build().catch((error) => setGl3dProblem(error instanceof Error ? error.message : "Could not load the 3D graph"));
 		return () => {
+			disposed = true;
 			rendererRef.current = null;
 			// Flush a pending camera write so an unmount <250ms after a
 			// move still persists the user's last standpoint.
@@ -1591,7 +1608,7 @@ export function GraphView({
 				}
 			}
 			if (camera3dTimer) clearTimeout(camera3dTimer);
-			renderer.destroy();
+			renderer?.destroy();
 		};
 	}, [isEmpty, gl3dProblem]);
 
@@ -1626,14 +1643,14 @@ export function GraphView({
 			// Match the app typography (Geist via the body's stack).
 			fontFamily: getComputedStyle(document.body).fontFamily,
 		});
-	}, [snapshot, isEmpty, resolvedMode, colors, gl3dProblem]);
+	}, [snapshot, isEmpty, resolvedMode, colors, gl3dProblem, rendererReady]);
 
 	// Feed #2 — settings: just marks the frame dirty. No rebuild, no
 	// re-layout, no camera touch (the whole point of the new renderer).
 	const deferredSettings = useDeferredValue(settings);
 	useEffect(() => {
 		rendererRef.current?.setSettings(deferredSettings);
-	}, [deferredSettings, isEmpty, gl3dProblem]);
+	}, [deferredSettings, isEmpty, gl3dProblem, rendererReady]);
 
 	// Feed #3 — visibility: hidden nodes drop out of rendering, picking,
 	// hover, AND labels; edges drop when either endpoint is hidden.
@@ -1641,7 +1658,7 @@ export function GraphView({
 		rendererRef.current?.setVisible(filtering ? visibleIds : null);
 		// The open detail card cannot outlive its node's visibility.
 		setSelected((sel) => (sel && visibleIds.has(sel.node.id) ? sel : null));
-	}, [visibleIds, filtering, isEmpty, gl3dProblem]);
+	}, [visibleIds, filtering, isEmpty, gl3dProblem, rendererReady]);
 
 	// Feed #4 — physics tuning: rebuilds the live sim in place (drag pins
 	// survive; a mid-settle change re-anneals, the honest response).
@@ -1650,19 +1667,19 @@ export function GraphView({
 	// null renderer and would never re-fire.
 	useEffect(() => {
 		rendererRef.current?.setPhysicsTuning(physicsTuning);
-	}, [physicsTuning, isEmpty, gl3dProblem]);
+	}, [physicsTuning, isEmpty, gl3dProblem, rendererReady]);
 
 	useEffect(() => {
 		rendererRef.current?.setRotationLocked?.(rotationLocked);
-	}, [rotationLocked, isEmpty, gl3dProblem]);
+	}, [rotationLocked, isEmpty, gl3dProblem, rendererReady]);
 	useEffect(() => {
 		rendererRef.current?.setCentreVisible?.(centreShown);
-	}, [centreShown, isEmpty, gl3dProblem, snapshot]);
+	}, [centreShown, isEmpty, gl3dProblem, snapshot, rendererReady]);
 
 	// The 3D graph keeps its own highlight ring: mirror the open card (and its closing) into it.
 	useEffect(() => {
 		rendererRef.current?.setSelected?.(selected?.node.id ?? null);
-	}, [selected, gl3dProblem]);
+	}, [selected, gl3dProblem, rendererReady]);
 
 	// Position the detail card: below the clicked node, flipped above near
 	// the bottom edge, clamped horizontally. Measure before paint, then keep
