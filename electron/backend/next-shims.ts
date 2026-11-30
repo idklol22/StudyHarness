@@ -4,6 +4,7 @@
  * imports them, but the bundler aliases those specifiers here so a handler
  * keeps running unchanged outside Next.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 
 class CookieJar {
 	private readonly headers: Headers;
@@ -17,7 +18,12 @@ class CookieJar {
 		for (const part of (this.headers.get("cookie") ?? "").split(";")) {
 			const index = part.indexOf("=");
 			if (index < 1) continue;
-			jar.set(part.slice(0, index).trim(), decodeURIComponent(part.slice(index + 1).trim()));
+			const raw = part.slice(index + 1).trim();
+			// One malformed escape must not fail the whole request (the router
+			// and static rewrite both treat bad escape sequences as "no match").
+			let value = raw;
+			try { value = decodeURIComponent(raw); } catch { /* keep the raw value */ }
+			jar.set(part.slice(0, index).trim(), value);
 		}
 		return jar;
 	}
@@ -80,18 +86,25 @@ export const NextResponse = {
 	},
 };
 
-let currentHeaders = new Headers();
-let currentResponse: Response | null = null;
-/**
- * Bind the active request (and the response its cookies write to) for one
- * dispatch. Returns the response object whose Set-Cookie headers the caller
- * merges into the handler's actual Response; pass null to detach afterwards.
- */
-export function setShimContext(headers: Headers | null): Response {
-	const response = new Response(null);
-	currentHeaders = headers ? new Headers(headers) : new Headers();
-	currentResponse = headers ? response : null;
-	return response;
+interface ShimContext { headers: Headers; response: Response }
+/** Request-scoped state: the dispatcher handles many Requests concurrently, so
+ *  a module-level "current headers" binding would let handler A read handler
+ *  B's headers after an await — and B's finally would clear A's context. */
+const storage = new AsyncLocalStorage<ShimContext>();
+
+/** Bind the active request for exactly one handler call. `response` collects
+ *  Set-Cookie writes; the caller merges them into the handler's Response. The
+ *  context ends with `run`, so no explicit detach is needed and a sibling
+ *  dispatch can never overwrite another's headers. */
+export function withShimContext<T>(headers: Headers, run: () => T | Promise<T>): { response: Response; result: Promise<T> } {
+	const context: ShimContext = { headers: new Headers(headers), response: new Response(null) };
+	return { response: context.response, result: Promise.resolve().then(() => storage.run(context, run)) };
 }
-export async function headers(): Promise<Headers> { return new Headers(currentHeaders); }
-export async function cookies(): Promise<CookieJar> { return new CookieJar(currentHeaders, currentResponse ?? undefined); }
+export async function headers(): Promise<Headers> {
+	const context = storage.getStore();
+	return context ? new Headers(context.headers) : new Headers();
+}
+export async function cookies(): Promise<CookieJar> {
+	const context = storage.getStore();
+	return context ? new CookieJar(context.headers, context.response) : new CookieJar(new Headers());
+}

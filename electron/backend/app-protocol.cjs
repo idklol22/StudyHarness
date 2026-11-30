@@ -133,9 +133,22 @@ function forward(request) {
 
 	return new Promise((resolve) => {
 		const send = async () => {
-			const payload = method === "GET" || method === "HEAD" ? undefined : new Uint8Array(await request.arrayBuffer());
+			// Reading the body is async and can reject (an aborted upload). It
+			// sits OUTSIDE the promise's message-driven settle paths, so an
+			// uncaught rejection here used to strand the renderer's fetch
+			// forever. Fail the request explicitly instead.
+			let payload;
+			try {
+				payload = method === "GET" || method === "HEAD" ? undefined : new Uint8Array(await request.arrayBuffer());
+			} catch {
+				resolve(new Response("Bad Request", { status: 400, headers: { "Cache-Control": "no-store" } }));
+				return;
+			}
 			const api = electron();
-			const { port1, port2 } = new api.MessageChannelMain();
+			let ports;
+			try { ports = new api.MessageChannelMain(); }
+			catch { resolve(unavailable()); return; }
+			const { port1, port2 } = ports;
 			const id = ++nextId;
 			let controller;
 			let meta;

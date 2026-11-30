@@ -1,6 +1,6 @@
 import { apiRequestRefusal, desktopAPIAuthorized } from "../../src/server/desktop-access.ts";
 import { APP_ORIGIN, isAppOrigin, isSameOrigin } from "../app-origin.cjs";
-import { setShimContext } from "./next-shims.ts";
+import { withShimContext } from "./next-shims.ts";
 import { matchRoute } from "./router.ts";
 import { routes, type ApiRoute } from "./routes.gen.ts";
 
@@ -64,15 +64,16 @@ export async function dispatch(request: Request, options: DispatchOptions = {}):
 		return json({ error: "Method Not Allowed" }, 405, { Allow: allowed.join(", ") });
 	}
 	// Handlers that import `next/headers` read (and write Set-Cookie through)
-	// this shim; bind the live request for exactly one handler call, then
-	// detach it so a later request cannot inherit stale headers.
-	const shimResponse = setShimContext(request.headers);
+	// this shim. The context is request-scoped (AsyncLocalStorage), so a
+	// concurrent handler can never see another request's headers or lose its
+	// own context when a sibling finishes.
+	const shim = withShimContext(request.headers, () => handler(request, { params: Promise.resolve(match.params) }));
 	try {
-		const result = await handler(request, { params: Promise.resolve(match.params) });
+		const result = await shim.result;
 		const response = result instanceof Response
 			? result
 			: result === undefined ? new Response(null, { status: 204 }) : Response.json(result);
-		for (const [name, value] of shimResponse.headers) {
+		for (const [name, value] of shim.response.headers) {
 			if (name.toLowerCase() === "set-cookie") response.headers.append(name, value);
 		}
 		return response;
@@ -81,7 +82,5 @@ export async function dispatch(request: Request, options: DispatchOptions = {}):
 		const message = error instanceof Error ? error.message : String(error);
 		console.error(`[backend] ${method} ${pathname}: ${message}`);
 		return json({ error: "Internal Server Error" }, 500);
-	} finally {
-		setShimContext(null);
 	}
 }

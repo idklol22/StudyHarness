@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
 import { describe, it } from "node:test";
+import { createElectronFixture } from "./helpers/electron-vm-fixture.ts";
 
 const require = createRequire(import.meta.url);
 const deepLink = require("../electron/deep-link.cjs") as {
@@ -54,5 +55,35 @@ describe("learnharness:// deep links", () => {
 		assert.deepEqual(seen, ["appearance", "models"]);
 		assert.equal(links.handle("https://example.test"), null);
 		assert.deepEqual(seen, ["appearance", "models"], "no other scheme reaches the renderer");
+	});
+});
+
+describe("shell deep-link lifecycle", () => {
+	it("listens for open-url before app-ready, so a cold-launch link is buffered and delivered", async () => {
+		const f = createElectronFixture();
+		// main.cjs must attach the macOS listener at module load: Electron only
+		// delivers a launch-time open-url to listeners registered before ready.
+		assert.equal(f.app.listenerCount("open-url"), 1, "open-url is registered before main()/whenReady");
+		f.app.emit("open-url", { preventDefault() {} }, "learnharness://settings/appearance");
+		assert.deepEqual(Array.from(f.run("pendingDeepLinks.slice()") as string[]), ["appearance"]);
+		await f.start();
+		f.windows[0]!.webContents.emit("did-finish-load");
+		assert.ok(f.windows[0]!.webContents.messages.some((message) =>
+			message.channel === "lh:open-settings" && message.value === "appearance"), "the first-launch link reaches the renderer");
+	});
+
+	it("delivers a section queued with no window when a window later appears", async () => {
+		const f = createElectronFixture();
+		await f.start();
+		f.windows.length = 0;
+		f.run("reopenWindow = () => null");
+		f.run('openSettingsSection("appearance")');
+		assert.deepEqual(Array.from(f.run("pendingDeepLinks.slice()") as string[]), ["appearance"], "the link waits for a usable window");
+		f.run("reopenWindow = () => { const w = createWindow('http://127.0.0.1:9000/'); loadAppWindow(w, 'http://127.0.0.1:9000/'); return w; }");
+		f.app.emit("activate");
+		f.windows[0]!.webContents.emit("did-finish-load");
+		assert.deepEqual(Array.from(f.run("pendingDeepLinks.slice()") as string[]), [], "the queue is drained, not stranded");
+		assert.ok(f.windows[0]!.webContents.messages.some((message) =>
+			message.channel === "lh:open-settings" && message.value === "appearance"));
 	});
 });
