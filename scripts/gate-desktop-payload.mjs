@@ -20,8 +20,8 @@ if (packaged && (!args[flag + 1] || !fs.existsSync(base))) {
 	process.exit(1);
 }
 const required = packaged
-	? ["backend/host.cjs", "backend/bridge.cjs", "backend/dist/dispatch.mjs", "out/index.html"]
-	: ["electron/backend/host.cjs", "electron/backend/bridge.cjs", "electron/backend/static-routes.gen.cjs", "electron/backend/dist/dispatch.mjs", "out/index.html"];
+	? ["backend/host.cjs", "backend/bridge.cjs", "backend/dist/dispatch.mjs", "out/index.html", "out/favicon.ico"]
+	: ["electron/backend/host.cjs", "electron/backend/bridge.cjs", "electron/backend/static-routes.gen.cjs", "electron/backend/dist/dispatch.mjs", "out/index.html", "out/favicon.ico"];
 let failed = false;
 for (const relative of required) {
 	const file = path.join(base, relative);

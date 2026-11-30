@@ -902,9 +902,9 @@ function SessionsSidebar() {
 				)}
 
 				<div ref={listRef} className="min-h-0 flex-1 overflow-y-auto p-2">
-					{shown === null ? (
-						<div className="px-2 py-4 text-xs text-muted-foreground">Loading…</div>
-					) : shown.length === 0 ? (
+					{/* Owner rule: never a loading state. Before the first chat
+					    payload lands the list is simply empty — no "Loading…". */}
+					{shown === null ? null : shown.length === 0 ? (
 						<div className="px-2 py-4 text-xs text-muted-foreground">
 							{query.trim()
 								? "No sessions match."

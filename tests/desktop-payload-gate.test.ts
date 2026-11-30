@@ -26,9 +26,12 @@ describe("desktop payload packaging gate", () => {
 			result = run(resources);
 			assert.equal(result.status, 1, "still missing out/");
 			assert.doesNotMatch(result.stderr, /dispatch\.mjs/);
+			assert.match(result.stderr, /out.*favicon\.ico/, "the favicon is part of the static payload");
 
 			fs.mkdirSync(path.join(resources, "out"), { recursive: true });
 			fs.writeFileSync(path.join(resources, "out", "index.html"), "<html></html>");
+			assert.equal(run(resources).status, 1, "index.html alone is not enough");
+			fs.writeFileSync(path.join(resources, "out", "favicon.ico"), "icon");
 			assert.equal(run(resources).status, 0);
 		} finally {
 			fs.rmSync(resources, { recursive: true, force: true });

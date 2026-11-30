@@ -64,15 +64,18 @@ function rewriteStaticPath(pathname) {
 	return contractRewrite(clean) ?? (clean === "/" ? "/index.html" : clean.replace(/\/$/, "") + "/index.html");
 }
 
-/** Next's RSC prefetch asks for `<route>/__next.<route>.__PAGE__.txt?_rsc=…`.
- *  A static export has no flight payload: serve the PAGE's HTML instead, so a
- *  link prefetch never logs a console-visible 404 in the packaged renderer. */
+/** Next's RSC traffic has no flight payload in a static export: strip the
+ *  generated `.txt` suffix so the caller serves the PAGE's HTML instead of a
+ *  console-visible 404. Next 16 appends `index.txt` (and `.txt` on fixed
+ *  routes) to the router URL; older prefetches ask for `__next.*.txt`. */
 function rscPathname(pathname, isRsc) {
 	if (!isRsc) return pathname;
 	const clean = String(pathname).split("?")[0].split("#")[0];
-	// Next asks for __next.<route>.__PAGE__.txt on fixed pages and
-	// __next._tree.txt on dynamic ones — both have no flight payload here.
-	return clean.replace(/\/__next\.[^/]+\.txt\/?$/, "") || "/";
+	const page = clean
+		.replace(/\/__next\.[^/]+\.txt\/?$/, "")
+		.replace(/\/index\.txt\/?$/, "")
+		.replace(/\.txt\/?$/, "");
+	return page || "/";
 }
 
 function isRscRequest(request) {

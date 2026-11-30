@@ -138,7 +138,7 @@ describe("T77 subjects overview markup", () => {
 		assert.match(code, /lh:subjects\.panel-collapsed\.v1/);
 		assert.match(code, /lh\.subjects\.graph-view\.v1/);
 		assert.match(code, /<Knowledge3D embedded[ />]/);
-		assert.match(code, /<SubjectMap \/>/);
+		assert.match(code, /<SubjectMap library=\{library\} \/>/);
 	});
 
 	it("pins the 40px panel header, 60px main header and the graph card", () => {
@@ -149,14 +149,15 @@ describe("T77 subjects overview markup", () => {
 		assert.match(html, /data-testid="graph-stub"/);
 	});
 
-	it("shows the empty and loading copy without inventing a row", () => {
+	it("paints the honest empty copy before the library arrives (never a loading state)", () => {
 		const empty = render({ library: emptyLibrary(), progress: {} });
 		assert.match(empty.html, /No subjects yet — add one with \+\./);
 		assert.equal(empty.doc.querySelectorAll('[data-testid^="subject-row-"]').length, 0);
 
-		const loading = render({ libraryLoaded: false });
-		assert.match(loading.html, /Loading subjects…/);
-		assert.doesNotMatch(loading.html, /No subjects yet/);
+		const beforeData = render({ library: emptyLibrary(), progress: {}, libraryLoaded: false });
+		assert.match(beforeData.html, /No subjects yet — add one with \+\./);
+		assert.doesNotMatch(beforeData.html, /Loading subjects/);
+		assert.equal(beforeData.doc.querySelectorAll('[data-testid^="subject-row-"]').length, 0);
 	});
 
 	it("points an empty graph at the panel's +, never at a chat composer", () => {

@@ -11,9 +11,11 @@
  * running app (no second browser, no new dependency, no dev server): the same
  * pattern as scripts/smoke-{file-paths,demo-runtime}.mjs. Every page is driven
  * from app://lh, every API call goes through the trusted app:// capability
- * header, and a screenshot of every route is written to the scratch directory
- * (never into the repo). All console errors, page errors, failed requests and
- * off-origin requests fail the run.
+ * header, and a screenshot of every route (plus its load window) is written to
+ * the scratch directory (never into the repo). A document-start watcher sees
+ * spinner/skeleton markup AND plain-text "Loading…" states; all console errors,
+ * page errors, failed requests, HTTP errors and off-origin requests fail the
+ * run, on cold loads, warm loads and real in-app link clicks alike.
  */
 
 const assert = require("node:assert/strict");
@@ -22,6 +24,8 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const puppeteer = require("puppeteer-core");
+const { watcherSource } = require("./e2e-loading-state.cjs");
+const { topicsJobStarted } = require("./e2e-upload-progress.cjs");
 
 const ROOT = path.resolve(__dirname, "..");
 const EXE = process.env.LH_E2E_EXE || path.join(ROOT, "dist", "win-unpacked", "LearnHarness.exe");
@@ -60,7 +64,7 @@ const httpErrors = [];
 const expectedHttpErrors = [];
 const offOriginRequests = [];
 const screenshots = [];
-const routeSwitches = {};
+const instrumented = new WeakSet();
 let child = null;
 let browser = null;
 let page = null;
@@ -69,6 +73,7 @@ let output = "";
 
 const capture = (chunk) => { output = (output + String(chunk)).slice(-40000); };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const pathKey = (url) => new URL(url).pathname.replace(/\/+$/, "") || "/";
 
 async function stop(childProcess) {
 	if (!childProcess || childProcess.exitCode !== null || childProcess.signalCode !== null) return;
@@ -104,15 +109,16 @@ async function waitForCdp() {
 	throw new Error(`CDP at ${DEBUG_URL} never became ready: ${last?.message}\n${output}`);
 }
 
-function instrument(target) {
+async function instrument(target) {
+	if (instrumented.has(target)) return; // the warm target must not double-listen
+	instrumented.add(target);
 	target.setDefaultTimeout(45000);
 	target.on("console", (message) => {
 		if (shuttingDown || message.type() !== "error") return;
-		// Two intentionally-absent capabilities are expected in a keyless
-		// throwaway profile; the repo's other browser smokes exempt the same
-		// pair (scripts/smoke-plugin-browser.mjs).
+		// A keyless throwaway profile has no dictation token. This is the ONLY
+		// exempt response: favicon.ico ships in the export and must answer 200.
 		const at = message.location()?.url ?? "";
-		if (/\/api\/stt\/token(\?|$)/.test(at) || /\/favicon\.ico(\?|$)/.test(at)) return;
+		if (/\/api\/stt\/token(\?|$)/.test(at)) return;
 		consoleErrors.push(message.text());
 	});
 	target.on("pageerror", (error) => { if (!shuttingDown) pageErrors.push(error.message); });
@@ -125,7 +131,7 @@ function instrument(target) {
 	target.on("response", (response) => {
 		if (shuttingDown || response.status() < 400) return;
 		const url = response.url();
-		if ((/\/api\/stt\/token(\?|$)/.test(url) && response.status() === 503) || (/\/favicon\.ico(\?|$)/.test(url) && response.status() === 404)) {
+		if (/\/api\/stt\/token(\?|$)/.test(url) && response.status() === 503) {
 			expectedHttpErrors.push({ url, status: response.status() });
 			return;
 		}
@@ -137,42 +143,160 @@ function instrument(target) {
 		if (/^(app:|data:|about:|devtools:|blob:)/i.test(url) || new URL(url).protocol === "file:") return;
 		offOriginRequests.push(url);
 	});
+	// Document-start watcher + plain-text detector, installed before any
+	// navigation (and re-installed on the warm process's new target).
+	const source = watcherSource();
+	await target.evaluateOnNewDocument(source);
+	try { await target.evaluate(source); } catch { /* cold target still loading */ }
 }
 
 /** Visible loading states are forbidden on every screen (owner rule). */
 async function noLoadingState() {
 	return page.evaluate(() => {
-		const visible = (element) => {
-			const style = getComputedStyle(element);
-			if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return false;
-			const rect = element.getBoundingClientRect();
-			return rect.width > 0 && rect.height > 0;
-		};
-		const found = [];
-		for (const element of document.querySelectorAll('[data-testid*="loading" i], [data-testid*="skeleton" i], [data-testid="braille-spinner"], .animate-pulse')) {
-			if (visible(element)) found.push(element.getAttribute("data-testid") || element.className);
-		}
-		for (const element of document.querySelectorAll('[role="status"]')) {
-			if (!visible(element)) continue;
-			const text = (element.textContent || "").trim();
-			if (/^(loading|loading\b|.*(loading|skeleton)\.\.\.?$)/i.test(text) || /^loading\b/i.test(text)) found.push(`status: ${text}`);
-		}
-		return found;
+		if (typeof window.__lhLoadingCheck !== "function") throw new Error("loading-state watcher is missing");
+		return window.__lhLoadingCheck();
 	});
 }
 
-async function paint(route, name, selector) {
+/** Collect what the continuous watcher saw, then reset it for the next load. */
+async function drainLoading(where) {
+	const found = await page.evaluate(() => {
+		const watch = window.__lhLoadingWatch;
+		const values = watch ? watch.findings.slice() : [];
+		if (watch) watch.findings.length = 0;
+		return values;
+	}).catch(() => []);
+	assert.deepEqual(found, [], `${where}: a loading state was visible: ${found.join(", ")}`);
+}
+
+/** waitForSelector re-attaches after an MPA fallback replaces the document. */
+async function waitForVisible(selector, timeout = 60000) {
+	const deadline = Date.now() + timeout;
+	let last = null;
+	while (Date.now() < deadline) {
+		try { await page.waitForSelector(selector, { visible: true, timeout: 2000 }); return; }
+		catch (error) { last = error; }
+	}
+	throw last ?? new Error(`${selector} never became visible`);
+}
+
+/** Observe a load from BEFORE navigation starts: watcher, periodic screenshots,
+ *  and (for real link clicks) the exact error arrays that click may affect. */
+async function observeLoad(name, navigate, selector, { expectedPath, inApp = false } = {}) {
+	await drainLoading(`${name} (before)`);
+	const errorCounts = { console: consoleErrors.length, failed: failedRequests.length, http: httpErrors.length };
+	const shotFiles = [];
+	const pending = [];
+	let capturing = true;
+	const take = (suffix) => {
+		if (!capturing || pending.length >= 4) return Promise.resolve();
+		const file = path.join(SCRATCH, `${name}-load-${suffix}.png`);
+		shotFiles.push(file);
+		const shot = Promise.race([
+			page.screenshot({ path: file }).catch(() => null),
+			sleep(1500).then(() => null),
+		]);
+		pending.push(shot);
+		return shot;
+	};
+	// The first frame is captured BEFORE the navigation replaces the document:
+	// every load has a scratch screenshot from its load window, even a fast one.
+	await take("start");
+	const timer = setInterval(() => take(String(pending.length + 1)), 120);
 	const started = Date.now();
-	await page.goto(`app://lh${route}`, { waitUntil: "domcontentloaded", timeout: 60000 });
-	await page.waitForSelector(selector, { visible: true, timeout: 60000 });
+	try {
+		await navigate();
+		await waitForVisible(selector);
+	} finally {
+		capturing = false;
+		clearInterval(timer);
+		await Promise.allSettled(pending);
+	}
 	const ms = Date.now() - started;
-	routeSwitches[name] = ms;
-	const loading = await noLoadingState();
-	assert.deepEqual(loading, [], `${name}: a loading state is visible`);
+	if (expectedPath) assert.equal(pathKey(page.url()), expectedPath, `${name}: wrong route`);
+	if (inApp) {
+		assert.equal(consoleErrors.length, errorCounts.console, `${name}: console errors on the in-app navigation`);
+		assert.equal(failedRequests.length, errorCounts.failed, `${name}: failed requests on the in-app navigation`);
+		assert.equal(httpErrors.length, errorCounts.http, `${name}: HTTP errors on the in-app navigation`);
+	}
+	await drainLoading(name);
+	assert.deepEqual(await noLoadingState(), [], `${name}: a loading state is visible`);
 	const screenshot = path.join(SCRATCH, `${name}.png`);
 	await page.screenshot({ path: screenshot });
-	screenshots.push({ page: name, url: page.url(), bytes: fs.statSync(screenshot).size });
+	screenshots.push({
+		page: name, url: page.url(), bytes: fs.statSync(screenshot).size,
+		loadWindow: shotFiles.find((file) => fs.existsSync(file)) ?? null,
+	});
 	return ms;
+}
+
+/** Study rows use T110: the first click focuses, the second opens the page. */
+async function clickSubjectRow(name, rowSelector, waitSelector, expectedPath) {
+	return observeLoad(name, async () => {
+		await waitForVisible(rowSelector);
+		for (let attempt = 0; attempt < 2; attempt++) {
+			try {
+				await page.evaluate((selector) => {
+					const row = document.querySelector(selector);
+					if (!row) throw new Error(`missing row ${selector}`);
+					row.click();
+				}, rowSelector);
+			} catch (error) {
+				if (!/Execution context was destroyed|navigation|Target closed/i.test(error.message)) throw error;
+				break; // the second click already replaced the document
+			}
+			if (attempt === 0) await sleep(450); // the 350ms focus guard
+		}
+	}, waitSelector, { expectedPath, inApp: true });
+}
+
+/** Click a real next/link — under serve-html this falls back to an MPA load. */
+async function clickLink(name, linkSelector, waitSelector, expectedPath) {
+	return observeLoad(name, async () => {
+		await waitForVisible(linkSelector);
+		try {
+			await page.evaluate((selector) => {
+				const target = document.querySelector(selector);
+				if (!target) throw new Error(`missing link ${selector}`);
+				target.click();
+			}, linkSelector);
+		} catch (error) {
+			// The click can start a document replace before evaluate() returns.
+			if (!/Execution context was destroyed|navigation|Target closed/i.test(error.message)) throw error;
+		}
+	}, waitSelector, { expectedPath, inApp: true });
+}
+
+/** Seed the snapshot-first cache from the same data the app would fetch.
+ *  This is how the exported UI paints real content on its FIRST frame instead
+ *  of a loading line (owner rule); the throwaway profile starts with none. */
+async function seedSnapshot(key, route, field) {
+	const response = await api(route);
+	assert.equal(response.status, 200, `${route}: ${response.text.slice(0, 200)}`);
+	const data = response.json?.[field];
+	if (data === undefined || data === null) return;
+	await page.evaluate(({ key, data }) => {
+		localStorage.setItem(`lh.snapshot.v1:${key}`, JSON.stringify({ version: 1, savedAt: Date.now(), data }));
+	}, { key, data });
+}
+
+/** The subject page reads its own snapshot key; seed it with real API data
+ *  so its first paint is the subject, not a loading line. */
+async function seedSubject(subjectId) {
+	const [library, chats, progress] = await Promise.all([
+		api("/study/library"), api("/chats"), api(`/study/progress?subjectId=${encodeURIComponent(subjectId)}`),
+	]);
+	for (const [route, response] of [["library", library], ["chats", chats], ["progress", progress]]) {
+		assert.equal(response.status, 200, `${route}: ${response.text.slice(0, 200)}`);
+	}
+	const data = {
+		library: library.json.library,
+		chats: chats.json.chats ?? [],
+		progress: progress.json.materials ?? [],
+	};
+	await page.evaluate(({ subjectId, data }) => {
+		localStorage.setItem(`lh.snapshot.v1:subject:${subjectId}`, JSON.stringify({ version: 1, savedAt: Date.now(), data }));
+	}, { subjectId, data });
 }
 
 /** POST a JSON body from the renderer so the desktop capability header is injected. */
@@ -242,23 +366,25 @@ async function verifyUpload(subjectId) {
 	assert.ok(uploaded.body.materials.length === 1, "the PDF was stored as one material");
 	const material = uploaded.body.materials[0].material;
 	assert.equal(material.fileName, PDF_NAME);
-	// The upload starts the topics/understanding job immediately. Live study
-	// work is in the activity feed; the material's digest status is durable.
+	// A bare `pending` (or `failed`) digest is NOT proof the job started: it
+	// can die before doing any work. Require a real live activity step for the
+	// file, or a completed durable digest.
 	const after = await api("/activity");
 	const library = await api("/study/library");
 	const stored = library.json.library.materials.find((item) => item.id === material.id);
 	assert.ok(stored, "the uploaded material is in the subject library");
-	const live = after.json.studyWork.some((work) => work.title.includes(PDF_NAME));
-	const digestStarted = live || ["pending", "done", "failed"].includes(stored.digestStatus ?? stored.digest?.status);
-	assert.ok(digestStarted, `the topics job did not start: ${JSON.stringify({ live: after.json.studyWork, stored })}`);
-	checks.push(`PDF uploaded into the subject; topics job started (${live ? "live study work" : `digest ${stored.digestStatus ?? stored.digest?.status}`})`);
+	const progress = topicsJobStarted(after.json, library.json, { fileName: PDF_NAME, materialId: material.id });
+	assert.ok(progress.ok, `the topics job did not start: ${JSON.stringify(progress)}`);
+	checks.push(`PDF uploaded into the subject; topics job started (${progress.live ? "live activity step" : `digest ${progress.digest}`})`);
 	return material;
 }
 
 async function verifyDeepLink() {
 	// On Windows a second launch passes the URL to the running instance's
 	// second-instance event; the shell maps it to the buffered settings route.
-	const opener = spawn(EXE, ["learnharness://settings/general"], {
+	// Appearance (not the default General) proves the section mapping works.
+	await drainLoading("deep link (before)");
+	const opener = spawn(EXE, ["learnharness://settings/appearance"], {
 		cwd: ROOT,
 		env: {
 			...process.env, HOME, USERPROFILE: HOME, APPDATA: APP_DATA,
@@ -267,11 +393,15 @@ async function verifyDeepLink() {
 		stdio: ["ignore", "ignore", "ignore"],
 	});
 	try {
-		await page.waitForSelector('[data-testid="settings-dialog"]', { visible: true, timeout: 15000 });
+		await waitForVisible('[data-testid="section-appearance"]', 15000);
+		const current = await page.evaluate(() =>
+			document.querySelector('[data-testid="settings-nav-appearance"]')?.getAttribute("aria-current"));
+		assert.equal(current, "true", "the deep link selected the Appearance section");
 	} finally {
 		await stop(opener);
 	}
-	checks.push("learnharness://settings/general deep link opened Settings in the packaged app");
+	await drainLoading("deep link");
+	checks.push("learnharness://settings/appearance deep link opened the Appearance section");
 	await page.evaluate(() => document.querySelector('[data-testid="settings-close"]')?.click());
 	await page.waitForFunction(() => !document.querySelector('[data-testid="settings-dialog"]'), { timeout: 10000 });
 }
@@ -306,22 +436,24 @@ try {
 	const target = await browser.waitForTarget((candidate) => candidate.type() === "page" && candidate.url().startsWith("app://lh"), { timeout: 45000 });
 	page = await target.page();
 	assert.ok(page, "the packaged app has no app:// page target");
-	instrument(page);
+	await instrument(page);
 
 	// Cold start: process spawn → the first real Today surface is painted.
-	await page.waitForSelector('[data-testid="today-header"]', { visible: true, timeout: 60000 });
+	await waitForVisible('[data-testid="today-header"]');
 	metrics.coldStartToFirstPaintMs = Date.now() - spawnedAt;
 	const shellPaint = output.match(/\[lh perf\] first-paint (\d+)ms/);
 	if (shellPaint) metrics.shellFirstPaintMs = Number(shellPaint[1]);
+	await drainLoading("cold first paint");
 	assert.deepEqual(await noLoadingState(), [], "Today: a loading state is visible on first paint");
-	await page.screenshot({ path: path.join(SCRATCH, "00-cold-first-paint.png") });
-	screenshots.push({ page: "00-cold-first-paint", url: page.url(), bytes: fs.statSync(path.join(SCRATCH, "00-cold-first-paint.png")).size });
+	const coldShot = path.join(SCRATCH, "00-cold-first-paint.png");
+	await page.screenshot({ path: coldShot });
+	screenshots.push({ page: "00-cold-first-paint", url: page.url(), bytes: fs.statSync(coldShot).size });
 	checks.push("cold start reached the real Today screen (no splash, spinner or skeleton)");
+	await seedSnapshot("settings", "/settings", "settings");
 
-	const warmAt = Date.now();
-	await page.reload({ waitUntil: "domcontentloaded", timeout: 60000 });
-	await page.waitForSelector('[data-testid="today-header"]', { visible: true, timeout: 60000 });
-	metrics.warmStartMs = Date.now() - warmAt;
+	metrics.warmStartMs = await observeLoad("warm-reload",
+		() => page.reload({ waitUntil: "domcontentloaded", timeout: 60000 }),
+		'[data-testid="today-header"]', { expectedPath: "/" });
 	checks.push("reload re-rendered Today from app://lh with the warm backend");
 
 	// A GET and a POST through the same app:// origin/capability path.
@@ -334,26 +466,62 @@ try {
 	const afterGet = await api("/study/library");
 	assert.ok(afterGet.json.library.subjects.some((item) => item.id === subject.id), "the GET sees the created subject");
 	checks.push(`GET and POST /api/study/library work over app://lh (subject ${subject.id})`);
+	await seedSnapshot("library", "/study/library", "library");
+	await seedSubject(subject.id);
 
 	await verifySse();
 	await verifyUpload(subject.id);
 
-	await paint("/", "01-today", '[data-testid="today-header"]');
-	await paint("/subjects", "02-subjects", '[data-testid="subjects-overview"]');
-	await paint(`/subjects/${encodeURIComponent(subject.id)}`, "03-subject", '[data-testid="subject-left-column"]');
-	await paint("/workspace", "04-workspace", '[data-testid="workflow-name"]');
-	await paint("/settings", "05-settings", '[data-testid="settings-dialog"]');
+	// Full document loads (page.goto) — NOT route switches.
+	metrics.fullDocumentLoadsMs = {};
+	metrics.fullDocumentLoadsMs.today = await observeLoad("01-today",
+		() => page.goto("app://lh/", { waitUntil: "domcontentloaded", timeout: 60000 }),
+		'[data-testid="today-header"]', { expectedPath: "/" });
+	metrics.fullDocumentLoadsMs.subjects = await observeLoad("02-subjects",
+		() => page.goto("app://lh/subjects", { waitUntil: "domcontentloaded", timeout: 60000 }),
+		'[data-testid="subjects-overview"]', { expectedPath: "/subjects" });
+	metrics.fullDocumentLoadsMs.subject = await observeLoad("03-subject",
+		() => page.goto(`app://lh/subjects/${encodeURIComponent(subject.id)}`, { waitUntil: "domcontentloaded", timeout: 60000 }),
+		'[data-testid="subject-left-column"]', { expectedPath: `/subjects/${subject.id}` });
+	metrics.fullDocumentLoadsMs.workspace = await observeLoad("04-workspace",
+		() => page.goto("app://lh/workspace", { waitUntil: "domcontentloaded", timeout: 60000 }),
+		'[data-testid="workflow-name"]', { expectedPath: "/workspace" });
+	// /settings is dialog-only: its client redirect lands on /chat/new?settings=1.
+	metrics.fullDocumentLoadsMs.settings = await observeLoad("05-settings",
+		() => page.goto("app://lh/settings", { waitUntil: "domcontentloaded", timeout: 60000 }),
+		'[data-testid="settings-dialog"]', { expectedPath: "/chat/new" });
 	checks.push("Today, Subjects, a subject page, Workspace and Settings rendered from app://lh with no loading state");
-	metrics.routeSwitchesMs = routeSwitches;
+
+	// Real in-app navigation: next/link in the rail and a subject row. Static
+	// RSC policy is serve-html, so Next falls back to an MPA document load —
+	// report these separately from the page.goto timings above.
 	await page.evaluate(() => document.querySelector('[data-testid="settings-close"]')?.click());
+	await page.waitForFunction(() => !document.querySelector('[data-testid="settings-dialog"]'), { timeout: 10000 });
+	metrics.inAppNavigationsMs = {};
+	metrics.inAppNavigationsMs.railToday = await clickLink("06-click-today",
+		'a[aria-label="Today"]', '[data-testid="today-header"]', "/");
+	metrics.inAppNavigationsMs.railSubjects = await clickLink("07-click-subjects",
+		'a[aria-label="Subjects"]', '[data-testid="subjects-overview"]', "/subjects");
+	metrics.inAppNavigationsMs.subjectRow = await clickSubjectRow("08-click-subject-row",
+		`[data-testid="subject-row-${subject.id}"]`, '[data-testid="subject-left-column"]', `/subjects/${subject.id}`);
+	metrics.inAppNavigationsMs.railWorkspace = await clickLink("09-click-workspace",
+		'a[aria-label="Workspace"]', '[data-testid="workflow-name"]', "/workspace");
+	// Settings is a rail BUTTON that opens the dialog in place (not a link).
+	metrics.inAppNavigationsMs.railSettings = await clickLink("10-click-settings",
+		'button[aria-label="Settings"]', '[data-testid="settings-dialog"]', "/workspace");
+	checks.push("real in-app rail/subject-row links navigated with no failed requests or console errors (MPA fallback)");
+	await page.evaluate(() => document.querySelector('[data-testid="settings-close"]')?.click());
+	await page.waitForFunction(() => !document.querySelector('[data-testid="settings-dialog"]'), { timeout: 10000 });
 
 	await verifyDeepLink();
 
 	// Deep links may navigate; reload must still work on the real app origin.
-	await page.goto(`app://lh/subjects/${encodeURIComponent(subject.id)}`, { waitUntil: "domcontentloaded" });
-	await page.waitForSelector('[data-testid="subject-left-column"]', { visible: true });
-	await page.reload({ waitUntil: "domcontentloaded" });
-	await page.waitForSelector('[data-testid="subject-left-column"]', { visible: true });
+	await observeLoad("11-subject-deep-link",
+		() => page.goto(`app://lh/subjects/${encodeURIComponent(subject.id)}`, { waitUntil: "domcontentloaded" }),
+		'[data-testid="subject-left-column"]', { expectedPath: `/subjects/${subject.id}` });
+	await observeLoad("12-subject-reload",
+		() => page.reload({ waitUntil: "domcontentloaded" }),
+		'[data-testid="subject-left-column"]', { expectedPath: `/subjects/${subject.id}` });
 	checks.push("deep-linked subject page survives a reload");
 
 	// True warm process start: same throwaway profile, V8 compile cache and OS
@@ -381,15 +549,25 @@ try {
 	browser = await puppeteer.connect({ browserWSEndpoint: warmVersion.webSocketDebuggerUrl, defaultViewport: null, protocolTimeout: 60000 });
 	const warmTarget = await browser.waitForTarget((candidate) => candidate.type() === "page" && candidate.url().startsWith("app://lh"), { timeout: 45000 });
 	page = await warmTarget.page();
-	await page.waitForSelector('[data-testid="today-header"]', { visible: true, timeout: 60000 });
+	await instrument(page); // guards against duplicate listeners
+	await waitForVisible('[data-testid="today-header"]');
 	metrics.warmProcessStartMs = Date.now() - warmProcessAt;
-	checks.push("warm second process launch reached Today from the same profile");
+	await drainLoading("warm second process launch");
+	assert.deepEqual(await noLoadingState(), [], "warm launch: a loading state is visible");
+	const warmShot = path.join(SCRATCH, "13-warm-process.png");
+	await page.screenshot({ path: warmShot });
+	screenshots.push({ page: "13-warm-process", url: page.url(), bytes: fs.statSync(warmShot).size });
+	await observeLoad("14-warm-reload",
+		() => page.reload({ waitUntil: "domcontentloaded", timeout: 60000 }),
+		'[data-testid="today-header"]', { expectedPath: "/" });
+	checks.push("warm second process launch and reload were instrumented and rendered Today with no loading state");
 
 	assert.deepEqual(consoleErrors, [], "console errors");
 	assert.deepEqual(pageErrors, [], "page errors");
 	assert.deepEqual(failedRequests, [], "failed requests");
 	assert.deepEqual(httpErrors, [], "HTTP error responses");
 	assert.deepEqual(offOriginRequests, [], "off-origin requests");
+	assert.deepEqual(expectedHttpErrors.filter((entry) => /\/favicon\.ico(\?|$)/.test(entry.url)), [], "favicon must be served, not exempted");
 
 	const installer = path.join(ROOT, "dist", `LearnHarness-${require("../package.json").version}-x64-setup.exe`);
 	metrics.installerBytes = fs.existsSync(installer) ? fs.statSync(installer).size : null;
@@ -406,10 +584,16 @@ try {
 	assert.deepEqual(standalone, [], "no Next standalone server inside the package");
 	checks.push("package contains no Next standalone server");
 
-	console.log(JSON.stringify({ ok: true, checks, metrics, screenshots, expectedHttpErrors, scratch: SCRATCH, home: HOME, perf: output.split("\n").filter((line) => line.includes("[lh perf]")).slice(0, 30) }, null, 2));
+	console.log(JSON.stringify({
+		ok: true, checks, metrics, screenshots, expectedHttpErrors, scratch: SCRATCH, home: HOME,
+		perf: output.split("\n").filter((line) => line.includes("[lh perf]")).slice(0, 30),
+	}, null, 2));
 } catch (error) {
 	console.error(error);
-	console.error(JSON.stringify({ ok: false, checks, metrics, screenshots, consoleErrors, pageErrors, failedRequests, httpErrors, expectedHttpErrors, offOriginRequests, url: page?.url(), output, home: HOME, scratch: SCRATCH }, null, 2));
+	console.error(JSON.stringify({
+		ok: false, checks, metrics, screenshots, consoleErrors, pageErrors, failedRequests,
+		httpErrors, expectedHttpErrors, offOriginRequests, url: page?.url(), output, home: HOME, scratch: SCRATCH,
+	}, null, 2));
 	process.exitCode = 1;
 } finally {
 	shuttingDown = true;

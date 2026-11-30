@@ -36,6 +36,7 @@ import {
 import { BotIcon, KeyIcon, KeyboardIcon, PaletteIcon, PlugIcon, PuzzleIcon, SettingsIcon, WaypointsIcon, type LucideIcon } from "lucide-react";
 import { HostDialog } from "@/components/host-dialog";
 import { useInteractionLayers, type CloseOutcome } from "@/components/interaction-layers";
+import { readSnapshot } from "@/src/lib/snapshot-cache";
 import {
 	CURRENT_SETTINGS_VERSION,
 	IDLE_FADE_EVENT,
@@ -267,8 +268,11 @@ export function SettingsDialogBody({
 	const standaloneWriteOrder = useRef<SettingsWriteOrder>({ issued: 0, acknowledged: 0, listeners: new Set() });
 	const writeOrder = inheritedWriteOrder ?? standaloneWriteOrder;
 	const { snapshot } = usePlugins();
+	// Snapshot-first: a saved record paints immediately (the owner's "never a
+	// loading state" rule); SSR has no cache, so its first paint still shows
+	// the loading frame until the browser hydrates.
 	const [record, setRecord] = useState<UserSettings | null | undefined>(
-		undefined,
+		() => readSnapshot<UserSettings>("settings") ?? undefined,
 	);
 	const [error, setError] = useState<string | null>(null);
 	const [fileAccessError, setFileAccessError] = useState<string | null>(null);
@@ -511,7 +515,7 @@ export function SettingsDialogBody({
 						: activePlugin ? <PluginSettingsPage key={`${activePlugin.info.id}/${activePlugin.info.revision}`} plugin={activePlugin} />
 							: activePluginId !== null ? <p role="status" className="px-6 py-5 text-xs text-muted-foreground">Loading plugins…</p>
 								: record === undefined ? (
-						<p className="px-6 py-5 text-xs text-muted-foreground/70">
+						<p role="status" data-testid="settings-loading" className="px-6 py-5 text-xs text-muted-foreground/70">
 							Loading settings…
 						</p>
 					) : record === null ? (

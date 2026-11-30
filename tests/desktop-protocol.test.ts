@@ -121,25 +121,58 @@ describe("app:// static file serving", () => {
 	it("serves RSC prefetch requests the page HTML instead of a 404", async () => {
 		const out = fs.mkdtempSync(path.join(os.tmpdir(), "lh-protocol-rsc-"));
 		try {
+			fs.writeFileSync(path.join(out, "index.html"), "<html>home</html>");
 			fs.mkdirSync(path.join(out, "workspace"), { recursive: true });
 			fs.writeFileSync(path.join(out, "workspace", "index.html"), "<html>workspace</html>");
+			fs.mkdirSync(path.join(out, "subjects"), { recursive: true });
+			fs.writeFileSync(path.join(out, "subjects", "index.html"), "<html>subjects</html>");
+			fs.mkdirSync(path.join(out, "subjects", "_"), { recursive: true });
+			fs.writeFileSync(path.join(out, "subjects", "_", "index.html"), "<html>subject</html>");
 			fs.mkdirSync(path.join(out, "subjects", "_", "read", "_"), { recursive: true });
 			fs.writeFileSync(path.join(out, "subjects", "_", "read", "_", "index.html"), "<html>reader</html>");
 			protocol.configureStaticDir(out);
+			// Next 16 appends index.txt / .txt to the ROUTER URL — these are the
+			// exact URLs the packaged app requests on real link clicks.
 			for (const [request, expected] of [
 				[new Request("app://lh/workspace/__next.workspace.__PAGE__.txt?_rsc=0G8KOUA82-VMLnLf"), "<html>workspace</html>"],
 				[new Request("app://lh/workspace/__next.workspace.__PAGE__.txt", { headers: { rsc: "1" } }), "<html>workspace</html>"],
 				[new Request("app://lh/workspace?_rsc=0G8KOUA82-VMLnLf"), "<html>workspace</html>"],
 				[new Request("app://lh/subjects/s1/read/m2/__next._tree.txt?_rsc=p9ySY8xwDudK8zIz"), "<html>reader</html>"],
+				[new Request("app://lh/subjects/index.txt?_rsc=abc123"), "<html>subjects</html>"],
+				[new Request("app://lh/subjects/s1/index.txt?_rsc=abc123"), "<html>subject</html>"],
+				[new Request("app://lh/workspace.txt?_rsc=abc123"), "<html>workspace</html>"],
+				[new Request("app://lh/index.txt?_rsc=abc123"), "<html>home</html>"],
+				[new Request("app://lh/subjects/s1/read/m2/index.txt", { headers: { RSC: "1" } }), "<html>reader</html>"],
 			] as Array<[Request, string]>) {
 				const response = protocol.serveFile(request, new URL(request.url));
 				assert.equal(response.status, 200, request.url);
 				assert.match(response.headers.get("content-type")!, /^text\/html/);
-				assert.equal(await response.text(), expected);
+				assert.equal(await response.text(), expected, request.url);
 			}
 			assert.equal(files.rscPathname("/subjects/a/__next.subjects.__PAGE__.txt", true), "/subjects/a");
 			assert.equal(files.rscPathname("/subjects/a/read/b/__next._tree.txt", true), "/subjects/a/read/b");
+			assert.equal(files.rscPathname("/subjects/index.txt", true), "/subjects");
+			assert.equal(files.rscPathname("/subjects/a/index.txt", true), "/subjects/a");
+			assert.equal(files.rscPathname("/subjects/a/read/b/index.txt", true), "/subjects/a/read/b");
+			assert.equal(files.rscPathname("/workspace.txt", true), "/workspace");
+			assert.equal(files.rscPathname("/index.txt", true), "/");
 			assert.equal(files.rscPathname("/workspace", false), "/workspace");
+		} finally {
+			fs.rmSync(out, { recursive: true, force: true });
+		}
+	});
+
+	it("serves a real favicon.ico from the export (no e2e exemption)", async () => {
+		const out = fs.mkdtempSync(path.join(os.tmpdir(), "lh-protocol-favicon-"));
+		try {
+			const icon = Buffer.from([0, 0, 1, 0, 1, 0, 16, 16, 0, 0, 1, 0, 32, 0, 22, 0, 0, 0]);
+			fs.writeFileSync(path.join(out, "favicon.ico"), icon);
+			protocol.configureStaticDir(out);
+			const url = new URL("app://lh/favicon.ico");
+			const response = protocol.serveFile(new Request(url), url);
+			assert.equal(response.status, 200);
+			assert.match(response.headers.get("content-type")!, /^image\/x-icon/);
+			assert.deepEqual(Buffer.from(await response.arrayBuffer()), icon);
 		} finally {
 			fs.rmSync(out, { recursive: true, force: true });
 		}
