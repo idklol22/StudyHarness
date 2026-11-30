@@ -310,7 +310,7 @@ describe("component wiring (source smoke)", () => {
 			"focusAction(focusIdRef.current, n.id, false)",
 			"mapFocusEffect(", "fadeFocus(true)", "glideCamera(target)",
 			"focusCameraForNode(", "applyCamera(to)",
-			"focusAlpha(now - start, entering)",
+			"easeInOutCubic(p)",
 			"focusEffectRef.current = EMPTY_FOCUS_EFFECT",
 		]) assert.ok(source.includes(token), token);
 	});
