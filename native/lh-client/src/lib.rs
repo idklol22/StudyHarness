@@ -5,6 +5,8 @@
 //! In-flight requests at restart get `Error::Restarted` and are retried once
 //! by `request()` on the replacement child. See `../PROTOCOL.md`.
 
+pub mod launch;
+
 use base64::Engine;
 use bytes::Bytes;
 use futures::channel::mpsc as futures_mpsc;
@@ -51,11 +53,24 @@ pub struct ClientConfig {
     pub args: Vec<String>,
     pub envs: Vec<(String, String)>,
     pub timeout: Duration,
+    /// Working directory for the child (runtime assets are resolved from it).
+    pub current_dir: Option<PathBuf>,
 }
 
 impl ClientConfig {
     pub fn new(command: impl Into<PathBuf>) -> Self {
-        Self { command: command.into(), args: Vec::new(), envs: Vec::new(), timeout: Duration::from_secs(5) }
+        Self {
+            command: command.into(),
+            args: Vec::new(),
+            envs: Vec::new(),
+            timeout: Duration::from_secs(5),
+            current_dir: None,
+        }
+    }
+
+    pub fn current_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.current_dir = Some(dir.into());
+        self
     }
 
     pub fn arg(mut self, arg: impl Into<String>) -> Self {
@@ -187,14 +202,18 @@ impl Stream for SidecarStream {
 }
 
 fn spawn_child(config: &ClientConfig) -> io::Result<Child> {
-    Command::new(&config.command)
+    let mut command = Command::new(&config.command);
+    command
         .args(&config.args)
         .envs(config.envs.iter().map(|(key, value)| (key.as_str(), value.as_str())))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
+        .kill_on_drop(true);
+    if let Some(dir) = &config.current_dir {
+        command.current_dir(dir);
+    }
+    command.spawn()
 }
 
 async fn write_request(stdin: &mut ChildStdin, request: &Request) -> io::Result<()> {

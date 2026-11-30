@@ -103,6 +103,17 @@ every page stays instantiated in the tree.
   bottom-anchored (`parent.height - 44px`), so it stays visible at 1440×900
   and at the 640×600 minimum; `lh-app/tests/layout.rs` guards that geometry.
 
+## Sidecar transport (T171)
+
+`electron/backend/stdio-host.ts` is a thin JSON-lines adapter around CA's
+`dispatch`: one compact request line → one web `Request` at `http://lh.local`
+→ one response line, or `{id, chunk}` base64 lines and a final `{id, end:true}`
+for `text/event-stream` bodies. Chunks are written as they arrive; requests
+are multiplexed concurrently by id and stdout writes are serialized one frame
+per line. Logs go to stderr only, and malformed lines return a `400` error
+frame instead of killing child or connection. The Rust supervisor sees the
+same protocol as the mock, so no client wire changes were needed.
+
 ## How later phases plug in
 
 * **Graph underlay (phase 5)** — add `lh-graph` and draw behind the Slint
@@ -118,8 +129,20 @@ every page stays instantiated in the tree.
   (`layout.ts`, `grid.ts`, `fill.ts`, `shortcuts.ts`, `dnd.ts`, `geometry.ts`)
   into `lh-core`, with its pure tests ported too; the Workspace `PageFrame` is
   the mount point. Snapshot path `/api/workspace` already reserves its state.
-* **Real sidecar (CA)** — replace `LH_SIDECAR` with the dispatcher binary; the
-  wire format is unchanged (`PROTOCOL.md`), so `lh-client` needs no edits.
+* **Real sidecar (T171)** — done. `scripts/build-sidecar.mjs` bundles
+  `electron/backend/stdio-host.ts` together with CA's `dispatch.ts` (all 74
+  handlers) into one ESM file, then wraps it with Node's SEA
+  (`node --experimental-sea-config` + postject) as
+  `native/dist/lh-sidecar.exe`; runtime assets are copied beside it. The
+  wire format is unchanged (`PROTOCOL.md`). `lh-client::launch` resolves the
+  executable (`LH_SIDECAR`, else `lh-sidecar` beside the app, else the mock),
+  passes the shared `LH_DATA_DIR`/`LH_AUTH_FILE` seam and a fresh per-launch
+  desktop capability token through the child's **environment only**; the
+  host turns that token into the trusted-client header on each Request. Both
+  apps take the same `<data-dir>/.lh-data.lock` before writing (Electron in
+  `backend/host.cjs`, native in `DataDirLock`), with a clear fatal message
+  when the other app owns it and one reclaim of a stale lock. No UI file
+  changed for this lane.
 
 ## Build / run / test
 

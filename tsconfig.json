@@ -47,6 +47,7 @@
     ".next",
     "src-tauri/target",
     "src-tauri/gen",
-    "electron/backend/dist"
+    "electron/backend/dist",
+    "native/dist"
   ]
 }

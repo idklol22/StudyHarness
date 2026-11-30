@@ -2,12 +2,12 @@
 //! it in the background through the sidecar. All UI updates go back to the
 //! Slint event loop with `slint::invoke_from_event_loop`.
 
-use lh_client::{ClientConfig, SidecarClient};
+use lh_client::launch::{self, DataDirLock};
+use lh_client::SidecarClient;
 use lh_core::model::SNAPSHOT_VERSION;
 use lh_core::{data_dir, Snapshot, SNAPSHOT_PATHS};
 use serde_json::Value;
 use std::cell::Cell;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 slint::include_modules!();
@@ -15,8 +15,19 @@ slint::include_modules!();
 fn main() -> Result<(), slint::PlatformError> {
     let started = Instant::now();
 
-    // Synchronous read: the very first frame already shows cached content.
+    // Electron and native must never write the same library at once. Acquire
+    // the shared lock before reading anything; a clear message is the whole
+    // failure path (never a spinner or a blank window).
     let data_dir = data_dir();
+    let lock = match DataDirLock::acquire(&data_dir) {
+        Ok(lock) => lock,
+        Err(error) => {
+            eprintln!("lh-app: {error}");
+            return Ok(());
+        }
+    };
+
+    // Synchronous read: the very first frame already shows cached content.
     let snapshot = Snapshot::read_sync(&data_dir);
     let app = App::new()?;
     app.window().set_size(slint::LogicalSize::new(1440.0, 900.0));
@@ -38,10 +49,16 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         };
         runtime.block_on(async move {
-            let mut config = ClientConfig::new(sidecar_command());
-            for arg in sidecar_args() {
-                config = config.arg(arg);
-            }
+            // Keep the data-dir lock for as long as the supervisor/sidecar
+            // lives, i.e. for the whole app session.
+            let _lock = lock;
+            let config = match launch::sidecar_config(&refresh_dir) {
+                Ok(config) => config,
+                Err(error) => {
+                    eprintln!("lh-app: cannot configure sidecar: {error}");
+                    return;
+                }
+            };
             let client = match SidecarClient::spawn(config) {
                 Ok(client) => client,
                 Err(error) => {
@@ -106,20 +123,6 @@ fn report_startup(started: Instant, exit: bool, label: &str) {
     }
 }
 
-/// `LH_SIDECAR` names the executable; the mock sidecar is the default so the
-/// UI runs without the real backend. See `../ARCHITECTURE.md`.
-fn sidecar_command() -> PathBuf {
-    std::env::var_os("LH_SIDECAR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("lh-mock-sidecar"))
-}
-
-fn sidecar_args() -> Vec<String> {
-    std::env::var("LH_SIDECAR_ARGS")
-        .unwrap_or_default()
-        .split_whitespace()
-        .map(str::to_string)
-        .collect()
-}
-
 fn apply_snapshot(app: &App, snapshot: &Snapshot) {
     app.set_today_detail(detail(snapshot, "/api/today").into());
     app.set_subjects_detail(detail(snapshot, "/api/subjects").into());
@@ -175,6 +178,7 @@ fn apply_settings(app: &App, settings: Option<&Value>) {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);

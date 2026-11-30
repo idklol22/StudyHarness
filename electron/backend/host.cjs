@@ -27,6 +27,52 @@ const { pathToFileURL } = require("node:url");
 const { bridge } = require("./bridge.cjs");
 const bundle = path.join(__dirname, "dist", "dispatch.mjs");
 
+// T171: the native app uses the SAME data dir and the SAME lock file. First
+// one in owns the library; a stale lock left by a killed process is reclaimed
+// once by checking its pid. A second live owner gets a clear fatal message.
+function acquireDataLock() {
+	const dir = process.env.LH_DATA_DIR;
+	if (!dir) return null;
+	const file = path.join(dir, ".lh-data.lock");
+	for (let attempt = 0; attempt < 2; attempt++) {
+		try {
+			const fd = fs.openSync(file, "wx");
+			fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, app: "electron", at: Date.now() }));
+			return { file, fd };
+		} catch (error) {
+			if (error?.code !== "EEXIST") throw error;
+			let owner;
+			try { owner = JSON.parse(fs.readFileSync(file, "utf8")).pid; } catch { /* corrupt lock */ }
+			let alive = typeof owner === "number";
+			if (alive) { try { process.kill(owner, 0); } catch { alive = false; } }
+			if (!alive && attempt === 0) {
+				try { fs.unlinkSync(file); } catch { /* raced with the owner */ }
+				continue;
+			}
+			throw new Error(`data directory is locked by another LearnHarness app (pid ${owner ?? "unknown"}) at ${file}; close it before starting Electron`);
+		}
+	}
+	throw new Error("could not acquire the data-directory lock");
+}
+
+let dataLock = null;
+try {
+	dataLock = acquireDataLock();
+} catch (error) {
+	console.error(`[backend] ${error instanceof Error ? error.message : String(error)}`);
+	process.exit(1);
+}
+process.on("exit", () => {
+	if (!dataLock) return;
+	try {
+		const record = JSON.parse(fs.readFileSync(dataLock.file, "utf8"));
+		if (record.pid === process.pid) {
+			fs.closeSync(dataLock.fd);
+			fs.unlinkSync(dataLock.file);
+		}
+	} catch { /* best-effort cleanup */ }
+});
+
 const portOf = (event) => (event && event.ports && event.ports[0]) || null;
 const messageSource = () => (process.parentPort ?? process);
 
