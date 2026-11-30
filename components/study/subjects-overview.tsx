@@ -128,11 +128,15 @@ export function SubjectsOverviewView({
 					)}
 
 					<div className="min-h-0 flex-1 overflow-y-auto px-2.5 py-1">
-						{!libraryLoaded && (
-							<p className="px-0.5 py-2 text-xs text-muted-foreground">Loading subjects…</p>
-						)}
-						{libraryLoaded && library.subjects.length === 0 && !adding && (
-							<p className="px-0.5 py-2 text-xs text-muted-foreground">
+						{/* Owner rule: never a loading state. The prerendered HTML
+						    cannot know the library yet, so it paints the same honest
+						    empty state the snapshot/first API answer replaces. */}
+						{library.subjects.length === 0 && !adding && (
+							<p
+								role="status"
+								data-testid="subjects-empty"
+								className="px-0.5 py-2 text-xs text-muted-foreground"
+							>
 								No subjects yet — add one with +.
 							</p>
 						)}

@@ -21,6 +21,8 @@ const SECRET = "1".repeat(64);
 
 class FakePort extends EventEmitter {
 	closed = false;
+	started = false;
+	start() { this.started = true; }
 	close() { this.closed = true; }
 }
 type Channel = { port1: FakePort; port2: FakePort };
@@ -112,6 +114,7 @@ describe("real app:// API forwarding", () => {
 		protocol.setReady(true);
 		const responsePromise = f.handler()(new Request("app://lh/api/events", { headers: { [HEADER]: SECRET } }));
 		respond(f.channels, await postedId(f.posted), ["first", "second", "third"]);
+		assert.equal(f.channels[0]!.port1.started, true, "a real MessagePortMain must be start()ed before it forwards chunks");
 		const response = await responsePromise;
 		assert.equal(response.status, 201);
 		assert.equal(response.headers.get("content-type"), "text/event-stream");

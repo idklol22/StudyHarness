@@ -58,11 +58,13 @@ function themeSourceFor(mode) {
 	return mode === "light" ? "light" : "system";
 }
 
-/** Mirror the server's data path in external-dev mode, not the shell's
- * separate -dev userData. Packaged uses the path given to its child. */
+/** The server's data path: an explicit LH_DATA_DIR always wins (packaged too —
+ * that is the throwaway-profile seam used by packaged e2e and diagnostics),
+ * otherwise dev mirrors the repo data dir and packaged uses userData. */
 function serverDataDir({ devUrl, env, packagedDataDir, repoRoot }) {
+	if (env?.LH_DATA_DIR) return path.resolve(env.LH_DATA_DIR);
 	if (!devUrl) return packagedDataDir;
-	return env.LH_DATA_DIR ? path.resolve(env.LH_DATA_DIR) : path.join(repoRoot, "data");
+	return path.join(repoRoot, "data");
 }
 
 function readAppearance(dataDir) {

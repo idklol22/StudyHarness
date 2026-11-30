@@ -359,9 +359,9 @@ describe("GraphSection — master switch + chunk budget (wave 7 + 2026-10-02)", 
 });
 
 describe("KeysSection (thin SSR)", () => {
-	it("SSR = the loading state (effects never fire)", () => {
+	it("SSR paints no loading state while the key catalog loads", () => {
 		const html = renderToStaticMarkup(<KeysSection />);
-		assert.ok(html.includes("Loading keys…"));
+		assert.ok(!html.includes("Loading keys…"));
 	});
 });
 

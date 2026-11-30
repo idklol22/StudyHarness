@@ -70,4 +70,8 @@ it("external desktop development reads the server's directory rather than the sh
 	assert.equal(serverDataDir(base), base.packagedDataDir);
 	assert.equal(serverDataDir({ ...base, devUrl: "http://127.0.0.1:9000" }), path.join("/fixture/repo", "data"));
 	assert.equal(serverDataDir({ ...base, devUrl: "http://127.0.0.1:9000", env: { LH_DATA_DIR: data } }), data);
+	// Packaged builds honour the same throwaway-profile seam: the e2e and the
+	// backend must read/write the same data directory, never userData by accident.
+	assert.equal(serverDataDir({ ...base, env: { LH_DATA_DIR: data } }), data);
+	assert.equal(serverDataDir({ ...base, env: {} }), base.packagedDataDir);
 });

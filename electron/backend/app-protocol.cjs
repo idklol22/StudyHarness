@@ -11,7 +11,7 @@ const path = require("node:path");
 const { Readable } = require("node:stream");
 const { timingSafeEqual } = require("node:crypto");
 const { APP_ORIGIN, isSameOrigin } = require("../app-origin.cjs");
-const { safeStaticPath, rewriteStaticPath, mimeType, cacheControl } = require("./static-files.cjs");
+const { safeStaticPath, rewriteStaticPath, rscPathname, isRscRequest, mimeType, cacheControl } = require("./static-files.cjs");
 const { HEADER } = require("../desktop-api.cjs");
 
 function electron() {
@@ -174,6 +174,10 @@ function forward(request) {
 					finish(new Error(message.message));
 				}
 			});
+			// MessagePortMain does NOT emit messages until start() is called.
+			// FakePorts in tests emit eagerly, so only a real Electron launch
+			// exposed this: without it every /api fetch hung forever.
+			port1.start?.();
 			try {
 				backend.postMessage({ type: "request", id, method, url: request.url, headers: [...headers.entries()], body: payload }, [port2]);
 			} catch (error) {
@@ -186,9 +190,11 @@ function forward(request) {
 }
 
 function serveFile(request, url) {
-	let file = safeStaticPath(url.pathname, outDir);
+	// RSC prefetches have no payload in a static export: serve the page HTML.
+	const pathname = rscPathname(url.pathname, isRscRequest(request));
+	let file = safeStaticPath(pathname, outDir);
 	if (!file || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
-		file = safeStaticPath(rewriteStaticPath(url.pathname), outDir);
+		file = safeStaticPath(rewriteStaticPath(pathname), outDir);
 	}
 	if (!file || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
 		return new Response("Not Found", { status: 404, headers: { "Cache-Control": "no-cache" } });

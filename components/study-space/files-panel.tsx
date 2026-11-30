@@ -244,9 +244,9 @@ export function FilesPanel({ library, state, onOpenFile, onOpenChat, notes, user
 			)}
 
 			<div className={styles.folders}>
-				{state.loading ? (
-					<p className={styles.loading}>Loading files…</p>
-				) : groups.length === 0 ? (
+				{/* Owner rule: no loading frame. The prerendered export paints the
+				    honest empty state until the library snapshot/fetch arrives. */}
+				{groups.length === 0 ? (
 					<p className={styles.empty}>No files yet. Add subjects and materials from Subjects.</p>
 				) : (
 					groups.map((group) => {

@@ -478,9 +478,9 @@ export function KeysSection({
 		return null;
 	}
 
-	if (loading || statuses === null) {
-		return <p className="px-6 py-5 text-xs text-muted-foreground/70">Loading keys…</p>;
-	}
+	// Owner rule: never a loading state. The dialog frame and the rest of the
+	// Settings surface stay painted while the key catalog is fetched.
+	if (loading || statuses === null) return null;
 
 	const { providerRows, toolRows, unknownRows, hubRows, addable } = classifyKeys(statuses, providers);
 
