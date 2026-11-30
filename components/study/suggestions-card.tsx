@@ -11,6 +11,8 @@ import { useState } from "react";
 import Link from "next/link";
 import { CheckIcon, LightbulbIcon, PencilIcon, PlusIcon, Trash2Icon, XIcon } from "lucide-react";
 import { ideasOf, suggestionsIn, topicsOf, type Library, type Suggestion } from "@/src/core";
+import { AlsoInLines } from "./idea-card";
+import { alsoInView, useStudyLinks } from "./use-study-links";
 
 type Act = (body: unknown) => Promise<void>;
 interface DraftIdea { name: string; summary: string; pages?: string }
@@ -105,6 +107,7 @@ export function PutInTopic({ library, subjectId, materialId, act, onDone, mode =
 
 export function IdeasSection({ library, subjectId, topicId, chatTitles, act }: { library: Library; subjectId: string; topicId?: string; chatTitles: ReadonlyMap<string, string>; act: Act }) {
 	const ideas = ideasOf(library, { subjectId, ...(topicId ? { topicId } : {}) });
+	const { links } = useStudyLinks();
 	const [editing, setEditing] = useState<string | null>(null);
 	const [draft, setDraft] = useState({ name: "", summary: "" });
 	const [newIdea, setNewIdea] = useState("");
@@ -129,6 +132,10 @@ export function IdeasSection({ library, subjectId, topicId, chatTitles, act }: {
 									<button type="button" aria-label={`Edit ${i.name}`} onClick={() => { setEditing(i.id); setDraft({ name: i.name, summary: i.summary }); }} className="rounded p-1 text-muted-foreground opacity-0 hover:bg-accent group-hover:opacity-100 focus-visible:opacity-100 max-sm:opacity-100"><PencilIcon className="size-3.5" /></button>
 									<button type="button" aria-label={`Remove ${i.name}`} onClick={() => void act({ action: "remove-idea", ...scope, id: i.id })} className="rounded p-1 text-muted-foreground opacity-0 hover:bg-accent hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100"><Trash2Icon className="size-3.5" /></button>
 								</div>
+								{links.length > 0 && (() => {
+									const also = alsoInView(library, links, { kind: "idea", id: i.id });
+									return <AlsoInLines lines={also.lines} more={also.more} className="ml-3.5 mt-1" />;
+								})()}
 								{i.summary && <div className="text-xs text-muted-foreground">{i.summary}</div>}
 								{(i.files.length > 0 || i.chats.length > 0) && (
 									<div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs">

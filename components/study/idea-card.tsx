@@ -12,25 +12,32 @@ import Link from "next/link";
 import { Link2Icon } from "lucide-react";
 import {
 	endpointKey,
+	type AlsoInLine,
 	type LinkEndpoint,
 	type LinkRelation,
 	type SameSuggestion,
 	type StudyMap,
 } from "@/src/core";
 import type { MapIdea, MapSubject, MapTopic } from "@/src/core";
+import { alsoInView, libraryFromStudyMap, useStudyLinks } from "./use-study-links";
 
 interface Candidate { endpoint: LinkEndpoint; name: string; subjectName: string }
 interface ResolvedNode { subjectName: string; nodeName: string }
 
+let mapCache: StudyMap | null = null;
+/** The last map payload (also a test seam for static renders). */
+export function primeStudyMap(map: StudyMap | null): void { mapCache = map; }
+
 /** Candidates + suggestion-name resolution + a refresh seam, shared by both cards. */
 function useLinkData(): {
 	suggestions: SameSuggestion[];
+	map: StudyMap | null;
 	candidates: Candidate[] | null;
 	resolve: (endpoint: LinkEndpoint) => ResolvedNode | null;
 	refresh: () => Promise<void>;
 } {
 	const [suggestions, setSuggestions] = useState<SameSuggestion[]>([]);
-	const [map, setMap] = useState<StudyMap | null>(null);
+	const [map, setMap] = useState<StudyMap | null>(() => mapCache);
 
 	const refresh = useCallback(async () => {
 		try {
@@ -47,7 +54,7 @@ function useLinkData(): {
 		let alive = true;
 		fetch("/api/study/map", { cache: "no-store" })
 			.then((response) => { if (!response.ok) throw new Error("bad"); return response.json() as Promise<{ map?: StudyMap }>; })
-			.then((data) => { if (alive) setMap(data.map ?? null); })
+			.then((data) => { const next = data.map ?? null; mapCache = next; if (alive) setMap(next); })
 			.catch(() => { if (alive) setMap(null); });
 		return () => { alive = false; };
 	}, []);
@@ -78,7 +85,31 @@ function useLinkData(): {
 		return null;
 	}, [map]);
 
-	return { suggestions, candidates, resolve, refresh };
+	return { suggestions, map, candidates, resolve, refresh };
+}
+
+/** The quiet "Also in" rows. Ordinary Next links: middle/Ctrl+click and keyboard focus
+ *  behave exactly like every other link in the app. Nothing renders until data resolves. */
+export function AlsoInLines({ lines, more = 0, className = "" }: {
+	lines: ReadonlyArray<AlsoInLine>;
+	more?: number;
+	className?: string;
+}) {
+	if (!lines.length) return null;
+	return (
+		<div className={`flex flex-col gap-1.5 text-[11px] leading-4 text-muted-foreground ${className}`} data-testid="also-in">
+			{lines.map((line, i) => (
+				<div key={`${line.href}:${i}`} data-testid="also-in-line" data-relation={line.relation} className="flex flex-wrap items-center gap-1.5">
+					<Link2Icon size={12} className="size-3 shrink-0" aria-hidden="true" />
+					<span className="flex min-w-0 items-center gap-1">
+						<span className={`size-1.5 shrink-0 rounded-full ${line.relation === "same" ? "bg-primary" : "border border-muted-foreground"}`} aria-hidden="true" />
+						<span>Also in: <Link href={line.href} className="hover:underline">{line.subjectName} › {line.nodeName}</Link> · {line.relation}</span>
+					</span>
+				</div>
+			))}
+			{more > 0 && <span className="whitespace-nowrap">+{more} more</span>}
+		</div>
+	);
 }
 
 async function postLink(a: LinkEndpoint, b: LinkEndpoint, relation: LinkRelation): Promise<boolean> {
@@ -206,7 +237,9 @@ function LinkSuggestion({ endpoint, suggestions, resolve, onLink }: {
 
 export function IdeaCard({ picked, onClose }: { picked: { idea: MapIdea; subject: MapSubject; topic?: MapTopic }; onClose: () => void }) {
 	const own = useMemo<LinkEndpoint>(() => ({ kind: "idea", id: picked.idea.id }), [picked.idea.id]);
-	const { suggestions, candidates, resolve, refresh } = useLinkData();
+	const { suggestions, map, candidates, resolve, refresh } = useLinkData();
+	const { links } = useStudyLinks();
+	const alsoIn = useMemo(() => map && links.length ? alsoInView(libraryFromStudyMap(map), links, own) : null, [map, links, own]);
 	const add = async (other: LinkEndpoint, relation: LinkRelation) => {
 		if (await postLink(own, other, relation)) await refresh();
 	};
@@ -215,6 +248,7 @@ export function IdeaCard({ picked, onClose }: { picked: { idea: MapIdea; subject
 			<div className="relative flex items-start justify-between gap-3 border-b pb-3">
 				<div className="min-w-0">
 					<div className="truncate text-xs text-muted-foreground">{picked.subject.name}{picked.topic ? ` › ${picked.topic.name}` : ""}</div>
+					{alsoIn && <AlsoInLines lines={alsoIn.lines} more={alsoIn.more} className="mt-1" />}
 					<div className="mt-0.5 text-base font-medium text-card-foreground">{picked.idea.name}</div>
 				</div>
 				<div className="flex items-center gap-1">
@@ -267,7 +301,9 @@ export function TopicChats({ chats }: { chats: MapTopic["chats"] }) {
  *  destination (the topic page); the node click no longer navigates by itself. */
 export function TopicCard({ picked, onClose }: { picked: { topic: MapTopic; subject: MapSubject }; onClose: () => void }) {
 	const own = useMemo<LinkEndpoint>(() => ({ kind: "topic", id: picked.topic.id }), [picked.topic.id]);
-	const { suggestions, candidates, resolve, refresh } = useLinkData();
+	const { suggestions, map, candidates, resolve, refresh } = useLinkData();
+	const { links } = useStudyLinks();
+	const alsoIn = useMemo(() => map && links.length ? alsoInView(libraryFromStudyMap(map), links, own) : null, [map, links, own]);
 	const add = async (other: LinkEndpoint, relation: LinkRelation) => {
 		if (await postLink(own, other, relation)) await refresh();
 	};
@@ -276,6 +312,7 @@ export function TopicCard({ picked, onClose }: { picked: { topic: MapTopic; subj
 			<div className="relative flex items-start justify-between gap-3 border-b pb-3">
 				<div className="min-w-0">
 					<div className="truncate text-xs text-muted-foreground">{picked.subject.name} › {picked.topic.name}</div>
+					{alsoIn && <AlsoInLines lines={alsoIn.lines} more={alsoIn.more} className="mt-1" />}
 					<div className="mt-0.5 text-base font-medium text-card-foreground">{picked.topic.name}</div>
 				</div>
 				<div className="flex items-center gap-1">

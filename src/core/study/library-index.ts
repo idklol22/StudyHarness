@@ -8,7 +8,7 @@
  * the summariser, the head-text reader and `now`. Nothing here mutates its inputs.
  */
 import type { Library } from "./model.ts";
-import type { StudyLink } from "./links.ts";
+import { resolveEndpoint, type LinksInput } from "./links.ts";
 
 export interface IndexSection { heading: string; from: number; to: number }
 export interface IndexFile {
@@ -21,16 +21,14 @@ export interface IndexFile {
 	outline: IndexSection[];
 }
 export interface IndexSubject { id: string; name: string; files: IndexFile[] }
+/** A human-readable link row: both sides are `Subject › Node` labels, as in `alsoInLines`. */
+export interface IndexLink { a: string; b: string; relation: "same" | "related" }
 export interface LibraryIndex {
 	version: 1;
 	generatedAt: string;
 	subjects: IndexSubject[];
-	/**
-	 * Optional seam for 02-T163: cross-subject links belong to `study/links.json`,
-	 * never to a subject/topic/idea or to this index. A caller may attach them to
-	 * render a link section; 01 only carries the field, it never writes or renders it.
-	 */
-	links?: StudyLink[];
+	/** 02-T163: a human section only — links still live in their own store, never here. */
+	links?: IndexLink[];
 }
 /** Cached once per content hash — never per material, so a shared file is summarised once. */
 export interface IndexCacheEntry { summary: string; outline: IndexSection[]; sha256: string }
@@ -97,19 +95,29 @@ const section = (value: unknown, pages: number): IndexSection | null => {
 const sections = (value: unknown, pages: number): IndexSection[] =>
 	(Array.isArray(value) ? value : []).map((s) => section(s, pages)).filter((s): s is IndexSection => s !== null).slice(0, MAX_SECTIONS);
 
-/** Defensive read of the optional links seam: bad entries are dropped, never fatal. */
-function indexLinks(value: unknown): StudyLink[] | undefined {
+/** Defensive read of the human link rows: bad entries are dropped, never fatal. */
+function indexLinks(value: unknown): IndexLink[] | undefined {
 	if (!Array.isArray(value)) return undefined;
-	const out: StudyLink[] = [];
+	const out: IndexLink[] = [];
 	for (const item of value) {
 		if (!item || typeof item !== "object") continue;
 		const l = item as Record<string, unknown>;
-		const a = l.a as Record<string, unknown> | undefined;
-		const b = l.b as Record<string, unknown> | undefined;
-		if (typeof l.id !== "string" || (l.relation !== "same" && l.relation !== "related")) continue;
-		const valid = [a, b].every((e) => e && typeof e === "object" && (e.kind === "topic" || e.kind === "idea") && typeof e.id === "string");
-		if (!valid) continue;
-		out.push({ id: l.id, a: a as StudyLink["a"], b: b as StudyLink["b"], relation: l.relation });
+		if (typeof l.a !== "string" || !l.a.trim() || typeof l.b !== "string" || !l.b.trim()) continue;
+		if (l.relation !== "same" && l.relation !== "related") continue;
+		out.push({ a: l.a, b: l.b, relation: l.relation });
+	}
+	return out;
+}
+
+/** Resolve the store's endpoint links into the labels printed in index.md. Dangling endpoints
+ *  are skipped here too: an unresolved link never becomes a human line. */
+function labelledLinks(library: Library, links: LinksInput): IndexLink[] {
+	const list = "links" in links ? links.links : links;
+	const out: IndexLink[] = [];
+	for (const l of list) {
+		const a = resolveEndpoint(library, l.a), b = resolveEndpoint(library, l.b);
+		if (!a || !b) continue;
+		out.push({ a: `${a.subjectName} › ${a.name}`, b: `${b.subjectName} › ${b.name}`, relation: l.relation });
 	}
 	return out;
 }
@@ -151,6 +159,7 @@ export async function updateLibraryIndex(
 	now: () => string,
 	headText?: (sha256: string) => string,
 	previous?: Readonly<{ materials: ReadonlyArray<{ id: string; sha256: string }> }> | null,
+	links?: LinksInput,
 ): Promise<IndexUpdateResult> {
 	const index = emptyLibraryIndex(typeof now === "function" ? String(now() ?? "") : "");
 	const bySubject = new Map<string, IndexSubject>();
@@ -215,6 +224,11 @@ export async function updateLibraryIndex(
 		if (summary) nextCache[hash] = { summary, outline: finalOutline.map((s) => ({ ...s })), sha256: hash };
 	}
 
+	if (links) {
+		const rows = labelledLinks(library, links);
+		if (rows.length) index.links = rows;
+	}
+
 	for (const material of library.materials ?? []) {
 		const subject = bySubject.get(material.scope.subjectId);
 		if (!subject) continue; // files of deleted/unknown subjects are dropped
@@ -235,7 +249,7 @@ export async function updateLibraryIndex(
 /** Human-readable Markdown: one `## Subject` per subject, one compact file line per material. */
 export function renderIndexMarkdown(index: LibraryIndex): string {
 	const lines = ["# Study library", "", index.generatedAt ? `Generated ${index.generatedAt}.` : "Generated (unknown).", ""];
-	if (!index.subjects.length) return [...lines, "No files yet.", ""].join("\n");
+	if (!index.subjects.length) lines.push("No files yet.", "");
 	for (const subject of index.subjects) {
 		lines.push(`## ${bounded(subject.name, "Untitled subject", NAME_MAX_TITLE)}`, "");
 		if (!subject.files.length) { lines.push("_No files._", ""); continue; }
@@ -250,6 +264,11 @@ export function renderIndexMarkdown(index: LibraryIndex): string {
 				lines.push(line);
 			}
 		}
+		lines.push("");
+	}
+	if (index.links?.length) {
+		lines.push("## Links", "");
+		for (const link of index.links) lines.push(`- ${link.a} → ${link.b} (${link.relation})`);
 		lines.push("");
 	}
 	return lines.join("\n");

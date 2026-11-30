@@ -188,7 +188,7 @@ const snapshotOf = (previous: Record<string, string>) => ({
  * summariser leaves that file's summary empty and the other files intact.
  */
 export async function refreshIndex(library: Library, deps: RefreshDeps, now: () => string): Promise<IndexUpdateResult> {
-	const { cache: loadedCache, previous: loadedPrevious } = loadIndex(deps.store);
+	const { cache: loadedCache, previous: loadedPrevious, links: loadedLinks } = loadIndex(deps.store);
 	const cache = deps.cache ?? loadedCache;
 	const previous = deps.previous ?? loadedPrevious;
 	const materialOf = (sha256: string) => library.materials.find((m) => m.sha256 === sha256);
@@ -199,7 +199,7 @@ export async function refreshIndex(library: Library, deps: RefreshDeps, now: () 
 		const engine = deps.engineFor ? deps.engineFor("extractor") : await defaultEngine();
 		summarise = (input) => runIndexed(input, engine);
 	}
-	return updateLibraryIndex(library, cache, headings, summarise, now, readHeadText, snapshotOf(previous));
+	return updateLibraryIndex(library, cache, headings, summarise, now, readHeadText, snapshotOf(previous), loadedLinks);
 }
 
 /**
