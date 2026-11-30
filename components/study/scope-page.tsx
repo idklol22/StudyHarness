@@ -194,7 +194,7 @@ export function ScopePage({ subjectId, topicId }: { subjectId: string; topicId?:
 					{!topic && ((subject.ideas?.length ?? 0) > 0 || topicsOf(library, subjectId).length > 0) && (
 						<section className="mb-1" data-testid="subject-map-section">
 							<h2 className={h}>Map of {subject.name}</h2>
-							<div className="relative h-[360px] w-full overflow-hidden rounded-xl border bg-card/40"><SubjectMap subjectId={subjectId} compact /></div>
+							<div className="relative h-[360px] w-full overflow-hidden rounded-xl border bg-card/40"><SubjectMap subjectId={subjectId} compact library={library} /></div>
 						</section>
 					)}
 
@@ -251,7 +251,7 @@ export function ScopePage({ subjectId, topicId }: { subjectId: string; topicId?:
 						)}
 
 						{active === "ideas" && topic && (
-							<IdeasSection library={library} subjectId={subjectId} topicId={topic.id} chatTitles={new Map(chats.map((c) => [c.id, c.title]))} act={async (body) => { await run(body); }} />
+							<IdeasSection library={library} subjectId={subjectId} topicId={topic.id} chatTitles={new Map(chats.map((c) => [c.id, c.title]))} act={(body) => run(body)} />
 						)}
 
 						{active === "flashcards" && <div className={section}><CardsPanel subjectId={subjectId} topicId={topicId} /></div>}
@@ -270,7 +270,7 @@ export function ScopePage({ subjectId, topicId }: { subjectId: string; topicId?:
 
 						{active === "knowledge" && (
 							<>
-								<IdeasSection library={library} subjectId={subjectId} topicId={topic?.id} chatTitles={new Map(chats.map((c) => [c.id, c.title]))} act={async (body) => { await run(body); }} />
+								<IdeasSection library={library} subjectId={subjectId} topicId={topic?.id} chatTitles={new Map(chats.map((c) => [c.id, c.title]))} act={(body) => run(body)} />
 								<section className={section} data-testid="context-section">
 									<details className="group rounded-lg border bg-card">
 										<summary className="cursor-pointer px-3 py-2 text-[11px] font-medium uppercase tracking-widest text-muted-foreground">What the agent knows here</summary>

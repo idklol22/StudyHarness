@@ -385,6 +385,8 @@ export class Layout3D {
 	private anchors: ReadonlyMap<string, readonly [number, number, number]> = new Map();
 	/** Study data (explicit tree / anchors): shells instead of topic balls. */
 	private explicit = false;
+	/** Study topic ids, so a subtopic is identified by membership + depth, not by having children. */
+	private topicIds: ReadonlySet<string> | null = null;
 	tune: GraphTuning = { ...DEFAULT_TUNING };
 	/** Study: true = shells around the centre; false = every subject is the centre of its own cluster. */
 	private centred = true;
@@ -405,8 +407,9 @@ export class Layout3D {
 		this.alpha = Math.max(this.alpha, 0.5);
 	}
 
-	setGraph(nodes: Layout3DNode[], edges: Layout3DEdge[], anchors: ReadonlyMap<string, readonly [number, number, number]> = new Map()): void {
+	setGraph(nodes: Layout3DNode[], edges: Layout3DEdge[], anchors: ReadonlyMap<string, readonly [number, number, number]> = new Map(), topicIds?: ReadonlySet<string>): void {
 		this.anchors = anchors;
+		this.topicIds = topicIds ?? null;
 		this.explicit = anchors.size > 0 || nodes.some((n) => n.parent !== undefined);
 		const previous = new Map<string, [number, number, number]>();
 		for (let i = 0; i < this.ids.length; i++) previous.set(this.ids[i]!, [this.pos[i * 3]!, this.pos[i * 3 + 1]!, this.pos[i * 3 + 2]!]);
@@ -551,6 +554,12 @@ export class Layout3D {
 		if (loose.length) fillBall(LOOSE, loose);
 	}
 
+	/** 02-T161 review: a subtopic is a topic node one level below another topic (root → hub → topic → subtopic).
+	 *  Classifying by "has children" reclassified idea twigs in non-Study graphs, so use topic membership + depth. */
+	private isSubtopic(i: number): boolean {
+		return !!this.topicIds && this.topicIds.has(this.ids[i]!) && this.depth[i] === 3;
+	}
+
 	/**
 	 * Study layout (owner 2026-11-19): even shells growing outward from the centre. Every subject sits on the same
 	 * sphere (its direction = its field anchor), its topics on a wider sphere inside a cone around it, their ideas on
@@ -578,9 +587,9 @@ export class Layout3D {
 				const below = children[t]!;
 				if (!below.length) return;
 				const roomT = kids.length > 1 ? Math.max(0.08, (wT * 1.6) / Math.sqrt(kids.length)) : room[k]! * 0.8;
-				// In Study's explicit tree an idea is a leaf and a subtopic has its own children.
-				const subs = below.filter((i) => children[i]!.length > 0);
-				const ideas = below.filter((i) => children[i]!.length === 0);
+				// In Study's explicit tree an idea is a leaf; subtopics are topic nodes at depth 3.
+				const subs = below.filter((i) => this.isSubtopic(i));
+				const ideas = below.filter((i) => !this.isSubtopic(i));
 				if (ideas.length) {
 					const wI = Math.min(roomT, (0.07 + 0.045 * ideas.length) * sp * (subs.length ? 0.5 : 1));
 					const idirs = coneDirections(tdirs[j]!, ideas.length === 1 ? 0 : wI, ideas.length);
@@ -629,8 +638,8 @@ export class Layout3D {
 				set(t, tp);
 				const below = children[t]!;
 				// 02-T161: subtopics sit inside the topic's own neighbourhood, their ideas a little closer in.
-				const subs = below.filter((i) => children[i]!.length > 0);
-				const ideas = below.filter((i) => children[i]!.length === 0);
+				const subs = below.filter((i) => this.isSubtopic(i));
+				const ideas = below.filter((i) => !this.isSubtopic(i));
 				if (ideas.length) {
 					const w = Math.min(0.9, (0.12 + 0.07 * ideas.length) * sp * (subs.length ? 0.5 : 1));
 					coneDirections(tdirs[j]!, ideas.length === 1 ? 0 : w, ideas.length).forEach((d, m) => set(ideas[m]!, [tp[0]! + d[0] * rI, tp[1]! + d[1] * rI, tp[2]! + d[2] * rI]));
@@ -648,7 +657,10 @@ export class Layout3D {
 				});
 			});
 		});
-		this.radius = D + clusterR + L + rT * 0.6;
+		// The extra shell is only present when a subtopic's idea actually reaches depth 4;
+		// adding it unconditionally changed the framing of every 3-level graph.
+		const hasFourthShell = this.depth.some((d) => d >= 4);
+		this.radius = D + clusterR + L + (hasFourthShell ? rT * 0.6 : 0);
 	}
 
 	/** True when this idea's tree parent is another idea (it is a twig). */

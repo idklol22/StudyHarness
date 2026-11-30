@@ -269,7 +269,8 @@ export class Graph3DRenderer {
 		// A node belongs to the FIRST group that lists it — the same rule as the 2D view and the legend.
 		const firstGroup: (string | null)[] = nodeIds.map(() => null);
 		for (const c of data.clusters) for (const m of c.members) { const i = nodeIndex.get(m); if (i !== undefined && firstGroup[i] === null) firstGroup[i] = c.id; }
-		this.layout.setGraph(data.nodes.map((n, i) => ({ id: n.id, x: n.x, y: n.y, cluster: firstGroup[i] ?? null, ...(data.parents?.[n.id] ? { parent: data.parents[n.id] } : {}) })), data.edges, new Map(Object.entries(data.anchors ?? {})));
+		// 02-T161 review: pass topic ids so the layout can tell a subtopic from an idea twig.
+		this.layout.setGraph(data.nodes.map((n, i) => ({ id: n.id, x: n.x, y: n.y, cluster: firstGroup[i] ?? null, ...(data.parents?.[n.id] ? { parent: data.parents[n.id] } : {}) })), data.edges, new Map(Object.entries(data.anchors ?? {})), this.topicIds);
 		// Layout index space: the input nodes first (same order), then the topic hubs, then the centre.
 		const L = this.layout, n = L.count, ids = L.ids, index = new Map(ids.map((id, i) => [id, i]));
 		this.clusterOf = L.group.slice();

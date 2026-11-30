@@ -15,7 +15,7 @@ import { tokenHex } from "@/components/graph-view";
 import { ZOOM_MAX } from "@/components/pan-zoom";
 import { useServerEvent } from "@/components/server-events";
 import { useAppearance } from "@/components/settings/appearance";
-import { findMapIdea, findMapTopic, ideaAction, layoutStudyMap, subjectColor, type MapIdea, type MapLayout, type MapSubject, type MapTopic, type StudyMap } from "@/src/core";
+import { findMapIdea, findMapTopic, ideaAction, layoutStudyMap, subjectColor, type Library, type MapIdea, type MapLayout, type MapSubject, type MapTopic, type StudyMap } from "@/src/core";
 import { IdeaCard, TopicCard } from "./idea-card";
 import {
 	collideRadius,
@@ -178,11 +178,13 @@ function applyForces(graph: GraphInstance, d3: D3Force, reduced: boolean): void 
 /** `subjectId`: show only that subject (the subject page); otherwise every subject.
  *  `compact`: the subject page's top map — a smaller fit control, same graph.
  *  `onIdeaPick`/`hideIdeaCard`: let a host own the picked idea instead of the card. */
-export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCard = false }: {
+export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCard = false, library }: {
 	subjectId?: string;
 	compact?: boolean;
 	onIdeaPick?: (picked: { idea: MapIdea; subject: MapSubject; topic?: MapTopic } | null) => void;
 	hideIdeaCard?: boolean;
+	/** 02-T161: lets the idea card resolve a promoted idea id to its new topic page. */
+	library?: Library;
 } = {}) {
 	const router = useRouter();
 	const routerRef = useRef(router);
@@ -1199,7 +1201,7 @@ export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCar
 					)}
 					{picked && !hideIdeaCard && (
 						<div className="lh-no-drag overscroll-contain absolute bottom-3 left-3 z-10 flex max-h-[min(26rem,calc(100%-5rem))] w-[380px] max-w-[calc(100%-1.5rem)] flex-col">
-							<IdeaCard picked={picked} onClose={closeCard} />
+							<IdeaCard picked={picked} {...(library ? { library } : {})} onClose={closeCard} />
 						</div>
 					)}
 					{pickedTopic && (

@@ -12,7 +12,7 @@ import {
 	topicOf, topicsOf, type Library,
 } from "../src/core/study/model.ts";
 import { acceptSuggestion, addSuggestion, ideasOf, mergeIdeas, setIdeas } from "../src/core/study/ideas.ts";
-import { promoteIdea, resolveIdeaTarget } from "../src/core/study/promotion.ts";
+import { ideaTargetHref, promoteIdea, resolveIdeaTarget } from "../src/core/study/promotion.ts";
 import { topicDepth } from "../src/core/study/topic-tree.ts";
 import { buildStudyMap } from "../src/core/study/map.ts";
 import { layoutStudyMap } from "../src/core/study/map-layout.ts";
@@ -67,6 +67,14 @@ describe("promoteIdea (pure)", () => {
 		assert.equal((resolveIdeaTarget(r.library, f.idea.id) as { id: string }).id, child.id);
 		assert.deepEqual(resolveIdeaTarget(f.lib, f.idea.id), { kind: "idea", id: f.idea.id });
 		assert.deepEqual(resolveIdeaTarget(f.lib, "unknown"), { kind: "idea", id: "unknown" });
+	});
+
+	it("resolves a redirected idea id to its topic page; unknown ids stay plain", () => {
+		const f = withIdea();
+		const r = promoteIdea(f.lib, { subjectId: f.subjectId, topicId: f.parent.id }, f.idea.id, counter());
+		assert.equal(ideaTargetHref(r.library, f.idea.id), `/subjects/${f.subjectId}/${r.topic.id}`);
+		assert.equal(ideaTargetHref(r.library, "unknown"), undefined, "an unknown id has no topic destination");
+		assert.equal(ideaTargetHref(f.lib, f.idea.id), undefined, "a non-redirected idea stays on its card");
 	});
 
 	it("refuses subject-wide ideas, depth-4 promotion and same-name siblings", () => {
@@ -186,5 +194,42 @@ describe("map child clusters", () => {
 		assert.equal(graph.parents[child.id], f.parent.id);
 		assert.ok(graph.edges.some((e) => e.from === f.parent.id && e.to === child.id));
 		assert.equal(graph.parents[f.parent.id], undefined, "no cyclic parent entry");
+	});
+
+	it("keeps three sibling subtopics apart (review 02-T161 #6)", () => {
+		const f = withIdea();
+		let lib = f.lib;
+		const childIds: string[] = [];
+		for (const name of ["Alpha", "Beta", "Gamma"]) {
+			lib = createTopic(lib, f.subjectId, name, f.parent.id).library;
+			childIds.push(topicsOf(lib, f.subjectId).find((t) => t.name === name)!.id);
+		}
+		const layout = layoutStudyMap(buildStudyMap({ library: lib, chats: [] }));
+		const node = (id: string) => layout.nodes.find((n) => n.id === id)!;
+		const parent = node(f.parent.id);
+		for (const id of childIds) {
+			const child = node(id);
+			assert.equal(child.kind, "topic");
+			assert.equal(child.r, 12);
+			assert.ok(Math.hypot(child.x - parent.x, child.y - parent.y) >= 24, `${child.label} clears its parent`);
+		}
+		for (let i = 0; i < childIds.length; i++) for (let j = i + 1; j < childIds.length; j++) {
+			const a = node(childIds[i]!), b = node(childIds[j]!);
+			assert.ok(Math.hypot(a.x - b.x, a.y - b.y) >= a.r + b.r + 12 - 1e-6, `${a.label} and ${b.label} keep a 12px gap`);
+		}
+		for (const n of layout.nodes) assert.ok(n.x >= 0 && n.y >= 0 && n.x <= layout.w && n.y <= layout.h, "everything fits");
+	});
+
+	it("never writes a cyclic parents entry for a two-node parent cycle (review #9)", () => {
+		const s = createSubject(emptyLibrary(), "Cycle");
+		let lib = s.library;
+		const a = createTopic(lib, s.subject.id, "A"); lib = a.library;
+		const b = createTopic(lib, s.subject.id, "B", a.topic.id); lib = b.library;
+		// Corrupt the library into a two-node cycle: A's parent is B, B's parent is A.
+		lib = { ...lib, topics: lib.topics.map((t) => (t.id === a.topic.id ? { ...t, parentId: b.topic.id } : t)) };
+		const graph = knowledgeGraph(buildStudyMap({ library: lib, chats: [] }));
+		assert.equal(graph.parents[a.topic.id], undefined);
+		assert.equal(graph.parents[b.topic.id], undefined);
+		assert.ok(!graph.edges.some((e) => [e.from, e.to].sort().join() === [a.topic.id, b.topic.id].sort().join()), "no edge closes the cycle");
 	});
 });

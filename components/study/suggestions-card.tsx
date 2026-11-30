@@ -10,7 +10,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { CheckIcon, GitBranchIcon, LightbulbIcon, PencilIcon, PlusIcon, Trash2Icon, XIcon } from "lucide-react";
-import { ideasOf, suggestionsIn, topicDepth, topicsOf, type Library, type Suggestion } from "@/src/core";
+import { ideaTargetHref, ideasOf, suggestionsIn, topicDepth, topicsOf, type Library, type Suggestion } from "@/src/core";
 import { focusStudyTopic } from "./topic-tree";
 
 export interface ActResult { library?: unknown; error?: string; topic?: { id: string; name: string } }
@@ -58,8 +58,8 @@ function SuggestionEditor({ library, subjectId, s, act }: { library: Library; su
 						<span className="text-xs text-muted-foreground">pages {s.topics[i]!.pages.from}–{s.topics[i]!.pages.to}</span>
 					</div>
 					{s.topics[i]!.summary && <p className="mt-1 text-xs text-muted-foreground">{s.topics[i]!.summary}</p>}
-					{s.topics[i]!.parentTopicId && topics.find((x) => x.id === s.topics[i]!.parentTopicId) && (
-						<div className="mb-1 text-[11px] text-muted-foreground" data-testid="suggested-parent">under {topics.find((x) => x.id === s.topics[i]!.parentTopicId)!.name}</div>
+					{t.parentTopicId && topics.find((x) => x.id === t.parentTopicId) && (
+						<span className={`${chip} mb-1 text-muted-foreground`} data-testid="suggested-parent">under {topics.find((x) => x.id === t.parentTopicId)!.name}</span>
 					)}
 					<div className="mt-1.5 flex flex-wrap items-center gap-1" data-testid="suggested-ideas">
 						{t.ideas.map((idea, k) => (
@@ -177,9 +177,15 @@ export function IdeasSection({ library, subjectId, topicId, chatTitles, act }: {
 					</li>
 				))}
 			</ul>
-			{Object.entries(promoted).filter(([id]) => !ideas.some((i) => i.id === id)).map(([id, parent]) => (
-				<p key={id} data-testid="idea-promoted" className="mt-1 text-[11px] text-muted-foreground">Now a subtopic of {parent}</p>
-			))}
+			{Object.entries(promoted).filter(([id]) => !ideas.some((i) => i.id === id)).map(([id, parent]) => {
+				// A redirected idea id navigates to its new topic; an unknown id stays plain.
+				const href = ideaTargetHref(library, id);
+				return (
+					<p key={id} data-testid="idea-promoted" className="mt-1 text-[11px] text-muted-foreground">
+						Now a subtopic of {href ? <Link href={href} data-testid="idea-promoted-link" className="hover:underline">{parent}</Link> : parent}
+					</p>
+				);
+			})}
 			<form className="mt-2 flex gap-2" onSubmit={(e) => { e.preventDefault(); if (newIdea.trim()) void act({ action: "add-idea", ...scope, name: newIdea }).then(() => setNewIdea("")); }}>
 				<input value={newIdea} onChange={(e) => setNewIdea(e.target.value)} placeholder="Add an idea" aria-label="Add an idea" maxLength={60} className={`${input} h-8 flex-1`} />
 				<button type="submit" disabled={!newIdea.trim()} className="inline-flex h-8 items-center gap-1 rounded-md border px-3 text-xs hover:bg-accent disabled:opacity-50"><PlusIcon className="size-3.5" />Add</button>

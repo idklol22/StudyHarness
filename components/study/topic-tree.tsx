@@ -102,10 +102,14 @@ export function TopicTree({ library, subjectId, activeTopicId, act, onLibrary, s
 		if (!hydrated) return;
 		try { localStorage.setItem(keyOf(subjectId), JSON.stringify([...open])); } catch { /* best effort */ }
 	}, [hydrated, open, subjectId]);
+	const libraryRef = useRef(library);
+	libraryRef.current = library;
 	useEffect(() => {
 		if (!activeTopicId) return;
-		setOpen((prev) => new Set([...prev, ...pathTo(library, activeTopicId)]));
-	}, [activeTopicId, library]);
+		// Only a new active path (or subject) re-expands. A background file/chat refresh
+		// must not undo a manual collapse.
+		setOpen((prev) => new Set([...prev, ...pathTo(libraryRef.current, activeTopicId)]));
+	}, [activeTopicId, subjectId]);
 
 	const toggle = useCallback((id: string, force?: boolean) => setOpen((prev) => {
 		const next = new Set(prev);
@@ -154,6 +158,10 @@ export function TopicTree({ library, subjectId, activeTopicId, act, onLibrary, s
 	const startAdd = (parentId: string | null) => { setName(""); setAddingUnder(parentId ?? "__root__"); queueMicrotask(() => inputRef.current?.focus?.()); };
 
 	const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+		// The inline input, move select, action buttons and the nested link own their keys:
+		// Enter there creates/cancels/navigates instead of toggling this row, and arrows
+		// must move the caret, not the tree focus.
+		if ((event.target as HTMLElement | null)?.closest("input, select, button, a")) return;
 		const list = visible.map((v) => v.topic.id);
 		const at = focusedId ? list.indexOf(focusedId) : -1;
 		const current = focusedId ? byId.get(focusedId) : undefined;
@@ -171,6 +179,8 @@ export function TopicTree({ library, subjectId, activeTopicId, act, onLibrary, s
 		if (!movingId || t.id === movingId) return false;
 		return !descendantTopicIds(library ?? { version: 1, subjects: [], topics: [], materials: [] }, movingId).includes(t.id);
 	});
+	// Roving tabindex: with nothing focused the first visible row is the tab stop.
+	const firstVisibleId = visible[0]?.topic.id;
 
 	return (
 		<div className={className}>
@@ -184,14 +194,15 @@ export function TopicTree({ library, subjectId, activeTopicId, act, onLibrary, s
 					return (
 						<div key={topic.id} {...treeBranchLayout()}>
 							<TreeRow depth={depth} role="treeitem" aria-label={topic.name} aria-expanded={kids.length ? expanded : undefined}
-								data-topic-id={topic.id} data-depth={depth} tabIndex={focusedId === topic.id ? 0 : -1}
+								data-topic-id={topic.id} data-depth={depth}
+								tabIndex={focusedId ? (focusedId === topic.id ? 0 : -1) : (firstVisibleId === topic.id ? 0 : -1)}
 								className={`group min-h-7 cursor-pointer rounded outline-none text-[14px] focus-visible:ring-2 focus-visible:ring-[var(--color-ring)] max-[859px]:min-h-10 ${compact ? "py-1" : ""} ${activeTopicId === topic.id ? "bg-accent/40" : ""}`}
 								onFocus={() => setFocusedId(topic.id)}
 								onClick={() => { setFocusedId(topic.id); if (kids.length) toggle(topic.id); }}
 								selectionColumn={false}
-								disclosure={kids.length ? <TreeDisclosure aria-label={`Toggle ${topic.name}`} className="motion-reduce:transition-none" open={expanded}
+								disclosure={kids.length ? <TreeDisclosure aria-label={`Toggle ${topic.name}`} className="motion-reduce:transition-none [&>svg]:motion-reduce:transition-none" open={expanded}
 									onClick={(e) => { e.stopPropagation(); toggle(topic.id); }} /> : <span aria-hidden="true" className="h-5 w-3.5 shrink-0" />}
-								trailing={<span className="flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100">
+								trailing={<span className="flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
 									<span className="text-[11px] text-muted-foreground" data-testid="topic-file-count">{fileCount}</span>
 									<button type="button" aria-label={`Add subtopic to ${topic.name}`} data-testid="topic-add-subtopic"
 										onClick={(e) => { e.stopPropagation(); startAdd(topic.id); }} className="flex size-6 items-center justify-center rounded hover:bg-accent"><PlusIcon className="size-3.5" /></button>
@@ -233,7 +244,7 @@ export function TopicTree({ library, subjectId, activeTopicId, act, onLibrary, s
 						onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); const typed = inputRef.current?.value ?? name; setName(typed); void create(null, typed); } else if (e.key === "Escape") { e.preventDefault(); setAddingUnder(null); } }} />
 				)}
 			</div>
-			{showRootAdd && topics.length > 0 && (
+			{showRootAdd && addingUnder !== "__root__" && (
 				<button type="button" data-testid="topic-tree-add" aria-label="Add topic"
 					onClick={() => startAdd(null)} className="mt-1 inline-flex h-7 items-center gap-1 rounded px-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"><PlusIcon className="size-3.5" />Add topic</button>
 			)}

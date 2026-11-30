@@ -3,9 +3,11 @@
 /** The detail panels for nodes picked on the map or in the 3D graph: an idea shows what it means and
  *  where it was covered; a topic shows its ideas and every chat tagged/placed under it. */
 import Link from "next/link";
-import type { MapIdea, MapSubject, MapTopic } from "@/src/core";
+import { ideaTargetHref, type Library, type MapIdea, type MapSubject, type MapTopic } from "@/src/core";
 
-export function IdeaCard({ picked, onClose }: { picked: { idea: MapIdea; subject: MapSubject; topic?: MapTopic }; onClose: () => void }) {
+export function IdeaCard({ picked, library, onClose }: { picked: { idea: MapIdea; subject: MapSubject; topic?: MapTopic }; library?: Library; onClose: () => void }) {
+	// 02-T161: clicking a redirected idea id opens the topic it was promoted into; unknown ids stay plain.
+	const topicHref = library ? ideaTargetHref(library, picked.idea.id) : undefined;
 	return (
 		<div className="flex max-h-full flex-col overflow-y-auto rounded-xl border bg-card/95 p-4 text-sm shadow-xl backdrop-blur" data-testid="map-idea-card">
 			<div className="flex items-start justify-between gap-3 border-b pb-3">
@@ -15,6 +17,9 @@ export function IdeaCard({ picked, onClose }: { picked: { idea: MapIdea; subject
 				</div>
 				<button type="button" aria-label="Close details" onClick={onClose} className="rounded-md px-2 py-1 text-muted-foreground hover:bg-accent hover:text-foreground">×</button>
 			</div>
+			{topicHref && (
+				<Link href={topicHref} data-testid="idea-open-topic" className="mt-2 inline-flex w-fit items-center gap-1 rounded-md border px-3 py-1.5 text-xs text-foreground hover:bg-accent">Open topic</Link>
+			)}
 			{picked.idea.summary && <p className="py-3 leading-relaxed text-muted-foreground">{picked.idea.summary}</p>}
 			<section className="border-t py-3">
 				<div className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">Files · {picked.idea.files.length}</div>

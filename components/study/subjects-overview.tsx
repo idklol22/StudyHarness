@@ -337,9 +337,9 @@ export function SubjectsOverview() {
 		() => libraryLoaded && library.subjects.length === 0
 			? null
 			: view === "3d"
-				? <Knowledge3D embedded focusRequest={focusRequest} focusedSubjectId={focusedSubjectId} onFocusChange={onFocusChange} />
-				: <SubjectMap />,
-		[libraryLoaded, library.subjects.length, view, focusRequest, focusedSubjectId, onFocusChange],
+				? <Knowledge3D embedded focusRequest={focusRequest} focusedSubjectId={focusedSubjectId} onFocusChange={onFocusChange} library={library} />
+				: <SubjectMap library={library} />,
+		[libraryLoaded, library.subjects.length, view, focusRequest, focusedSubjectId, onFocusChange, library],
 	);
 
 	return (

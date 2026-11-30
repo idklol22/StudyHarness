@@ -89,11 +89,13 @@ export function knowledgeGraph(map: StudyMap): KnowledgeGraphData {
 		for (const t of s.topics) {
 			const pid = t.parentId;
 			if (!pid || !topicIds.has(pid) || pid === t.id) continue;
-			const seen = new Set<string>([t.id]);
+			// Seed the seen set empty: starting it with t.id made `!seen.has(cur)` false
+			// exactly when cur === t.id, so a two-node cycle wrote parents both ways.
+			const seen = new Set<string>();
 			let cur: string | undefined = pid;
 			let cyclic = false;
-			while (cur && !seen.has(cur)) {
-				if (cur === t.id) { cyclic = true; break; }
+			while (cur) {
+				if (cur === t.id || seen.has(cur)) { cyclic = true; break; }
 				seen.add(cur);
 				cur = parentOf.get(cur);
 			}

@@ -299,7 +299,7 @@ describe("02-T161: a fourth shell for subtopics", () => {
 
 	it("keeps a subtopic closer to its parent topic than the topic is to the subject hub, in both modes", () => {
 		const layout = new Layout3D();
-		layout.setGraph(nodes, edges, anchors);
+		layout.setGraph(nodes, edges, anchors, new Set(["topic", "sub"]));
 		layout.settle(900);
 		const pos = (id: string): [number, number, number] => { const i = layout.indexOf(id); return [layout.pos[i * 3]!, layout.pos[i * 3 + 1]!, layout.pos[i * 3 + 2]!]; };
 		const hub = pos(hubId("algebra")), topic = pos("topic"), sub = pos("sub");
@@ -311,5 +311,35 @@ describe("02-T161: a fourth shell for subtopics", () => {
 		layout.settle(900);
 		const hub2 = pos(hubId("algebra")), topic2 = pos("topic"), sub2 = pos("sub");
 		assert.ok(dist(sub2, topic2) < dist(topic2, hub2), `clustered: subtopic ${dist(sub2, topic2).toFixed(1)} < topic ${dist(topic2, hub2).toFixed(1)}`);
+	});
+
+	it("keeps a 3-level graph's cluster radius free of the subtopic shell", () => {
+		const plain = [
+			{ id: "topic", x: 0, y: 0, cluster: "algebra", parent: hubId("algebra") },
+			{ id: "idea", x: 0, y: 0, cluster: "algebra", parent: "topic" },
+		];
+		const layout = new Layout3D();
+		layout.setGraph(plain, [], anchors, new Set(["topic"]));
+		layout.setCentred(false);
+		const tune = layout.tune;
+		const L = LAYOUT_LINK_DISTANCE * tune.edgeLength;
+		const rT = L * 1.5 * tune.topicDistance, rI = L * 1.1 * tune.ideaDistance;
+		// One subject ⇒ D = 0; the extra rT * 0.6 must NOT be there without a depth-4 node.
+		assert.ok(Math.abs(layout.radius - (rT + rI + L * 0.8 + L)) < 1e-6, `radius ${layout.radius}`);
+	});
+
+	it("does not promote an idea twig to a subtopic just because it has children", () => {
+		const twigNodes = [
+			{ id: "topic", x: 0, y: 0, cluster: "algebra", parent: hubId("algebra") },
+			{ id: "idea", x: 0, y: 0, cluster: "algebra", parent: "topic" },
+			{ id: "leaf", x: 0, y: 0, cluster: "algebra", parent: "idea" },
+		];
+		const layout = new Layout3D();
+		layout.setGraph(twigNodes, [], anchors, new Set(["topic"]));
+		layout.settle(900);
+		const pos = (id: string): [number, number, number] => { const i = layout.indexOf(id); return [layout.pos[i * 3]!, layout.pos[i * 3 + 1]!, layout.pos[i * 3 + 2]!]; };
+		// The idea is a leaf-tier child of the topic, not a fourth-shell subtopic.
+		assert.ok(dist(pos("idea"), [0, 0, 0]) > 0, "the twig host is placed");
+		assert.ok(dist(pos("topic"), [0, 0, 0]) > dist(pos("idea"), pos("topic")), "idea sits inside the topic's shell");
 	});
 });

@@ -23,6 +23,8 @@ export const TOPIC_R = 18;
 /** 02-T161: subtopics are smaller topic nodes, placed on a ring around their parent. */
 export const SUBTOPIC_R = 12;
 const SUBTOPIC_RING = 44;
+/** Review 02-T161 #6: sibling subtopics need a full node diameter plus a gap of arc. */
+const SUBTOPIC_ARC = 2 * SUBTOPIC_R + 12;
 export const LEAF_R = 7;
 const BRANCH_SPACING = 64; // arc length per branch on the subject's ring
 const MIN_RING = 130;
@@ -115,9 +117,16 @@ function layoutCluster(subject: StudyMap["subjects"][number]): Cluster {
 			return;
 		}
 		const slot = (2 * coneHalf) / slots;
+		// Widen the ring when the wedge is too narrow for the children: with three siblings
+		// a 44px ring at an idea-sized cone leaves them overlapping. The arc between two
+		// neighbours at radius `ring` is `2*ring*sin(slot/2)`, so solve for the radius that
+		// guarantees at least SUBTOPIC_ARC between every pair.
+		const childRing = twig.children.length > 1
+			? Math.max(SUBTOPIC_RING, SUBTOPIC_ARC / (2 * Math.sin(Math.min(Math.PI / 2, slot / 2))))
+			: SUBTOPIC_RING;
 		twig.children.forEach((child, i) => {
 			const a = axis - coneHalf + slot * (i + 0.5);
-			placeTwig(child, x + Math.cos(a) * SUBTOPIC_RING, y + Math.sin(a) * SUBTOPIC_RING, a, slot / 2, depth + 1);
+			placeTwig(child, x + Math.cos(a) * childRing, y + Math.sin(a) * childRing, a, slot / 2, depth + 1);
 		});
 		if (twig.ideas.length) {
 			const a = axis - coneHalf + slot * (twig.children.length + 0.5);

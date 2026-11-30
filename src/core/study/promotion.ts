@@ -27,6 +27,17 @@ export function resolveIdeaTarget(lib: Library, ideaId: string): IdeaTarget {
 	return { kind: "idea", id: ideaId };
 }
 
+/**
+ * The page an idea id navigates to. A promoted (redirected) id opens its new topic;
+ * a plain or unknown idea id has no destination and stays on the idea card.
+ */
+export function ideaTargetHref(lib: Library, ideaId: string): string | undefined {
+	const target = resolveIdeaTarget(lib, ideaId);
+	if (target.kind !== "topic") return undefined;
+	const topic = topicOf(lib, target.id);
+	return topic ? `/subjects/${topic.subjectId}/${topic.id}` : undefined;
+}
+
 export interface Promotion {
 	library: Library;
 	topic: Topic;
