@@ -465,7 +465,7 @@ mod tests {
         }
         // The failure path must apply that text to the window and run the
         // event loop — a stderr line alone paints nothing.
-        let source = include_str!("main.rs");
+        let source = include_str!("main.rs").replace("\r\n", "\n"); // CRLF-safe on Windows checkouts
         assert!(source.contains("apply_visible_message(&app, &message);\n            return app.run();"));
     }
 }
