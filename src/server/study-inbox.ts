@@ -21,7 +21,7 @@ import { beginStudyWork } from "./study-activity.ts";
 import { StudyInputError } from "./study.ts";
 import { study } from "./study-runtime.ts";
 
-const ROOT = path.join(PATHS.study, "inbox");
+const ROOT = path.join(/* turbopackIgnore: true */ PATHS.study, "inbox");
 const INDEX_FILE = path.join(ROOT, INBOX_INDEX_FILE);
 const ID = /^cap_[A-Za-z0-9_-]{8,}$/;
 const MIME_EXT: Record<string, "png" | "jpg" | "webp"> = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" };

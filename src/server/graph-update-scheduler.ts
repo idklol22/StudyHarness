@@ -19,9 +19,9 @@ import { graphUpdateInFlight, updateGraphNow, type GraphUpdateDeps, type GraphUp
 export const GRAPH_UPDATE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const HOURLY_MS = 60 * 60 * 1000;
 
-export const LAST_UPDATE_FILE = path.join(PATHS.graph, "last-update.json");
+export const LAST_UPDATE_FILE = path.join(/* turbopackIgnore: true */ PATHS.graph, "last-update.json");
 /** T24: written best-effort by Electron main into the same runtime data dir. */
-export const POWER_STATE_FILE = path.join(PATHS.data, "power-state.json");
+export const POWER_STATE_FILE = path.join(/* turbopackIgnore: true */ PATHS.data, "power-state.json");
 
 /** The pure 24h decision (exported for tests): due / not due / disabled /
  *  manual mode. An absent, unparsable or non-positive stamp means "due" —

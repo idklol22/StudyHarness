@@ -215,7 +215,7 @@ function clashName(base: string, number: number): string {
 }
 
 export function createPlannerPhotos(options: PlannerPhotosOptions = {}): PlannerPhotoStore {
-	const root = path.resolve(options.root ?? options.photosRoot ?? PATHS.study);
+	const root = path.resolve(/* turbopackIgnore: true */ options.root ?? options.photosRoot ?? PATHS.study);
 	const indexFile = path.join(root, PLANNER_PHOTOS_INDEX);
 
 	function readIndex(): PlannerPhotoIndex {
