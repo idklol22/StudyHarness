@@ -1,0 +1,67 @@
+//! End-to-end protocol tests: every test spawns the real `lh-mock-sidecar`
+//! binary and talks to it through `lh-client`.
+
+use bytes::Bytes;
+use futures::StreamExt;
+use lh_client::{ClientConfig, Error, SidecarClient};
+use lh_core::protocol::{decode_line, request_line, Message, Request};
+use serde_json::{json, Value};
+use std::time::Duration;
+
+fn config() -> ClientConfig {
+    ClientConfig::new(env!("CARGO_BIN_EXE_lh-mock-sidecar"))
+}
+
+#[test]
+fn request_encoding() {
+    let request = Request::new(1, "GET", "/api/health", Value::Null);
+    assert_eq!(
+        request_line(&request).unwrap(),
+        "{\"id\":1,\"method\":\"GET\",\"path\":\"/api/health\",\"headers\":{},\"body\":null}\n"
+    );
+}
+
+#[test]
+fn response_and_stream_decoding() {
+    let response = decode_line(r#"{"id":1,"status":200,"headers":{},"body":"{\"ok\":true}"}"#).unwrap();
+    assert!(matches!(response, Message::Response(_)));
+    let chunk = decode_line(r#"{"id":2,"chunk":"aGk="}"#).unwrap();
+    assert_eq!(chunk, Message::Chunk { id: 2, chunk: "aGk=".into() });
+    let end = decode_line(r#"{"id":2,"end":true}"#).unwrap();
+    assert_eq!(end, Message::End { id: 2, end: true });
+}
+
+#[tokio::test]
+async fn id_multiplexing() {
+    let client = SidecarClient::spawn(config().env("LH_MOCK_DELAY_MS", "20")).unwrap();
+    let (health, settings) = tokio::join!(client.get_json::<Value>("/api/health"), client.get_json::<Value>("/api/settings"));
+    assert_eq!(health.unwrap(), json!({"status": "ok", "version": 1}));
+    assert_eq!(settings.unwrap()["appearance"]["style"], json!("minimal"));
+}
+
+#[tokio::test]
+async fn timeout() {
+    let client = SidecarClient::spawn(config().env("LH_MOCK_DELAY_MS", "500").timeout(Duration::from_millis(30))).unwrap();
+    let result = client.get_json::<Value>("/api/health").await;
+    assert!(matches!(result, Err(Error::Timeout(_))), "expected timeout, got {result:?}");
+}
+
+#[tokio::test]
+async fn restart_after_child_exits() {
+    // The mock exits after one request; the supervisor must start a new child.
+    let client = SidecarClient::spawn(config().env("LH_MOCK_EXIT_AFTER", "1")).unwrap();
+    let first = client.get_json::<Value>("/api/health").await.unwrap();
+    assert_eq!(first, json!({"status": "ok", "version": 1}));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let second = client.get_json::<Value>("/api/settings").await.unwrap();
+    assert_eq!(second["version"], json!(1));
+}
+
+#[tokio::test]
+async fn stream_decodes_bytes() {
+    let client = SidecarClient::spawn(config()).unwrap();
+    let stream = client.stream("/api/echo", json!({"text": "streamed bytes"}));
+    let collected: Vec<Bytes> = stream.collect().await;
+    let joined: Vec<u8> = collected.into_iter().flat_map(|chunk| chunk.to_vec()).collect();
+    assert_eq!(String::from_utf8(joined).unwrap(), "streamed bytes");
+}

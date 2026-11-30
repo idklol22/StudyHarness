@@ -1,0 +1,38 @@
+// The single Slint global for theme + motion tokens. Mirrors
+// app/globals.css (:root, .dark) and src/core/themes.ts (Default Light).
+export global ThemeTokens {
+    in-out property <bool> dark: true;
+    in-out property <bool> glass: true;
+    in-out property <bool> reduced-motion: false;
+
+    // Motion: fast 120ms, base 200ms, slow 320ms; reduced motion = instant.
+    in-out property <duration> fast: reduced-motion ? 0ms : 120ms;
+    in-out property <duration> base: reduced-motion ? 0ms : 200ms;
+    in-out property <duration> slow: reduced-motion ? 0ms : 320ms;
+
+    // Type: Inter with a system-font fallback in Slint's font engine.
+    in-out property <string> font-family: "Inter";
+
+    // Light/dark semantic colours (--card gets alpha in Glass, opaque in Minimal).
+    property <color> dark-card: glass ? #0d0d0db8 : #0d0d0d;
+    property <color> light-card: glass ? #f0f0f0b8 : #f0f0f0;
+
+    in-out property <color> background: dark ? #050505 : #fafafa;
+    in-out property <color> foreground: dark ? #f2f2f2 : #111111;
+    in-out property <color> card: dark ? dark-card : light-card;
+    in-out property <color> card-foreground: dark ? #f2f2f2 : #111111;
+    in-out property <color> border: dark ? #1f1f1f : #dedede;
+    in-out property <color> accent: dark ? #1b1b1b : #e2e2e2;
+    in-out property <color> accent-foreground: dark ? #f2f2f2 : #111111;
+    in-out property <color> muted: dark ? #0d0d0d : #f0f0f0;
+    in-out property <color> muted-foreground: dark ? #8f8f8f : #6b6b6b;
+    in-out property <color> ring: dark ? #d4d4d4 : #333333;
+    in-out property <color> selection: dark ? #d4d4d447 : #33333338;
+    in-out property <color> surface-2: dark ? #131313 : #e8e8e8;
+    in-out property <color> raised: dark ? #181818 : #e0e0e0;
+    in-out property <color> border-strong: dark ? #6e6e6e : #828282;
+    in-out property <color> text-faint: dark ? #767676 : #969696;
+    in-out property <color> error: dark ? #e5484d : #c93038;
+    in-out property <color> success: dark ? #46a758 : #2f7d43;
+    in-out property <color> warning: dark ? #e5a03b : #9a6a1f;
+}
