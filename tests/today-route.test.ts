@@ -31,17 +31,17 @@ describe("todayViewForParam", () => {
 });
 
 describe("T77 map escape hatch and its other entrances", () => {
-	it("redirects /?view=map to /subjects before reading settings", () => {
+	it("navigates /?view=map to /subjects on the client before rendering Today", () => {
 		const page = source("../app/page.tsx");
-		assert.match(page, /import \{ redirect \} from "next\/navigation"/);
-		assert.match(page, /todayViewForParam\(view\) === "map"/);
-		assert.match(page, /redirect\("\/subjects"\)/);
-		const check = page.indexOf('todayViewForParam(view) === "map"');
-		const redirect = page.indexOf('redirect("/subjects")');
-		const settings = page.indexOf("readSettingsRecord()");
-		assert.ok(check >= 0 && redirect > check && settings > redirect, "redirect precedes settings");
+		assert.match(page, /<HomeScreen\b/);
+		assert.doesNotMatch(page, /from "next\/navigation"/, "the page shell has no server redirect");
 		assert.doesNotMatch(page, /<Home\b/, "the old graph home is gone");
-		assert.match(page, /<TodayScreen\b/);
+		const screen = source("../components/static/screens.tsx");
+		assert.match(screen, /todayViewForParam\(view\) === "map"/);
+		// The static seam uses useReplaceRoute's replace (full navigation on
+		// app://, router.replace on the dev/server build), not next/navigation.
+		assert.match(screen, /replace\("\/subjects"\)/);
+		assert.match(screen, /<TodayScreen\b/);
 	});
 
 	it("points the Today Map tile and review fallback at /subjects", () => {

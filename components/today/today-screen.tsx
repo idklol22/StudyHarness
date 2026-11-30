@@ -14,6 +14,10 @@ import { SidebarToggle } from "@/components/sidebar";
 import { openSearchPalette } from "@/components/search-palette";
 import { countDone, countTasks, insertTaskView, localDateISO, replaceTaskView } from "@/src/core";
 import { todayLayout } from "@/src/core/today/layout";
+// 01-T169: the per-date device snapshot is stored in the shared, versioned
+// cache (not a private localStorage prefix) so every screen invalidates on
+// the same schema bump and writes are debounced in one place.
+import { readSnapshot, writeSnapshot } from "@/src/lib/snapshot-cache";
 import { CalendarCard } from "./calendar-card";
 import { NewChatDialog } from "./new-chat-dialog";
 import { TasksCard } from "./tasks-card";
@@ -27,10 +31,25 @@ type FetchState = {
 	error: string | null;
 };
 
-/** Per-date snapshots live on the device (localStorage, best effort) so a
- *  date change paints real data or a real empty state on the SAME frame —
- *  never a blank panel, a skeleton or a "Loading…" string. */
-const SNAPSHOT_PREFIX = "lh:today:snapshot:";
+const snapshotKey = (date: string) => `today:${date}`;
+
+/** Per-date snapshots live on the device (best effort) so a date change
+ *  paints real data or a real empty state on the SAME frame — never a blank
+ *  panel, a skeleton or a "Loading…" string. The shared cache is synchronous
+ *  on read and storage-less on the server, so SSR and the first client frame
+ *  stay identical. */
+function readDateSnapshot(date: string): TodayResponse | null {
+	try {
+		const data = readSnapshot<TodayResponse>(snapshotKey(date));
+		return data && data.date === date && Array.isArray(data.groups) && data.month && data.widgets ? data : null;
+	} catch { return null; }
+}
+
+function writeDateSnapshot(data: TodayResponse): void {
+	try {
+		writeSnapshot(snapshotKey(data.date), data);
+	} catch { /* storage full/disabled: the in-memory map still covers this session */ }
+}
 
 function emptySnapshot(date: string): TodayResponse {
 	return {
@@ -54,22 +73,6 @@ function emptySnapshot(date: string): TodayResponse {
 	};
 }
 
-function readSnapshot(date: string): TodayResponse | null {
-	try {
-		if (typeof localStorage === "undefined") return null;
-		const raw = localStorage.getItem(`${SNAPSHOT_PREFIX}${date}`);
-		if (!raw) return null;
-		const data = JSON.parse(raw) as TodayResponse;
-		return data && data.date === date && Array.isArray(data.groups) && data.month && data.widgets ? data : null;
-	} catch { return null; }
-}
-
-function writeSnapshot(data: TodayResponse): void {
-	try {
-		if (typeof localStorage !== "undefined") localStorage.setItem(`${SNAPSHOT_PREFIX}${data.date}`, JSON.stringify(data));
-	} catch { /* storage full/disabled: the in-memory map still covers this session */ }
-}
-
 export function TodayScreen({
 	initialConfigured,
 	rendering = true,
@@ -80,7 +83,8 @@ export function TodayScreen({
 	/** Same resolved graph setting the map branch passes to Home. */
 	rendering?: boolean;
 	/** Server-rendered date/data so the first frame is the real screen — no
-	 *  loading state on the startup route (owner rule). */
+	 *  loading state on the startup route (owner rule). Optional: the static
+	 *  export seeds the same frame from the client snapshot instead. */
 	initialDate?: string;
 	initialData?: TodayResponse | null;
 }) {
@@ -120,7 +124,7 @@ export function TodayScreen({
 		: snapshots.current.get(date) ?? emptySnapshot(date);
 	const onSelect = useCallback((next: string) => {
 		if (next !== date) {
-			const cached = snapshots.current.get(next) ?? readSnapshot(next) ?? emptySnapshot(next);
+			const cached = snapshots.current.get(next) ?? readDateSnapshot(next) ?? emptySnapshot(next);
 			snapshots.current.set(next, cached);
 			setState({ data: cached, loading: false, error: null });
 		}
@@ -136,7 +140,7 @@ export function TodayScreen({
 	 *  never during render, so SSR and the first client frame stay identical. */
 	useEffect(() => {
 		if (snapshots.current.has(date)) return;
-		const cached = readSnapshot(date);
+		const cached = readDateSnapshot(date);
 		if (!cached) return;
 		snapshots.current.set(date, cached);
 		setState((previous) => previous.data ? previous : { ...previous, data: cached });
@@ -148,7 +152,7 @@ export function TodayScreen({
 		const data = state.data;
 		if (!data) return;
 		snapshots.current.set(data.date, data);
-		writeSnapshot(data);
+		writeDateSnapshot(data);
 	}, [state.data]);
 
 	/** T65 write callbacks: the card has already merged its optimistic view,
@@ -189,7 +193,7 @@ export function TodayScreen({
 				// Cache every date, even a response that loses the race: the next
 				// visit to that date paints from here with no network wait.
 				snapshots.current.set(data.date, data);
-				writeSnapshot(data);
+				writeDateSnapshot(data);
 				if (live && requestId === requestRef.current) setState({ data, loading: false, error: null });
 			})
 			.catch((error: unknown) => {

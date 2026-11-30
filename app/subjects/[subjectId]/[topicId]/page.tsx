@@ -1,8 +1,11 @@
-import { ScopePage } from "@/components/study/scope-page";
+import { TopicRouteScreen } from "@/components/static/screens";
+import { topicParams } from "@/src/static-routes";
 
-export const dynamic = "force-dynamic";
+export const dynamicParams = false;
+export function generateStaticParams() {
+	return topicParams();
+}
 
-export default async function TopicRoute({ params }: { params: Promise<{ subjectId: string; topicId: string }> }) {
-	const { subjectId, topicId } = await params;
-	return <ScopePage subjectId={subjectId} topicId={topicId} />;
+export default function TopicRoute() {
+	return <TopicRouteScreen />;
 }

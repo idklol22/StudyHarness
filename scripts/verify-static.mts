@@ -1,13 +1,20 @@
 /**
  * 01-T169 verification: serve the static export with CA's rewrite rule and
- * check that every main page comes back as prerendered HTML, with no server.
+ * check that every main page is a real prerendered shell with route-specific
+ * content — not an empty Suspense fallback — with no server data baked in.
  * Run with: npx tsx scripts/verify-static.mts
  */
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { createReadStream, existsSync, statSync } from "node:fs";
-import { extname, join, normalize } from "node:path";
-import { exportedHtmlFor } from "../src/static-routes.ts";
+import { extname, join } from "node:path";
+import {
+	STATIC_CONTENT_MARKERS,
+	STATIC_FORBIDDEN_MARKERS,
+	exportedHtmlFor,
+	isRscRequest,
+} from "../src/static-routes.ts";
+import { staticFileFor } from "./static-file.ts";
 
 const out = join(process.cwd(), "out");
 assert.ok(existsSync(join(out, "index.html")), "run npm run build:static first");
@@ -24,9 +31,10 @@ const types: Record<string, string> = {
 
 const server = createServer((request, response) => {
 	const url = new URL(request.url ?? "/", "http://localhost");
-	const requested = exportedHtmlFor(url.pathname);
-	const relative = normalize(requested).replace(/^(\.\.[\\/])+/, "").replace(/^[\\/]+/, "");
-	const file = join(out, relative);
+	// CA policy: RSC/prefetch requests get the SAME static document. There is
+	// no flight payload to synthesize; redirects are full document replaces.
+	isRscRequest(request.url ?? "/", request.headers as Record<string, string>);
+	const file = staticFileFor(out, url.pathname);
 	if (!existsSync(file) || !statSync(file).isFile()) {
 		response.writeHead(404, { "Content-Type": "text/plain" });
 		response.end("not found");
@@ -56,19 +64,39 @@ const pages = [
 	"/study-notes/print",
 ];
 
+async function getHtml(path: string, headers?: Record<string, string>): Promise<string> {
+	const response = await fetch(`${base}${path}`, { headers });
+	const html = await response.text();
+	assert.equal(response.status, 200, `${path} returned ${response.status}`);
+	assert.match(html, /<html[\s>]/, `${path} is not an HTML document`);
+	assert.match(html, /data-theme=/, `${path} is missing the prerendered shell`);
+	for (const forbidden of STATIC_FORBIDDEN_MARKERS) {
+		assert.equal(html.includes(forbidden), false, `${path} baked in ${forbidden}`);
+	}
+	return html;
+}
+
 try {
 	for (const page of pages) {
-		const response = await fetch(`${base}${page}`);
-		const html = await response.text();
-		assert.equal(response.status, 200, `${page} returned ${response.status}`);
-		assert.match(html, /<html[\s>]/, `${page} is not an HTML document`);
-		assert.match(html, /data-theme=/, `${page} is missing the prerendered shell`);
-		// No server-rendered dependency: the built HTML must not carry the
-		// build machine's data record or a server-only module reference.
-		assert.equal(html.includes("data/settings.json"), false, `${page} baked a server data path`);
-		console.log(`ok  ${page.padEnd(38)} ${exportedHtmlFor(page)}`);
+		const html = await getHtml(page);
+		const file = exportedHtmlFor(page);
+		const markers = STATIC_CONTENT_MARKERS[file];
+		assert.ok(markers, `no content markers declared for ${file}`);
+		for (const marker of markers!) {
+			assert.ok(html.includes(marker), `${page} is missing prerendered content ${marker}`);
+		}
+		console.log(`ok  ${page.padEnd(38)} ${file}  (${markers!.length} content markers)`);
 	}
-	console.log(`\n${pages.length} pages served from out/ with the static rewrite rule.`);
+	// RSC/prefetch traffic must receive the same document (fix 5).
+	for (const rscPath of ["/settings?_rsc=abc", "/?_rsc=1"]) {
+		const html = await getHtml(rscPath);
+		for (const marker of STATIC_CONTENT_MARKERS[exportedHtmlFor(rscPath)] ?? []) {
+			assert.ok(html.includes(marker), `${rscPath} lost its shell under RSC prefetch`);
+		}
+	}
+	const headerResponse = await getHtml("/settings", { RSC: "1" });
+	assert.ok(headerResponse.includes("settings-route-shell"), "RSC header lost the settings shell");
+	console.log(`\n${pages.length} pages served from out/ with real content and the static rewrite rule.`);
 } finally {
 	server.close();
 }
