@@ -69,6 +69,8 @@ export function writeLastGraphUpdate(at: number, file: string = LAST_UPDATE_FILE
 export interface DailyGraphUpdateOptions {
 	powerFile?: string;
 	deps?: GraphUpdateDeps;
+	/** Override the graph settings (tests: real user settings must not leak in). */
+	graph?: { enabled: boolean; updateMode: "manual" | "daily" };
 }
 
 /** One scheduled check. Returns the result when a pass ran, null when it was
@@ -77,7 +79,7 @@ export interface DailyGraphUpdateOptions {
  *  failure (or a deferral) retries on the next hourly tick, so the first tick
  *  after AC reconnection runs the overdue pass. */
 export async function runDailyGraphUpdate(now: number = Date.now(), opts: DailyGraphUpdateOptions = {}): Promise<GraphUpdateResult | null> {
-	const graph = effectiveSettings().graph;
+	const graph = opts.graph ?? effectiveSettings().graph;
 	if (!graphUpdateDue(graph, readLastGraphUpdate(), now)) return null;
 	if (shouldDeferBackgroundWork(readPowerState(opts.powerFile))) return null;
 	// Another trigger already running? Its result is this tick's result too;
