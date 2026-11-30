@@ -180,7 +180,9 @@ function rscExportFor(requestPathname) {
   const parts = base.split("/").filter(Boolean);
   const nextIndex = parts.findIndex((part) => part.startsWith("__next."));
   if (nextIndex >= 0) {
-    suffix = `${parts.slice(nextIndex).join("/")}.txt`;
+    const tokens = parts.slice(nextIndex).join("/").split(".");
+    const flat = tokens.length <= 2 || (tokens[1] ?? "").startsWith("_");
+    suffix = `${flat ? tokens.join(".") : `${tokens[0]}.${tokens[1]}/${tokens.slice(2).join("/")}`}.txt`;
     parts.length = nextIndex;
   } else if (suffix === null) {
     suffix = "index.txt";

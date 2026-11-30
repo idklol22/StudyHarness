@@ -220,7 +220,11 @@ export function rscExportFor(requestPathname: string): RscExportRequest {
 	if (nextIndex >= 0) {
 		// A per-segment prefetch: everything from `__next.` on is part of the
 		// payload filename (it may itself contain slashes in the export).
-		suffix = `${parts.slice(nextIndex).join("/")}.txt`;
+		// Next requests `__next.a.b.__PAGE__.txt` but exports it as
+		// `__next.a/b/__PAGE__.txt` (only the first segment keeps the dot).
+		const tokens = parts.slice(nextIndex).join("/").split(".");
+		const flat = tokens.length <= 2 || (tokens[1] ?? "").startsWith("_");
+		suffix = `${flat ? tokens.join(".") : `${tokens[0]}.${tokens[1]}/${tokens.slice(2).join("/")}`}.txt`;
 		parts.length = nextIndex;
 	} else if (suffix === null) {
 		// `<route>.txt` (or a plain RSC request): with trailingSlash the export
