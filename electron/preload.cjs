@@ -46,6 +46,19 @@ ipcRenderer.on("lh:open-settings", (_event, section) => {
 	else pendingOpenSettings = section;
 });
 
+/** T165 perf: the renderer dispatches this DOM event once React has hydrated.
+ *  Forwarding it from preload (instead of widening window.lh) keeps the bridge
+ *  surface and the Tauri parity contract unchanged. Main rejects any sender
+ *  that is not the owned window's main frame at the app origin. */
+let interactiveSent = false;
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+	window.addEventListener("lh:interactive", () => {
+		if (interactiveSent) return;
+		interactiveSent = true;
+		ipcRenderer.send("lh:interactive");
+	});
+}
+
 contextBridge.exposeInMainWorld("lh", {
 	platform: process.platform,
 	// Resolve only a renderer-supplied, OS-backed File. No filesystem API,

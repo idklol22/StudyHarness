@@ -11,6 +11,13 @@
 #     profile; the profile + team env vars are baked into desktop:dist).
 appId: com.learnharness.LearnHarness
 productName: LearnHarness
+# Locale trim (payload wave, T165): the app is English-only. Drop every other
+# Chromium .pak/.lproj from ALL targets (mac dmg/zip, win NSIS, linux both),
+# not just mac. "en-US" also matches mac's bare "en.lproj" (builder normalizes
+# "-" and "_" and treats a bare locale as its region-qualified parent).
+# Emptying the locales dir crashes Electron, so never set this to [].
+electronLanguages:
+  - en-US
 directories:
   output: dist
 # Icons (owner ruling, 2026-10-13) — per-platform sources in build/:
@@ -99,6 +106,18 @@ extraResources:
     to: server
     filter:
       - "standalone/**/*"
+      # Belt and braces (T165): build-server.mjs has already stripped these
+      # from .next/standalone. Re-assert the curated-payload rules here so a
+      # future copy/filter change cannot silently re-add traced credentials,
+      # session data or the dev-only Electron runtime to the installed app.
+      - "!standalone/data/**"
+      - "!standalone/auth.json"
+      - "!standalone/.env"
+      - "!standalone/.env.local"
+      - "!standalone/*-credentials.json"
+      - "!standalone/node_modules/electron/**"
+      - "!standalone/plugins/**"
+      - "!standalone/dist/**"
 mac:
   # The backend's --require runs before Next loads. Keep this resource
   # outside app.asar so early Node-mode loading needs no ASAR support.
@@ -116,11 +135,8 @@ mac:
     - target: zip
       arch:
         - arm64
-  # Locale trim (payload wave, 2026-09-24): English-only app — cuts
-  # every non-en .lproj from the frameworks (the STT/mic entitlements
-  # don't depend on locales). Revisit only if localization ever lands.
-  electronLanguages:
-    - en
+  # Locales are trimmed by the top-level electronLanguages (en-US) across all
+  # targets. The STT/mic entitlements don't depend on locale packs.
   category: public.app-category.education
   # Laid for the STT milestone (researcher-verified): the TCC mic prompt
   # reads this string; macOS asks regardless of Electron's own handlers.

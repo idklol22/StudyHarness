@@ -81,7 +81,9 @@ export function createElectronFixture({
 		minimized = false;
 		focused = false;
 		constructor() { super(); windows.push(this); }
-		loadURL() { this.webContents.loading = true; }
+		// Mirror the real window's post-load paint event so post-paint boot
+		// work (power monitor, updater, credential hubs) runs in fixtures.
+		loadURL() { this.webContents.loading = true; queueMicrotask(() => this.emit("ready-to-show")); }
 		isMinimized() { return this.minimized; }
 		restore() { this.minimized = false; }
 		focus() { this.focused = true; }
@@ -154,7 +156,7 @@ export function createElectronFixture({
 		process: { argv: [], env: { LH_DEV_URL: "http://127.0.0.1:9000" }, platform, on() {} },
 		__dirname: path.dirname(mainFile), URL, AbortController,
 		setInterval: (callback: () => void, delay: number) => intervals.push({ callback, delay }),
-		setTimeout() {},
+		setTimeout,
 		fixtureChild: { kill: (signal: string) => order.push(signal) },
 	});
 	runInContext(mainSource, context, { filename: mainFile });
@@ -174,7 +176,8 @@ export function createElectronFixture({
 		menuCheck: () => menu[0]!.submenu!.find(item => item.label === "Check for Updates…")!.click!(),
 		menuClick: (label: string, group = 2) => menu[group]!.submenu!.find(item => item.label === label)!.click!(),
 		fire: (channel: string, event: unknown, ...args: unknown[]) => listeners.get(channel)!(event, ...args),
-		start: async () => { await run("main()"); },
+		// Deferred boot work runs a macrotask after first paint; let it settle.
+		start: async () => { await run("main()"); await new Promise(resolve => setTimeout(resolve, 5)); },
 		event: () => {
 			const sender = windows[0]!.webContents;
 			return { sender, senderFrame: sender.mainFrame };

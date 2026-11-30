@@ -163,4 +163,16 @@ for (const asset of [
 	}
 }
 
+/** Report the curated payload size so the desktop startup perf run can pair a
+ *  time table with an actual byte count (installed size tracks this payload). */
+function payloadBytes(dir) {
+	let bytes = 0;
+	for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+		const target = path.join(dir, entry.name);
+		bytes += entry.isDirectory() ? payloadBytes(target) : fs.statSync(target).size;
+	}
+	return bytes;
+}
+const bytes = payloadBytes(STANDALONE);
+console.log(`[build-server] curated payload size: ${bytes} bytes (${(bytes / 1024 / 1024).toFixed(1)} MiB)`);
 console.log("[build-server] server payload ready:", STANDALONE);

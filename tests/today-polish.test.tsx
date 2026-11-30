@@ -83,7 +83,7 @@ async function unmount(r: { root: Root; host: HTMLElement }) {
 }
 
 describe("Today loading and date-change states", () => {
-	it("announces the initial load and never shows the previous month while a new date loads", async () => {
+	it("renders a real empty state immediately and never shows the previous month while a new date loads", async () => {
 		const originalFetch = globalThis.fetch;
 		const pending = new Map<string, Deferred>();
 		globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -99,8 +99,11 @@ describe("Today loading and date-change states", () => {
 		try {
 			await act(async () => { r.root.render(<TodayScreen initialConfigured={false} />); });
 			await flush();
-			assert.equal(statusCount(), 1, "the first load is a live status region");
-			assert.ok(slotText("calendar").includes("Loading"), slotText("calendar"));
+			assert.equal(statusCount(), 0, "no loading status is ever shown");
+			assert.equal(slotText("calendar").includes("Loading"), false);
+			assert.ok(slotText("tasks").includes("Nothing planned."), "an unfetched date is a real empty state, not a blank panel");
+			assert.ok(document.querySelector('[data-testid="tasks-add-input"]'), "the empty state keeps its add affordance");
+			assert.ok(document.querySelector('[data-testid="widget-rail"]'), "the rail renders real tiles, not an empty slot");
 
 			const today = localDateISO();
 			await act(async () => { pending.get(today)!.resolve(payload(today)); });
@@ -114,14 +117,59 @@ describe("Today loading and date-change states", () => {
 				document.querySelector('[aria-label="Next month"]')!.dispatchEvent(new dom.window.Event("click", { bubbles: true }));
 			});
 			await flush();
-			assert.equal(statusCount(), 1, "the pending date renders a status region");
-			assert.ok(slotText("calendar").includes("Loading"), slotText("calendar"));
+			assert.equal(statusCount(), 0, "a date change never shows a loading status");
+			assert.equal(slotText("calendar").includes("Loading"), false);
+			assert.ok(slotText("tasks").includes("Nothing planned."), "the new date renders its real empty state on the same frame");
 			assert.equal(slotText("tasks").includes(`Task ${today}`), false, "the old date's tasks must not flash");
 
 			await act(async () => { pending.get(nextMonth)!.resolve(payload(nextMonth)); });
 			await flush();
 			assert.ok(slotText("tasks").includes(`Task ${nextMonth}`));
 			assert.equal(statusCount(), 0);
+		} finally {
+			await unmount(r);
+			globalThis.fetch = originalFetch;
+		}
+	});
+
+	it("restores a visited date from the local snapshot before its refetch resolves", async () => {
+		const originalFetch = globalThis.fetch;
+		const pending = new Map<string, Deferred>();
+		globalThis.fetch = (async (input: RequestInfo | URL) => {
+			const url = new URL(String(input), "http://localhost");
+			if (!url.pathname.endsWith("/api/today")) return { ok: false, status: 404 } as Response;
+			const date = url.searchParams.get("date") ?? "";
+			const d = deferred();
+			pending.set(date, d);
+			return { ok: true, json: () => d.promise } as Response;
+		}) as typeof fetch;
+		const r = mount();
+		try {
+			await act(async () => { r.root.render(<TodayScreen initialConfigured={false} />); });
+			await flush();
+			const today = localDateISO();
+			const next = firstDayOfAdjacentMonth(today, 1);
+			await act(async () => { pending.get(today)!.resolve(payload(today)); });
+			await flush();
+			assert.ok(slotText("tasks").includes(`Task ${today}`));
+
+			await click('[aria-label="Next month"]');
+			await act(async () => { pending.get(next)!.resolve(payload(next)); });
+			await flush();
+			assert.ok(slotText("tasks").includes(`Task ${next}`));
+
+			// Going back paints the cached snapshot synchronously, while the
+			// quiet refetch for today is still in flight.
+			await act(async () => {
+				document.querySelector('[aria-label="Today"]')!.dispatchEvent(new dom.window.Event("click", { bubbles: true }));
+			});
+			await flush();
+			assert.ok(slotText("tasks").includes(`Task ${today}`), "the cached date is back on screen immediately");
+			assert.equal(slotText("tasks").includes(`Task ${next}`), false);
+			assert.equal(slotText("tasks").includes("Loading"), false);
+			assert.equal(statusCount(), 0);
+			await act(async () => { pending.get(today)!.resolve(payload(today)); });
+			await flush();
 		} finally {
 			await unmount(r);
 			globalThis.fetch = originalFetch;

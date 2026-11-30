@@ -138,14 +138,14 @@ function boot() {
 }
 
 describe("real Electron main dev startup wiring", () => {
-	it("does not create/load the window until readiness, and detaches its temporary quit listener", async () => {
+	it("does not load the window until readiness, and detaches its temporary quit listener", async () => {
 		const f = boot(); await delay(0);
 		assert.equal(f.probes.length, 1); assert.equal(f.probes[0]!.url, "http://localhost:3000"); assert.deepEqual(f.windows, []);
 		f.ready(); await f.done;
 		assert.deepEqual(f.windows, ["http://localhost:3000"]); assert.deepEqual(f.exits, []);
 		assert.equal(f.app.listenerCount("before-quit"), 1, "only the existing server cleanup listener should remain");
 	});
-	it("logs and exits unsuccessfully on readiness failure instead of creating an empty window", async () => {
+	it("logs and exits unsuccessfully on readiness failure instead of leaving an empty window", async () => {
 		const f = boot(); await delay(0); assert.equal(f.probes.length, 1);
 		f.fail(new Error("Development server http://localhost:3000 did not respond within 30000ms")); await f.done;
 		assert.deepEqual(f.windows, []); assert.deepEqual(f.exits, [1]);
@@ -158,7 +158,7 @@ describe("real Electron main dev startup wiring", () => {
 		assert.equal(f.probes[0]!.signal.aborted, true); assert.deepEqual(f.windows, []); assert.deepEqual(f.exits, []);
 		assert.equal(f.app.listenerCount("before-quit"), 1);
 	});
-	it("does not open a window if quit races the successful response", async () => {
+	it("does not open the window if quit races the successful response", async () => {
 		const f = boot(); await delay(0); assert.equal(f.probes.length, 1);
 		f.ready(); f.app.emit("before-quit"); await f.done;
 		assert.deepEqual(f.windows, []); assert.deepEqual(f.exits, []);

@@ -27,25 +27,81 @@ type FetchState = {
 	error: string | null;
 };
 
+/** Per-date snapshots live on the device (localStorage, best effort) so a
+ *  date change paints real data or a real empty state on the SAME frame —
+ *  never a blank panel, a skeleton or a "Loading…" string. */
+const SNAPSHOT_PREFIX = "lh:today:snapshot:";
+
+function emptySnapshot(date: string): TodayResponse {
+	return {
+		date,
+		synced: false,
+		groups: [],
+		month: {
+			year: Number(date.slice(0, 4)),
+			month: Number(date.slice(5, 7)),
+			marks: {},
+			counts: {},
+		},
+		comingUp: [],
+		widgets: {
+			readiness: null,
+			cardsDue: null,
+			nextExam: null,
+			continue: null,
+			leastRead: null,
+		},
+	};
+}
+
+function readSnapshot(date: string): TodayResponse | null {
+	try {
+		if (typeof localStorage === "undefined") return null;
+		const raw = localStorage.getItem(`${SNAPSHOT_PREFIX}${date}`);
+		if (!raw) return null;
+		const data = JSON.parse(raw) as TodayResponse;
+		return data && data.date === date && Array.isArray(data.groups) && data.month && data.widgets ? data : null;
+	} catch { return null; }
+}
+
+function writeSnapshot(data: TodayResponse): void {
+	try {
+		if (typeof localStorage !== "undefined") localStorage.setItem(`${SNAPSHOT_PREFIX}${data.date}`, JSON.stringify(data));
+	} catch { /* storage full/disabled: the in-memory map still covers this session */ }
+}
+
 export function TodayScreen({
 	initialConfigured,
 	rendering = true,
+	initialDate,
+	initialData,
 }: {
 	initialConfigured: boolean;
 	/** Same resolved graph setting the map branch passes to Home. */
 	rendering?: boolean;
+	/** Server-rendered date/data so the first frame is the real screen — no
+	 *  loading state on the startup route (owner rule). */
+	initialDate?: string;
+	initialData?: TodayResponse | null;
 }) {
 	/** One stable real today, captured at mount. Never read it from the API:
 	 *  GET /api/today echoes the requested date, so after navigation that
 	 *  echoed date would move the cream "today" circle and make the header's
 	 *  Today button a no-op. */
-	const [today] = useState(() => localDateISO());
+	const [today] = useState(() => initialDate ?? localDateISO());
 	const [date, setDate] = useState(today);
 	/** A click selects immediately; until one happens, the requested date
 	 *  (the date the API echoes) is selected. */
 	const [pickedDate, setPickedDate] = useState<string | null>(null);
 	const [reloadKey, setReloadKey] = useState(0);
-	const [state, setState] = useState<FetchState>({ data: null, loading: true, error: null });
+	/** The server-rendered snapshot paints synchronously on first frame; the
+	 *  effect below only refreshes it quietly in the background. */
+	const [state, setState] = useState<FetchState>({ data: initialData ?? null, loading: false, error: null });
+	/** Every fetched date is cached in memory AND on the device. Switching
+	 *  dates renders from here immediately; the quiet fetch updates in place. */
+	const snapshots = useRef<Map<string, TodayResponse>>(
+		new Map<string, TodayResponse>(initialData ? [[initialData.date, initialData]] : []),
+	);
 	/** Monotonic request id: an aborted fetch can still resolve (a mocked or
 	 *  non-cancellable transport), so a late response must not overwrite the
 	 *  newest date's data. */
@@ -56,23 +112,18 @@ export function TodayScreen({
 	const gridRef = useRef<HTMLElement>(null);
 	const [layout, setLayout] = useState(() => todayLayout(1160));
 	const selected = pickedDate ?? date;
-	/** Only data for the *requested* date may paint. On a date change the
-	 *  response is still in flight, so the calendar renders a data-free skeleton
-	 *  for the new month and the other slots wait — no stale month or tasks. */
-	const dataForDate = state.data && state.data.date === date ? state.data : null;
-	const awaitingDate = !dataForDate && !state.error;
-	const skeletonMonth = {
-		year: Number(date.slice(0, 4)),
-		month: Number(date.slice(5, 7)),
-		marks: {},
-		counts: {},
-	};
+	/** Only data for the *requested* date may paint. A date change renders the
+	 *  device snapshot for that date (or a real empty state) on the same frame;
+	 *  the quiet fetch then replaces it in place. No stale month, no blank slot. */
+	const dataForDate = state.data?.date === date
+		? state.data
+		: snapshots.current.get(date) ?? emptySnapshot(date);
 	const onSelect = useCallback((next: string) => {
-		// The API echoes the *requested* date. Keeping the previous response on
-		// screen while the new one loads would paint last month's calendar and
-		// tasks under the new heading. A failed load still keeps the last good
-		// data for the *same* date; a date change is a new view, not a refetch.
-		if (next !== date) setState({ data: null, loading: true, error: null });
+		if (next !== date) {
+			const cached = snapshots.current.get(next) ?? readSnapshot(next) ?? emptySnapshot(next);
+			snapshots.current.set(next, cached);
+			setState({ data: cached, loading: false, error: null });
+		}
 		setPickedDate(next);
 		setDate(next);
 	}, [date]);
@@ -80,6 +131,25 @@ export function TodayScreen({
 	/** T65's quiet-refetch seam: writes merge into `data` themselves, then
 	 *  call this — loading never clears what is already on screen. */
 	const refresh = useCallback(() => setReloadKey((key) => key + 1), []);
+
+	/** Hydrate the device snapshot for the current date quietly after mount —
+	 *  never during render, so SSR and the first client frame stay identical. */
+	useEffect(() => {
+		if (snapshots.current.has(date)) return;
+		const cached = readSnapshot(date);
+		if (!cached) return;
+		snapshots.current.set(date, cached);
+		setState((previous) => previous.data ? previous : { ...previous, data: cached });
+	}, [date]);
+
+	/** Every state change (fetch, optimistic write, date switch) refreshes the
+	 *  in-memory and device snapshots without ever blanking a panel. */
+	useEffect(() => {
+		const data = state.data;
+		if (!data) return;
+		snapshots.current.set(data.date, data);
+		writeSnapshot(data);
+	}, [state.data]);
 
 	/** T65 write callbacks: the card has already merged its optimistic view,
 	 *  so here we fold the server task into the API data and revalidate once. */
@@ -116,6 +186,10 @@ export function TodayScreen({
 				return (await response.json()) as TodayResponse;
 			})
 			.then((data) => {
+				// Cache every date, even a response that loses the race: the next
+				// visit to that date paints from here with no network wait.
+				snapshots.current.set(data.date, data);
+				writeSnapshot(data);
 				if (live && requestId === requestRef.current) setState({ data, loading: false, error: null });
 			})
 			.catch((error: unknown) => {
@@ -192,48 +266,32 @@ export function TodayScreen({
 				className={styles.grid}
 				style={{ "--today-columns": layout.gridTemplateColumns, "--today-rail": `${layout.railWidth}px`, "--today-gap": `${layout.gap}px` } as React.CSSProperties}
 			>
-				<section className={`${styles.calendar} ${styles.rise}`} data-testid="today-calendar-slot" aria-busy={awaitingDate}>
-					{dataForDate || !state.error ? (
-						<>
-							<CalendarCard
-								month={dataForDate?.month ?? skeletonMonth}
-								comingUp={dataForDate?.comingUp ?? []}
-								selected={selected}
-								today={today}
-								onSelect={onSelect}
-							/>
-							{awaitingDate && <p role="status" className="sr-only">Loading…</p>}
-						</>
-					) : (
-						<p role="alert" className="text-[13px] text-muted-foreground">{state.error}</p>
-					)}
+				<section className={`${styles.calendar} ${styles.rise}`} data-testid="today-calendar-slot">
+					<CalendarCard
+						month={dataForDate.month}
+						comingUp={dataForDate.comingUp}
+						selected={selected}
+						today={today}
+						onSelect={onSelect}
+					/>
+					{state.error && <p role="alert" className="pt-2 text-[13px] text-muted-foreground">{state.error}</p>}
 				</section>
-				<section className={`${styles.tasks} ${styles.rise}`} style={{ "--rise-delay": "50ms" } as React.CSSProperties} data-testid="today-tasks-slot" aria-busy={awaitingDate}>
-					{dataForDate ? (
-						<TasksCard
-							date={date}
-							today={today}
-							groups={dataForDate.groups}
-							synced={dataForDate.synced}
-							total={countTasks(dataForDate.groups)}
-							done={countDone(dataForDate.groups)}
-							onAdded={onAdded}
-							onPatched={onPatched}
-						/>
-					) : state.error ? (
-						<p role="alert" className="text-[13px] text-muted-foreground">{state.error}</p>
-					) : (
-						<p role="status" className="text-[13px] text-muted-foreground">Loading…</p>
-					)}
+				<section className={`${styles.tasks} ${styles.rise}`} style={{ "--rise-delay": "50ms" } as React.CSSProperties} data-testid="today-tasks-slot">
+					{/* An uncached date renders a real empty state ("Nothing
+					 * planned." + the add row), never an empty slot. */}
+					<TasksCard
+						date={date}
+						today={today}
+						groups={dataForDate.groups}
+						synced={dataForDate.synced}
+						total={countTasks(dataForDate.groups)}
+						done={countDone(dataForDate.groups)}
+						onAdded={onAdded}
+						onPatched={onPatched}
+					/>
 				</section>
-				<section className={`${styles.rail} ${styles.rise} ${layout.railBelow ? styles.railBelow : ""}`} style={{ "--rise-delay": "100ms" } as React.CSSProperties} data-testid="today-rail-slot" aria-busy={awaitingDate}>
-					{dataForDate ? (
-						<WidgetRail date={date} widgets={dataForDate.widgets} width={layout.railWidth} />
-					) : state.error ? (
-						<p role="alert" className="text-[13px] text-muted-foreground">{state.error}</p>
-					) : (
-						<p role="status" className="text-[13px] text-muted-foreground">Loading…</p>
-					)}
+				<section className={`${styles.rail} ${styles.rise} ${layout.railBelow ? styles.railBelow : ""}`} style={{ "--rise-delay": "100ms" } as React.CSSProperties} data-testid="today-rail-slot">
+					<WidgetRail date={date} widgets={dataForDate.widgets} width={layout.railWidth} />
 				</section>
 			</main>
 

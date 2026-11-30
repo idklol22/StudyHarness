@@ -200,6 +200,25 @@ describe("desktop window chrome", () => {
 		assert.deepEqual(invoked, [["lh:subscriptions:web-browser", action]]);
 	});
 
+	it("forwards the renderer's hydration signal once, without widening window.lh", () => {
+		let interactive: (() => void) | undefined;
+		const sent: unknown[][] = [];
+		runInNewContext(readFileSync(new URL("../electron/preload.cjs", import.meta.url), "utf8"), {
+			process: { platform: "darwin" },
+			window: { addEventListener: (name: string, listener: () => void) => {
+				if (name === "lh:interactive") interactive = listener;
+			} },
+			require: () => ({
+				contextBridge: { exposeInMainWorld() {} },
+				ipcRenderer: { on() {}, send: (...args: unknown[]) => sent.push(args) },
+			}),
+		});
+		assert.ok(interactive, "preload listens for the renderer's DOM signal");
+		interactive!();
+		interactive!();
+		assert.deepEqual(sent, [["lh:interactive"]], "one mark per renderer, no repeated IPC");
+	});
+
 	it("preload exposes OS identity without exposing Node/Electron to the renderer", () => {
 		let bridge: Record<string, unknown> = {};
 		const sent: unknown[][] = [];
@@ -268,6 +287,17 @@ describe("desktop packaging policy", () => {
 	it("configuration is accepted by the INSTALLED electron-builder schema", async () => {
 		const { validateConfiguration } = require("app-builder-lib/out/util/config/config.js");
 		await validateConfiguration(config, { isEnabled: false });
+	});
+
+	it("trims Chromium locales to en-US on every target and re-asserts the curated payload", () => {
+		assert.deepEqual(config.electronLanguages, ["en-US"]);
+		assert.equal(config.mac.electronLanguages, undefined, "the top-level trim covers mac too");
+		const server = config.extraResources.find((entry: { from?: string }) => entry.from === ".next");
+		assert.ok(server, "the curated standalone is the only server payload");
+		assert.deepEqual(server.filter[0], "standalone/**/*");
+		for (const blocked of ["data", "auth.json", ".env", "*-credentials.json", "node_modules/electron", "plugins", "dist"]) {
+			assert.ok(server.filter.some((pattern: string) => pattern.includes(blocked)), `payload filter must re-assert ${blocked}`);
+		}
 	});
 
 	it("ships Mac arm64, Windows NSIS x64, and both Linux x64 channels", () => {
