@@ -76,6 +76,7 @@ const glideTuples = (g: CameraGlide): GlideState => ({
 
 export class Graph3DRenderer {
 	private renderer: THREE.WebGLRenderer;
+	private isTauri = false;
 	private scene = new THREE.Scene();
 	private camera: THREE.PerspectiveCamera;
 	private controls: OrbitControls;
@@ -174,7 +175,10 @@ export class Graph3DRenderer {
 		// Throws when WebGL is unavailable: the view catches this and falls back to 2D.
 		// Round 5 responsiveness: high-performance/antialiased contexts are slow to create (and slow to
 		// render on software GL). The quiet node shapes don't need MSAA; render at the configured pixel ratio.
-		this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: true, powerPreference: "default", stencil: false });
+		// Tauri's WebView2 needs MSAA + full device resolution for the graph to
+		// look crisp; Electron deliberately kept MSAA off for software-GL cost.
+		this.isTauri = typeof window !== "undefined" && Boolean((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
+		this.renderer = new THREE.WebGLRenderer({ canvas, antialias: this.isTauri, alpha: true, powerPreference: "default", stencil: false });
 		this.renderer.setClearColor(0x000000, 0);
 		this.applyPixelRatio();
 		this.reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
@@ -401,7 +405,7 @@ export class Graph3DRenderer {
 
 	/** Compose the view's render-resolution slider with T24's power budget. */
 	private applyPixelRatio(): void {
-		this.renderer.setPixelRatio(effectiveGraphPixelRatio(window.devicePixelRatio || 1, this.powerState, this.tune.pixelRatio));
+		this.renderer.setPixelRatio(effectiveGraphPixelRatio(window.devicePixelRatio || 1, this.powerState, this.tune.pixelRatio, this.isTauri));
 	}
 
 	destroy(): void {

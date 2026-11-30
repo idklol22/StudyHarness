@@ -40,6 +40,13 @@ describe("effectiveGraphPixelRatio", () => {
 		assert.equal(effectiveGraphPixelRatio(1, "power"), 1);
 		assert.equal(effectiveGraphPixelRatio(0.75, "battery"), 0.75);
 	});
+
+	it("renders at full HiDPI resolution in Tauri while keeping the battery cap", () => {
+		assert.equal(effectiveGraphPixelRatio(2, "power", undefined, true), 2);
+		assert.equal(effectiveGraphPixelRatio(2, "battery", undefined, true), 1);
+		assert.equal(effectiveGraphPixelRatio(1, "power", undefined, true), 1);
+		assert.equal(effectiveGraphPixelRatio(2, "power", 0.5, true), 0.5);
+	});
 });
 
 describe("shouldDeferBackgroundWork", () => {
