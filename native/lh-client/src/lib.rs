@@ -200,9 +200,15 @@ impl SidecarClient {
     /// Stream raw bytes: `{id, chunk}` frames (base64) until `{id, end:true}`.
     /// A transport error or child restart ends the stream.
     pub fn stream(&self, path: impl Into<String>, body: Value) -> impl Stream<Item = Bytes> {
+        self.stream_method("POST", path, body)
+    }
+
+    /// The same stream with an explicit verb. Chat turns are submitted with a
+    /// POST (which only acknowledges) and then read from a GET SSE endpoint.
+    pub fn stream_method(&self, method: &str, path: impl Into<String>, body: Value) -> impl Stream<Item = Bytes> {
         let id = self.next_id();
         let (sender, receiver) = futures_mpsc::channel(16);
-        let request = Request::new(id, "POST", path, body);
+        let request = Request::new(id, method, path, body);
         match self.commands.send(CommandMsg::Send { id, request, reply: PendingReply::Stream(sender) }) {
             Ok(()) => SidecarStream { receiver: Some(receiver) },
             Err(_) => SidecarStream { receiver: None },

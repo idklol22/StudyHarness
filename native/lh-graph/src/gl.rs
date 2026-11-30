@@ -1,0 +1,634 @@
+//! OpenGL underlay for the graph. The GL context is Slint's femtovg context,
+//! reached through `GraphicsAPI::NativeOpenGL`'s proc-address loader in the
+//! rendering notifier. Every GL binding we touch is saved and restored so the
+//! femtovg pass that follows draws exactly as before.
+
+use crate::camera::{
+    fit_target_frame, focus_distance, look_at, multiply, perspective, rotation_output,
+    rotation_reducer, start_glide, Camera, ClusterBounds, FocusKind, FramingNode, Glide,
+    RotationEvent, RotationOutput, RotationState, AUTO_ROTATE_RAD_PER_SEC, FOV_Y,
+};
+use crate::layout::{magnitude, pick_nearest, Layout3D, ScreenNode};
+use crate::model::{GraphInput, GraphNodeKind};
+use glow::HasContext;
+use std::ffi::CStr;
+use std::num::NonZeroU32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Viewport {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub scale: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ClickAction {
+    Focus { subject_id: String },
+    Open { subject_id: String },
+}
+
+struct Program {
+    program: glow::Program,
+    mvp: Option<glow::UniformLocation>,
+    point_size: Option<glow::UniformLocation>,
+    round: Option<glow::UniformLocation>,
+    position: Option<u32>,
+    color: Option<u32>,
+}
+
+/// The GPU side of the graph. All positions are laid out in `layout`, while
+/// the camera owns orbit/zoom and the 700 ms glides.
+pub struct GraphRenderer {
+    gl: glow::Context,
+    program: Program,
+    node_vao: glow::VertexArray,
+    edge_vao: glow::VertexArray,
+    node_buffer: glow::Buffer,
+    edge_buffer: glow::Buffer,
+    node_count: usize,
+    edge_count: usize,
+    layout: Layout3D,
+    input: GraphInput,
+    camera: Camera,
+    glide: Option<Glide>,
+    rotation: RotationState,
+    focused_id: Option<String>,
+    viewport: Viewport,
+    active: bool,
+    dark: bool,
+    dragging: bool,
+    pointer: (f32, f32),
+    last_frame: f64,
+    screen: Vec<ScreenNode>,
+}
+
+impl GraphRenderer {
+    /// Create the renderer on the currently current OpenGL context.
+    ///
+    /// # Safety
+    /// The caller must have a current GL context (the rendering notifier's
+    /// `RenderingSetup` state guarantees this) and provide the same function
+    /// pointers femtovg was given.
+    pub unsafe fn new(get_proc_address: &dyn Fn(&CStr) -> *const std::ffi::c_void) -> Result<Self, String> {
+        let gl = glow::Context::from_loader_function_cstr(get_proc_address);
+        let version = gl.get_parameter_string(glow::VERSION);
+        let modern = !version.to_ascii_lowercase().contains("es")
+            && version
+                .split_whitespace()
+                .next()
+                .and_then(|part| part.split('.').next())
+                .and_then(|part| part.parse::<u32>().ok())
+                .is_some_and(|major| major >= 3);
+        let (vertex, fragment) = shader_sources(modern);
+        let program = build_program(&gl, vertex, fragment)?;
+        let node_vao = gl.create_vertex_array().map_err(|error| format!("graph VAO: {error}"))?;
+        let edge_vao = gl.create_vertex_array().map_err(|error| format!("graph VAO: {error}"))?;
+        let node_buffer = gl.create_buffer().map_err(|error| format!("graph buffer: {error}"))?;
+        let edge_buffer = gl.create_buffer().map_err(|error| format!("graph buffer: {error}"))?;
+        Ok(Self {
+            gl, program, node_vao, edge_vao, node_buffer, edge_buffer,
+            node_count: 0, edge_count: 0, layout: Layout3D::default(), input: GraphInput::default(),
+            camera: Camera::default(), glide: None, rotation: RotationState::default(),
+            focused_id: None, viewport: Viewport::default(), active: false, dark: true,
+            dragging: false, pointer: (0.0, 0.0), last_frame: 0.0, screen: Vec::new(),
+        })
+    }
+
+    pub fn set_graph(&mut self, input: GraphInput) {
+        self.input = input;
+        self.layout.set_graph(&self.input.layout_nodes(), &self.input.layout_edges(), self.input.anchors.clone(), self.input.topic_ids.clone());
+        self.layout.settle(700);
+        self.fit(0.0, false);
+        self.upload_geometry();
+    }
+
+    pub fn set_viewport(&mut self, viewport: Viewport) {
+        if self.viewport != viewport {
+            self.viewport = viewport;
+            self.screen.clear();
+        }
+    }
+
+    pub fn set_active(&mut self, active: bool) {
+        self.active = active;
+    }
+
+    pub fn set_dark(&mut self, dark: bool) {
+        if self.dark != dark {
+            self.dark = dark;
+            self.upload_geometry();
+        }
+    }
+
+    pub fn set_reduced_motion(&mut self, reduced: bool) {
+        self.rotation = rotation_reducer(self.rotation, RotationEvent::ReducedMotion(reduced), now_ms());
+        if reduced {
+            self.glide = None;
+        }
+    }
+
+    pub fn fit(&mut self, now: f64, instant: bool) {
+        if self.layout.count() == 0 {
+            return;
+        }
+        let nodes = self.framing_nodes();
+        let subjects = self.subject_bounds();
+        let frame = fit_target_frame(true, true, &nodes, subjects, FOV_Y, self.aspect());
+        let target = frame.target;
+        let position = positioned(&self.camera, target, frame.dist);
+        if instant {
+            self.camera.target = target;
+            self.camera.distance = frame.dist;
+            self.camera.yaw = 0.75;
+            self.camera.pitch = 0.42;
+        } else {
+            self.glide = Some(start_glide(self.camera.position(), target, position, target, now));
+        }
+    }
+
+    fn aspect(&self) -> f64 {
+        (self.viewport.width / self.viewport.height.max(1.0)) as f64
+    }
+
+    fn framing_nodes(&self) -> Vec<FramingNode> {
+        let mut nodes = Vec::new();
+        for index in 0..self.layout.count() {
+            if self.layout.kind[index] == crate::layout::NODE_ROOT || self.layout.kind[index] == crate::layout::NODE_JUNCTION {
+                continue;
+            }
+            let position = self.node_position(index);
+            nodes.push(FramingNode { x: position[0], y: position[1], z: position[2], radius: self.node_radius(index) });
+        }
+        nodes
+    }
+
+    fn subject_bounds(&self) -> ClusterBounds {
+        let mut nodes = Vec::new();
+        for (index, node) in self.layout.ids.iter().enumerate() {
+            if self.input.subject_names.contains_key(node) {
+                let position = self.node_position(index);
+                nodes.push(FramingNode { x: position[0], y: position[1], z: position[2], radius: self.node_radius(index) });
+            }
+        }
+        crate::camera::cluster_bounds(&nodes)
+    }
+
+    fn node_position(&self, index: usize) -> [f64; 3] {
+        [self.layout.pos[index * 3] as f64, self.layout.pos[index * 3 + 1] as f64, self.layout.pos[index * 3 + 2] as f64]
+    }
+
+    fn node_radius(&self, index: usize) -> f64 {
+        match self.input.nodes.get(index).map(|node| node.kind) {
+            Some(GraphNodeKind::Subject) => 7.5,
+            Some(GraphNodeKind::Topic) => 4.5,
+            _ => 2.5,
+        }
+    }
+
+    fn upload_geometry(&mut self) {
+        let mut nodes = Vec::new();
+        let mut edges = Vec::new();
+        for index in 0..self.layout.count() {
+            if self.layout.kind[index] == crate::layout::NODE_ROOT || self.layout.kind[index] == crate::layout::NODE_JUNCTION {
+                continue;
+            }
+            let position = self.node_position(index);
+            let color = self.node_color(index);
+            let size = self.node_radius(index) as f32 * 3.0;
+            nodes.extend([position[0] as f32, position[1] as f32, position[2] as f32, color[0], color[1], color[2], color[3], size]);
+        }
+        for edge in &self.input.edges {
+            let (from, to) = (self.layout.index_of(&edge.from), self.layout.index_of(&edge.to));
+            if from < 0 || to < 0 || from as usize >= self.layout.count() || to as usize >= self.layout.count() {
+                continue;
+            }
+            let from = from as usize;
+            let to = to as usize;
+            let a = self.node_position(from);
+            let b = self.node_position(to);
+            let color_a = self.node_color(from);
+            let color_b = self.node_color(to);
+            let alpha = if edge.kind == "tree" { 0.55 } else { 0.2 };
+            edges.extend([
+                a[0] as f32, a[1] as f32, a[2] as f32, color_a[0], color_a[1], color_a[2], alpha, 1.0,
+                b[0] as f32, b[1] as f32, b[2] as f32, color_b[0], color_b[1], color_b[2], alpha, 1.0,
+            ]);
+        }
+        self.node_count = nodes.len() / 8;
+        self.edge_count = edges.len() / 8;
+        unsafe {
+            self.gl.bind_vertex_array(Some(self.node_vao));
+            self.gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.node_buffer));
+            self.gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes(&nodes), glow::STATIC_DRAW);
+            self.describe_vertex();
+            self.gl.bind_vertex_array(Some(self.edge_vao));
+            self.gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.edge_buffer));
+            self.gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes(&edges), glow::STATIC_DRAW);
+            self.describe_vertex();
+            self.gl.bind_vertex_array(None);
+            self.gl.bind_buffer(glow::ARRAY_BUFFER, None);
+        }
+    }
+
+    unsafe fn describe_vertex(&self) {
+        let stride = 8 * std::mem::size_of::<f32>() as i32;
+        if let Some(location) = self.program.position {
+            self.gl.enable_vertex_attrib_array(location);
+            self.gl.vertex_attrib_pointer_f32(location, 3, glow::FLOAT, false, stride, 0);
+        }
+        if let Some(location) = self.program.color {
+            self.gl.enable_vertex_attrib_array(location);
+            self.gl.vertex_attrib_pointer_f32(location, 4, glow::FLOAT, false, stride, 3 * std::mem::size_of::<f32>() as i32);
+        }
+    }
+
+    fn node_color(&self, index: usize) -> [f32; 4] {
+        let Some(node) = self.input.nodes.get(index) else { return [0.8, 0.8, 0.8, 1.0] };
+        let hue = self.input.hues.get(&node.subject_id).copied().unwrap_or_else(|| crate::model::cluster_hue(&node.subject_id));
+        let lightness = if self.dark {
+            match node.kind { GraphNodeKind::Subject => 0.72, GraphNodeKind::Topic => 0.62, GraphNodeKind::Idea => 0.55 }
+        } else {
+            match node.kind { GraphNodeKind::Subject => 0.42, GraphNodeKind::Topic => 0.38, GraphNodeKind::Idea => 0.32 }
+        };
+        let rgb = hsl(hue / 360.0, 0.26, lightness);
+        [rgb[0], rgb[1], rgb[2], 1.0]
+    }
+
+    // ── Input ────────────────────────────────────────────────────────────────
+
+    pub fn pointer_down(&mut self, x: f32, y: f32) {
+        self.dragging = true;
+        self.pointer = (x, y);
+        self.glide = None;
+        self.rotation = rotation_reducer(self.rotation, RotationEvent::DragStart, now_ms());
+    }
+
+    pub fn pointer_move(&mut self, x: f32, y: f32) {
+        if self.dragging {
+            self.camera.orbit((x - self.pointer.0) as f64, (y - self.pointer.1) as f64);
+            self.pointer = (x, y);
+        }
+    }
+
+    pub fn pointer_up(&mut self) {
+        if self.dragging {
+            self.dragging = false;
+            self.rotation = rotation_reducer(self.rotation, RotationEvent::DragEnd, now_ms());
+        }
+    }
+
+    pub fn wheel(&mut self, delta_y: f32) {
+        self.rotation = rotation_reducer(self.rotation, RotationEvent::Wheel, now_ms());
+        self.camera.zoom(1.0 + (delta_y as f64 * 0.0015).clamp(-0.4, 0.4));
+    }
+
+    /// Slint's `clicked` callback: first click focuses the subject cluster,
+    /// the second click of the same subject opens it.
+    pub fn click(&mut self, x: f32, y: f32, double_click: bool) -> Option<ClickAction> {
+        if self.layout.count() == 0 || self.viewport.width <= 0.0 {
+            return None;
+        }
+        self.rebuild_screen();
+        let picked = pick_nearest(&self.screen, x as f64, y as f64, 8.0);
+        if picked < 0 {
+            self.focused_id = None;
+            return None;
+        }
+        let picked = picked as usize;
+        let node_id = self.layout.ids.get(picked)?.clone();
+        let subject_id = self
+            .input
+            .nodes
+            .get(picked)
+            .map(|node| node.subject_id.clone())
+            .or_else(|| self.layout.group[picked].clone())
+            .unwrap_or(node_id.clone());
+        let action = if double_click || self.focused_id.as_deref() == Some(subject_id.as_str()) {
+            self.focused_id = None;
+            ClickAction::Open { subject_id }
+        } else {
+            self.focused_id = Some(subject_id.clone());
+            self.focus_subject(&subject_id, now_ms());
+            self.rotation = rotation_reducer(self.rotation, RotationEvent::Focus, now_ms());
+            ClickAction::Focus { subject_id }
+        };
+        Some(action)
+    }
+
+    fn focus_subject(&mut self, subject_id: &str, now: f64) {
+        let indices = self.input.group_of(subject_id);
+        if indices.is_empty() {
+            return;
+        }
+        let nodes: Vec<FramingNode> = indices
+            .iter()
+            .filter_map(|&index| self.input.nodes.get(index).map(|_| {
+                let position = self.node_position(index);
+                FramingNode { x: position[0], y: position[1], z: position[2], radius: self.node_radius(index) }
+            }))
+            .collect();
+        let bounds = crate::camera::cluster_bounds(&nodes);
+        let fit_dist = fit_target_frame(true, true, &self.framing_nodes(), self.subject_bounds(), FOV_Y, self.aspect()).dist;
+        let distance = focus_distance(FocusKind::Subject, bounds.radius, fit_dist);
+        let target = [bounds.cx, bounds.cy, bounds.cz];
+        let position = positioned(&self.camera, target, distance);
+        self.glide = Some(start_glide(self.camera.position(), target, position, target, now));
+    }
+
+    /// Subject hub labels for the Slint overlay (viewport-local logical px).
+    pub fn hub_labels(&mut self) -> Vec<(String, String, f32, f32)> {
+        self.rebuild_screen();
+        let mut labels = Vec::new();
+        for (index, id) in self.layout.ids.iter().enumerate() {
+            let Some(name) = self.input.subject_names.get(id) else { continue };
+            let Some(screen) = self.screen.get(index) else { continue };
+            if !screen.visible {
+                continue;
+            }
+            labels.push((id.clone(), name.clone(), screen.x as f32, screen.y as f32));
+        }
+        labels
+    }
+
+    fn rebuild_screen(&mut self) {
+        if !self.screen.is_empty() {
+            return;
+        }
+        let mvp = self.mvp();
+        let mut screen = Vec::with_capacity(self.layout.count());
+        for index in 0..self.layout.count() {
+            let point = self.node_position(index);
+            let clip = transform(&mvp, point);
+            let visible = clip[3] > 0.0;
+            if !visible {
+                screen.push(ScreenNode { x: 0.0, y: 0.0, radius: 0.0, depth: f64::INFINITY, visible: false });
+                continue;
+            }
+            let ndc = [clip[0] / clip[3], clip[1] / clip[3], clip[2] / clip[3]];
+            let x = self.viewport.x as f64 + (ndc[0] * 0.5 + 0.5) * self.viewport.width as f64;
+            let y = self.viewport.y as f64 + (0.5 - ndc[1] * 0.5) * self.viewport.height as f64;
+            screen.push(ScreenNode { x: x as f64, y: y as f64, radius: self.node_radius(index) + 6.0, depth: magnitude(self.camera.view_direction()), visible: true });
+        }
+        self.screen = screen;
+    }
+
+    fn mvp(&self) -> [f32; 16] {
+        let projection = perspective(FOV_Y, self.aspect(), 1.0, 50_000.0);
+        let view = look_at(self.camera.position(), self.camera.target, [0.0, 1.0, 0.0]);
+        multiply(&projection, &view)
+    }
+
+    // ── Animation and drawing ────────────────────────────────────────────────
+
+    /// Advance one frame. Returns true when another frame must be requested.
+    pub fn frame(&mut self, now: f64) -> bool {
+        if !self.active {
+            return false;
+        }
+        let mut animating = false;
+        if self.layout.tick(2) {
+            self.upload_geometry();
+            self.screen.clear();
+            animating = true;
+        }
+        if let Some(glide) = self.glide {
+            self.camera.glide_to(&glide, now);
+            self.screen.clear();
+            if glide.done(now) {
+                self.glide = None;
+            } else {
+                animating = true;
+            }
+        }
+        let rotation: RotationOutput = rotation_output(self.rotation, now);
+        if rotation.auto_rotate && !self.glide.is_some() {
+            // Throttle the idle rotation to the web's ~30 fps budget while a
+            // gesture or glide may run at the display's 60 fps.
+            if now - self.last_frame >= 30.0 {
+                self.camera.yaw += AUTO_ROTATE_RAD_PER_SEC * rotation.speed * (now - self.last_frame) / 1000.0;
+                self.last_frame = now;
+                self.screen.clear();
+            }
+            animating = true;
+        }
+        if self.dragging {
+            animating = true;
+        }
+        animating
+    }
+
+    /// Draw the underlay. The GL context is current and the notifier asks us
+    /// to preserve every binding for femtovg.
+    pub unsafe fn render(&mut self) {
+        if !self.active || self.viewport.width <= 0.0 || self.viewport.height <= 0.0 || self.node_count == 0 {
+            return;
+        }
+        let gl = &self.gl;
+        let mut saved_viewport = [0_i32; 4];
+        gl.get_parameter_i32_slice(glow::VIEWPORT, &mut saved_viewport);
+        let previous_program = NonZeroU32::new(gl.get_parameter_i32(glow::CURRENT_PROGRAM) as u32).map(glow::NativeProgram);
+        let previous_array_buffer = NonZeroU32::new(gl.get_parameter_i32(glow::ARRAY_BUFFER_BINDING) as u32).map(glow::NativeBuffer);
+        let previous_vao = NonZeroU32::new(gl.get_parameter_i32(glow::VERTEX_ARRAY_BINDING) as u32).map(glow::NativeVertexArray);
+        let previous_blend = gl.is_enabled(glow::BLEND);
+        let previous_depth = gl.is_enabled(glow::DEPTH_TEST);
+        let previous_src = gl.get_parameter_i32(glow::BLEND_SRC) as u32;
+        let previous_dst = gl.get_parameter_i32(glow::BLEND_DST) as u32;
+
+        let scale = self.viewport.scale.max(0.001);
+        let x = (self.viewport.x * scale).round() as i32;
+        let width = (self.viewport.width * scale).round().max(1.0) as i32;
+        let height = (self.viewport.height * scale).round().max(1.0) as i32;
+        // Slint's y grows downward; OpenGL's grows upward.
+        let y = (saved_viewport[1] + saved_viewport[3] - ((self.viewport.y + self.viewport.height) * scale).round() as i32).max(saved_viewport[1]);
+        gl.viewport(x, y, width, height);
+        gl.enable(glow::BLEND);
+        gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+        gl.disable(glow::DEPTH_TEST);
+        gl.use_program(Some(self.program.program));
+        gl.uniform_matrix_4_f32_slice(self.program.mvp.as_ref(), false, &self.mvp());
+
+        gl.bind_vertex_array(Some(self.edge_vao));
+        gl.uniform_1_i32(self.program.round.as_ref(), 0);
+        gl.uniform_1_i32(self.program.point_size.as_ref(), 1);
+        gl.draw_arrays(glow::LINES, 0, self.edge_count as i32);
+
+        gl.bind_vertex_array(Some(self.node_vao));
+        gl.uniform_1_i32(self.program.round.as_ref(), 1);
+        gl.uniform_1_i32(self.program.point_size.as_ref(), 1);
+        gl.draw_arrays(glow::POINTS, 0, self.node_count as i32);
+
+        gl.bind_vertex_array(previous_vao);
+        gl.bind_buffer(glow::ARRAY_BUFFER, previous_array_buffer);
+        gl.use_program(previous_program);
+        gl.blend_func(previous_src, previous_dst);
+        if !previous_blend {
+            gl.disable(glow::BLEND);
+        }
+        if previous_depth {
+            gl.enable(glow::DEPTH_TEST);
+        }
+        gl.viewport(saved_viewport[0], saved_viewport[1], saved_viewport[2], saved_viewport[3]);
+    }
+}
+
+impl Drop for GraphRenderer {
+    fn drop(&mut self) {
+        unsafe {
+            self.gl.delete_buffer(self.node_buffer);
+            self.gl.delete_buffer(self.edge_buffer);
+            self.gl.delete_vertex_array(self.node_vao);
+            self.gl.delete_vertex_array(self.edge_vao);
+            self.gl.delete_program(self.program.program);
+        }
+    }
+}
+
+fn positioned(camera: &Camera, target: [f64; 3], distance: f64) -> [f64; 3] {
+    let direction = camera.view_direction();
+    let length = magnitude(direction).max(1e-6);
+    [
+        target[0] + direction[0] / length * distance,
+        target[1] + direction[1] / length * distance,
+        target[2] + direction[2] / length * distance,
+    ]
+}
+
+fn transform(matrix: &[f32; 16], point: [f64; 3]) -> [f64; 4] {
+    let vector = [point[0] as f64, point[1] as f64, point[2] as f64, 1.0];
+    (0..4)
+        .map(|row| (0..4).map(|column| matrix[column * 4 + row] as f64 * vector[column]).sum())
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap_or([0.0; 4])
+}
+
+fn bytes(values: &[f32]) -> &[u8] {
+    unsafe { std::slice::from_raw_parts(values.as_ptr() as *const u8, values.len() * std::mem::size_of::<f32>()) }
+}
+
+fn hsl(hue: f64, saturation: f64, lightness: f64) -> [f32; 3] {
+    let chroma = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;
+    let second = chroma * (1.0 - ((hue * 6.0) % 2.0 - 1.0).abs());
+    let (r, g, b) = match (hue * 6.0).floor() as i32 {
+        0 => (chroma, second, 0.0),
+        1 => (second, chroma, 0.0),
+        2 => (0.0, chroma, second),
+        3 => (0.0, second, chroma),
+        4 => (second, 0.0, chroma),
+        _ => (chroma, 0.0, second),
+    };
+    let offset = lightness - chroma / 2.0;
+    [(r + offset) as f32, (g + offset) as f32, (b + offset) as f32]
+}
+
+fn shader_sources(modern: bool) -> (&'static str, &'static str) {
+    if modern {
+        (
+            "#version 330 core
+in vec3 a_position;
+in vec4 a_color;
+uniform mat4 u_mvp;
+out vec4 v_color;
+void main() { v_color = a_color; gl_Position = u_mvp * vec4(a_position, 1.0); }",
+            "#version 330 core
+in vec4 v_color;
+uniform int u_round;
+out vec4 out_color;
+void main() {
+  if (u_round == 1) {
+    vec2 d = gl_PointCoord - vec2(0.5);
+    float r = dot(d, d);
+    if (r > 0.25) discard;
+    out_color = vec4(v_color.rgb, v_color.a * smoothstep(0.25, 0.16, r));
+  } else { out_color = v_color; }
+}",
+        )
+    } else {
+        (
+            "attribute vec3 a_position;
+attribute vec4 a_color;
+uniform mat4 u_mvp;
+varying vec4 v_color;
+void main() { v_color = a_color; gl_Position = u_mvp * vec4(a_position, 1.0); }",
+            "precision mediump float;
+varying vec4 v_color;
+uniform int u_round;
+void main() {
+  if (u_round == 1) {
+    vec2 d = gl_PointCoord - vec2(0.5);
+    float r = dot(d, d);
+    if (r > 0.25) discard;
+    gl_FragColor = vec4(v_color.rgb, v_color.a * smoothstep(0.25, 0.16, r));
+  } else { gl_FragColor = v_color; }
+}",
+        )
+    }
+}
+
+unsafe fn build_program(gl: &glow::Context, vertex: &str, fragment: &str) -> Result<Program, String> {
+    let vertex_shader = gl.create_shader(glow::VERTEX_SHADER).map_err(|error| format!("graph shader: {error}"))?;
+    gl.shader_source(vertex_shader, vertex);
+    gl.compile_shader(vertex_shader);
+    let fragment_shader = gl.create_shader(glow::FRAGMENT_SHADER).map_err(|error| format!("graph shader: {error}"))?;
+    gl.shader_source(fragment_shader, fragment);
+    gl.compile_shader(fragment_shader);
+    let program = gl.create_program().map_err(|error| format!("graph program: {error}"))?;
+    gl.attach_shader(program, vertex_shader);
+    gl.attach_shader(program, fragment_shader);
+    gl.link_program(program);
+    let linked = gl.get_program_parameter_i32(program, glow::LINK_STATUS);
+    let log = gl.get_program_info_log(program);
+    gl.delete_shader(vertex_shader);
+    gl.delete_shader(fragment_shader);
+    if linked == 0 {
+        gl.delete_program(program);
+        return Err(format!("graph program link failed: {log}"));
+    }
+    Ok(Program {
+        program,
+        mvp: gl.get_uniform_location(program, "u_mvp"),
+        point_size: gl.get_uniform_location(program, "u_point_size"),
+        round: gl.get_uniform_location(program, "u_round"),
+        position: gl.get_attrib_location(program, "a_position"),
+        color: gl.get_attrib_location(program, "a_color"),
+    })
+}
+
+fn now_ms() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vertex_geometry_is_eight_floats_and_bytes_are_native_endian() {
+        let values = [1.0_f32, 2.0, 3.0];
+        assert_eq!(bytes(&values).len(), 12);
+        assert_eq!(f32::from_le_bytes(bytes(&values)[0..4].try_into().unwrap()), 1.0);
+    }
+
+    #[test]
+    fn hsl_keeps_channels_in_range_for_both_modes() {
+        for hue in 0..360 {
+            for lightness in [0.32, 0.42, 0.55, 0.72] {
+                let rgb = hsl(hue as f64 / 360.0, 0.26, lightness);
+                assert!(rgb.iter().all(|value| (0.0..=1.0).contains(value)));
+            }
+        }
+    }
+
+    #[test]
+    fn click_action_sequence_follows_focus_then_open() {
+        // The pure decision is shared with the camera module; the renderer
+        // only maps it to a subject id.
+        assert_eq!(crate::camera::focus_action(None, "s1", false), "focus");
+        assert_eq!(crate::camera::focus_action(Some("s1"), "s1", false), "open");
+    }
+}

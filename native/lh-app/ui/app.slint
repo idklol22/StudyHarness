@@ -4,8 +4,15 @@ import { SettingsPanel } from "settings.slint";
 export { TodayState, TaskRow, CalendarCell, AgendaRow, WidgetTile } from "today.slint";
 export { SettingsState, ThemeRow, ModelRow, ProviderRow, KeyRow, PromptRow } from "settings.slint";
 import { StudyPage } from "study.slint";
+import { StudyState } from "study.slint";
 // T173 plugs the study lane in without moving any shell geometry.
 export { StudyState, StudyActions, SubjectTile, TopicRowUi, FileRowUi, LinkChipUi, SpanUi, MdRunUi } from "study.slint";
+// T179: chat and the 3D graph plug in with imports, one visibility binding and
+// two page instances; the rail and all shell geometry stay untouched.
+import { ChatPage, ChatTile, ChatState, ChatActions } from "chat.slint";
+import { GraphPage, GraphState, GraphActions } from "graph.slint";
+export { ChatState, ChatActions, ChatRowUi, ChatMessageUi, ChatRunUi, ChatSpanUi, SubjectChipUi } from "chat.slint";
+export { GraphState, GraphActions, HubLabelUi } from "graph.slint";
 
 // A page is always instantiated; `visible` toggles without a transition, so
 // switching is instant and no page state is lost (no loading states).
@@ -211,16 +218,29 @@ export component App inherits Window {
             }
             StudyPage {
                 active: root.page == 1;
+                visible: root.page == 1 && (StudyState.in-subject || StudyState.in-reader || !GraphState.graph-view);
+            }
+            GraphPage {
+                active: root.page == 1 && GraphState.graph-view && !StudyState.in-subject && !StudyState.in-reader;
             }
             PageFrame {
                 title: "Workspace";
                 detail: root.workspace-detail;
                 active: root.page == 2;
             }
+            // Workspace entry point; lane NG can mount the same tile inside its
+            // own layout, so this instance only covers the current shell.
+            ChatTile {
+                x: parent.width - 228px;
+                y: parent.height - 96px;
+                page-active: root.page == 2 && !ChatState.open;
+                visible: root.page == 2 && !ChatState.open;
+            }
             SettingsPanel {
                 detail: root.settings-detail;
                 active: root.page == 3;
             }
+            ChatPage { active: ChatState.open; }
             // Anchored to the bottom edge so it stays visible at 1440×900 and
             // at the 640×600 minimum (the old fixed y:840px was clipped).
             Text {

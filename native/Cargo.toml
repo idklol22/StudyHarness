@@ -5,6 +5,8 @@ members = [
     "lh-client",
     "lh-md",
     "lh-study",
+    "lh-chat",
+    "lh-graph",
     "lh-mock-sidecar",
     "lh-app",
     "lh-workspace",

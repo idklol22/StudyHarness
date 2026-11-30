@@ -229,6 +229,65 @@ Documented assumptions (the interactive design-question tool was unavailable):
   tiles (map, pond, swirl, clouds, dino, notes, rain) render as a tidy
   "Open in web" tile, never an error.
 
+## T179 — streaming chat and the 3D knowledge graph
+
+The fifth native lane adds two features without touching the web app (`components/workspace.tsx`
+is untouched). All new UI lives in `ui/chat.slint` and `ui/graph.slint`; `app.slint` gains
+imports/re-exports, two page instances and one `visible` binding, while `main.rs` adds the
+module declarations, one stream channel and one composed rendering notifier.
+
+### Crates
+
+| crate | responsibility |
+| --- | --- |
+| `lh-chat` | Pure chat model: `GET /api/chats` summaries, native agent message decoding, incremental SSE decoder, `StreamAssembler` (full partial messages replace by slot, stop/cancel keeps the partial), and a Rust port of the web's Workspace subject inference. |
+| `lh-graph` | Pure `layout`/`camera`/`model` modules (tree layout, fit frame, 700 ms ease-in-out glide, 0.5775-speed idle rotation with a 3 s drag pause and 600 ms ramp) plus a `gl` renderer on Slint's femtovg OpenGL context, drawn with `glow`. |
+
+### Chat wire
+
+A send follows the web exactly: `POST /api/chat` with `{chatId, input:{type:"text",text},
+viewContext?,viewSubjects?}` only acknowledges; every reply then arrives on
+`GET /api/chats/:id/stream` as SSE. `lh-client::stream_method` reads that GET stream over the
+same `{id,chunk}` frames as any other stream. Each `message_update` carries the FULL partial
+assistant message, so the assembler replaces the slot instead of concatenating deltas — the
+same contract as `components/session-core.ts`. Stop generation posts
+`{kind:"turn",id:chatId}` to `/api/activity/abort`; the partial answer is kept and marked
+stopped, and late stream events are ignored. Assistant Markdown is parsed with `lh-md` and
+rendered as styled Slint runs; user text stays plain, as in the web.
+
+Subject chips mirror the web chat tile: an "All subjects (clear)" chip plus one per library
+subject; choosing one writes `PUT /api/chats/:id/placement`. Workspace chats (`workspace:true`)
+never ask for a subject: the server infers it at turn admission from the open tiles and the
+question, and the chip shows the resulting placement. The pure inference and its precedence
+rules live in `lh-chat` and carry the open subject ids in `viewSubjects`.
+
+### Graph underlay
+
+The graph paints from `GET /api/study/map` (now in `SNAPSHOT_PATHS`), folded into the same
+subject → topic → idea tree the web's `knowledgeGraph(map, links)` builds: subject hubs,
+topic/idea children, explicit parents, anchors and interconnections. `lh-graph` ports the
+web's fit-frame maths (8% Study margin, 40-unit radius floor), per-kind focus distances and
+the 700 ms cubic easing; the renderer orbits with drag, zooms with the wheel, focuses a
+subject cluster on the first click and opens that subject on the second, and auto-rotates at
+the web's speed, paused only by a drag for exactly 3 s (then ramped over 600 ms). The
+3D/List toggle swaps the graph for the existing 2D subjects list.
+
+Slint permits only one rendering notifier per window, so the existing first-frame metric and
+the graph underlay share it: `main.rs` calls `graph::notify` from the same callback. The
+renderer is created in `RenderingSetup` from `GraphicsAPI::NativeOpenGL`'s proc-address loader
+(the femtovg context), draws in `BeforeRendering`, and saves/restores viewport, program,
+VAO, array buffer and blend state so the following femtovg pass is unchanged. A 16 ms timer
+drives redraws while something animates; idle is zero work.
+
+### Assumptions (the interactive design-question tool was unavailable)
+
+* The chat view opens as an overlay over the current page, keeping the four rail items; the
+  Workspace tile is exported (`ChatTile`) so lane NG can also mount it in its own layout.
+* `/api/study/map` is the graph source because it carries the subject/topic hierarchy and
+  per-subject hues; `/api/graph` remains the cached `/api/workspace` snapshot slot.
+* GL state is restored rather than wrapped in a second context, so no MSVC, prebuilt Skia or
+  new system dependency is introduced — GNU toolchain only, as in the rest of the workspace.
+
 ## Phase-1 assumptions (documented, not guessed at implementation time)
 
 The interactive design-question tool was unavailable in this lane, so these
