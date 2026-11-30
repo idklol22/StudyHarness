@@ -29,6 +29,7 @@ import { lookup, recordBatch, recordPages, type MaterialMemory } from "../core/s
 import { isTextName, textOutline, textPages } from "../core/study/text-material.ts";
 import { acceptSuggestion, addIdea, addSuggestion, assignMaterial, linkMaterial, dismissSuggestion, editIdea, ideasOf, mergeIdeas, removeIdea, setIdeas, tidyLibrary, type IncomingIdea, type SuggestionEdit } from "../core/study/ideas.ts";
 import type { SuggestedTopic } from "../core/study/model.ts";
+import { promoteIdea } from "../core/study/promotion.ts";
 import type { TextRun } from "../core/study/text-boxes.ts";
 import type { FigureRegion } from "../core/study/figures.ts";
 import { guessField } from "../core/study/fields.ts";
@@ -95,6 +96,29 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 		}
 	};
 	const withRemoval = (r: Removal) => ({ library: r.library, result: undefined, orphaned: r.orphaned });
+	/**
+	 * 02-T161: copy a topic's opaque notes/cards documents into a subtopic's scope. Unlike `rekeyScopeDocs`
+	 * this keeps the source: the parent's notes/cards stay reachable, and copied cards get the child's name.
+	 */
+	const copyScopeDocs = (from: string, to: string, name: string) => {
+		if (from === to) return;
+		type IndexEntry = { id: string };
+		const fromIndex = store.readDoc<IndexEntry[]>("notes", `index_${from}`, []);
+		if (fromIndex.length) {
+			const toIndex = store.readDoc<IndexEntry[]>("notes", `index_${to}`, []);
+			const known = new Set(toIndex.map((e) => e.id));
+			store.writeDoc("notes", `index_${to}`, [...toIndex, ...fromIndex.filter((e) => !known.has(e.id))]);
+		}
+		const legacy = store.readDoc<unknown>("notes", from, null);
+		if (legacy !== null && store.readDoc<unknown>("notes", to, null) === null) store.writeDoc("notes", to, legacy);
+		type Cards = { cards: Array<{ id: string; group?: string }> };
+		const fromCards = store.readDoc<Cards | null>("cards", from, null);
+		if (fromCards) {
+			const toCards = store.readDoc<Cards | null>("cards", to, null);
+			const ids = new Set((toCards?.cards ?? []).map((c) => c.id));
+			store.writeDoc("cards", to, { ...(toCards ?? {}), cards: [...(toCards?.cards ?? []), ...fromCards.cards.map((c) => ({ ...c, group: name })).filter((c) => !ids.has(c.id))] });
+		}
+	};
 	/**
 	 * Promote mode rekeys a deleted topic's opaque notes/cards documents onto its parent scope (the subject
 	 * when it had no parent). Notebooks keep their own ids; only the scope index moves. Merging by id means
@@ -215,6 +239,13 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 			const error = validateMove(lib, id, parentId);
 			if (error) throw new StudyInputError(error);
 			return { library: { ...lib, topics: lib.topics.map((t) => (t.id === id ? { ...t, parentId } : t)) }, result: undefined };
+		})),
+		/** 02-T161: promote a topic's idea into a child topic; notes/cards are copied, the parent keeps its own. */
+		promoteIdeaToSubtopic: (target: { subjectId: string; topicId: string }, ideaId: string) => guard(() => change((lib) => {
+			const redirected = lib.ideaRedirects?.[ideaId];
+			const r = promoteIdea(lib, target, ideaId);
+			if (!redirected) copyScopeDocs(target.topicId, r.topic.id, r.topic.name);
+			return { library: r.library, result: r.topic };
 		})),
 		renameSubject: (id: string, name: unknown) => guard(() => change((lib) => ({ library: renameSubject(lib, id, name), result: undefined }))),
 		renameTopic: (id: string, name: unknown) => guard(() => change((lib) => ({ library: renameTopic(lib, id, name), result: undefined }))),

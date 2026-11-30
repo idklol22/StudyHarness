@@ -4,6 +4,7 @@
  *   {action:"create-subject", name}            → {subject}   (an existing name returns it: create-on-the-spot is idempotent)
  *   {action:"create-topic", subjectId, name, parentId?: string|null} → {topic, library}   (subtopic, max 3 levels)
  *   {action:"move-topic", id, parentId: string|null} → {library}   (null = top level; cycle/depth/name guarded)
+ *   {action:"promote-idea", subjectId, topicId, ideaId} → {topic, library}   (idea becomes a subtopic; old id redirects)
  *   {action:"rename-subject", id, name} · {action:"rename-topic", id, name}
  *   {action:"delete-subject", id} · {action:"delete-topic", id, mode?: "promote"|"cascade"}
  *                                  (promote is the default: children and files move up; cascade takes the
@@ -40,11 +41,11 @@ const parentIdOf = (v: unknown): string | null | undefined => {
 	throw new StudyInputError("parentId must be a topic id or null.");
 };
 
-/** The learner's edits to a suggestion: {index: "new name" | {name?, topicId?, ideas?: [{name, summary?, pages?}]}}. */
-function readEdits(source: unknown): Record<number, string | { name?: string; topicId?: string; ideas?: Array<{ name: string; summary?: string; pages?: string }> }> | undefined {
+/** The learner's edits to a suggestion: {index: "new name" | {name?, topicId?, parentTopicId?, ideas?: [{name, summary?, pages?}]}}. */
+function readEdits(source: unknown): Record<number, string | { name?: string; topicId?: string; parentTopicId?: string; ideas?: Array<{ name: string; summary?: string; pages?: string }> }> | undefined {
 	if (!source || typeof source !== "object") return undefined;
 	const str = (v: unknown) => (typeof v === "string" ? v : undefined);
-	type Edit = string | { name?: string; topicId?: string; ideas?: Array<{ name: string; summary?: string; pages?: string }> };
+	type Edit = string | { name?: string; topicId?: string; parentTopicId?: string; ideas?: Array<{ name: string; summary?: string; pages?: string }> };
 	return Object.fromEntries(Object.entries(source as Record<string, unknown>).flatMap(([k, v]): Array<[number, Edit]> => {
 		if (typeof v === "string") return v.trim() ? [[Number(k), v]] : [];
 		if (!v || typeof v !== "object") return [];
@@ -52,7 +53,7 @@ function readEdits(source: unknown): Record<number, string | { name?: string; to
 		const ideas = Array.isArray(e.ideas)
 			? e.ideas.flatMap((i) => { const r = (i ?? {}) as Record<string, unknown>; const name = str(r.name)?.trim(); return name ? [{ name, ...(str(r.summary) ? { summary: str(r.summary) } : {}), ...(str(r.pages) ? { pages: str(r.pages) } : {}) }] : []; })
 			: undefined;
-		return [[Number(k), { ...(str(e.name)?.trim() ? { name: str(e.name) } : {}), ...(str(e.topicId) ? { topicId: str(e.topicId) } : {}), ...(ideas ? { ideas } : {}) }]];
+		return [[Number(k), { ...(str(e.name)?.trim() ? { name: str(e.name) } : {}), ...(str(e.topicId) ? { topicId: str(e.topicId) } : {}), ...(str(e.parentTopicId) ? { parentTopicId: str(e.parentTopicId) } : {}), ...(ideas ? { ideas } : {}) }]];
 	}));
 }
 
@@ -78,6 +79,13 @@ export async function POST(request: Request) {
 				if (parentId === undefined) throw new StudyInputError("parentId is required (null for top level).");
 				study.moveTopic(text(raw.id, "id"), parentId);
 				break;
+			}
+			case "promote-idea": {
+				const topic = study.promoteIdeaToSubtopic(
+					{ subjectId: text(raw.subjectId, "subjectId"), topicId: text(raw.topicId, "topicId") },
+					text(raw.ideaId, "ideaId"),
+				);
+				return Response.json({ topic, library: study.library() });
 			}
 			case "rename-subject": study.renameSubject(text(raw.id, "id"), raw.name); break;
 			case "rename-topic": study.renameTopic(text(raw.id, "id"), raw.name); break;

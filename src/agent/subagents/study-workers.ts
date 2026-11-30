@@ -375,12 +375,14 @@ A TOPIC is a unit a course would teach as a whole and a learner would name a fol
 Rules:
 - Submit 1 topic, or 2 only when the file clearly has two major, separate parts (e.g. a deck that covers paging AND concurrency). Never more than 2. Prefer fewer, broader topics.
 - When an existing topic fits, use it (give its id) instead of inventing a near-duplicate.
+- When the material is clearly a narrower part of an existing topic (a subtopic, at most two levels below it), propose it with that topic's id as parentTopicId; otherwise leave parentTopicId out. A subtopic is still a unit a learner would name a folder under its parent, not a single definition or slide title.
 - Each topic: name (2–4 words), the PDF page range it spans (from/to), a 2–3 sentence summary of what it teaches, and 3–8 ideas: the key concepts, techniques, results or algorithms it covers, each with a one-line meaning and the pages where it appears (e.g. "12-15").
 - Name things the way the material does. Never invent content that is not in the outline.`;
 const topicsSchema = Type.Object({
 	topics: Type.Array(Type.Object({
 		name: Type.String(),
 		existingTopicId: Type.Optional(Type.String()),
+		parentTopicId: Type.Optional(Type.String()),
 		from: Type.Integer({ minimum: 1 }),
 		to: Type.Integer({ minimum: 1 }),
 		summary: Type.String(),

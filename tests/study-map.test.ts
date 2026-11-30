@@ -105,6 +105,23 @@ describe("layoutStudyMap", () => {
 		assert.ok(Math.abs(hub.x - layout.w / 2) < 1 && Math.abs(hub.y - layout.h / 2) < 1);
 	});
 
+	it("subtopics are smaller topic nodes on a 44px ring around their parent with a parent → child edge", () => {
+		let lib = emptyLibrary();
+		const s = createSubject(lib, "OS"); lib = s.library;
+		const parent = createTopic(lib, s.subject.id, "Scheduling"); lib = parent.library;
+		const child = createTopic(lib, s.subject.id, "Paging", parent.topic.id); lib = child.library;
+		const map = buildStudyMap({ library: lib, chats: [] });
+		assert.equal(map.subjects[0]!.topics.find((t) => t.id === child.topic.id)!.parentId, parent.topic.id);
+		const layout = layoutStudyMap(map);
+		const p = layout.nodes.find((n) => n.id === parent.topic.id)!;
+		const c = layout.nodes.find((n) => n.id === child.topic.id)!;
+		assert.equal(c.kind, "topic");
+		assert.equal(c.r, 12);
+		assert.ok(Math.abs(Math.hypot(c.x - p.x, c.y - p.y) - 44) < 1e-6);
+		assert.ok(layout.edges.some((e) => e.from === p.id && e.to === c.id));
+		for (const n of layout.nodes) assert.ok(n.x >= 0 && n.y >= 0 && n.x <= layout.w && n.y <= layout.h);
+	});
+
 	it("an empty library lays out nothing", () => {
 		assert.deepEqual(layoutStudyMap({ subjects: [], links: [] }), { nodes: [], edges: [], links: [], w: 0, h: 0 });
 	});

@@ -72,6 +72,8 @@ export function knowledgeGraph(map: StudyMap): KnowledgeGraphData {
 	const byIdea = new Map<string, Array<{ id: string; subjectId: string }>>();
 	for (const s of map.subjects) {
 		const members: string[] = [];
+		const parentOf = new Map(s.topics.map((t) => [t.id, t.parentId]));
+		const topicIds = new Set(s.topics.map((t) => t.id));
 		for (const t of s.topics) {
 			out.nodes.push({ id: t.id, label: t.name, kind: "topic", subjectId: s.id, href: t.href });
 			members.push(t.id);
@@ -82,6 +84,22 @@ export function knowledgeGraph(map: StudyMap): KnowledgeGraphData {
 				members.push(i.id);
 				byIdea.set(key(i.name), [...(byIdea.get(key(i.name)) ?? []), { id: i.id, subjectId: s.id }]);
 			}
+		}
+		// 02-T161: a subtopic hangs off its parent topic. Only same-subject, acyclic links are trusted.
+		for (const t of s.topics) {
+			const pid = t.parentId;
+			if (!pid || !topicIds.has(pid) || pid === t.id) continue;
+			const seen = new Set<string>([t.id]);
+			let cur: string | undefined = pid;
+			let cyclic = false;
+			while (cur && !seen.has(cur)) {
+				if (cur === t.id) { cyclic = true; break; }
+				seen.add(cur);
+				cur = parentOf.get(cur);
+			}
+			if (cyclic) continue;
+			out.parents[t.id] = pid;
+			out.edges.push({ from: pid, to: t.id });
 		}
 		for (const i of s.ideas) {
 			out.nodes.push({ id: i.id, label: i.name, kind: "idea", subjectId: s.id });

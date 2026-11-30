@@ -82,7 +82,7 @@ export function digestMaterial(materialId: string, deps: StudyDeps, chatId?: str
 				// The pure outline fallback still produced topics, but the model failed: record it so the UI can offer Retry.
 				onTopicFallback: (error) => { fallbackError = error; },
 			});
-			const suggested: SuggestedTopic[] = proposals.map((p) => ({ name: p.name, ...(p.existingTopicId ? { topicId: p.existingTopicId } : {}), pages: { from: p.from, to: p.to }, summary: p.summary, ideas: p.ideas }));
+			const suggested: SuggestedTopic[] = proposals.map((p) => ({ name: p.name, ...(p.existingTopicId ? { topicId: p.existingTopicId } : {}), ...(p.parentTopicId ? { parentTopicId: p.parentTopicId } : {}), pages: { from: p.from, to: p.to }, summary: p.summary, ideas: p.ideas }));
 			if (topic) {
 				const ideas = suggested[0]?.ideas ?? [];
 				study.addIdeas(m.scope, ideas.map((i) => ({ name: i.name, summary: i.summary, file: { materialId: m.id, pages: i.pages } })));

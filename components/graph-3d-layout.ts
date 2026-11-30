@@ -313,7 +313,7 @@ export function buildKnowledgeTree(nodes: readonly { id: string; cluster: string
 	const root = ids.length; ids.push(ROOT_ID); kind.push(NODE_ROOT); group.push(null);
 
 	const parent = ids.map(() => -1), depth = ids.map(() => 0);
-	for (const h of hubIndex.values()) { parent[h] = root; depth[h] = 1; }
+	for (const h of hubIndex.values()) parent[h] = root;
 	const byGroup = new Map<string | null, number[]>();
 	for (let i = 0; i < nodes.length; i++) if (kind[i] === NODE_IDEA) byGroup.set(group[i]!, [...(byGroup.get(group[i]!) ?? []), i]);
 	// Owner, 2026-11-18: no long edges, keep the round shape. Every idea hangs straight off its
@@ -324,9 +324,8 @@ export function buildKnowledgeTree(nodes: readonly { id: string; cluster: string
 	for (const [g, members] of byGroup) {
 		const top = g === null ? root : hubIndex.get(g)!;
 		if (explicit) {
-			// Study: the tree is given (subject hub → topic → idea).
+			// Study: the tree is given (subject hub → topic → subtopic → idea), subtopics may add a level.
 			for (const i of members) { const p = nodes[i]!.parent !== undefined ? index.get(nodes[i]!.parent!) : undefined; parent[i] = p !== undefined && p !== i ? p : top; }
-			for (const i of members) depth[i] = parent[i] === top ? depth[top]! + 1 : depth[top]! + 2;
 			continue;
 		}
 		const inTopic = (i: number) => [...adj[i]!].filter((j) => kind[j] === NODE_IDEA && group[j] === g);
@@ -338,7 +337,13 @@ export function buildKnowledgeTree(nodes: readonly { id: string; cluster: string
 			if (host >= 0 && (twigCount.get(host) ?? 0) < MAX_TWIGS) { parent[i] = host; twigCount.set(host, (twigCount.get(host) ?? 0) + 1); }
 			else parent[i] = top;
 		}
-		for (const i of members) depth[i] = parent[i] === top ? depth[top]! + 1 : depth[top]! + 2;
+	}
+	// 02-T161: depth is the length of the parent chain, so a subtopic's idea gets a fourth shell instead
+	// of inheriting the flat topic radius. Cycle-safe: a repeated node stops the walk.
+	for (let i = 0; i < ids.length; i++) {
+		let d = 0, p = parent[i]!, seen = new Set<number>([i]);
+		while (p >= 0 && !seen.has(p)) { seen.add(p); d++; p = parent[p]!; }
+		depth[i] = d;
 	}
 	const cross: Array<[number, number]> = [];
 	for (let a = 0; a < nodes.length; a++) for (const b of adj[a]!) if (a < b && parent[a] !== b && parent[b] !== a) cross.push([a, b]);
@@ -555,6 +560,8 @@ export class Layout3D {
 		if (!this.centred) { this.computeClusterTargets(children, root); return; }
 		const L = LAYOUT_LINK_DISTANCE * this.tune.edgeLength, sp = this.tune.spacing;
 		const R1 = L * 2.4 * this.tune.centreDistance, R2 = R1 + L * 1.8 * this.tune.topicDistance, R3 = R2 + L * 1.4 * this.tune.ideaDistance;
+		// 02-T161: the fourth shell sits between topics and ideas, so a subtopic hugs its parent topic.
+		const R2b = R2 + (R3 - R2) * 0.45;
 		const setTarget = (i: number, d: readonly number[], r: number) => { this.target[i * 3] = d[0]! * r; this.target[i * 3 + 1] = d[1]! * r; this.target[i * 3 + 2] = d[2]! * r; };
 		const norm = (v: readonly number[]): [number, number, number] => { const l = Math.hypot(v[0]!, v[1]!, v[2]!) || 1; return [v[0]! / l, v[1]! / l, v[2]! / l]; };
 		const tops = children[root]!;
@@ -568,15 +575,31 @@ export class Layout3D {
 			const tdirs = coneDirections(dirs[k]!, kids.length === 1 ? 0 : wT, kids.length);
 			kids.forEach((t, j) => {
 				setTarget(t, tdirs[j]!, R2);
-				const ideas = children[t]!;
-				if (!ideas.length) return;
+				const below = children[t]!;
+				if (!below.length) return;
 				const roomT = kids.length > 1 ? Math.max(0.08, (wT * 1.6) / Math.sqrt(kids.length)) : room[k]! * 0.8;
-				const wI = Math.min(roomT, (0.07 + 0.045 * ideas.length) * sp);
-				const idirs = coneDirections(tdirs[j]!, ideas.length === 1 ? 0 : wI, ideas.length);
-				ideas.forEach((idea, m) => setTarget(idea, idirs[m]!, R3));
+				// In Study's explicit tree an idea is a leaf and a subtopic has its own children.
+				const subs = below.filter((i) => children[i]!.length > 0);
+				const ideas = below.filter((i) => children[i]!.length === 0);
+				if (ideas.length) {
+					const wI = Math.min(roomT, (0.07 + 0.045 * ideas.length) * sp * (subs.length ? 0.5 : 1));
+					const idirs = coneDirections(tdirs[j]!, ideas.length === 1 ? 0 : wI, ideas.length);
+					ideas.forEach((idea, m) => setTarget(idea, idirs[m]!, R3));
+				}
+				if (subs.length) {
+					const wS = Math.min(0.08 * sp, roomT * 0.3);
+					const sdirs = coneDirections(tdirs[j]!, subs.length === 1 ? 0 : wS, subs.length);
+					subs.forEach((s, m) => {
+						setTarget(s, sdirs[m]!, R2b);
+						const sIdeas = children[s]!;
+						if (!sIdeas.length) return;
+						const wSI = Math.min(0.06 * sp, wS * 0.8);
+						coneDirections(sdirs[m]!, sIdeas.length === 1 ? 0 : wSI, sIdeas.length).forEach((d, q) => setTarget(sIdeas[q]!, d, R3));
+					});
+				}
 			});
 		});
-		this.radius = R3 + L;
+		this.radius = Math.max(R3, R2b) + L;
 	}
 
 
@@ -604,12 +627,28 @@ export class Layout3D {
 			kids.forEach((t, j) => {
 				const tp = [c[0] + tdirs[j]![0] * rT, c[1] + tdirs[j]![1] * rT, c[2] + tdirs[j]![2] * rT];
 				set(t, tp);
-				const ideas = children[t]!;
-				const w = Math.min(0.9, (0.12 + 0.07 * ideas.length) * sp);
-				coneDirections(tdirs[j]!, ideas.length === 1 ? 0 : w, ideas.length).forEach((d, m) => set(ideas[m]!, [tp[0]! + d[0] * rI, tp[1]! + d[1] * rI, tp[2]! + d[2] * rI]));
+				const below = children[t]!;
+				// 02-T161: subtopics sit inside the topic's own neighbourhood, their ideas a little closer in.
+				const subs = below.filter((i) => children[i]!.length > 0);
+				const ideas = below.filter((i) => children[i]!.length === 0);
+				if (ideas.length) {
+					const w = Math.min(0.9, (0.12 + 0.07 * ideas.length) * sp * (subs.length ? 0.5 : 1));
+					coneDirections(tdirs[j]!, ideas.length === 1 ? 0 : w, ideas.length).forEach((d, m) => set(ideas[m]!, [tp[0]! + d[0] * rI, tp[1]! + d[1] * rI, tp[2]! + d[2] * rI]));
+				}
+				if (!subs.length) return;
+				const rT2 = rT * 0.6, rI2 = rI * 0.85;
+				const wS = Math.min(0.22 * sp, 0.12 + 0.02 * subs.length);
+				coneDirections(tdirs[j]!, subs.length === 1 ? 0 : wS, subs.length).forEach((d, m) => {
+					const sp2 = [tp[0]! + d[0] * rT2, tp[1]! + d[1] * rT2, tp[2]! + d[2] * rT2];
+					set(subs[m]!, sp2);
+					const sIdeas = children[subs[m]!]!;
+					if (!sIdeas.length) return;
+					const wSI = Math.min(0.16 * sp, wS * 0.7);
+					coneDirections(d, sIdeas.length === 1 ? 0 : wSI, sIdeas.length).forEach((sd, q) => set(sIdeas[q]!, [sp2[0]! + sd[0] * rI2, sp2[1]! + sd[1] * rI2, sp2[2]! + sd[2] * rI2]));
+				});
 			});
 		});
-		this.radius = D + clusterR + L;
+		this.radius = D + clusterR + L + rT * 0.6;
 	}
 
 	/** True when this idea's tree parent is another idea (it is a twig). */
@@ -1008,7 +1047,8 @@ export function focusGroup(o: {
 	};
 	if (o.study) {
 		if (kind[o.focus] === NODE_HUB) descendants(o.focus, true);
-		else if (o.topicIds.has(ids[o.focus]!)) descendants(o.focus, false);
+		// 02-T161: framing a topic includes its subtopics and their ideas (the whole branch).
+		else if (o.topicIds.has(ids[o.focus]!)) descendants(o.focus, true);
 		else for (const j of o.adjacency[o.focus] ?? []) if (kind[j] !== NODE_JUNCTION) out.add(j);
 	} else {
 		const p = parent[o.focus] ?? -1;

@@ -73,7 +73,7 @@ export function createStudyStore(root: string, announce: () => void = () => {}, 
 			const raw = readJson<Partial<Library> | null>(libraryFile, null);
 			if (!raw) return emptyLibrary();
 			if (raw.version !== 1) throw new Error("This Study library was written by a newer version of the app.");
-			const library: Library = { version: 1, subjects: raw.subjects ?? [], topics: raw.topics ?? [], materials: raw.materials ?? [], ...(raw.suggestions?.length ? { suggestions: raw.suggestions } : {}), ...(raw.deadlines?.length ? { deadlines: raw.deadlines } : {}) };
+			const library: Library = { version: 1, subjects: raw.subjects ?? [], topics: raw.topics ?? [], materials: raw.materials ?? [], ...(raw.suggestions?.length ? { suggestions: raw.suggestions } : {}), ...(raw.deadlines?.length ? { deadlines: raw.deadlines } : {}), ...(raw.ideaRedirects && Object.keys(raw.ideaRedirects).length ? { ideaRedirects: raw.ideaRedirects } : {}) };
 			// 01-T160: old topics have no parentId; normalise on read. No version bump, no write here.
 			return migrateTopicParents(library);
 		},

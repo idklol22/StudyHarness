@@ -52,6 +52,8 @@ export interface Topic {
 	contextUpdatedAt?: string;
 	/** The key ideas this topic covers, each linked to the files (pages) and chats about it (see ideas.ts). */
 	ideas?: Idea[];
+	/** 02-T161: the idea id this topic was promoted from (its files/notes/cards came along). */
+	promotedFrom?: string;
 }
 
 /** A key idea of a topic or subject, linked to where it is covered. */
@@ -68,6 +70,8 @@ export interface SuggestedTopic {
 	name: string;
 	/** An existing topic this matches (accepting adds to it instead of creating one). */
 	topicId?: string;
+	/** 02-T161: create this topic under here (validated: same subject, at most two levels deep). */
+	parentTopicId?: string;
 	pages: { from: number; to: number };
 	summary: string;
 	ideas: Array<{ name: string; summary: string; pages?: string }>;
@@ -131,6 +135,8 @@ export interface Library {
 	suggestions?: Suggestion[];
 	/** Deadlines of subjects (and, optionally, their topics). */
 	deadlines?: Deadline[];
+	/** 02-T161: a promoted idea id → its new topic id, so old links keep working. */
+	ideaRedirects?: Record<string, string>;
 }
 
 export const emptyLibrary = (): Library => ({ version: 1, subjects: [], topics: [], materials: [] });
