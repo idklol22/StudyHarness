@@ -44,7 +44,7 @@ export function RainWidget({ date }: { date: string }) {
 	const gust = useRef(0);
 	/** The painter reads live data without re-subscribing the shared hook. */
 	const state = useRef<{ days: Day[]; ready: boolean }>({ days: [], ready: false });
-	const visible = useRef(false);
+	const visible = useRef(typeof IntersectionObserver === "undefined");
 	/** The five-minute refresh has no AbortController; keep a generation so a
 	 *  response for a previously selected day cannot overwrite current data. */
 	const dateRef = useRef(date);

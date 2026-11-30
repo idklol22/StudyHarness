@@ -46,6 +46,8 @@ export function makeGrovePainter(g: CanvasRenderingContext2D, ink: Rgb, bg: Rgb,
 	let clumps: Array<{ x: number; y: number; tone: number; ramp: readonly Col[]; spr: HTMLCanvasElement; amp: number; ph: number; tipColour: string; tips: Array<{ x: number; y: number; ph: number }> }> = [];
 	let grass: Array<{ x: number; h: number; ph: number; colour: string; flower: string }> = [];
 	let flying: Array<{ x: number; y: number; vx: number; vy: number; ph: number; colour: string }> = [];
+	/** Previous frame's clock; a clamped delta drives the blown leaves. */
+	let lastMs = 0;
 
 	/** A clump of small pointed leaves; tone 0 is shadowed, 2 catches moonlight. */
 	function clump(rnd: () => number, S: number, tone: number, ramp: readonly Col[]): HTMLCanvasElement {
@@ -158,7 +160,11 @@ export function makeGrovePainter(g: CanvasRenderingContext2D, ink: Rgb, bg: Rgb,
 		frame(tMs) {
 			if (!back) build(W, H);
 			if (!back) return;
-			const wind = gust(tMs), time = tMs / 1000, dt = 0;
+			const wind = gust(tMs), time = tMs / 1000;
+			// A real frame delta: with dt pinned to zero the spawn condition
+			// (dt > 0) never held and the flying-leaf loop was dead code.
+			const dt = lastMs ? Math.min(0.05, Math.max(0, (tMs - lastMs) / 1000)) : 0;
+			lastMs = tMs;
 			g.drawImage(back, 0, 0);
 			for (const c of clumps) {
 				const pass = wind * (0.75 + 0.25 * Math.sin(time * 1.7 - c.x * 0.025));

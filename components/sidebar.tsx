@@ -191,13 +191,15 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	}, []);
 
 	const toggle = useCallback(() => {
-		// Opening while narrow (auto-closed, or the user's own closed-at-
-		// narrow): ask the shell to widen to the threshold — the resize
-		// listener flips `narrow` and the sidebar appears. The preference
-		// persists like any other open, so a restart at a narrow width
-		// still auto-restores when widened.
-		if (narrow && !open) {
-			localStorage.setItem(STORAGE_KEY, "0");
+		// At a narrow width the drawer is auto-closed (rendered = pref &&
+		// !narrow) NO MATTER what the stored preference says. A click means
+		// "show the chats": preserve/restore the open preference and ask the
+		// shell to widen — the resize listener then flips `narrow` and the
+		// drawer appears. Using the raw preference here inverted the first
+		// click when it was already "1" and destroyed the preference, so a
+		// later widen never restored the sidebar.
+		if (narrow) {
+			localStorage.setItem(STORAGE_KEY, "1");
 			setOpen(true);
 			window.lh?.expandWindow();
 			return;
@@ -206,7 +208,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 			localStorage.setItem(STORAGE_KEY, v ? "0" : "1");
 			return !v;
 		});
-	}, [narrow, open]);
+	}, [narrow]);
 
 	// ⌘B: the global shortcut dispatches kbdEventForAction("toggle-sidebar")
 	// and the context answers on exactly that name — the shared spelling
@@ -557,9 +559,17 @@ function SessionsSidebar() {
 		refreshInFlightRef.current = true;
 		try {
 			const res = await fetch("/api/chats", { cache: "no-store" });
-			const d = (await res.json()) as { chats: ChatListItem[] };
+			if (!res.ok) return;
+			const d = (await res.json()) as { chats?: unknown };
+			// A JSON error envelope would otherwise land as `undefined` and
+			// crash the shell on the next render's `chats.flatMap(...)`. Keep
+			// the last good device snapshot on any malformed payload.
+			if (!Array.isArray(d.chats)) return;
+			const chats = d.chats.filter((c): c is ChatListItem =>
+				!!c && typeof c === "object" && typeof (c as ChatListItem).id === "string" && typeof (c as ChatListItem).title === "string"
+				&& typeof (c as ChatListItem).updatedAt === "string" && Number.isFinite(Date.parse((c as ChatListItem).updatedAt)));
 			chatsLoaded.current = true;
-			setChats(d.chats);
+			setChats(chats);
 		} catch {
 			// a transient failure keeps the device snapshot on screen
 		} finally {
@@ -871,6 +881,9 @@ function SessionsSidebar() {
 							// key so the window Esc chain (dictation / abort)
 							// doesn't also fire.
 							onKeyDown={(e) => {
+								// A confirming Enter (or an arrow) belongs to the
+								// IME, not to the session walk.
+								if (e.nativeEvent?.isComposing) return;
 								if (e.key === "Escape") {
 									if (!interactions.isElementEligible(e.currentTarget)) return;
 									interactions.claimEscape(e);
