@@ -84,8 +84,8 @@ function comparable(value: string): string {
 }
 
 /** Kind inferred from the file name; notes are `.md`, slides are presentation files. */
-function kindOf(fileName: string): ResolvedWikiLink["kind"] {
-	const lower = fileName.toLowerCase();
+function kindOf(fileName: unknown): ResolvedWikiLink["kind"] {
+	const lower = typeof fileName === "string" ? fileName.toLowerCase() : "";
 	if (lower.endsWith(".pdf")) return "pdf";
 	if (/\.(ppt|pptx|odp)$/.test(lower)) return "slides";
 	if (lower.endsWith(".md")) return "note";
@@ -131,7 +131,8 @@ export function resolveWikiLink(
 	const matches = resolveWikiLinks(raw, candidates);
 	if (!matches.length) return null;
 	const clean = raw.trim().replace(/\.md$/i, "");
-	const exactFile = candidates.find((candidate) => candidate && candidate.fileName.replace(/\.md$/i, "") === clean);
+	const exactFile = candidates.find((candidate) =>
+		candidate && typeof candidate.fileName === "string" && candidate.fileName.replace(/\.md$/i, "") === clean);
 	if (exactFile) {
 		const found = matches.find((match) => match.materialId === exactFile.id);
 		if (found) return found;

@@ -82,6 +82,10 @@ export function resolveWorkspaceShortcut(
 		quarter?: "tl" | "tr" | "bl" | "br" | null;
 		/** True when the focused tile's column holds more than one stacked window. */
 		stacked?: boolean;
+		/** The focused window's tab strip, for Alt+[ / Alt+] tab cycling. */
+		groupId?: string;
+		tabIds?: readonly string[];
+		activeTabId?: string;
 	},
 ): StudySpaceAction | null {
 	const def = WORKSPACE_SHORTCUTS.find((entry) => entry.binding === binding);
@@ -93,8 +97,19 @@ export function resolveWorkspaceShortcut(
 			return id && facts.nearestId && facts.nearestId !== id ? { type: "joinTab", id, ontoId: facts.nearestId } : null;
 		case "split":
 			return id ? { type: "splitOut", id } : null;
-		case "prev-tab": return id ? { type: "moveFocus", direction: -1 } : null;
-		case "next-tab": return id ? { type: "moveFocus", direction: 1 } : null;
+		case "prev-tab":
+		case "next-tab": {
+			// These chords cycle TABS INSIDE the focused window. `moveFocus`
+			// only rewrote focusedTileId and left the rendered activeTabId
+			// untouched — the keyboard and the gallery card disagreed.
+			if (!id || !facts.groupId || !facts.tabIds || facts.tabIds.length < 2) return null;
+			const tabs = facts.tabIds;
+			const active = facts.activeTabId && tabs.includes(facts.activeTabId) ? facts.activeTabId : id;
+			const at = tabs.indexOf(active);
+			const step = def.intent === "next-tab" ? 1 : -1;
+			const tabId = tabs[(at + step + tabs.length) % tabs.length]!;
+			return tabId === active ? null : { type: "setActiveTab", groupId: facts.groupId, tabId };
+		}
 		case "move": {
 			if (!id) return null;
 			// A real quarter is tiled into the layout: arrows move it between

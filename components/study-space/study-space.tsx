@@ -11,6 +11,8 @@ import {
 	actionForBinding,
 	ASK_ABOUT_EVENT,
 	blocksToMarkdown,
+	canonicalShortcutActive,
+	loadShortcutOverrides,
 	FOLLOW_UP_MAX_DEPTH,
 	followUpDepth,
 	followUpOpenAction,
@@ -46,6 +48,7 @@ import {
 	writeWorkflowState,
 	zoomStepFromPinch,
 	columnTileIds,
+	groupForTile,
 	rowForTile,
 	contextMoveAction,
 	resizePaneActionForEvent,
@@ -169,10 +172,17 @@ function handlePaneScaleKeyDown(
 }
 
 /** FIX SHORTCUTS — try the one canonical map before any legacy/gallery path. */
-function resolveCanonicalShortcut(event: KeyboardEvent, grid: StudySpaceState): StudySpaceAction | null {
+function resolveCanonicalShortcut(
+	event: KeyboardEvent,
+	grid: StudySpaceState,
+	overrides = loadShortcutOverrides(),
+): StudySpaceAction | null {
 	const binding = eventBinding(event);
+	// A rebound gallery card owns its new chord; its old chord is released.
+	if (!canonicalShortcutActive(binding, overrides)) return null;
 	const focusedId = grid.focusedTileId;
 	const merge = mergeNearestAction(grid);
+	const home = focusedId ? groupForTile(grid, focusedId) : undefined;
 	return resolveWorkspaceShortcut(binding, {
 		scale: grid.pane?.tileId === focusedId ? grid.pane.scale : "tabbed",
 		focused: Boolean(focusedId),
@@ -183,6 +193,9 @@ function resolveCanonicalShortcut(event: KeyboardEvent, grid: StudySpaceState): 
 		quarter: focusedId && grid.quarter?.tileId === focusedId ? grid.quarter.quadrant : null,
 		stacked: Boolean(focusedId && grid.columns.some((column) =>
 			column.groups.length > 1 && columnTileIds(column).includes(focusedId))),
+		groupId: home?.group.id,
+		tabIds: home?.group.tabIds,
+		activeTabId: home?.group.activeTabId,
 	});
 }
 
@@ -221,7 +234,7 @@ export function handleWorkflowKeyDown(
 	// Fullscreen exit is checked BEFORE the typing guard: inside a fullscreen
 	// note/chat the focus is a textarea/contenteditable, which used to swallow
 	// Escape. Other typing layers stay owned by their own handlers.
-	if (event.key === "Escape") {
+	if (event.key === "Escape" && !options?.galleryOpen) {
 		const inFullscreen = activeWorkflow(current).grid.fullscreenTileId;
 		if (inFullscreen) {
 			event.preventDefault();
