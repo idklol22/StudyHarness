@@ -10,6 +10,8 @@ use std::cell::Cell;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+mod study;
+
 slint::include_modules!();
 
 fn main() -> Result<(), slint::PlatformError> {
@@ -23,6 +25,7 @@ fn main() -> Result<(), slint::PlatformError> {
     if let Some(ref snapshot) = snapshot {
         apply_snapshot(&app, snapshot);
     }
+    study::wire(&app);
     app.invoke_focus_rail();
 
     // Background refresh on a Tokio runtime thread; the UI thread never blocks.
@@ -49,6 +52,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     return;
                 }
             };
+            study::install_client(client.clone(), tokio::runtime::Handle::current());
             let mut snapshot = initial;
             for path in SNAPSHOT_PATHS {
                 match client.get_json::<Value>(path).await {
@@ -125,6 +129,7 @@ fn apply_snapshot(app: &App, snapshot: &Snapshot) {
     app.set_subjects_detail(detail(snapshot, "/api/subjects").into());
     app.set_workspace_detail(detail(snapshot, "/api/workspace").into());
     app.set_settings_detail(detail(snapshot, "/api/settings").into());
+    study::apply_snapshot(app, snapshot);
     app.set_snapshot_status(
         if snapshot.saved_at.is_empty() {
             String::new()
@@ -221,6 +226,11 @@ mod tests {
         snapshot.set("/api/today", json!({"status": "4 tasks due today"}));
         snapshot.set("/api/subjects", json!({"status": "12 subjects"}));
         snapshot.set("/api/workspace", json!({"status": "3 columns ready"}));
+        snapshot.set("/api/study/library", json!({"version": 1, "subjects": [], "topics": [], "materials": []}));
+        snapshot.set("/api/study/links", json!({"version": 1, "links": []}));
+        snapshot.set("/api/note-attachments", json!({"version": 1, "attachments": []}));
+        snapshot.set("/api/study/pages/mat_md_guide/1?format=text", json!({"version": 1, "text": "# Guide"}));
+        snapshot.set("/api/study/pages/mat_md_guide/2?format=text", json!({"version": 1, "text": "More"}));
         for path in SNAPSHOT_PATHS {
             assert!(snapshot.get(path).is_some(), "no cached response for {path}");
         }

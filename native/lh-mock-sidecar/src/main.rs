@@ -7,6 +7,8 @@
 //! `LH_MOCK_EXIT_AFTER=N` exits after N requests so client restart can be
 //! exercised.
 
+mod fixtures;
+
 use base64::Engine;
 use lh_core::protocol::{Request, Response};
 use serde_json::{json, Value};
@@ -22,6 +24,8 @@ fn main() {
         .ok()
         .and_then(|value| value.parse::<usize>().ok());
     let mut handled = 0usize;
+    // T173: suggestion actions mutate the in-memory fixture for this process.
+    let mut study_library = fixtures::library();
 
     let stdin = io::stdin();
     let stdout = io::stdout();
@@ -45,7 +49,7 @@ fn main() {
                 continue;
             }
         };
-        if write_response(&mut out, &request).is_err() {
+        if write_response(&mut out, &request, &mut study_library).is_err() {
             break; // parent closed the pipe
         }
         handled += 1;
@@ -55,18 +59,38 @@ fn main() {
     }
 }
 
-fn write_response(out: &mut impl Write, request: &Request) -> io::Result<()> {
-    let body = match request.path.as_str() {
-        "/api/health" => Some(json!({"status": "ok", "version": 1})),
-        "/api/settings" => Some(json!({
+fn write_response(out: &mut impl Write, request: &Request, study_library: &mut Value) -> io::Result<()> {
+    let body = match (request.method.as_str(), request.path.as_str()) {
+        ("GET", "/api/health") => Some(json!({"status": "ok", "version": 1})),
+        ("GET", "/api/settings") => Some(json!({
             "version": 1,
             "appearance": {"theme": "default", "style": "minimal", "reducedMotion": false}
         })),
         // Keep the captions honest: `status` is what the shell shows.
-        "/api/today" => Some(json!({"status": "4 tasks due today", "version": 1, "tasks": []})),
-        "/api/subjects" => Some(json!({"status": "12 subjects", "version": 1, "subjects": []})),
-        "/api/workspace" => Some(json!({"status": "3 columns ready", "version": 1, "columns": []})),
-        "/api/echo" => return write_stream(out, request),
+        ("GET", "/api/today") => Some(json!({"status": "4 tasks due today", "version": 1, "tasks": []})),
+        ("GET", "/api/subjects") => Some(json!({"status": "12 subjects", "version": 1, "subjects": []})),
+        ("GET", "/api/workspace") => Some(json!({"status": "3 columns ready", "version": 1, "columns": []})),
+        // T173: subjects list, subject page, links and note attachments.
+        ("GET", "/api/study/library") => Some(study_library.clone()),
+        ("GET", "/api/study/links") => Some(fixtures::links()),
+        ("GET", "/api/note-attachments") => Some(fixtures::attachments()),
+        ("POST", "/api/study/library") => {
+            let answer = fixtures::apply_library_action(study_library, &request.body);
+            if answer.get("error").is_none() {
+                if let Some(library) = answer.get("library") {
+                    *study_library = library.clone();
+                }
+            }
+            Some(answer)
+        }
+        ("GET", path) if path.starts_with("/api/study/pages/") => {
+            let rest = path.trim_start_matches("/api/study/pages/");
+            let mut parts = rest.split('/');
+            let material = parts.next().unwrap_or_default();
+            let page = parts.next().and_then(|raw| raw.split('?').next()).and_then(|raw| raw.parse().ok()).unwrap_or(0);
+            fixtures::note_page(material, page)
+        }
+        ("POST", "/api/echo") => return write_stream(out, request),
         _ => None,
     };
     match body {

@@ -1,0 +1,615 @@
+// T173 — Subjects list, subject page and Markdown reader.
+// Everything here is self-contained: app.slint only imports StudyPage and
+// re-exports the state/action globals for the Rust side. All colours and
+// motion come from the single ThemeTokens global (Glass/Minimal, light/dark).
+
+import { ThemeTokens } from "theme.slint";
+
+export struct SubjectTile {
+    id: string,
+    name: string,
+    meta: string,
+    topics: string,
+    dot: color,
+}
+
+export struct TopicRowUi {
+    id: string,
+    name: string,
+    depth: int,
+    kind: string,
+    reason: string,
+    link: string,
+    promoted: string,
+    expanded: bool,
+    has-children: bool,
+}
+
+export struct FileRowUi {
+    id: string,
+    name: string,
+    kind: string,
+    meta: string,
+}
+
+export struct LinkChipUi {
+    label: string,
+}
+
+export struct MdRunUi {
+    kind: string,
+    text: string,
+    level: int,
+    bold: bool,
+    italic: bool,
+    code: bool,
+    link: bool,
+    src: image,
+}
+
+// The host pushes already-sorted, already-filtered models here. No page ever
+// fetches on its own: the lh-core snapshot paints first, refresh is quiet.
+export global StudyState {
+    in-out property <[SubjectTile]> subjects;
+    in-out property <[TopicRowUi]> topic-rows;
+    in-out property <[FileRowUi]> files;
+    in-out property <[LinkChipUi]> link-chips;
+    in-out property <[MdRunUi]> md-runs;
+    in-out property <string> title: "";
+    in-out property <string> subject-meta: "";
+    in-out property <string> file-meta: "";
+    in-out property <string> reader-title: "";
+    in-out property <string> suggestions-label: "";
+    in-out property <string> message: "";
+    in-out property <bool> in-subject: false;
+    in-out property <bool> in-reader: false;
+    in-out property <bool> ghosts-visible: false;
+    in-out property <bool> busy: false;
+    in-out property <length> reader-height: 0px;
+}
+
+export global StudyActions {
+    callback open-subject(string);
+    callback open-file(string);
+    callback back();
+    callback toggle-topic(string);
+    callback accept-suggestion(string);
+    callback dismiss-suggestion(string);
+    callback accept-all();
+    callback dismiss-all();
+    callback toggle-ghosts();
+}
+
+component SmallButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 26px;
+    width: 112px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: ThemeTokens.border;
+    background: ta.has-hover && root.enabled ? ThemeTokens.accent : transparent;
+    opacity: root.enabled ? 1 : 0.5;
+    HorizontalLayout { padding-left: 10px; padding-right: 10px; Text { text: root.label; font-family: ThemeTokens.font-family; font-size: 11px; color: ThemeTokens.muted-foreground; vertical-alignment: center; } }
+    ta := TouchArea {
+        width: 100%; height: 100%;
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Chip inherits Rectangle {
+    in property <string> label;
+    height: 21px;
+    width: 190px;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: ThemeTokens.border;
+    background: ThemeTokens.card;
+    HorizontalLayout { padding-left: 9px; padding-right: 9px; Text { text: root.label; font-family: ThemeTokens.font-family; font-size: 10px; color: ThemeTokens.muted-foreground; vertical-alignment: center; overflow: elide; } }
+}
+
+// ── Subjects list: a 2D grid for now (the 3D graph comes in a later lane) ────
+
+component SubjectCard inherits Rectangle {
+    in property <SubjectTile> tile;
+    height: 108px;
+    width: 262px;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: ThemeTokens.border;
+    background: ta.has-hover ? ThemeTokens.accent : ThemeTokens.card;
+    HorizontalLayout {
+        padding: 16px;
+        spacing: 10px;
+        Rectangle {
+            width: 10px; height: 10px; border-radius: 5px;
+            background: root.tile.dot;
+            vertical-stretch: 0;
+        }
+        VerticalLayout {
+            spacing: 6px;
+            Text {
+                text: root.tile.name;
+                font-family: ThemeTokens.font-family;
+                font-size: 15px;
+                font-weight: 600;
+                color: ThemeTokens.foreground;
+                overflow: elide;
+            }
+            Text {
+                text: root.tile.topics;
+                font-family: ThemeTokens.font-family;
+                font-size: 11px;
+                color: ThemeTokens.muted-foreground;
+                overflow: elide;
+            }
+            Text {
+                text: root.tile.meta;
+                font-family: ThemeTokens.font-family;
+                font-size: 11px;
+                color: ThemeTokens.text-faint;
+                overflow: elide;
+            }
+        }
+    }
+    ta := TouchArea {
+        width: 100%; height: 100%;
+        clicked => { StudyActions.open-subject(root.tile.id); }
+    }
+}
+
+export component SubjectsList inherits Rectangle {
+    in property <bool> active;
+    visible: root.active;
+    background: ThemeTokens.background;
+    VerticalLayout {
+        padding: 24px;
+        spacing: 10px;
+        Text {
+            text: "Subjects";
+            font-family: ThemeTokens.font-family;
+            font-size: 20px;
+            font-weight: 600;
+            color: ThemeTokens.foreground;
+        }
+        Text {
+            text: root.empty-copy();
+            font-family: ThemeTokens.font-family;
+            font-size: 12px;
+            color: ThemeTokens.muted-foreground;
+        }
+        Flickable {
+            content-height: Math.max(root.height - 110px, 24px + Math.ceil(StudyState.subjects.length / 4.0) * 124px);
+            FlexboxLayout {
+                padding: 6px;
+                spacing: 12px;
+                for tile in StudyState.subjects : SubjectCard { tile: tile; }
+            }
+        }
+    }
+
+    function empty-copy() -> string {
+        StudyState.subjects.length == 0 ? "No subjects yet. They appear here as soon as the library has any." : "Click a subject to open its page."
+    }
+}
+
+// ── Subject page: files, topic tree, ghosts and cross-subject links ───────────
+
+component GhostRow inherits Rectangle {
+    in property <TopicRowUi> entry;
+    height: 34px;
+    border-radius: 7px;
+    border-width: 1px;
+    
+    border-color: ThemeTokens.border;
+    background: ta.has-hover ? ThemeTokens.selection : transparent;
+    ta := TouchArea { width: 100%; height: 100%; }
+    HorizontalLayout {
+        padding-left: 10px + root.entry.depth * 18px;
+        padding-right: 8px;
+        spacing: 6px;
+        Text { text: "◌"; font-size: 13px; color: ThemeTokens.warning; vertical-alignment: center; }
+        Text {
+            text: root.entry.name;
+            font-family: ThemeTokens.font-family;
+            font-size: 13px;
+            color: ThemeTokens.muted-foreground;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.entry.link != "" : Chip { label: root.entry.link; }
+        Rectangle { horizontal-stretch: 1; }
+        Rectangle {
+            width: 20px; height: 20px; border-radius: 4px;
+            opacity: ta.has-hover ? 1 : 0.35;
+            background: accept.has-hover ? ThemeTokens.accent : transparent;
+            Text { text: "✓"; font-family: ThemeTokens.font-family; font-size: 13px; color: ThemeTokens.success; }
+            accept := TouchArea {
+                width: 100%; height: 100%;
+                enabled: !StudyState.busy;
+                clicked => { StudyActions.accept-suggestion(root.entry.id); }
+            }
+        }
+        Rectangle {
+            width: 20px; height: 20px; border-radius: 4px;
+            opacity: ta.has-hover ? 1 : 0.35;
+            background: dismiss.has-hover ? ThemeTokens.accent : transparent;
+            Text { text: "✕"; font-family: ThemeTokens.font-family; font-size: 13px; color: ThemeTokens.error; }
+            dismiss := TouchArea {
+                width: 100%; height: 100%;
+                enabled: !StudyState.busy;
+                clicked => { StudyActions.dismiss-suggestion(root.entry.id); }
+            }
+        }
+    }
+}
+
+component TopicLine inherits Rectangle {
+    in property <TopicRowUi> entry;
+    height: 32px;
+    border-radius: 6px;
+    background: ta.has-hover ? ThemeTokens.selection : transparent;
+    ta := TouchArea {
+        width: 100%; height: 100%;
+        clicked => {
+            if (root.entry.has-children) { StudyActions.toggle-topic(root.entry.id); }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 6px + root.entry.depth * 18px;
+        padding-right: 8px;
+        spacing: 6px;
+        Text {
+            text: root.entry.has-children ? (root.entry.expanded ? "⌄" : "›") : "·";
+            font-family: ThemeTokens.font-family;
+            font-size: 14px;
+            color: ThemeTokens.muted-foreground;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.entry.name;
+            font-family: ThemeTokens.font-family;
+            font-size: 13px;
+            color: ThemeTokens.foreground;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.entry.promoted != "" : Chip { label: "promoted from " + root.entry.promoted; }
+        if root.entry.link != "" : Chip { label: root.entry.link; }
+        Rectangle { horizontal-stretch: 1; }
+    }
+}
+
+component TopicTree inherits Rectangle {
+    VerticalLayout {
+        padding-right: 10px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 6px;
+            Text {
+                text: "Topics";
+                font-family: ThemeTokens.font-family;
+                font-size: 11px;
+                font-weight: 600;
+                color: ThemeTokens.muted-foreground;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if StudyState.suggestions-label != "" : SmallButton {
+                label: StudyState.suggestions-label;
+                clicked => { StudyActions.toggle-ghosts(); }
+            }
+            if StudyState.ghosts-visible && StudyState.suggestions-label != "" : SmallButton {
+                label: "Add all";
+                enabled: !StudyState.busy;
+                clicked => { StudyActions.accept-all(); }
+            }
+            if StudyState.ghosts-visible && StudyState.suggestions-label != "" : SmallButton {
+                label: "Dismiss all";
+                enabled: !StudyState.busy;
+                clicked => { StudyActions.dismiss-all(); }
+            }
+        }
+        Flickable {
+            content-height: Math.max(root.height - 34px, 30px + StudyState.topic-rows.length * 34px);
+            VerticalLayout {
+                spacing: 3px;
+                alignment: start;
+                for row in StudyState.topic-rows : Rectangle {
+                    if row.kind == "ghost" : GhostRow { entry: row; }
+                    if row.kind != "ghost" : TopicLine { entry: row; }
+                }
+            }
+        }
+        Text {
+            text: "Links";
+            font-family: ThemeTokens.font-family;
+            font-size: 11px;
+            font-weight: 600;
+            color: ThemeTokens.muted-foreground;
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            for chip in StudyState.link-chips : Chip { label: chip.label; }
+        }
+    }
+}
+
+component FileLine inherits Rectangle {
+    in property <FileRowUi> file;
+    height: 46px;
+    
+    
+    background: ta.has-hover ? ThemeTokens.selection : transparent;
+    ta := TouchArea {
+        width: 100%; height: 100%;
+        clicked => { StudyActions.open-file(root.file.id); }
+    }
+    HorizontalLayout {
+        padding-left: 12px; padding-right: 12px; spacing: 10px;
+        Rectangle {
+            width: 32px; height: 22px; border-radius: 5px;
+            background: ThemeTokens.raised;
+            Text {
+                text: root.file.kind == "markdown" ? "MD" : root.file.kind == "pdf" ? "PDF" : root.file.kind == "audio" ? "▶" : "TXT";
+                font-family: ThemeTokens.font-family;
+                font-size: 10px;
+                color: ThemeTokens.muted-foreground;
+            }
+        }
+        VerticalLayout {
+            spacing: 2px;
+            Text {
+                text: root.file.name;
+                font-family: ThemeTokens.font-family;
+                font-size: 13px;
+                color: ThemeTokens.foreground;
+                overflow: elide;
+            }
+            Text {
+                text: root.file.meta;
+                font-family: ThemeTokens.font-family;
+                font-size: 11px;
+                color: ThemeTokens.text-faint;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+component FilesPanel inherits Rectangle {
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: ThemeTokens.border;
+    background: ThemeTokens.card;
+    VerticalLayout {
+        padding: 14px;
+        spacing: 6px;
+        HorizontalLayout {
+            Text {
+                text: "Files";
+                font-family: ThemeTokens.font-family;
+                font-size: 13px;
+                font-weight: 600;
+                color: ThemeTokens.foreground;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: StudyState.file-meta;
+                font-family: ThemeTokens.font-family;
+                font-size: 11px;
+                color: ThemeTokens.muted-foreground;
+            }
+        }
+        Flickable {
+            content-height: Math.max(root.height - 60px, 10px + StudyState.files.length * 47px);
+            VerticalLayout {
+                alignment: start;
+                for file in StudyState.files : FileLine { file: file; }
+            }
+        }
+    }
+}
+
+export component SubjectPage inherits Rectangle {
+    in property <bool> active;
+    visible: root.active;
+    background: ThemeTokens.background;
+    VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 10px;
+            SmallButton { label: "← Subjects"; clicked => { StudyActions.back(); } }
+            Text {
+                text: StudyState.title;
+                font-family: ThemeTokens.font-family;
+                font-size: 20px;
+                font-weight: 600;
+                color: ThemeTokens.foreground;
+                overflow: elide;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: StudyState.subject-meta;
+                font-family: ThemeTokens.font-family;
+                font-size: 11px;
+                color: ThemeTokens.muted-foreground;
+            }
+        }
+        Text {
+            text: StudyState.message;
+            font-family: ThemeTokens.font-family;
+            font-size: 11px;
+            color: ThemeTokens.warning;
+        }
+        HorizontalLayout {
+            spacing: 14px;
+            Rectangle {
+                width: 360px;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: ThemeTokens.border;
+                background: ThemeTokens.card;
+                TopicTree { }
+            }
+            FilesPanel { }
+        }
+    }
+}
+
+// ── Markdown reader ───────────────────────────────────────────────────────────
+
+component EditButton inherits Rectangle {
+    width: 60px; height: 26px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: ThemeTokens.border;
+    background: ThemeTokens.raised;
+    Text { text: "Edit"; font-family: ThemeTokens.font-family; font-size: 11px; color: ThemeTokens.text-faint; }
+    hover-area := TouchArea { width: 100%; height: 100%; }
+    // Slint has no native tooltip: show one on hover. Editing is a later lane.
+    if hover-area.has-hover : Rectangle {
+        y: 30px; x: -70px;
+        width: 200px; height: 24px;
+        border-radius: 5px;
+        background: ThemeTokens.card;
+        border-width: 1px;
+        border-color: ThemeTokens.border;
+        Text {
+            text: "Editing comes in a later lane";
+            font-family: ThemeTokens.font-family;
+            font-size: 10px;
+            color: ThemeTokens.muted-foreground;
+        }
+    }
+}
+
+export component MarkdownReader inherits Rectangle {
+    in property <bool> active;
+    visible: root.active;
+    background: ThemeTokens.background;
+    VerticalLayout {
+        padding: 20px;
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 10px;
+            SmallButton { label: "← Subject"; clicked => { StudyActions.back(); } }
+            Text {
+                text: StudyState.reader-title;
+                font-family: ThemeTokens.font-family;
+                font-size: 16px;
+                font-weight: 600;
+                color: ThemeTokens.foreground;
+                overflow: elide;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            EditButton { }
+        }
+        Flickable {
+            content-height: Math.max(root.height - 66px, StudyState.reader-height);
+            VerticalLayout {
+                padding: 20px;
+                spacing: 8px;
+                alignment: start;
+                for run in StudyState.md-runs : Rectangle {
+                    VerticalLayout {
+                        if run.kind == "heading" : Text {
+                            text: run.text;
+                            font-family: ThemeTokens.font-family;
+                            font-size: run.level <= 1 ? 22px : run.level == 2 ? 18px : 15px;
+                            font-weight: 600;
+                            color: ThemeTokens.foreground;
+                            wrap: word-wrap;
+                        }
+                        if run.kind == "paragraph" || run.kind == "list" || run.kind == "task-done" || run.kind == "task-open" || run.kind == "quote" : Text {
+                            text: run.text;
+                            font-family: run.code ? "Consolas" : ThemeTokens.font-family;
+                            font-size: 13px;
+                            font-weight: run.bold ? 700 : 400;
+                            font-italic: run.italic;
+                            color: run.link ? ThemeTokens.ring : run.kind == "quote" ? ThemeTokens.muted-foreground : ThemeTokens.foreground;
+                            wrap: word-wrap;
+                        }
+                        if run.kind == "code" : Rectangle {
+                            border-radius: 6px;
+                            background: ThemeTokens.surface-2;
+                            HorizontalLayout {
+                                padding: 10px;
+                                Text {
+                                    text: run.text;
+                                    font-family: "Consolas";
+                                    font-size: 12px;
+                                    color: ThemeTokens.foreground;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                        if run.kind == "table" : Rectangle {
+                            border-radius: 6px;
+                            background: ThemeTokens.surface-2;
+                            HorizontalLayout {
+                                padding: 8px;
+                                Text {
+                                    text: run.text;
+                                    font-family: "Consolas";
+                                    font-size: 12px;
+                                    color: ThemeTokens.foreground;
+                                }
+                            }
+                        }
+                        if run.kind == "image" : Rectangle {
+                            height: 130px;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: ThemeTokens.border;
+                            background: ThemeTokens.card;
+                            HorizontalLayout {
+                                padding: 10px;
+                                spacing: 12px;
+                                Image { source: run.src; width: 100px; }
+                                Text {
+                                    text: run.text;
+                                    font-family: ThemeTokens.font-family;
+                                    font-size: 11px;
+                                    color: ThemeTokens.muted-foreground;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                        if run.kind == "audio" : Rectangle {
+                            height: 44px;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: ThemeTokens.border;
+                            background: ThemeTokens.card;
+                            HorizontalLayout {
+                                padding-left: 12px; spacing: 10px;
+                                Text { text: "▶"; font-family: ThemeTokens.font-family; font-size: 14px; color: ThemeTokens.success; vertical-alignment: center; }
+                                Text { text: run.text; font-family: ThemeTokens.font-family; font-size: 13px; color: ThemeTokens.foreground; vertical-alignment: center; }
+                                Rectangle { horizontal-stretch: 1; }
+                                Text { text: "Audio"; font-family: ThemeTokens.font-family; font-size: 10px; color: ThemeTokens.text-faint; vertical-alignment: center; }
+                            }
+                        }
+                        if run.kind == "rule" : Rectangle {
+                            height: 1px;
+                            background: ThemeTokens.border;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component StudyPage inherits Rectangle {
+    in property <bool> active;
+    visible: root.active;
+    SubjectsList { active: !StudyState.in-subject && !StudyState.in-reader; }
+    SubjectPage { active: StudyState.in-subject && !StudyState.in-reader; }
+    MarkdownReader { active: StudyState.in-reader; }
+}
+
+
