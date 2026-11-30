@@ -129,7 +129,7 @@ export async function waitForAbsorb(promise: Promise<AbsorbState>, ms: number): 
 	try { return await Promise.race([promise, timeout]); } finally { clearTimeout(timer); }
 }
 
-const STATE_FILE = path.join(PATHS.study, "planner-absorb.json");
+const STATE_FILE = path.join(/* turbopackIgnore: true */ PATHS.study, "planner-absorb.json");
 
 export const absorbStateStore: AbsorbStateStore = {
 	read() {

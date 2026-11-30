@@ -28,7 +28,7 @@ export interface RunningNoteLists {
 
 function notesDir(subjectId: string): string {
 	if (!SUBJECT_ID.test(subjectId)) throw new Error(`Invalid subject id: ${subjectId}`);
-	return path.join(PATHS.study, "notes", subjectId);
+	return path.join(/* turbopackIgnore: true */ PATHS.study, "notes", subjectId);
 }
 
 export function runningNotesFile(subjectId: string): string {
