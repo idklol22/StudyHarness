@@ -48,6 +48,7 @@ const request = (route, headers = {}, method = "GET", body) => new Request(`app:
 
 async function verifyHostBoots() {
 	const bootHome = fs.mkdtempSync(path.join(os.tmpdir(), "lh-smoke-host-"));
+	fs.mkdirSync(path.join(bootHome, "data"), { recursive: true });
 	const child = fork(path.join(ROOT, "electron", "backend", "host.cjs"), [], {
 		env: { ...process.env, LH_DATA_DIR: path.join(bootHome, "data") },
 		stdio: ["ignore", "pipe", "pipe", "ipc"],
