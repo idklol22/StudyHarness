@@ -160,9 +160,15 @@ impl SidecarClient {
         Err(Error::Closed)
     }
 
+    /// `GET path`, keeping the status and raw body (e.g. for checking that a
+    /// real backend route answered 2xx before inspecting its shape).
+    pub async fn get_response(&self, path: &str) -> Result<Response> {
+        self.request("GET", path, Value::Null).await
+    }
+
     /// `GET path` and parse the UTF-8 body as JSON.
     pub async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
-        let response = self.request("GET", path, Value::Null).await?;
+        let response = self.get_response(path).await?;
         Ok(serde_json::from_str(&response.body)?)
     }
 

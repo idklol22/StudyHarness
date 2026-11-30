@@ -59,7 +59,10 @@ files. `write_atomic` writes a sibling `.tmp-<pid>` file, `sync_all`s it, then
 renames it over the target (with a remove-and-rename fallback for Windows
 filesystems that refuse replace). The client refreshes `SNAPSHOT_PATHS` in the
 background and writes the result atomically; a failed endpoint keeps its
-cached value.
+cached value. Cache keys stay stable across backends; `lh_core::model::
+snapshot_route` maps them to real dispatcher routes for the refresh and the
+real-sidecar test: health → `/api/themes`, subjects → `/api/study/library`,
+workspace → `/api/graph` (settings and today use their own routes).
 
 ## Theme and motion
 
@@ -99,9 +102,14 @@ every page stays instantiated in the tree.
   pages disable their focus scopes so Tab cannot reach them.
 * `App` exposes `dark`, `glass`, `reduced-motion`, the four page captions and
   `snapshot-status` to Rust; `apply_snapshot` derives honest captions from
-  cached JSON (strings are used raw, never JSON-quoted). The status line is
-  bottom-anchored (`parent.height - 44px`), so it stays visible at 1440×900
-  and at the 640×600 minimum; `lh-app/tests/layout.rs` guards that geometry.
+  the real dispatcher shapes (Today's date and task count, the settings
+  envelope's source, library subjects, graph nodes, the theme catalog).
+  Settings resolve from `GET /api/settings` with the web's factory defaults,
+  the catalog's theme mode, and the OS reduced-motion preference. The status
+  line is bottom-anchored (`parent.height - 44px`), so it stays visible at
+  1440×900 and at the 640×600 minimum; `lh-app/tests/layout.rs` guards that
+  geometry. A locked data dir is shown in those same window properties (the
+  App is constructed before the lock is acquired), never only on stderr.
 
 ## Sidecar transport (T171)
 

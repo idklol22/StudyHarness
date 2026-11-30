@@ -165,9 +165,16 @@ fs.writeFileSync(configPath, JSON.stringify({
 execFileSync(process.execPath, ["--experimental-sea-config", configPath], { cwd: OUT, stdio: "inherit" });
 fs.copyFileSync(process.execPath, EXE);
 await inject(EXE, "NODE_SEA_BLOB", fs.readFileSync(BLOB), { sentinelFuse: SENTINEL_FUSE });
-fs.rmSync(BLOB, { force: true });
 
+// The bundle, its sourcemap and the SEA config are build inputs, now embedded
+// in the executable. Keep only what ships so the size report is honest.
+for (const intermediate of [BLOB, BUNDLE, `${BUNDLE}.map`, configPath]) {
+	fs.rmSync(intermediate, { force: true });
+}
+
+const mib = (bytes) => `${bytes} bytes (${(bytes / 1024 / 1024).toFixed(2)} MiB)`;
 const exeBytes = fs.statSync(EXE).size;
 const totalBytes = size(OUT);
-console.log(`[build-sidecar] ${EXE}: ${exeBytes} bytes (${(exeBytes / 1024 / 1024).toFixed(2)} MiB)`);
-console.log(`[build-sidecar] executable + runtime assets: ${totalBytes} bytes (${(totalBytes / 1024 / 1024).toFixed(2)} MiB)`);
+console.log(`[build-sidecar] executable: ${mib(exeBytes)}`);
+console.log(`[build-sidecar] runtime assets: ${mib(totalBytes - exeBytes)}`);
+console.log(`[build-sidecar] shipped total: ${mib(totalBytes)}`);

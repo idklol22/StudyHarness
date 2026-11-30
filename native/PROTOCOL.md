@@ -95,7 +95,10 @@ end line:
 
 The first five rows are exactly `lh_core::SNAPSHOT_PATHS`, so an offline run
 refreshes the whole snapshot with no 404s and every page caption has real
-content on the first frame.
+content on the first frame. The real dispatcher has no `/api/health`,
+`/api/subjects` or `/api/workspace` route: `lh_core::model::snapshot_route`
+translates those cache keys to `/api/themes`, `/api/study/library` and
+`/api/graph` for the real sidecar, while the cache keys stay unchanged.
 
 Test hooks via environment variables: `LH_MOCK_DELAY_MS` delays every reply
 (timeout tests), `LH_MOCK_EXIT_AFTER=N` exits after N requests (restart tests).

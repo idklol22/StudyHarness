@@ -2,10 +2,10 @@
 //! it in the background through the sidecar. All UI updates go back to the
 //! Slint event loop with `slint::invoke_from_event_loop`.
 
-use lh_client::launch::{self, DataDirLock};
+use lh_client::launch::{self, DataDirLock, LaunchError};
 use lh_client::SidecarClient;
-use lh_core::model::SNAPSHOT_VERSION;
-use lh_core::{data_dir, Snapshot, SNAPSHOT_PATHS};
+use lh_core::model::{snapshot_route, Look, Mode, SNAPSHOT_PATHS, SNAPSHOT_VERSION};
+use lh_core::{data_dir, Snapshot};
 use serde_json::Value;
 use std::cell::Cell;
 use std::time::{Duration, Instant};
@@ -15,6 +15,13 @@ slint::include_modules!();
 fn main() -> Result<(), slint::PlatformError> {
     let started = Instant::now();
 
+    // The window exists even when startup fails: the "no loading states" rule
+    // (swarm/DECISIONS.md) also forbids a double-clicked .exe that paints
+    // nothing. Construct App before acquiring the lock so the failure path can
+    // put its reason on screen and still enter the event loop.
+    let app = App::new()?;
+    app.window().set_size(slint::LogicalSize::new(1440.0, 900.0));
+
     // Electron and native must never write the same library at once. Acquire
     // the shared lock before reading anything; a clear message is the whole
     // failure path (never a spinner or a blank window).
@@ -23,14 +30,14 @@ fn main() -> Result<(), slint::PlatformError> {
         Ok(lock) => lock,
         Err(error) => {
             eprintln!("lh-app: {error}");
-            return Ok(());
+            let message = lock_message(&error);
+            apply_visible_message(&app, &message);
+            return app.run();
         }
     };
 
     // Synchronous read: the very first frame already shows cached content.
     let snapshot = Snapshot::read_sync(&data_dir);
-    let app = App::new()?;
-    app.window().set_size(slint::LogicalSize::new(1440.0, 900.0));
     if let Some(ref snapshot) = snapshot {
         apply_snapshot(&app, snapshot);
     }
@@ -68,9 +75,12 @@ fn main() -> Result<(), slint::PlatformError> {
             };
             let mut snapshot = initial;
             for path in SNAPSHOT_PATHS {
-                match client.get_json::<Value>(path).await {
+                // Cache keys stay stable; the real dispatcher needs its own
+                // route names (see lh_core::model::snapshot_route).
+                let route = snapshot_route(path).unwrap_or(path);
+                match client.get_json::<Value>(route).await {
                     Ok(value) => snapshot.set(*path, value),
-                    Err(error) => eprintln!("lh-app: refresh {path} failed: {error}"),
+                    Err(error) => eprintln!("lh-app: refresh {path} ({route}) failed: {error}"),
                 }
             }
             snapshot.version = SNAPSHOT_VERSION;
@@ -123,6 +133,28 @@ fn report_startup(started: Instant, exit: bool, label: &str) {
     }
 }
 
+/// Text shown in the window when startup cannot continue. Every page caption
+/// and the status line carry it, so it is visible whichever page is active.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VisibleMessage {
+    status: String,
+    details: [String; 4],
+}
+
+fn lock_message(error: &LaunchError) -> VisibleMessage {
+    let text = format!("LearnHarness cannot start. {error}");
+    VisibleMessage { status: text.clone(), details: [text.clone(), text.clone(), text.clone(), text] }
+}
+
+fn apply_visible_message(app: &App, message: &VisibleMessage) {
+    app.set_snapshot_status(message.status.clone().into());
+    let [today, subjects, workspace, settings] = &message.details;
+    app.set_today_detail(today.clone().into());
+    app.set_subjects_detail(subjects.clone().into());
+    app.set_workspace_detail(workspace.clone().into());
+    app.set_settings_detail(settings.clone().into());
+}
+
 fn apply_snapshot(app: &App, snapshot: &Snapshot) {
     app.set_today_detail(detail(snapshot, "/api/today").into());
     app.set_subjects_detail(detail(snapshot, "/api/subjects").into());
@@ -136,47 +168,198 @@ fn apply_snapshot(app: &App, snapshot: &Snapshot) {
         }
         .into(),
     );
-    apply_settings(app, snapshot.get("/api/settings"));
+    apply_settings(app, snapshot);
 }
 
 /// A short, honest caption from cached JSON — never a spinner or placeholder.
-/// Strings are used as-is; calling `to_string()` on them would add JSON quotes.
+/// Real dispatcher shapes are preferred; older/mocked `status`/`version`/`name`
+/// records still work. Strings are used as-is (no JSON quotes).
 fn detail(snapshot: &Snapshot, path: &str) -> String {
-    let value = match snapshot.get(path) {
-        Some(Value::Object(map)) => map.get("status").or_else(|| map.get("version")).or_else(|| map.get("name")),
-        Some(value) => Some(value),
-        None => None,
+    let Some(value) = snapshot.get(path) else { return String::new() };
+    let caption = match path {
+        "/api/today" => today_caption(value),
+        "/api/settings" => settings_caption(value),
+        "/api/health" => health_caption(value),
+        "/api/subjects" => subjects_caption(value),
+        "/api/workspace" => workspace_caption(value),
+        _ => None,
     };
-    match value {
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Number(number)) => number.to_string(),
-        Some(Value::Bool(flag)) => flag.to_string(),
-        Some(value @ (Value::Array(_) | Value::Object(_))) => value.to_string(),
-        Some(Value::Null) | None => String::new(),
+    caption.or_else(|| legacy_caption(value)).unwrap_or_default()
+}
+
+fn count(n: usize, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
+
+/// `GET /api/today` → `{date, synced, groups:[{tasks:[…]}], month, …}`.
+fn today_caption(value: &Value) -> Option<String> {
+    let map = value.as_object()?;
+    let date = map.get("date")?.as_str()?;
+    let tasks = map
+        .get("groups")
+        .and_then(Value::as_array)
+        .map(|groups| {
+            groups
+                .iter()
+                .filter_map(|group| group.get("tasks").and_then(Value::as_array).map(Vec::len))
+                .sum::<usize>()
+        })
+        .unwrap_or(0);
+    Some(format!("{date} · {}", count(tasks, "task")))
+}
+
+/// `GET /api/settings` → `{settings: <UserSettings|null>}`; the record's
+/// presence is the source, not a guessed "status" field.
+fn settings_caption(value: &Value) -> Option<String> {
+    let record = value.as_object()?.get("settings")?;
+    let source = if record.is_null() { "Factory defaults" } else { "Saved settings" };
+    let theme = record
+        .get("appearance")
+        .and_then(|appearance| appearance.get("theme"))
+        .and_then(Value::as_str);
+    Some(match theme {
+        Some(theme) => format!("{source} · theme {theme}"),
+        None => source.to_string(),
+    })
+}
+
+/// `/api/health` is filled from `GET /api/themes` (see `snapshot_route`).
+fn health_caption(value: &Value) -> Option<String> {
+    let themes = value.as_object()?.get("themes").and_then(Value::as_array)?;
+    Some(format!("Backend ready · {}", count(themes.len(), "theme")))
+}
+
+/// `/api/subjects` is filled from `GET /api/study/library`.
+fn subjects_caption(value: &Value) -> Option<String> {
+    let subjects = value
+        .as_object()?
+        .get("library")?
+        .get("subjects")
+        .and_then(Value::as_array)?;
+    Some(count(subjects.len(), "subject"))
+}
+
+/// `/api/workspace` is filled from `GET /api/graph`.
+fn workspace_caption(value: &Value) -> Option<String> {
+    let nodes = value.as_object()?.get("nodes").and_then(Value::as_array)?;
+    Some(format!("{} ready", count(nodes.len(), "graph node")))
+}
+
+fn legacy_caption(value: &Value) -> Option<String> {
+    let chosen = match value {
+        Value::Object(map) => map
+            .get("status")
+            .or_else(|| map.get("version"))
+            .or_else(|| map.get("name")),
+        other => Some(other),
+    };
+    chosen.and_then(|value| match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        Value::Bool(flag) => Some(flag.to_string()),
+        Value::Array(_) | Value::Object(_) => Some(value.to_string()),
+        Value::Null => None,
+    })
+}
+
+/// The native look is the web's `Look × Mode` choice plus its motion setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SettingsView {
+    look: Look,
+    mode: Mode,
+    reduced_motion: bool,
+}
+
+/// Resolve a real `GET /api/settings` payload into native theme choices.
+/// Absent keys use the web's FACTORY_SETTINGS appearance defaults; the real
+/// dispatcher has no reduced-motion setting, so that one comes from the OS.
+fn settings_view(snapshot: &Snapshot, os_reduced_motion: bool) -> SettingsView {
+    // The light built-ins (core/themes.ts) let the first, cached frame be
+    // right before the theme catalog arrives; the catalog is authoritative.
+    const LIGHT_BUILTINS: &[&str] = &["default-light", "catppuccin-latte", "rose-pine-dawn", "ivory", "pastel"];
+
+    let record = snapshot
+        .get("/api/settings")
+        .and_then(|value| value.get("settings"))
+        .filter(|value| !value.is_null());
+    let appearance = record.and_then(|value| value.get("appearance"));
+    let theme = appearance
+        .and_then(|value| value.get("theme"))
+        .and_then(Value::as_str)
+        .unwrap_or("default");
+    // FACTORY_SETTINGS.appearance.glassPanels = true (glassPanels=false opts out).
+    let glass_panels = appearance
+        .and_then(|value| value.get("glassPanels"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    // A legacy/mock record may carry reducedMotion; the real one never does.
+    let reduced_motion = appearance
+        .and_then(|value| value.get("reducedMotion"))
+        .and_then(Value::as_bool)
+        .unwrap_or(os_reduced_motion);
+
+    SettingsView {
+        look: if glass_panels { Look::Glass } else { Look::Minimal },
+        mode: theme_mode(snapshot, theme, LIGHT_BUILTINS),
+        reduced_motion,
     }
 }
 
-fn apply_settings(app: &App, settings: Option<&Value>) {
-    let Some(settings) = settings else { return };
-    let appearance = settings.get("appearance");
-    let style = appearance.and_then(|value| value.get("style")).and_then(Value::as_str);
-    let theme = appearance.and_then(|value| value.get("theme")).and_then(Value::as_str);
-    let reduced = appearance
-        .and_then(|value| value.get("reducedMotion"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if let Some(style) = style {
-        app.set_glass(style != "minimal");
+fn theme_mode(snapshot: &Snapshot, theme: &str, light_builtins: &[&str]) -> Mode {
+    // `/api/health` caches the theme catalog (`GET /api/themes`); a custom
+    // theme's mode is only knowable from that entry.
+    if let Some(themes) = snapshot
+        .get("/api/health")
+        .and_then(|value| value.get("themes"))
+        .and_then(Value::as_array)
+    {
+        for entry in themes {
+            if entry.get("id").and_then(Value::as_str) == Some(theme) {
+                return if entry.get("mode").and_then(Value::as_str) == Some("light") {
+                    Mode::Light
+                } else {
+                    Mode::Dark
+                };
+            }
+        }
     }
-    if let Some(theme) = theme {
-        app.set_dark(!theme.contains("light"));
+    if light_builtins.contains(&theme) {
+        Mode::Light
+    } else {
+        Mode::Dark
     }
-    app.set_reduced_motion(reduced);
+}
+
+/// Windows maps prefers-reduced-motion to "Show animations in Windows"
+/// (SPI_GETCLIENTAREAANIMATION). No web setting exists for this knob.
+#[cfg(windows)]
+fn os_prefers_reduced_motion() -> bool {
+    const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042;
+    #[link(name = "user32")]
+    extern "system" {
+        fn SystemParametersInfoW(action: u32, param: u32, value: *mut std::ffi::c_void, flags: u32) -> i32;
+    }
+    let mut animations: i32 = 1;
+    let ok = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut animations as *mut i32 as *mut _, 0) };
+    ok != 0 && animations == 0
+}
+
+#[cfg(not(windows))]
+fn os_prefers_reduced_motion() -> bool {
+    false
+}
+
+fn apply_settings(app: &App, snapshot: &Snapshot) {
+    let view = settings_view(snapshot, os_prefers_reduced_motion());
+    app.set_glass(view.look == Look::Glass);
+    app.set_dark(view.mode == Mode::Dark);
+    app.set_reduced_motion(view.reduced_motion);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lh_core::tokens;
     use serde_json::json;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -217,14 +400,19 @@ mod tests {
     }
 
     #[test]
-    fn cold_first_frame_shows_cached_content() {
+    fn cold_first_frame_shows_cached_content_from_real_payloads() {
         let dir = TempDir::new();
         let mut snapshot = Snapshot::default();
-        snapshot.set("/api/health", json!({"status": "ok", "version": 1}));
-        snapshot.set("/api/settings", json!({"appearance": {"style": "minimal", "theme": "default", "reducedMotion": false}}));
-        snapshot.set("/api/today", json!({"status": "4 tasks due today"}));
-        snapshot.set("/api/subjects", json!({"status": "12 subjects"}));
-        snapshot.set("/api/workspace", json!({"status": "3 columns ready"}));
+        // Exactly the shapes the dispatcher returns (after snapshot_route).
+        snapshot.set("/api/health", json!({"themes": [{"id": "default", "mode": "dark"}]}));
+        snapshot.set("/api/settings", json!({"settings": {"appearance": {"theme": "default", "glassPanels": true}}}));
+        snapshot.set("/api/today", json!({
+            "date": "2026-11-30", "synced": false,
+            "groups": [{"name": "Study", "tasks": [{"id": "1"}, {"id": "2"}]}, {"name": "Other", "tasks": []}],
+            "month": {"year": 2026, "month": 11, "marks": {}, "counts": {}}
+        }));
+        snapshot.set("/api/subjects", json!({"library": {"version": 1, "subjects": [{"id": "a"}, {"id": "b"}], "topics": [], "materials": []}}));
+        snapshot.set("/api/workspace", json!({"nodes": [{"id": "n"}], "edges": []}));
         for path in SNAPSHOT_PATHS {
             assert!(snapshot.get(path).is_some(), "no cached response for {path}");
         }
@@ -236,12 +424,48 @@ mod tests {
         assert_eq!(cached.version, SNAPSHOT_VERSION);
         assert!(!cached.saved_at.is_empty());
         for (path, caption) in [
-            ("/api/today", "4 tasks due today"),
-            ("/api/subjects", "12 subjects"),
-            ("/api/workspace", "3 columns ready"),
-            ("/api/health", "ok"),
+            ("/api/today", "2026-11-30 · 2 tasks"),
+            ("/api/subjects", "2 subjects"),
+            ("/api/workspace", "1 graph node ready"),
+            ("/api/health", "Backend ready · 1 theme"),
+            ("/api/settings", "Saved settings · theme default"),
         ] {
-            assert_eq!(detail(&cached, path), caption, "empty caption for {path}");
+            assert_eq!(detail(&cached, path), caption, "empty/inaccurate caption for {path}");
         }
+        assert_eq!(settings_view(&cached, false), SettingsView { look: Look::Glass, mode: Mode::Dark, reduced_motion: false });
+    }
+
+    #[test]
+    fn real_settings_payload_maps_to_theme_tokens() {
+        let mut snapshot = Snapshot::default();
+        // Fresh data dir: GET /api/settings returns exactly {"settings":null}.
+        snapshot.set("/api/settings", json!({"settings": null}));
+        snapshot.set("/api/health", json!({"themes": [{"id": "default", "mode": "dark"}, {"id": "ivory", "mode": "light"}]}));
+        let view = settings_view(&snapshot, false);
+        assert_eq!(view, SettingsView { look: Look::Glass, mode: Mode::Dark, reduced_motion: false });
+        assert_eq!(tokens(view.look, view.mode).card.a, 184, "Glass card is translucent");
+        assert_eq!(detail(&snapshot, "/api/settings"), "Factory defaults");
+
+        // Saved record: theme id resolves through the catalog; glassPanels
+        // opts out of Glass; reduced motion follows the OS preference.
+        snapshot.set("/api/settings", json!({"settings": {"appearance": {"theme": "ivory", "glassPanels": false}}}));
+        let view = settings_view(&snapshot, true);
+        assert_eq!(view, SettingsView { look: Look::Minimal, mode: Mode::Light, reduced_motion: true });
+        assert_eq!(tokens(view.look, view.mode).card.hex(), "#f0f0f0");
+    }
+
+    #[test]
+    fn locked_data_dir_failure_produces_visible_text() {
+        let error = LaunchError::Locked { path: PathBuf::from("data/.lh-data.lock"), pid: 4242 };
+        let message = lock_message(&error);
+        for text in std::iter::once(&message.status).chain(message.details.iter()) {
+            assert!(!text.is_empty());
+            assert!(text.contains("locked"), "reason missing from: {text}");
+            assert!(text.contains("close that app"), "remedy missing from: {text}");
+        }
+        // The failure path must apply that text to the window and run the
+        // event loop — a stderr line alone paints nothing.
+        let source = include_str!("main.rs");
+        assert!(source.contains("apply_visible_message(&app, &message);\n            return app.run();"));
     }
 }
