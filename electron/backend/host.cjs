@@ -76,6 +76,8 @@ process.on("exit", () => {
 
 const portOf = (event) => (event && event.ports && event.ports[0]) || null;
 const messageSource = () => (process.parentPort ?? process);
+// utilityProcess has parentPort.postMessage; a plain forked node (the smoke gate) has process.send.
+const post = (message) => { const source = messageSource(); if (source.postMessage) source.postMessage(message); else process.send?.(message); };
 
 async function main() {
 	const { dispatch } = await import(pathToFileURL(bundle).href);
@@ -94,11 +96,11 @@ async function main() {
 			active.delete(message.id);
 		}
 	});
-	messageSource().postMessage?.({ type: "ready" });
+	post({ type: "ready" });
 }
 
 main().catch((error) => {
-	try { messageSource().postMessage?.({ type: "fatal", message: error instanceof Error ? error.message : String(error) }); }
+	try { post({ type: "fatal", message: error instanceof Error ? error.message : String(error) }); }
 	catch { /* nothing left to tell */ }
 	process.exitCode = 1;
 });
