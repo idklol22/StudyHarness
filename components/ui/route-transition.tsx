@@ -9,9 +9,16 @@
  * preventDefault on a plain left click. Modified clicks fall through to the
  * browser (new tab/window still work). The View Transitions helper is a no-op
  * on platforms without the API, so navigation never waits on it.
+ *
+ * The highlight is flushed synchronously BEFORE the transition starts, and
+ * the update handed to `startViewTransition` returns a promise that settles
+ * when the router commits the new pathname. Without both, the browser would
+ * snapshot the old rail and the outgoing page, then pop the new page in
+ * after the cross-fade had already finished.
  */
 import { usePathname, useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { runViewTransition } from "@/lib/view-transition";
 
 /** The always-mounted doors the rail can prefetch at startup. */
@@ -27,8 +34,21 @@ export function useRouteTransition(): RouteTransition {
 	const router = useRouter();
 	const pathname = usePathname();
 	const [pending, setPending] = useState<string | null>(null);
+	/** Resolves the promise the view transition waits on, once per navigation. */
+	const commitResolve = useRef<(() => void) | null>(null);
+	const pendingRef = useRef<string | null>(null);
 
-	useEffect(() => { setPending(null); }, [pathname]);
+	useEffect(() => {
+		pendingRef.current = null;
+		setPending(null);
+		const resolve = commitResolve.current;
+		commitResolve.current = null;
+		resolve?.();
+	}, [pathname]);
+
+	// A superseded or abandoned navigation must never leave a transition
+	// waiting for a pathname that will never arrive.
+	useEffect(() => () => { commitResolve.current?.(); }, []);
 
 	// Warm the static shell of every main route once, at startup. Subsequent
 	// clicks only have to commit a cached tree, never wait on the network.
@@ -39,11 +59,21 @@ export function useRouteTransition(): RouteTransition {
 	}, [router]);
 
 	const navigate = useCallback((href: string): boolean => {
-		if (href === pathname || pending === href) return false;
-		setPending(href);
-		runViewTransition(() => router.push(href));
+		if (href === pathname || pendingRef.current === href) return false;
+		// React batches setState; flushSync paints the destination highlight
+		// in THIS frame so it is part of the browser's "old" snapshot.
+		flushSync(() => setPending(href));
+		pendingRef.current = href;
+		commitResolve.current?.();
+		const committed = new Promise<void>((resolve) => { commitResolve.current = resolve; });
+		runViewTransition(() => {
+			router.push(href);
+			// router.push returns void: without this promise the API takes its
+			// "new" snapshot before Next has committed the destination.
+			return committed;
+		});
 		return true;
-	}, [pathname, pending, router]);
+	}, [pathname, router]);
 
 	return { pending, navigate };
 }
@@ -56,17 +86,29 @@ export function isPlainLeftClick(event: React.MouseEvent<HTMLAnchorElement>): bo
 /**
  * Keep every visited route mounted, hidden and animation-paused. The active
  * tree is rendered immediately from the router; inactive trees are the exact
- * React nodes the router handed us last time they were active, so going back
- * restores scroll position, local state and already-fetched data in the same
- * frame — no refetch, no blank panel, no skeleton.
+ * React nodes the router handed us on their last COMMITTED render, so going
+ * back restores scroll position, local state and already-fetched data in the
+ * same frame — no refetch, no blank panel, no skeleton.
+ *
+ * The cache is written in a layout effect, never during render: an abandoned
+ * concurrent render (StrictMode/concurrent React) must not replace the last
+ * committed tree. The identity guard keeps repeated commits of the same tree
+ * from re-rendering the cache in a loop.
  */
 export function RoutePresence({ children }: { children: ReactNode }) {
 	const pathname = usePathname();
-	const cache = useRef<Map<string, ReactNode>>(new Map());
-	// Store the newest tree during render: a streaming update for the current
-	// route must replace the cached one before the next navigation happens.
-	cache.current.set(pathname, children);
-	const paths = [...cache.current.keys()];
+	const [cache, setCache] = useState<Map<string, ReactNode>>(() => new Map());
+
+	useLayoutEffect(() => {
+		setCache((previous) => {
+			if (previous.has(pathname) && previous.get(pathname) === children) return previous;
+			const next = new Map(previous);
+			next.set(pathname, children);
+			return next;
+		});
+	}, [pathname, children]);
+
+	const paths = [...new Set([...cache.keys(), pathname])];
 	return (
 		<>
 			{paths.map((path) => {
@@ -80,7 +122,7 @@ export function RoutePresence({ children }: { children: ReactNode }) {
 						aria-hidden={!active || undefined}
 						inert={!active || undefined}
 					>
-						{active ? children : cache.current.get(path)}
+						{active ? children : cache.get(path)}
 					</div>
 				);
 			})}

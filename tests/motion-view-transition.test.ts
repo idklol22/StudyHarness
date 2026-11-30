@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import { hasViewTransitions, runViewTransition } from "../lib/view-transition.ts";
 
 interface FakeDocument {
-	startViewTransition?: (callback: () => void) => unknown;
+	startViewTransition?: (callback: () => void | Promise<unknown>) => unknown;
 }
 
 describe("runViewTransition", () => {
@@ -19,15 +19,33 @@ describe("runViewTransition", () => {
 			},
 		};
 		assert.equal(hasViewTransitions(doc), true);
-		runViewTransition(() => calls.push("update"), doc);
+		runViewTransition(() => { calls.push("update"); }, doc);
 		assert.deepEqual(calls, ["start", "update", "settled"]);
+	});
+
+	it("forwards the update's promise so the new snapshot waits for the route commit", () => {
+		let release!: () => void;
+		const pending = new Promise<void>((resolve) => { release = resolve; });
+		let forwarded: unknown;
+		const doc: FakeDocument = {
+			startViewTransition(callback) {
+				forwarded = callback();
+				return { finished: pending };
+			},
+		};
+		runViewTransition(() => pending, doc);
+		assert.equal(forwarded, pending, "the exact promise is handed to the browser");
+		let settled = false;
+		void (forwarded as Promise<void>).then(() => { settled = true; });
+		release();
+		return pending.then(() => assert.equal(settled, true));
 	});
 
 	it("runs the update directly when the API is absent", () => {
 		const calls: string[] = [];
 		const doc: FakeDocument = {};
 		assert.equal(hasViewTransitions(doc), false);
-		runViewTransition(() => calls.push("update"), doc);
+		runViewTransition(() => { calls.push("update"); }, doc);
 		assert.deepEqual(calls, ["update"]);
 	});
 

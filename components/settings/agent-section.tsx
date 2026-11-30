@@ -111,6 +111,33 @@ interface SegmentInfo {
 type PromptView = Record<"teacher" | "prober" | "practice", SegmentInfo[]>;
 type PromptRow = SegmentInfo & { usageHint?: string };
 
+/**
+ * T167 / owner rule: the System prompts group paints from the device on its
+ * first frame. A remembered segment view is the warm case; a cold device
+ * starts with the (real) empty section headings and fills them in quietly
+ * when /api/settings/prompts answers. There is no loading panel to remove.
+ */
+const PROMPTS_CACHE_KEY = "lh:prompt-segments-cache";
+const EMPTY_PROMPTS: PromptView = { teacher: [], prober: [], practice: [] };
+
+function cachedPrompts(): PromptView {
+	try {
+		const raw = globalThis.localStorage?.getItem(PROMPTS_CACHE_KEY);
+		if (!raw) return EMPTY_PROMPTS;
+		const parsed: unknown = JSON.parse(raw);
+		if (parsed && typeof parsed === "object") {
+			const view = parsed as PromptView;
+			if (Array.isArray(view.teacher) && Array.isArray(view.prober) && Array.isArray(view.practice)) return view;
+		}
+	} catch { /* private mode / corrupt snapshot: empty sections */ }
+	return EMPTY_PROMPTS;
+}
+
+function rememberPrompts(view: PromptView): void {
+	try { globalThis.localStorage?.setItem(PROMPTS_CACHE_KEY, JSON.stringify(view)); }
+	catch { /* the in-memory view is still authoritative for this session */ }
+}
+
 /** Compose: one tool toggled, the rest of the section carried verbatim.
  *  Pure — exported for tests. */
 export function composeTool(agent: AgentSettings | undefined, id: string, on: boolean): AgentSettings {
@@ -434,7 +461,7 @@ export function AgentSection({
 	/** Which search engines have a key (/api/keys) — the no-keys-anywhere
 	 *  state grays the row; per-engine marks ride the menu rows. */
 	const [engineKeys, setEngineKeys] = useState<Partial<Record<SearchEngineId, boolean>>>({});
-	const [prompts, setPrompts] = useState<PromptView | null>(null);
+	const [prompts, setPrompts] = useState<PromptView>(cachedPrompts);
 	const [openSegment, setOpenSegment] = useState<string | null>(null);
 	const [segmentDraft, setSegmentDraft] = useState<Record<string, string>>({});
 	const [segmentStatus, setSegmentStatus] = useState<string | null>(null);
@@ -458,11 +485,11 @@ export function AgentSection({
 	 *  here, not in the `agent` prop), so an agent-section write must
 	 *  re-read it or the toggle keeps painting its pre-write state until
 	 *  a remount. Keeps the last-good view on a failed re-read (the
-	 *  initial mount fetch below owns the loading/null state). */
+	 *  initial mount fetch only reconciles what is already painted). */
 	const readPrompts = useCallback(() => {
 		fetch("/api/settings/prompts")
 			.then((r) => r.json())
-			.then((body: PromptView) => setPrompts(body))
+			.then((body: PromptView) => { setPrompts(body); rememberPrompts(body); })
 			.catch(() => {});
 	}, []);
 
@@ -479,8 +506,8 @@ export function AgentSection({
 	useEffect(() => {
 		fetch("/api/settings/prompts")
 			.then((r) => r.json())
-			.then((body: PromptView) => setPrompts(body))
-			.catch(() => setPrompts(null));
+			.then((body: PromptView) => { setPrompts(body); rememberPrompts(body); })
+			.catch(() => { /* keep the cached/empty sections already painted */ });
 		fetch("/api/keys")
 			.then((r) => r.json())
 			.then((body: { keys: { id: string; present: boolean }[] }) => {
@@ -1102,24 +1129,22 @@ export function AgentSection({
 			<UsageGroup />
 
 			<SettingsGroup label="System prompts" testid="group-prompts">
-				{prompts === null ? (
-					<p className="text-xs text-muted-foreground/70">Loading prompt segments…</p>
-				) : (
-					<div className="flex flex-col gap-4">
-						{/* Teacher, Prober, Practice, Shared — shared chunks once,
-						    each agent's own section in prompt-assembly order. */}
-						{sectionedSegments(prompts).map((section) => (
-							<div key={section.id} data-testid={`prompt-section-${section.id}`}>
-								<p className="mb-1 text-xs uppercase tracking-widest text-muted-foreground/70">
-									{section.label}
-								</p>
-								<div className="flex flex-col gap-2">
-									{section.segments.map((info) => segmentRow(info))}
-								</div>
+				<div className="flex flex-col gap-4">
+					{/* Teacher, Prober, Practice, Shared — shared chunks once,
+					    each agent's own section in prompt-assembly order. Cold
+					    devices paint the section headings now; rows fill in
+					    quietly when the cached view/page resolves. */}
+					{sectionedSegments(prompts).map((section) => (
+						<div key={section.id} data-testid={`prompt-section-${section.id}`}>
+							<p className="mb-1 text-xs uppercase tracking-widest text-muted-foreground/70">
+								{section.label}
+							</p>
+							<div className="flex flex-col gap-2">
+								{section.segments.map((info) => segmentRow(info))}
 							</div>
-						))}
-					</div>
-				)}
+						</div>
+					))}
+				</div>
 			</SettingsGroup>
 		</>
 	);

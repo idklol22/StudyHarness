@@ -297,9 +297,13 @@ describe("AgentSection (thin SSR)", () => {
 		assert.ok(tagOf(html, "toggle-tool-visual").includes('aria-checked="true"'), "visual still on");
 	});
 
-	it("prompts show the loading state under SSR (effects never fire)", () => {
+	it("prompts paint their real section headings under SSR (no loading state)", () => {
 		const html = renderToStaticMarkup(<AgentSection agent={undefined} models={undefined} graph={undefined} onSectionChange={() => true} onModelsChange={() => {}} />);
-		assert.ok(html.includes("Loading prompt segments"));
+		assert.ok(html.includes('data-testid="group-prompts"'));
+		assert.ok(html.includes('data-testid="prompt-section-teacher"'));
+		assert.ok(html.includes('data-testid="prompt-section-prober"'));
+		assert.ok(html.includes('data-testid="prompt-section-practice"'));
+		assert.doesNotMatch(html, /Loading prompt segments/);
 	});
 });
 

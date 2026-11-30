@@ -75,6 +75,27 @@ interface ModelsBody {
 	slots?: Record<ModelSlotName, { model: { provider: string; id: string }; thinkingLevel?: ThinkingLevel } | null>;
 }
 
+/** T167 / owner rule: the last catalog seen on this device paints frame one.
+ *  A cold device starts optimistically at the key screen (no provider has a
+ *  key yet) and reconciles quietly when /api/models answers — never an
+ *  indeterminate placeholder panel. */
+const SETUP_CATALOG_CACHE_KEY = "lh:setup-catalog-cache";
+
+function cachedCatalog(): ModelsBody | null {
+	try {
+		const raw = globalThis.localStorage?.getItem(SETUP_CATALOG_CACHE_KEY);
+		if (!raw) return null;
+		const parsed: unknown = JSON.parse(raw);
+		if (parsed && typeof parsed === "object" && Array.isArray((parsed as ModelsBody).providers)) return parsed as ModelsBody;
+	} catch { /* private mode / corrupt snapshot: optimistic key screen */ }
+	return null;
+}
+
+function rememberCatalog(body: ModelsBody): void {
+	try { globalThis.localStorage?.setItem(SETUP_CATALOG_CACHE_KEY, JSON.stringify(body)); }
+	catch { /* the in-memory catalog is still authoritative for this session */ }
+}
+
 /** Pure: which stage the flow opens at — no keyed provider = keys first
  *  (owner's dependency ordering). Exported for tests. */
 export function setupStage(
@@ -260,10 +281,14 @@ export function SetupDialog(props: SetupDialogProps) {
 function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 	const controller = useInteractionLayers();
 	const { catalog, failed, refresh } = useModelCatalog();
+	// A synchronous device read: a cold or revalidating catalog never leaves
+	// the first frame empty, and a newly written snapshot is visible at once.
+	const deviceCatalog = cachedCatalog();
 	const providerStageSeen = useRef(false);
 	const connectionCloseRequested = useRef(false);
-	const [picked, setPicked] = useState(() => prefillFromSlots(catalog?.models ?? [], catalog?.slots));
-	const [levels, setLevels] = useState(() => prefillLevels(catalog));
+	const initialCatalog = catalog ?? deviceCatalog ?? undefined;
+	const [picked, setPicked] = useState(() => prefillFromSlots(initialCatalog?.models ?? [], initialCatalog?.slots));
+	const [levels, setLevels] = useState(() => prefillLevels(initialCatalog));
 	const editedSlots = useRef(new Set<ModelSlotName>());
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string | null>(null);
@@ -303,6 +328,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 
 	useEffect(() => {
 		if (!catalog) return;
+		rememberCatalog(catalog);
 		const pre = prefillFromSlots(catalog.models, catalog.slots);
 		const preLevels = prefillLevels(catalog);
 		// Fresh metadata is always used, but a response cannot reset an
@@ -323,10 +349,14 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 		});
 	}, [catalog]);
 
-	const stage = setupStage(catalog?.providers ?? null);
+	// The device snapshot (or an optimistic empty roster on a cold device)
+	// keeps the first frame real; the shared catalog reconciles in place.
+	const stage = setupStage(catalog?.providers ?? deviceCatalog?.providers ?? []);
 	const closeAfterConnection = stage === "pickers" && providerStageSeen.current && savedSlotsConfigured(catalog?.slots);
 	useEffect(() => {
-		if (stage === "keys") providerStageSeen.current = true;
+		// Only a REAL keyed roster counts as having seen the connection stage;
+		// the optimistic cold frame must not trigger a later auto-close.
+		if (stage === "keys" && catalog?.providers) providerStageSeen.current = true;
 		if (closeAfterConnection && !connectionCloseRequested.current) {
 			connectionCloseRequested.current = true;
 			onClose(); // Connection recovery is not a model-settings save.
@@ -444,7 +474,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 						aria-label="Close setup"
 						data-testid="setup-close"
 						onClick={onClose}
-						className="ml-auto text-muted-foreground transition-colors hover:text-foreground"
+						className="lh-pressable lh-hover-ease ml-auto text-muted-foreground hover:text-foreground"
 					>
 						✕
 					</button>
@@ -456,9 +486,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 						Model catalog could not be loaded. Check the connection and retry. <button type="button" data-testid="setup-retry" className="underline" onClick={refresh}>Retry</button>
 					</p>
 				)}
-				{stage === "loading" ? (
-					!failed && <p data-testid="setup-stage-loading" role="status" className="px-6 py-5 text-xs text-muted-foreground">Loading models…</p>
-				) : stage === "keys" ? (
+				{stage === "keys" ? (
 					<div className="flex flex-col px-6 py-5">{keysBody}</div>
 				) : (
 					<div className="flex flex-col gap-4 overflow-y-auto px-6 py-5" data-testid="setup-stage-pickers">

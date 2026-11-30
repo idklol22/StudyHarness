@@ -467,7 +467,7 @@ export function SettingsDialogBody({
 					type="button"
 					aria-label="Close settings"
 					data-testid="settings-close"
-					className="ml-auto size-7 rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+					className="lh-pressable lh-hover-ease ml-auto size-7 rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
 					onClick={onClose}
 				>
 					<svg

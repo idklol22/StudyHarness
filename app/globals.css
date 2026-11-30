@@ -485,11 +485,9 @@ body {
 	animation: lh-surface-in var(--lh-duration-base) var(--lh-ease-emphasized-out) both;
 }
 
-/* Leaving is quicker than arriving: the dialog never lingers over the page
-   it was covering. The same fast token drives toast and menu exits. */
-.settings-dialog-pop[data-state="closed"] {
-	animation: lh-surface-out var(--lh-duration-fast) var(--lh-ease-standard) both;
-}
+/* No exit animation: SettingsDialog and HostDialog unmount on close, so a
+   `[data-state="closed"]` exit rule would be dead CSS. Toasts are the only
+   surface with a real closing phase (and a fast-token exit below). */
 
 /* T115 — with Style = Minimal the whole dialog surface goes flat: no glass,
    no large shadow, just the card token and a 12px modular corner. The selector
@@ -879,11 +877,6 @@ html[data-theme-glass="1"][data-scene="none"] body {
 	to { opacity: 1; transform: none; }
 }
 
-@keyframes lh-surface-out {
-	from { opacity: 1; transform: none; }
-	to { opacity: 0; transform: scale(0.98); }
-}
-
 /* Toasts slide a few pixels and fade; never a layout property. */
 @keyframes lh-toast-in {
 	from { opacity: 0; transform: translateY(8px); }
@@ -900,9 +893,9 @@ html[data-theme-glass="1"][data-scene="none"] body {
 	animation: lh-surface-in var(--lh-duration-base) var(--lh-ease-emphasized-out) both;
 }
 
-.lh-motion-surface[data-state="closed"] {
-	animation: lh-surface-out var(--lh-duration-fast) var(--lh-ease-standard) both;
-}
+/* Menus and dialogs unmount on close (their callers own the mount gate), so
+   they have no `data-state="closed"` phase and no exit keyframe. Only toasts
+   animate out, at the fast token. */
 
 .lh-motion-toast {
 	animation: lh-toast-in var(--lh-duration-base) var(--lh-ease-emphasized-out) both;
@@ -913,15 +906,32 @@ html[data-theme-glass="1"][data-scene="none"] body {
 }
 
 /* Pressed feedback happens on the very next frame: :active cancels the
-   transition so the scale lands immediately, and release eases back fast. */
-.lh-pressable {
+   transition so the scale lands immediately, and release eases back fast.
+   One recipe covers every button in the shared surfaces — rail items, the
+   Button primitive, dialog close buttons and menu rows — whether the class
+   is applied directly or inherited from a shared surface selector. */
+.lh-pressable,
+[data-lh-menu] button,
+.settings-dialog-pop button,
+.setup-dialog button {
 	transition: transform var(--lh-duration-fast) var(--lh-ease-standard),
 		opacity var(--lh-duration-fast) var(--lh-ease-standard);
 }
 
-.lh-pressable:active {
+.lh-pressable:active,
+[data-lh-menu] button:active,
+.settings-dialog-pop button:active,
+.setup-dialog button:active {
 	transform: scale(0.97);
 	transition-duration: 0ms;
+}
+
+/* Hover/field tints ease in on the SAME fast token. Only colors move here —
+   never box-shadow, so focus rings stay crisp and never animate. */
+.lh-hover-ease {
+	transition: background-color var(--lh-duration-fast) var(--lh-ease-standard),
+		color var(--lh-duration-fast) var(--lh-ease-standard),
+		border-color var(--lh-duration-fast) var(--lh-ease-standard);
 }
 
 /* Row add/remove: animate the grid track, never the element's height. */
@@ -955,20 +965,30 @@ html[data-theme-glass="1"][data-scene="none"] body {
 
 @media (prefers-reduced-motion: reduce) {
 	.lh-motion-surface,
-	.lh-motion-surface[data-state="closed"],
 	.lh-motion-toast,
-	.lh-motion-toast[data-state="closed"],
-	.settings-dialog-pop,
-	.settings-dialog-pop[data-state="closed"] {
+	.settings-dialog-pop {
 		animation: lh-fade-in 0ms linear both;
 	}
 
+	/* A closing surface must end at opacity 0, never at the fade-in's end
+	   frame (which `both` would hold opaque). */
+	.lh-motion-toast[data-state="closed"] {
+		animation: lh-fade-out 0ms linear both;
+	}
+
 	.lh-pressable,
-	.lh-row-list {
+	.lh-hover-ease,
+	.lh-row-list,
+	[data-lh-menu] button,
+	.settings-dialog-pop button,
+	.setup-dialog button {
 		transition: none;
 	}
 
-	.lh-pressable:active {
+	.lh-pressable:active,
+	[data-lh-menu] button:active,
+	.settings-dialog-pop button:active,
+	.setup-dialog button:active {
 		transform: none;
 		opacity: 0.82;
 	}
@@ -980,20 +1000,28 @@ html[data-theme-glass="1"][data-scene="none"] body {
 }
 
 :root[data-lh-motion="reduced"] .lh-motion-surface,
-:root[data-lh-motion="reduced"] .lh-motion-surface[data-state="closed"],
 :root[data-lh-motion="reduced"] .lh-motion-toast,
-:root[data-lh-motion="reduced"] .lh-motion-toast[data-state="closed"],
-:root[data-lh-motion="reduced"] .settings-dialog-pop,
-:root[data-lh-motion="reduced"] .settings-dialog-pop[data-state="closed"] {
+:root[data-lh-motion="reduced"] .settings-dialog-pop {
 	animation: lh-fade-in 0ms linear both;
 }
 
+:root[data-lh-motion="reduced"] .lh-motion-toast[data-state="closed"] {
+	animation: lh-fade-out 0ms linear both;
+}
+
 :root[data-lh-motion="reduced"] .lh-pressable,
-:root[data-lh-motion="reduced"] .lh-row-list {
+:root[data-lh-motion="reduced"] .lh-hover-ease,
+:root[data-lh-motion="reduced"] .lh-row-list,
+:root[data-lh-motion="reduced"] [data-lh-menu] button,
+:root[data-lh-motion="reduced"] .settings-dialog-pop button,
+:root[data-lh-motion="reduced"] .setup-dialog button {
 	transition: none;
 }
 
-:root[data-lh-motion="reduced"] .lh-pressable:active {
+:root[data-lh-motion="reduced"] .lh-pressable:active,
+:root[data-lh-motion="reduced"] [data-lh-menu] button:active,
+:root[data-lh-motion="reduced"] .settings-dialog-pop button:active,
+:root[data-lh-motion="reduced"] .setup-dialog button:active {
 	transform: none;
 	opacity: 0.82;
 }
