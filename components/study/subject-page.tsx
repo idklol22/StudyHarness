@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { EllipsisIcon, MessageSquarePlusIcon, Trash2Icon, UploadIcon } from "lucide-react";
+import { EllipsisIcon, EyeIcon, EyeOffIcon, MessageSquarePlusIcon, Trash2Icon, UploadIcon } from "lucide-react";
 import { TopBar } from "@/components/top-bar";
 import {
 	ideaAction, materialsUnder, pickUps, progressTotals, subjectOf, timeAgo,
@@ -28,6 +28,7 @@ import { SubjectProgressCard } from "./subject-progress-card";
 import { SubjectPageLeftColumn } from "./subject-page-layout";
 import { TopicTree } from "./topic-tree";
 import { RenameField } from "./rename-field";
+import { InstructorField } from "./instructor-field";
 import { writeSnapshot } from "@/src/lib/snapshot-cache";
 import { useSnapshot } from "@/src/lib/use-snapshot";
 
@@ -214,6 +215,11 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 						) : (
 							<h1 className="truncate font-title text-xl tracking-tight"><button type="button" onClick={() => setRenaming(true)} title="Rename" className="max-w-full truncate rounded-md px-1.5 -mx-1.5 text-left hover:bg-accent">{title}</button></h1>
 						)}
+						<InstructorField
+							key={subject.instructor ?? ""}
+							value={subject.instructor ?? ""}
+							onCommit={(instructor) => { void run({ action: "set-instructor", id: subject.id, instructor: instructor || null }); }}
+						/>
 					</div>
 					<SubjectColor subjectId={subjectId} color={subject.color} name={subject.name} onChanged={() => { void load(); }} />
 				</div>
@@ -224,6 +230,7 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 						<button type="button" aria-label="More actions" aria-expanded={menuOpen} data-testid="scope-more" onClick={() => setMenuOpen((o) => !o)} className="inline-flex size-8 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"><EllipsisIcon className="size-4" /></button>
 						{menuOpen && (
 							<div className="absolute right-0 top-full z-30 mt-1 w-44 rounded-lg border bg-card p-1 text-xs shadow-lg">
+								<button type="button" data-testid="toggle-hidden" onClick={() => { setMenuOpen(false); void run({ action: "set-hidden-in-map", id: subject.id, hiddenInMap: subject.hiddenInMap !== true }); }} className="flex w-full items-center gap-1.5 rounded px-2 py-1.5 text-left hover:bg-accent">{subject.hiddenInMap === true ? <EyeIcon className="size-3.5" /> : <EyeOffIcon className="size-3.5" />}{subject.hiddenInMap === true ? "Unhide from map" : "Hide from map"}</button>
 								<button type="button" onClick={deleteSubject} data-testid="delete-scope" className="flex w-full items-center gap-1.5 rounded px-2 py-1.5 text-left text-destructive hover:bg-accent"><Trash2Icon className="size-3.5" />Delete subject</button>
 							</div>
 						)}

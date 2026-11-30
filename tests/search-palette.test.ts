@@ -80,7 +80,7 @@ describe("groupPaletteResults — ranking", () => {
 		const corpus = buildPaletteCorpus(library({ materials: [material("m1", "Semaphores.pdf")] }), [], "semaphores");
 		for (const q of ["", "   ", "\t\n"]) {
 			const results = groupPaletteResults(q, corpus);
-			assert.deepEqual(results, { files: [], ideas: [], chats: [], do: [] });
+			assert.deepEqual(results, { files: [], ideas: [], chats: [], subjects: [], do: [] });
 			assert.deepEqual(flattenPalette(results), []);
 		}
 		assert.deepEqual(paletteActions("  \t "), []);
