@@ -10,6 +10,7 @@ import { afterEach, describe, it } from "node:test";
 import { studyInstructions, visibleMaterials } from "../src/core/study/doctrine.ts";
 import { addMaterial, createSubject, createTopic, emptyLibrary, materialsUnder, relatedContexts, setContext } from "../src/core/study/model.ts";
 import { isTextName, textOutline, textPages } from "../src/core/study/text-material.ts";
+import { progressTotals } from "../src/core/study/subject-view.ts";
 import { createStudyService, StudyInputError, type StudyPdf } from "../src/server/study.ts";
 import { attachedPaths } from "../src/server/study-attachments.ts";
 import { chatLines } from "../src/server/study-digest.ts";
@@ -33,6 +34,17 @@ describe("files roll up from topics to the subject", () => {
 		const f = library();
 		assert.deepEqual(materialsUnder(f.lib, { subjectId: f.s.id }).map((m) => m.fileName).sort(), ["book.pdf", "paging.md", "sched.pdf"]);
 		assert.deepEqual(materialsUnder(f.lib, { subjectId: f.s.id, topicId: f.a.id }).map((m) => m.fileName), ["sched.pdf"]);
+	});
+
+	it("a topic's page total rolls up subtopics and dedupes a shared file by its largest page count", () => {
+		const f = library();
+		const child = createTopic(f.lib, f.s.id, "Paging internals", f.a.id);
+		let lib = addMaterial(child.library, { sha256: "d".repeat(64), fileName: "child.pdf", pageCount: 10, bytes: 1, scope: { subjectId: f.s.id, topicId: child.topic.id } }).library;
+		lib = addMaterial(lib, { sha256: "d".repeat(64), fileName: "bigger.pdf", pageCount: 14, bytes: 1, scope: { subjectId: f.s.id, topicId: f.a.id } }).library;
+		const files = materialsUnder(lib, { subjectId: f.s.id, topicId: f.a.id });
+		assert.equal(files.length, 2, "sched.pdf + the deduped shared hash");
+		// subject-view's callers pass materialsUnder, so progress totals roll up automatically.
+		assert.deepEqual(progressTotals(files, []), { pages: 17, readPages: 0, readPct: 0 });
 	});
 
 	it("a chat sees its own files first; a topic chat can reach the subject's and its neighbours'; a subject chat sees all", () => {

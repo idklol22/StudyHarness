@@ -26,7 +26,7 @@ function library(): Library {
 	return {
 		version: 1,
 		subjects: [{ id: "sub_1", name: "Statistics", createdAt: "2026-11-01T00:00:00.000Z", context: "", color: 210 }],
-		topics: [{ id: "top_1", subjectId: "sub_1", name: "Regression", order: 0, createdAt: "2026-11-01T00:00:00.000Z", context: "" }],
+		topics: [{ id: "top_1", subjectId: "sub_1", name: "Regression", parentId: null, order: 0, createdAt: "2026-11-01T00:00:00.000Z", context: "" }],
 		materials: [{
 			id: "mat_1",
 			sha256: SHA,

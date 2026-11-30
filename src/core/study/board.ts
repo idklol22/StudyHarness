@@ -5,7 +5,8 @@
  */
 import { createSchedule, isDue, rate, studyDay } from "./fsrs.ts";
 import type { Card } from "./cards.ts";
-import { placementIncludesTopic, topicsOf, type ChatPlacement, type Library } from "./model.ts";
+import { placementIncludesTopic, topLevelTopicsOf, type ChatPlacement, type Library } from "./model.ts";
+import { topicBranch } from "./topic-tree.ts";
 import { timeAgo } from "./overview.ts";
 
 const DAY = 86_400_000;
@@ -28,8 +29,10 @@ export interface BoardTile {
 const mastered = (stability: number | null | undefined): boolean => Number.isFinite(stability) && stability! >= 7;
 
 /**
- * Build the board tiles for one subject. Subject-wide "General" cards (and any group whose name is no longer a
- * topic) match no topic and are ignored here — they stay visible on the Flashcards tab.
+ * Build the board tiles for one subject. One tile per TOP-LEVEL topic: cards and chats from every descendant
+ * are folded into it (cards by each branch topic's name, chats by any branch topic id); subtopics get no tile.
+ * Subject-wide "General" cards (and any group whose name is no longer a branch topic) match no tile and are
+ * ignored here — they stay visible on the Flashcards tab.
  */
 export function buildSubjectBoard(input: {
 	subjectId: string;
@@ -50,8 +53,11 @@ export function buildSubjectBoard(input: {
 	keys.forEach((key, i) => slotsByDay.set(key, [...(slotsByDay.get(key) ?? []), i]));
 
 	const tiles: BoardTile[] = [];
-	for (const topic of topicsOf(library, subjectId)) {
-		const mine = cards.filter((card) => card.group === topic.name);
+	for (const topic of topLevelTopicsOf(library, subjectId)) {
+		const branch = topicBranch(library, topic.id);
+		const branchIds = new Set(branch.topicIds);
+		const branchNames = new Set(branch.names);
+		const mine = cards.filter((card) => branchNames.has(card.group));
 
 		const mastery = mine.length ? Math.round((100 * mine.filter((c) => mastered(c.schedule?.stability)).length) / mine.length) : null;
 
@@ -93,7 +99,8 @@ export function buildSubjectBoard(input: {
 			if (card.schedule?.last_review != null) consider(card.schedule.last_review);
 		}
 		for (const chat of chats) {
-			if (chat.placement?.subjectId !== subjectId || !placementIncludesTopic(chat.placement, topic.id)) continue;
+			if (chat.placement?.subjectId !== subjectId) continue;
+			if (![...branchIds].some((id) => placementIncludesTopic(chat.placement!, id))) continue;
 			consider(Date.parse(chat.updatedAt));
 		}
 

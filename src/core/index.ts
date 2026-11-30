@@ -169,6 +169,8 @@ export * from "./study/map.ts";
 export * from "./study/map-layout.ts";
 export * from "./study/diagram.ts";
 export * from "./study/ideas.ts";
+// 01-T160: the pure topic hierarchy (children, depth, cycle-safe moves, migration, branch files).
+export * from "./study/topic-tree.ts";
 export * from "./study/coverage.ts";
 export * from "./study/fields.ts";
 export * from "./study/knowledge-graph.ts";

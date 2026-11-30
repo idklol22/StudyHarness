@@ -37,7 +37,7 @@ const material = (id: string, name: string, topicId?: string): Material => ({
 	meta: { title: name.replace(/\.md$/, "") },
 });
 const topic: Topic = {
-	id: "t1", subjectId: "s1", name: "Linear algebra", order: 0,
+	id: "t1", subjectId: "s1", name: "Linear algebra", parentId: null, order: 0,
 	createdAt: "2026-01-01T00:00:00Z", context: "",
 };
 const library: Library = {

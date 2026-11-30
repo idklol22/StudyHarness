@@ -8,7 +8,7 @@ import { describe, it } from "node:test";
 import {
 	addMaterial, checkPlacement, contextScopes, createSubject, createTopic, deleteSubject, deleteTopic, emptyLibrary,
 	materialsIn, moveMaterial, placementIncludesTopic, placementScopeLabel, placementTopicIds, placementWriteScope,
-	relatedContexts, removeMaterial, renameSubject, renameTopic, setContext, topicsOf, type Library,
+	materialsUnder, relatedContexts, removeMaterial, renameSubject, renameTopic, setContext, topLevelTopicsOf, topicsOf, type Library,
 } from "../src/core/study/model.ts";
 import {
 	emptyMemory, formatLookup, lookup, pageRanges, parseRange, recordBatch, recordPages, unread,
@@ -79,7 +79,7 @@ describe("materials", () => {
 		let next = addMaterial(lib, { sha256: HASH_A, fileName: "shared.pdf", pageCount: 9, bytes: 1, scope: { subjectId: ml.id, topicId: dp.id } }).library;
 		next = addMaterial(next, { sha256: HASH_A, fileName: "shared.pdf", pageCount: 9, bytes: 1, scope: { subjectId: ml.id, topicId: rl.id } }).library;
 		next = addMaterial(next, { sha256: HASH_B, fileName: "only-dp.pdf", pageCount: 9, bytes: 1, scope: { subjectId: ml.id, topicId: dp.id } }).library;
-		const dropTopic = deleteTopic(next, dp.id);
+		const dropTopic = deleteTopic(next, dp.id, "cascade");
 		assert.deepEqual(dropTopic.orphaned, [HASH_B], "the shared file survives through the other topic");
 		const dropSubject = deleteSubject(dropTopic.library, ml.id);
 		assert.deepEqual(dropSubject.orphaned, [HASH_A]);
@@ -222,5 +222,28 @@ describe("material memory", () => {
 		assert.equal(pageRanges([3, 4, 7, 15]), "3–4, 7, 15");
 		assert.equal(pageRanges([]), "");
 		assert.match(formatLookup("book.pdf", lookup(m)), /read pages 3–4, 7, 15 \(4\)/, "pages 5–6 and 8–14 were never read");
+	});
+});
+
+describe("topic hierarchy", () => {
+	it("topicsOf stays flat while topLevelTopicsOf hides subtopics", () => {
+		const { lib, ml, dp } = setup();
+		const child = createTopic(lib, ml.id, "Memoization", dp.id);
+		assert.deepEqual(topicsOf(child.library, ml.id).map((t) => t.name), ["Dynamic programming", "Reinforcement learning", "Memoization"]);
+		assert.deepEqual(topLevelTopicsOf(child.library, ml.id).map((t) => t.name), ["Dynamic programming", "Reinforcement learning"]);
+		assert.equal(child.topic.parentId, dp.id);
+		assert.throws(() => createTopic(child.library, ml.id, "X", "gone"), /no longer exists/);
+	});
+
+	it("materialsUnder rolls descendant files up, deduped by hash, while materialsIn stays exact", () => {
+		const { lib, ml, dp } = setup();
+		const child = createTopic(lib, ml.id, "Memoization", dp.id);
+		let next = addMaterial(child.library, { sha256: HASH_A, fileName: "small.pdf", pageCount: 2, bytes: 1, scope: { subjectId: ml.id, topicId: dp.id } }).library;
+		next = addMaterial(next, { sha256: HASH_A, fileName: "large.pdf", pageCount: 6, bytes: 1, scope: { subjectId: ml.id, topicId: child.topic.id } }).library;
+		const rolled = materialsUnder(next, { subjectId: ml.id, topicId: dp.id });
+		assert.equal(rolled.length, 1);
+		assert.equal(rolled[0]!.pageCount, 6);
+		assert.equal(materialsIn(next, { subjectId: ml.id, topicId: dp.id }).length, 1);
+		assert.equal(materialsIn(next, { subjectId: ml.id }).length, 0);
 	});
 });

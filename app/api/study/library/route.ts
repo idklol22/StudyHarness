@@ -2,9 +2,12 @@
  * GET  /api/study/library  — subjects, topics and material references.
  * POST /api/study/library  — one action per request (operation-based, so unrelated edits are never overwritten):
  *   {action:"create-subject", name}            → {subject}   (an existing name returns it: create-on-the-spot is idempotent)
- *   {action:"create-topic", subjectId, name}   → {topic}
+ *   {action:"create-topic", subjectId, name, parentId?: string|null} → {topic, library}   (subtopic, max 3 levels)
+ *   {action:"move-topic", id, parentId: string|null} → {library}   (null = top level; cycle/depth/name guarded)
  *   {action:"rename-subject", id, name} · {action:"rename-topic", id, name}
- *   {action:"delete-subject", id} · {action:"delete-topic", id}     (cascade; unreferenced stored PDFs are removed)
+ *   {action:"delete-subject", id} · {action:"delete-topic", id, mode?: "promote"|"cascade"}
+ *                                  (promote is the default: children and files move up; cascade takes the
+ *                                   whole branch; unreferenced stored PDFs are removed in both)
  *   {action:"remove-material", id} · {action:"move-material", id, subjectId, topicId?}
  *   {action:"set-meta", id, meta:{lecture?, date?, kind?, title?}}  (edit a file's lecture details)
  *   {action:"accept-suggestion", id, renames?: {index: name}} · {action:"dismiss-suggestion", id}   (suggested topics for a file)
@@ -27,6 +30,14 @@ export function GET() {
 const text = (v: unknown, label: string): string => {
 	if (typeof v !== "string") throw new StudyInputError(`${label} is required.`);
 	return v;
+};
+
+/** A topic's parent id: omitted (create) is left to the caller, null is top level, a string names a topic. */
+const parentIdOf = (v: unknown): string | null | undefined => {
+	if (v === undefined) return undefined;
+	if (v === null) return null;
+	if (typeof v === "string") return v;
+	throw new StudyInputError("parentId must be a topic id or null.");
 };
 
 /** The learner's edits to a suggestion: {index: "new name" | {name?, topicId?, ideas?: [{name, summary?, pages?}]}}. */
@@ -58,7 +69,16 @@ export async function POST(request: Request) {
 				if (!before.has(subject.id)) classifySubject(subject.id, { engineFor: resolveEngine });
 				return Response.json({ subject, library: study.library() });
 			}
-			case "create-topic": return Response.json({ topic: study.createTopic(text(raw.subjectId, "subjectId"), raw.name), library: study.library() });
+			case "create-topic": {
+				const topic = study.createTopic(text(raw.subjectId, "subjectId"), raw.name, parentIdOf(raw.parentId));
+				return Response.json({ topic, library: study.library() });
+			}
+			case "move-topic": {
+				const parentId = parentIdOf(raw.parentId);
+				if (parentId === undefined) throw new StudyInputError("parentId is required (null for top level).");
+				study.moveTopic(text(raw.id, "id"), parentId);
+				break;
+			}
 			case "rename-subject": study.renameSubject(text(raw.id, "id"), raw.name); break;
 			case "rename-topic": study.renameTopic(text(raw.id, "id"), raw.name); break;
 			case "delete-subject": {
@@ -71,7 +91,12 @@ export async function POST(request: Request) {
 				void flushPendingSubjectDeletes().catch((error) => console.error("[study] subject-delete flush failed:", error));
 				break;
 			}
-			case "delete-topic": study.deleteTopic(text(raw.id, "id")); break;
+			case "delete-topic": {
+				const mode = raw.mode ?? "promote";
+				if (mode !== "promote" && mode !== "cascade") throw new StudyInputError("mode must be promote or cascade.");
+				study.deleteTopic(text(raw.id, "id"), mode);
+				break;
+			}
 			case "remove-material": study.removeMaterial(text(raw.id, "id")); break;
 			case "set-meta": study.setMaterialMeta(text(raw.id, "id"), raw.meta); break;
 			case "move-material":
