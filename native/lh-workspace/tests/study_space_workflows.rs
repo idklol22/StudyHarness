@@ -12,7 +12,7 @@ mod common;
 
 use common::{column, json, tile, tiles_map};
 use lh_workspace::grid::GridRow;
-use lh_workspace::kinds::TileRef;
+use lh_workspace::kinds::{TileRef, TileState};
 use lh_workspace::layout::{
     column_tile_ids, empty_study_space, serialize_study_space, OpenOpts, StudySpaceAction,
     StudySpaceState, STUDY_SPACE_STORAGE_KEY,
@@ -23,7 +23,6 @@ use lh_workspace::workflows::{
     serialize_workflow_state, workflow_reducer, workflow_state_from_v1, Workflow, WorkflowAction,
     WorkflowState, WorkflowZoom, WORKFLOW_NAME_MAX, WORKFLOW_STORAGE_KEY,
 };
-use std::collections::BTreeMap;
 use std::ptr;
 
 /// Mirrors the web `gridWith(tabIds, tiles)` helper.
@@ -62,7 +61,7 @@ fn base() -> WorkflowState {
 
 fn two_workflows() -> WorkflowState {
     let mut with_state = tile("a");
-    with_state.state = Some(BTreeMap::from([
+    with_state.state = Some(TileState::from_iter([
         ("draft".to_owned(), serde_json::json!("hello")),
         ("page".to_owned(), serde_json::json!(3)),
     ]));
@@ -218,7 +217,7 @@ fn rename_workflow_trims_caps_at_60_and_ignores_empty_names() {
 fn duplicate_workflow_deep_clones_the_grid_names_the_copy_and_activates_it() {
     let mut with_draft = base();
     let mut tracked = tile("a");
-    tracked.state = Some(BTreeMap::from([("draft".to_owned(), serde_json::json!("keep"))]));
+    tracked.state = Some(TileState::from_iter([("draft".to_owned(), serde_json::json!("keep"))]));
     with_draft.workflows[0].grid.tiles.insert("a".to_owned(), tracked);
 
     let next = reduce(&with_draft, WorkflowAction::DuplicateWorkflow { id: "wf-1".to_owned() });

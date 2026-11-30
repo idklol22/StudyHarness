@@ -3,12 +3,11 @@
 
 use lh_workspace::geometry::Rect;
 use lh_workspace::grid::GridRow;
-use lh_workspace::kinds::{TileKind, TileRef};
+use lh_workspace::kinds::{TileKind, TileMap, TileRef};
 use lh_workspace::layout::{
     apply, Column, ColumnWidth, PaneDirection, PaneScale, StudySpaceAction, StudySpaceState, TabGroup,
     FILES_DEFAULT_WIDTH,
 };
-use std::collections::BTreeMap;
 
 pub fn tile(id: &str) -> TileRef {
     TileRef {
@@ -51,7 +50,7 @@ pub fn state_of(columns: Vec<Column>, tiles: Vec<TileRef>, focused: Option<&str>
     }
 }
 
-pub fn tiles_map(tiles: Vec<TileRef>) -> BTreeMap<String, TileRef> {
+pub fn tiles_map(tiles: Vec<TileRef>) -> TileMap {
     tiles.into_iter().map(|tile| (tile.id.clone(), tile)).collect()
 }
 

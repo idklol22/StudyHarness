@@ -433,43 +433,66 @@ pub fn format_shortcut_overrides(overrides: &Overrides) -> String {
     serde_json::to_string(overrides).unwrap_or_else(|_| "{}".to_owned())
 }
 
-pub fn binding_for_shortcut(id: &str, overrides: &Overrides) -> String {
+/// Effective gallery-card binding with the two override namespaces kept apart:
+/// `gallery` is `lh.studyspace.keys`; `app` is the app keymap. Web reads legacy
+/// cards from the app keymap and only gallery overrides for the rest.
+pub fn binding_for_shortcut_with_app(id: &str, gallery: &Overrides, app: &Overrides) -> String {
     let Some(definition) = study_space_shortcuts().iter().find(|candidate| candidate.id == id) else {
         return String::new();
     };
     if definition.legacy == Some(true) {
-        let registry = binding_for_action(id, overrides);
+        let registry = binding_for_action(id, app);
         return if registry.is_empty() { definition.binding.clone() } else { registry };
     }
-    overrides.get(id).cloned().unwrap_or_else(|| definition.binding.clone())
+    gallery.get(id).cloned().unwrap_or_else(|| definition.binding.clone())
 }
 
-pub fn study_space_shortcut_for_binding(binding: &str, overrides: &Overrides) -> Option<String> {
+/// Default app-keymap variant (app overrides empty), for callers that only have
+/// the gallery map. See `binding_for_shortcut_with_app` for the full seam.
+pub fn binding_for_shortcut(id: &str, gallery: &Overrides) -> String {
+    binding_for_shortcut_with_app(id, gallery, &Overrides::new())
+}
+
+pub fn study_space_shortcut_for_binding_with_app(binding: &str, gallery: &Overrides, app: &Overrides) -> Option<String> {
     let normalized = normalize_binding(binding);
     study_space_shortcuts()
         .iter()
-        .find(|definition| normalize_binding(&binding_for_shortcut(&definition.id, overrides)) == normalized)
+        .find(|definition| normalize_binding(&binding_for_shortcut_with_app(&definition.id, gallery, app)) == normalized)
         .map(|definition| definition.id.clone())
 }
 
-pub fn shortcut_conflicts(binding: &str, ignore: Option<&str>, overrides: &Overrides) -> Vec<String> {
+pub fn study_space_shortcut_for_binding(binding: &str, gallery: &Overrides) -> Option<String> {
+    study_space_shortcut_for_binding_with_app(binding, gallery, &Overrides::new())
+}
+
+pub fn shortcut_conflicts_with_app(binding: &str, ignore: Option<&str>, gallery: &Overrides, app: &Overrides) -> Vec<String> {
     let normalized = normalize_binding(binding);
     study_space_shortcuts()
         .iter()
         .filter(|definition| Some(definition.id.as_str()) != ignore
-            && normalize_binding(&binding_for_shortcut(&definition.id, overrides)) == normalized)
+            && normalize_binding(&binding_for_shortcut_with_app(&definition.id, gallery, app)) == normalized)
         .map(|definition| definition.id.clone())
         .collect()
 }
 
-pub fn app_shortcut_conflicts(binding: &str, ignore: Option<&str>) -> Vec<String> {
+pub fn shortcut_conflicts(binding: &str, ignore: Option<&str>, gallery: &Overrides) -> Vec<String> {
+    shortcut_conflicts_with_app(binding, ignore, gallery, &Overrides::new())
+}
+
+/// App-registry conflicts use the APP keymap (including user rebinds), never
+/// the gallery overrides.
+pub fn app_shortcut_conflicts_with_app(binding: &str, ignore: Option<&str>, app: &Overrides) -> Vec<String> {
     let normalized = normalize_binding(binding);
     crate::keyboard::all_keyboard_actions()
         .iter()
         .filter(|definition| !definition.display_only && Some(definition.id) != ignore
-            && normalized == normalize_binding(&binding_for_action(definition.id, &Overrides::new())))
+            && normalized == normalize_binding(&binding_for_action(definition.id, app)))
         .map(|definition| definition.id.to_owned())
         .collect()
+}
+
+pub fn app_shortcut_conflicts(binding: &str, ignore: Option<&str>) -> Vec<String> {
+    app_shortcut_conflicts_with_app(binding, ignore, &Overrides::new())
 }
 
 pub const PANE_SCALE_KEY_ACTION_IDS: [&str; 6] = [
@@ -508,9 +531,11 @@ pub fn pane_key_action_for(id: &str) -> Option<StudySpaceAction> {
     }
 }
 
-pub fn pane_scale_action_for_event(event: &KeyEvent, typing: bool, overrides: &Overrides) -> Option<StudySpaceAction> {
+/// Pane chords resolve through the app keymap (like web's `actionForBinding`),
+/// not through `lh.studyspace.keys`.
+pub fn pane_scale_action_for_event_with_app(event: &KeyEvent, typing: bool, app: &Overrides) -> Option<StudySpaceAction> {
     let binding = event_binding(event);
-    let action = action_for_binding(&binding, overrides)?;
+    let action = action_for_binding(&binding, app)?;
     if !is_pane_scale_key_action(&action) {
         return None;
     }
@@ -518,6 +543,10 @@ pub fn pane_scale_action_for_event(event: &KeyEvent, typing: bool, overrides: &O
         return None;
     }
     pane_key_action_for(&action)
+}
+
+pub fn pane_scale_action_for_event(event: &KeyEvent, typing: bool) -> Option<StudySpaceAction> {
+    pane_scale_action_for_event_with_app(event, typing, &Overrides::new())
 }
 
 /// Ctrl+Alt+Arrow: move a quartered/half pane; otherwise swap/move the window.
@@ -571,6 +600,11 @@ pub struct CheatSheetRow {
 
 /// Workspace rows for the cheat sheet, de-duplicated by EFFECTIVE binding.
 pub fn cheat_sheet_workspace_rows(gallery_overrides: &Overrides) -> Vec<CheatSheetRow> {
+    cheat_sheet_workspace_rows_with_app(gallery_overrides, &Overrides::new())
+}
+
+/// Registry rows follow the app keymap; gallery rows follow the gallery map.
+pub fn cheat_sheet_workspace_rows_with_app(gallery_overrides: &Overrides, app_overrides: &Overrides) -> Vec<CheatSheetRow> {
     let canonical_labels: std::collections::BTreeMap<&str, &str> = [
         ("ws-merge-nearest", "Merge into nearest"),
         ("ws-split-out", "Split tab out"),
@@ -612,7 +646,7 @@ pub fn cheat_sheet_workspace_rows(gallery_overrides: &Overrides) -> Vec<CheatShe
         if definition.scope != "workspace" || definition.display_only {
             continue;
         }
-        let binding = binding_for_action(definition.id, &Overrides::new());
+        let binding = binding_for_action(definition.id, app_overrides);
         if binding.is_empty() || index_by_binding.contains_key(&binding) {
             continue;
         }
@@ -628,7 +662,7 @@ pub fn cheat_sheet_workspace_rows(gallery_overrides: &Overrides) -> Vec<CheatShe
         if definition.legacy == Some(true) {
             continue;
         }
-        let binding = binding_for_shortcut(&definition.id, gallery_overrides);
+        let binding = binding_for_shortcut_with_app(&definition.id, gallery_overrides, app_overrides);
         if binding.is_empty() || index_by_binding.contains_key(&binding) {
             continue;
         }

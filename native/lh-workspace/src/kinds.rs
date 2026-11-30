@@ -1,6 +1,7 @@
 //! Tile contract: the closed set of kinds and the reference carried by a tile.
 //! Mirrors `src/core/study-space/kinds.ts`.
 
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -42,8 +43,9 @@ impl TileKind {
 }
 
 /// Per-tile state bag. Renderer-owned values live here; only finite positive
-/// `page` values are consumed by the pure context code.
-pub type TileState = BTreeMap<String, Value>;
+/// `page` values are consumed by the pure context code. Insertion ordered,
+/// matching the web's `{ ...state }` spread when a layout round-trips.
+pub type TileState = IndexMap<String, Value>;
 
 /// One open tile: a reference into the library plus its private state.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -60,6 +62,11 @@ pub struct TileRef {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<TileState>,
 }
+
+/// Insertion-ordered tile registry. Web `Object.keys` order is preserved while
+/// parsing/repairing; only serialization sorts ids (as `JSON.stringify` does in
+/// `serializeStudySpace`).
+pub type TileMap = IndexMap<String, TileRef>;
 
 /// Convenience constructor matching the web test helper `tile(id)`.
 pub fn tile(id: &str) -> TileRef {

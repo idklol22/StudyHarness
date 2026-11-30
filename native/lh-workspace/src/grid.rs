@@ -42,17 +42,20 @@ pub enum GridAxis {
 }
 
 /// The tab ids carried by a float: a float may hold a whole tab group.
+/// Repeats are removed with set semantics (`[...new Set(ids)]`), not just
+/// adjacent ones (`Vec::dedup` only removes consecutive duplicates).
 pub fn float_tab_ids(id: &str, entry: Option<&FloatingTile>) -> Vec<String> {
     let raw = entry.and_then(|entry| entry.tab_ids.as_ref());
-    let mut ids: Vec<String> = raw
+    let mut seen = std::collections::BTreeSet::new();
+    let ids: Vec<String> = raw
         .map(|raw| {
             raw.iter()
                 .filter(|candidate| !candidate.is_empty())
+                .filter(|candidate| seen.insert((*candidate).clone()))
                 .cloned()
                 .collect()
         })
         .unwrap_or_default();
-    ids.dedup();
     if ids.is_empty() {
         vec![id.to_owned()]
     } else {
@@ -436,7 +439,7 @@ pub fn reorder_column_in_row(
 }
 
 /// The active tile of a group (active tab first, else its first tab).
-pub fn group_focus_id(group: &TabGroup, tiles: &std::collections::BTreeMap<String, crate::kinds::TileRef>) -> Option<String> {
+pub fn group_focus_id(group: &TabGroup, tiles: &crate::kinds::TileMap) -> Option<String> {
     if !group.active_tab_id.is_empty() && tiles.contains_key(&group.active_tab_id) {
         return Some(group.active_tab_id.clone());
     }

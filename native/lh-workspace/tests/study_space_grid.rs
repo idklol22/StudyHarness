@@ -14,7 +14,6 @@ use lh_workspace::layout::{
 use lh_workspace::overview::{
     overview_boxes, overview_target, OverviewColumnBox, OverviewDrop, OverviewTabBox,
 };
-use std::collections::BTreeMap;
 
 fn col(id: &str, tab_ids: &[&str], row_id: Option<&str>) -> Column {
     let groups = if tab_ids.is_empty() {
@@ -101,7 +100,7 @@ fn grid_reading_order_walks_rows_columns_groups_then_floats_last() {
         None,
     );
     let mut s = s0;
-    let mut floating = BTreeMap::new();
+    let mut floating = lh_workspace::layout::FloatingMap::new();
     floating.insert(
         "f".to_owned(),
         FloatingTile {

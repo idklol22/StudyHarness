@@ -68,10 +68,28 @@ pub enum WorkflowAction {
     NoOp,
 }
 
+/// Mirror JS `.slice(0, 60)` by UTF-16 code units (not Unicode scalars): an
+/// emoji/non-BMP character consumes two units and never gets split in half.
+/// (JS can end on a lone surrogate; a Rust `String` cannot represent one, so
+/// that final half-pair is left off instead.)
+fn take_utf16(text: &str, max_units: usize) -> String {
+    let mut out = String::new();
+    let mut units = 0;
+    for ch in text.chars() {
+        let needed = ch.len_utf16();
+        if units + needed > max_units {
+            break;
+        }
+        out.push(ch);
+        units += needed;
+    }
+    out
+}
+
 pub fn normalize_workflow_name(value: Option<&str>, fallback: &str) -> String {
     let text = value.unwrap_or("").trim();
     let source = if text.is_empty() { fallback } else { text };
-    source.chars().take(WORKFLOW_NAME_MAX).collect()
+    take_utf16(source, WORKFLOW_NAME_MAX)
 }
 
 pub fn next_workflow_id(workflows: &[Workflow]) -> String {

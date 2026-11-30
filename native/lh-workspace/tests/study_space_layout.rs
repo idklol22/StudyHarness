@@ -5,7 +5,7 @@ use common::{
     apply_action, assert_approx, assert_noop, approx_vec, close, column, column_width, focus,
     json, open, state_of, tile,
 };
-use lh_workspace::kinds::{TileKind, TileRef};
+use lh_workspace::kinds::{TileKind, TileRef, TileState};
 use lh_workspace::layout::{
     column_tile_ids, empty_study_space, parse_study_space, read_study_space,
     serialize_study_space, visible_context, write_study_space, Column, ColumnWidth, MemoryStorage,
@@ -14,7 +14,6 @@ use lh_workspace::layout::{
 };
 use lh_workspace::shortcuts::follow_up_open_action;
 use serde_json::json as j;
-use std::collections::BTreeMap;
 
 fn ids(state: &StudySpaceState) -> Vec<String> {
     state.columns.iter().map(|column| column.id.clone()).collect()
@@ -25,7 +24,7 @@ fn tile_ids(state: &StudySpaceState) -> Vec<Vec<String>> {
 }
 
 fn page_tile(id: &str, file_id: Option<&str>, page: serde_json::Value) -> TileRef {
-    let mut state = BTreeMap::new();
+    let mut state = TileState::new();
     state.insert("page".to_owned(), page);
     TileRef {
         file_id: file_id.map(str::to_owned),
@@ -707,7 +706,7 @@ fn unknown_actions_return_the_same_object_reference() {
 #[test]
 fn round_trips_with_columns_first_and_tiles_sorted_by_id() {
     let t1 = TileRef {
-        state: Some(BTreeMap::from([("page".to_owned(), j!(3))])),
+        state: Some(TileState::from_iter([("page".to_owned(), j!(3))])),
         ..tile("b")
     };
     let t2 = tile("a");

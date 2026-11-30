@@ -10,8 +10,9 @@ use crate::grid::{
     columns_in_row, grid_reading_order, group_focus_id, next_row_id,
     prune_grid, row_for_tile, row_id_of_column, rows_of, BASE_ROW_ID,
 };
-use crate::kinds::{is_tile_kind, TileKind, TileRef, TileState, VisibleContextEntry};
+use crate::kinds::{is_tile_kind, TileKind, TileMap, TileRef, TileState, VisibleContextEntry};
 use crate::overview::OverviewDrop;
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::borrow::Cow;
@@ -273,14 +274,22 @@ pub struct FloatingTile {
     pub tab_ids: Option<Vec<String>>,
 }
 
-/// The tab ids carried by a float, always at least its own id.
+/// The tab ids carried by a float, always at least its own id. Set semantics
+/// mirror `[...new Set(ids)]`: a repeat at any distance is dropped, keeping the
+/// first occurrence so reading order stays stable.
 pub fn floating_tab_ids(id: &str, entry: &FloatingTile) -> Vec<String> {
-    let mut ids: Vec<String> = entry
+    let mut seen = BTreeSet::new();
+    let ids: Vec<String> = entry
         .tab_ids
         .as_ref()
-        .map(|ids| ids.iter().filter(|candidate| !candidate.is_empty()).cloned().collect())
+        .map(|ids| {
+            ids.iter()
+                .filter(|candidate| !candidate.is_empty())
+                .filter(|candidate| seen.insert((*candidate).to_owned()))
+                .cloned()
+                .collect()
+        })
         .unwrap_or_default();
-    ids.dedup();
     if ids.is_empty() { vec![id.to_owned()] } else { ids }
 }
 
@@ -374,7 +383,7 @@ pub struct StudySpaceState {
     pub columns: Vec<Column>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rows: Option<Vec<crate::grid::GridRow>>,
-    pub tiles: BTreeMap<String, TileRef>,
+    pub tiles: TileMap,
     pub focused_tile_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_group_id: Option<String>,
@@ -392,8 +401,12 @@ pub struct StudySpaceState {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size_cycle: Option<SizeCycle>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub floating: Option<BTreeMap<String, FloatingTile>>,
+    pub floating: Option<FloatingMap>,
 }
+
+/// Insertion ordered like the web's `Record<string, FloatingTile>`; legacy
+/// floats are migrated in `Object.entries` order.
+pub type FloatingMap = IndexMap<String, FloatingTile>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -501,15 +514,15 @@ fn clamp_split(value: f64) -> f64 {
 }
 
 fn omit_floating(
-    floating: Option<&BTreeMap<String, FloatingTile>>,
+    floating: Option<&FloatingMap>,
     id: &str,
-) -> Option<BTreeMap<String, FloatingTile>> {
+) -> Option<FloatingMap> {
     let floating = floating?;
     if !floating.contains_key(id) {
         return None;
     }
     let mut next = floating.clone();
-    next.remove(id);
+    next.shift_remove(id);
     Some(next)
 }
 
@@ -731,7 +744,7 @@ pub fn empty_study_space() -> StudySpaceState {
     StudySpaceState {
         columns: vec![Column::new("col-1", ColumnWidth::Half, vec![], Some(BASE_ROW_ID))],
         rows: Some(vec![crate::grid::GridRow::scratch(BASE_ROW_ID)]),
-        tiles: BTreeMap::new(),
+        tiles: TileMap::new(),
         focused_tile_id: None,
         active_group_id: None,
         files_width: FILES_DEFAULT_WIDTH,
@@ -1295,14 +1308,14 @@ fn reduce(mut state: StudySpaceState, action: StudySpaceAction) -> StudySpaceSta
                 x: 0.0, y: 0.0, width: 416.0, height: 320.0, z: 1.0,
                 origin_column_id: None, index: Some(0), active_tab_id: None, group_id: None, tab_ids: None,
             };
-            state.floating.get_or_insert_with(BTreeMap::new).insert(id, entry);
+            state.floating.get_or_insert_with(FloatingMap::new).insert(id, entry);
             state
         }
         StudySpaceAction::DockTile { id, .. } => {
             if id.is_empty() || !state.floating.as_ref().is_some_and(|floating| floating.contains_key(&id)) {
                 return state;
             }
-            state.floating.as_mut().unwrap().remove(&id);
+            state.floating.as_mut().unwrap().shift_remove(&id);
             state
         }
     }
@@ -1437,7 +1450,7 @@ fn reduce_close(state: StudySpaceState, id: &str) -> StudySpaceState {
         next_focus = neighbour.clone();
     }
     let mut tiles = state.tiles.clone();
-    tiles.remove(id);
+    tiles.shift_remove(id);
     let mut columns = reconcile_heights(
         &state.columns,
         prune_empty_groups(remove_from_layout(&state, id)),
@@ -1516,7 +1529,9 @@ fn reduce_move_tile(
         return state;
     }
     let at = match index {
-        Some(index) => (index as usize).clamp(0, bucket.groups.len()),
+        // Web: clamp(Math.trunc(index), 0, groups.length). A negative i64 cast
+        // to usize would wrap and land at the END of the stack.
+        Some(index) => (index.max(0) as usize).clamp(0, bucket.groups.len()),
         _ => bucket.groups.len(),
     };
     let group = make_group(vec![id.to_owned()], Some(next_group_id(&bucket.groups)));
@@ -1868,7 +1883,7 @@ fn reduce_reorder_tab(state: StudySpaceState, id: &str, to_group_id: &str, index
     let mut found = false;
     for column in &mut columns {
         if let Some(gi) = column.groups.iter().position(|group| group.id == to_group_id) {
-            let at = (index as usize).clamp(0, column.groups[gi].tab_ids.len());
+            let at = (index.max(0) as usize).clamp(0, column.groups[gi].tab_ids.len());
             column.groups[gi].tab_ids.insert(at, id.to_owned());
             found = true;
             break;
@@ -2411,8 +2426,8 @@ fn reduce_drop(state: StudySpaceState, source: &DragSource, target: &DndTarget) 
     }
     let Some(gi) = gi else { return state };
     let at = if let DndTarget::Tabbar { index, .. } = target {
-        let mut at = *index as usize;
-        if original_index >= 0 && original_index < *index {
+        let mut at = (*index).max(0) as usize;
+        if original_index >= 0 && (original_index as usize) < at {
             at -= 1;
         }
         at.clamp(0, columns[ci].groups[gi].tab_ids.len())
@@ -2558,94 +2573,168 @@ fn apply_quarter(state: &StudySpaceState, id: &str, quadrant: Quarter) -> StudyS
     next
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SerializedColumn<'a> {
-    id: &'a str,
-    width: &'static str,
-    groups: &'a [TabGroup],
-    split: f64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    heights: Option<&'a [f64]>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    px_width: Option<f64>,
-    row_id: String,
+/// `JSON.stringify` emits integral finite numbers without a `.0`, while serde
+/// renders every `f64` with one. Pin the persisted bytes to the web by using a
+/// JSON integer whenever the value has no fractional part.
+fn json_number(value: f64) -> Value {
+    if value.is_finite()
+        && value.fract() == 0.0
+        && value >= i64::MIN as f64
+        && value <= i64::MAX as f64
+    {
+        Value::Number(serde_json::Number::from(value as i64))
+    } else {
+        serde_json::Number::from_f64(value).map_or(Value::Null, Value::Number)
+    }
 }
 
-fn serialized_columns(columns: &[Column]) -> Vec<SerializedColumn<'_>> {
-    columns
-        .iter()
-        .map(|column| SerializedColumn {
-            id: &column.id,
-            width: column.width.as_str(),
-            groups: &column.groups,
-            split: column.split,
-            heights: column.heights.as_deref().filter(|heights| !heights.is_empty()),
-            px_width: column.px_width.filter(|width| width.is_finite()),
-            row_id: row_id_of_column(Some(column)),
-        })
-        .collect()
+fn json_object(fields: Vec<(&str, Value)>) -> Value {
+    // serde_json's `preserve_order` map keeps this insertion order.
+    let mut object = serde_json::Map::new();
+    for (key, value) in fields {
+        object.insert(key.to_owned(), value);
+    }
+    Value::Object(object)
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SerializedQuarterSnapshot<'a> {
-    columns: Vec<SerializedColumn<'a>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    rows: Option<&'a [crate::grid::GridRow]>,
-    focused_tile_id: &'a Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    active_group_id: Option<&'a String>,
+fn serialized_groups(groups: &[TabGroup]) -> Value {
+    Value::Array(
+        groups
+            .iter()
+            .map(|group| {
+                json_object(vec![
+                    ("id", Value::String(group.id.clone())),
+                    ("tabIds", Value::Array(group.tab_ids.iter().map(|id| Value::String(id.clone())).collect())),
+                    ("activeTabId", Value::String(group.active_tab_id.clone())),
+                ])
+            })
+            .collect(),
+    )
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SerializedGrid<'a> {
-    columns: Vec<SerializedColumn<'a>>,
-    rows: Vec<crate::grid::GridRow>,
-    tiles: &'a BTreeMap<String, TileRef>,
-    focused_tile_id: &'a Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    active_group_id: Option<&'a String>,
-    files_width: f64,
-    files_collapsed: bool,
-    overview_open: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    quarter: Option<QuarterMarker>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    quarter_snapshot: Option<SerializedQuarterSnapshot<'a>>,
+fn serialized_rows(rows: &[crate::grid::GridRow]) -> Value {
+    Value::Array(
+        rows.iter()
+            .map(|row| {
+                let mut fields = vec![("id", Value::String(row.id.clone()))];
+                if row.scratch == Some(true) {
+                    fields.push(("scratch", Value::Bool(true)));
+                }
+                json_object(fields)
+            })
+            .collect(),
+    )
 }
 
-/// Deterministic JSON with column fields in a fixed order and tiles sorted by id.
+fn serialized_columns(columns: &[Column]) -> Value {
+    Value::Array(
+        columns
+            .iter()
+            .map(|column| {
+                let mut fields = vec![
+                    ("id", Value::String(column.id.clone())),
+                    ("width", Value::String(column.width.as_str().to_owned())),
+                    ("groups", serialized_groups(&column.groups)),
+                    ("split", json_number(column.split)),
+                ];
+                // Web writes `heights` whenever it is an array, including `[]`.
+                if let Some(heights) = &column.heights {
+                    fields.push((
+                        "heights",
+                        Value::Array(heights.iter().map(|height| json_number(*height)).collect()),
+                    ));
+                }
+                if let Some(width) = column.px_width.filter(|width| width.is_finite()) {
+                    fields.push(("pxWidth", json_number(width)));
+                }
+                fields.push(("rowId", Value::String(row_id_of_column(Some(column)))));
+                json_object(fields)
+            })
+            .collect(),
+    )
+}
+
+fn serialized_tile(tile: &TileRef) -> Value {
+    // Web builds `{ id, kind, subjectId, title }` first, then adds the optional
+    // `fileId`, `chatId` and `state` keys in that order.
+    let mut fields = vec![
+        ("id", Value::String(tile.id.clone())),
+        ("kind", Value::String(tile.kind.as_str().to_owned())),
+        ("subjectId", Value::String(tile.subject_id.clone())),
+        ("title", Value::String(tile.title.clone())),
+    ];
+    if let Some(file_id) = &tile.file_id {
+        fields.push(("fileId", Value::String(file_id.clone())));
+    }
+    if let Some(chat_id) = &tile.chat_id {
+        fields.push(("chatId", Value::String(chat_id.clone())));
+    }
+    if let Some(state) = &tile.state {
+        fields.push((
+            "state",
+            Value::Object(state.iter().map(|(key, value)| (key.clone(), value.clone())).collect()),
+        ));
+    }
+    json_object(fields)
+}
+
+/// Deterministic JSON with the web's key order: column fields in a fixed order,
+/// tiles sorted by id, integral numbers without a `.0` suffix.
 pub fn serialize_study_space(state: &StudySpaceState) -> String {
     let absorbed = absorb_empty_columns(&state.columns, &[]);
-    let payload = SerializedGrid {
-        columns: serialized_columns(&absorbed),
-        rows: rows_of(state),
-        tiles: &state.tiles,
-        focused_tile_id: &state.focused_tile_id,
-        active_group_id: state.active_group_id.as_ref(),
-        files_width: state.files_width,
-        files_collapsed: state.files_collapsed,
-        overview_open: state.overview_open,
-        quarter: state.quarter.clone().filter(|marker| {
-            Quarter::is_quarter(marker.quadrant.as_str()) && state.tiles.contains_key(&marker.tile_id)
-        }),
-        quarter_snapshot: state.quarter_snapshot.as_ref().map(|snapshot| SerializedQuarterSnapshot {
-            columns: serialized_columns(&snapshot.columns),
-            rows: snapshot.rows.as_deref(),
-            focused_tile_id: &snapshot.focused_tile_id,
-            active_group_id: snapshot.active_group_id.as_ref(),
-        }),
-    };
-    serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_owned())
+    let sorted: BTreeMap<&str, &TileRef> = state.tiles.iter().map(|(id, tile)| (id.as_str(), tile)).collect();
+    let tiles = Value::Object(
+        sorted
+            .into_iter()
+            .map(|(id, tile)| (id.to_owned(), serialized_tile(tile)))
+            .collect(),
+    );
+    let mut fields = vec![
+        ("columns", serialized_columns(&absorbed)),
+        ("rows", serialized_rows(&rows_of(state))),
+        ("tiles", tiles),
+        ("focusedTileId", state.focused_tile_id.clone().map_or(Value::Null, Value::String)),
+    ];
+    // Web omits a falsy (empty) activeGroupId.
+    if let Some(active) = state.active_group_id.as_ref().filter(|id| !id.is_empty()) {
+        fields.push(("activeGroupId", Value::String(active.clone())));
+    }
+    fields.push(("filesWidth", json_number(state.files_width)));
+    fields.push(("filesCollapsed", Value::Bool(state.files_collapsed)));
+    fields.push(("overviewOpen", Value::Bool(state.overview_open)));
+    if let Some(marker) = state.quarter.as_ref().filter(|marker| {
+        Quarter::is_quarter(marker.quadrant.as_str()) && state.tiles.contains_key(&marker.tile_id)
+    }) {
+        fields.push((
+            "quarter",
+            json_object(vec![
+                ("tileId", Value::String(marker.tile_id.clone())),
+                ("quadrant", Value::String(marker.quadrant.as_str().to_owned())),
+            ]),
+        ));
+    }
+    if let Some(snapshot) = &state.quarter_snapshot {
+        let mut snapshot_fields = vec![("columns", serialized_columns(&snapshot.columns))];
+        if let Some(rows) = &snapshot.rows {
+            snapshot_fields.push(("rows", serialized_rows(rows)));
+        }
+        snapshot_fields.push((
+            "focusedTileId",
+            snapshot.focused_tile_id.clone().map_or(Value::Null, Value::String),
+        ));
+        if let Some(active) = snapshot.active_group_id.as_ref().filter(|id| !id.is_empty()) {
+            snapshot_fields.push(("activeGroupId", Value::String(active.clone())));
+        }
+        fields.push(("quarterSnapshot", json_object(snapshot_fields)));
+    }
+    serde_json::to_string(&json_object(fields)).unwrap_or_else(|_| "{}".to_owned())
 }
 
 fn as_record(value: &Value) -> Option<&serde_json::Map<String, Value>> {
     value.as_object()
 }
 
-fn parse_groups(value: Option<&Value>, used_ids: &mut BTreeSet<String>, tiles: &BTreeMap<String, TileRef>) -> Vec<TabGroup> {
+fn parse_groups(value: Option<&Value>, used_ids: &mut BTreeSet<String>, tiles: &TileMap) -> Vec<TabGroup> {
     let mut groups = Vec::new();
     let Some(values) = value.and_then(Value::as_array) else { return groups };
     for entry in values {
@@ -2679,7 +2768,7 @@ fn parse_groups(value: Option<&Value>, used_ids: &mut BTreeSet<String>, tiles: &
     groups
 }
 
-fn parse_quarter_marker(value: Option<&Value>, tiles: &BTreeMap<String, TileRef>) -> Option<QuarterMarker> {
+fn parse_quarter_marker(value: Option<&Value>, tiles: &TileMap) -> Option<QuarterMarker> {
     let record = as_record(value?)?;
     let quadrant = Quarter::parse(record.get("quadrant")?.as_str()?)?;
     let tile_id = record.get("tileId")?.as_str()?.to_owned();
@@ -2689,15 +2778,20 @@ fn parse_quarter_marker(value: Option<&Value>, tiles: &BTreeMap<String, TileRef>
     Some(QuarterMarker { tile_id, quadrant })
 }
 
-fn parse_quarter_snapshot(value: Option<&Value>, _tiles: &BTreeMap<String, TileRef>, rows: &[crate::grid::GridRow]) -> Option<QuarterSnapshot> {
+fn parse_quarter_snapshot(value: Option<&Value>, _tiles: &TileMap, rows: &[crate::grid::GridRow]) -> Option<QuarterSnapshot> {
     let record = as_record(value?)?;
     let columns_value = record.get("columns")?.as_array()?;
     let mut payload = serde_json::Map::new();
     payload.insert("columns".to_owned(), Value::Array(columns_value.clone()));
-    payload.insert(
-        "rows".to_owned(),
-        record.get("rows").cloned().unwrap_or_else(|| serde_json::to_value(rows).unwrap_or(Value::Null)),
-    );
+    // Web: `Array.isArray(record.rows) ? record.rows : rows`. A present but
+    // corrupt `rows: null` / object must keep the live rows, not collapse the
+    // snapshot onto the base row.
+    let saved_rows = record
+        .get("rows")
+        .filter(|value| value.is_array())
+        .cloned()
+        .unwrap_or_else(|| serde_json::to_value(rows).unwrap_or(Value::Null));
+    payload.insert("rows".to_owned(), saved_rows);
     payload.insert(
         "focusedTileId".to_owned(),
         record.get("focusedTileId").cloned().unwrap_or(Value::Null),
@@ -2732,7 +2826,9 @@ pub fn parse_study_space(raw: Option<&str>) -> StudySpaceState {
     let Ok(parsed) = serde_json::from_str::<Value>(raw) else { return fallback };
     let Some(root) = as_record(&parsed) else { return fallback };
 
-    let mut tiles: BTreeMap<String, TileRef> = BTreeMap::new();
+    // Object.values/Object.keys order must survive repair: orphan ids that are
+    // not alphabetical keep their recorded tab order, just like the web.
+    let mut tiles: TileMap = TileMap::new();
     let raw_tiles = root.get("tiles").and_then(|value| {
         if value.is_object() {
             value.as_object().map(|map| map.values().cloned().collect::<Vec<Value>>())
@@ -3079,5 +3175,3 @@ mod self_checks {
         assert_eq!(next, vec![600.0, 360.0]);
     }
 }
-
-
