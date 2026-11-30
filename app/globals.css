@@ -810,6 +810,7 @@ html[data-glass="off"] .topic-delete-panel {
 	-webkit-backdrop-filter: none;
 	backdrop-filter: none;
 }
+.topic-delete-panel:focus-visible,
 .topic-delete-panel :focus-visible {
 	outline: 2px solid var(--color-ring);
 	outline-offset: 2px;

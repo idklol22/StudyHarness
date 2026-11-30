@@ -31,15 +31,20 @@ export function TopicDeleteBody({ name, subtopics, files, mode, busy, error, onC
 	const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
 		if (event.key === "ArrowDown" || event.key === "ArrowRight") { event.preventDefault(); onMode("cascade"); }
 		else if (event.key === "ArrowUp" || event.key === "ArrowLeft") { event.preventDefault(); onMode("promote"); }
-		else if (event.key === "Enter") { event.preventDefault(); if (!busy) onConfirm(); }
+		else if (event.key === "Enter") {
+			// Cancel/Delete are real buttons: let their native Enter/Space activation decide. Only the
+			// panel and the radios confirm on Enter.
+			if ((event.target as HTMLElement).closest?.("button, a")) return;
+			event.preventDefault(); if (!busy) onConfirm();
+		}
 		else if (event.key === "Escape") { event.preventDefault(); onCancel(); }
 	};
 	return (
 		<div role="dialog" aria-modal="true" aria-labelledby="topic-delete-title" data-testid="topic-delete-dialog"
-			className="topic-delete-panel" data-lh-glass onKeyDown={keyDown}
+			className="topic-delete-panel" data-lh-glass tabIndex={-1} onKeyDown={keyDown}
 			style={{
-				boxSizing: "border-box", width: "min(420px, calc(100vw - 2rem))", minWidth: 280,
-				background: "var(--color-card)", border: "1px solid var(--color-border)",
+				boxSizing: "border-box", width: "min(420px, calc(100vw - 2rem))", minWidth: 0,
+				border: "1px solid var(--color-border)",
 				borderRadius: 12, padding: 20, zIndex: 60, color: "var(--color-foreground)",
 			}}>
 			<h2 id="topic-delete-title" data-testid="topic-delete-title" style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>
@@ -97,8 +102,34 @@ export function TopicDeleteDialog({ topic, subtopics = 0, files = 0, onClose, on
 	const [error, setError] = useState<string | null>(null);
 	const [mounted, setMounted] = useState(false);
 	const inFlight = useRef(false);
+	const scrimRef = useRef<HTMLDivElement | null>(null);
+	const returnFocus = useRef<HTMLElement | null>(null);
 	useEffect(() => setMounted(true), []);
 	useEffect(() => { setMode("promote"); setBusy(false); setError(null); }, [topic?.id]);
+
+	// Genuinely modal: remember the trigger, move focus onto the default (promote) radio so the focus ring
+	// is visible, and put focus back where it came from when the dialog closes.
+	useEffect(() => {
+		if (!topic || !mounted) return;
+		returnFocus.current = document.activeElement as HTMLElement | null;
+		const panel = scrimRef.current?.querySelector<HTMLElement>("[role='dialog']");
+		const promote = scrimRef.current?.querySelector<HTMLInputElement>("input[type='radio']:not([disabled])");
+		(promote ?? panel)?.focus();
+		return () => { returnFocus.current?.focus?.(); returnFocus.current = null; };
+	}, [topic?.id, mounted]);
+
+	/** Keep Tab inside the scrim; the panel (tabIndex -1) is the wrap point on Shift+Tab. */
+	const trapTab = (event: KeyboardEvent<HTMLDivElement>) => {
+		if (event.key !== "Tab") return;
+		const root = scrimRef.current;
+		if (!root) return;
+		const nodes = Array.from(root.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'));
+		if (!nodes.length) { event.preventDefault(); return; }
+		const first = nodes[0]!, last = nodes[nodes.length - 1]!;
+		const panel = root.querySelector<HTMLElement>("[role='dialog']");
+		if (event.shiftKey && (document.activeElement === first || document.activeElement === panel)) { event.preventDefault(); last.focus(); }
+		else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+	};
 
 	const cancel = useCallback(() => { if (!busy) onClose(); }, [busy, onClose]);
 	const confirm = useCallback(async () => {
@@ -132,7 +163,11 @@ export function TopicDeleteDialog({ topic, subtopics = 0, files = 0, onClose, on
 			if (event.key === "Escape") { event.preventDefault(); cancel(); return; }
 			if (event.key === "ArrowUp" || event.key === "ArrowLeft") { event.preventDefault(); setMode("promote"); return; }
 			if (event.key === "ArrowDown" || event.key === "ArrowRight") { event.preventDefault(); setMode("cascade"); return; }
-			if (event.key === "Enter") { event.preventDefault(); void confirm(); }
+			if (event.key === "Enter") {
+				const target = event.target as HTMLElement | null;
+				if (target?.closest?.("button, a")) return; // native Cancel/Delete activation, not a confirm
+				event.preventDefault(); void confirm();
+			}
 		};
 		window.addEventListener("keydown", onKey);
 		return () => window.removeEventListener("keydown", onKey);
@@ -140,7 +175,8 @@ export function TopicDeleteDialog({ topic, subtopics = 0, files = 0, onClose, on
 
 	if (!topic || !mounted) return null;
 	return createPortal(
-		<div className="topic-delete-scrim" style={{ position: "fixed", inset: 0, zIndex: 60, background: "var(--lh-scrim)", display: "flex", alignItems: "center", justifyContent: "center" }}
+		<div ref={scrimRef} className="topic-delete-scrim" style={{ position: "fixed", inset: 0, zIndex: 60, background: "var(--lh-scrim)", display: "flex", alignItems: "center", justifyContent: "center" }}
+			onKeyDown={trapTab}
 			onMouseDown={(event) => { if (event.target === event.currentTarget) cancel(); }}>
 			<TopicDeleteBody name={topic.name} subtopics={subtopics} files={files} mode={mode} busy={busy} error={error}
 				onCancel={cancel} onConfirm={() => void confirm()} onMode={setMode} />

@@ -236,7 +236,8 @@ export function renameSubject(lib: Library, id: string, name: unknown): Library 
 export function renameTopic(lib: Library, id: string, name: unknown): Library {
 	const clean = cleanName(name, "Topic name");
 	const topic = topicOf(lib, id) ?? fail("That topic no longer exists.");
-	if (lib.topics.some((t) => t.id !== id && t.subjectId === topic.subjectId && same(t.name, clean))) fail("Another topic in this subject already has that name.");
+	// Names are unique among siblings, not across the whole subject: the same name may live in another branch.
+	if (lib.topics.some((t) => t.id !== id && t.subjectId === topic.subjectId && (t.parentId ?? null) === (topic.parentId ?? null) && same(t.name, clean))) fail("Another topic in this subject already has that name.");
 	return { ...lib, topics: lib.topics.map((t) => (t.id === id ? { ...t, name: clean } : t)) };
 }
 
@@ -274,6 +275,21 @@ export function deleteSubject(lib: Library, id: string): Removal {
 }
 
 /**
+ * Case-insensitively unique sibling name, using the same ` (2)`, ` (3)`… convention as note files.
+ * Promote-delete uses it so reparenting can never leave two same-name siblings under one parent —
+ * exactly the invariant `createTopic` and `validateMove` enforce.
+ */
+function uniqueSiblingName(name: string, used: string[]): string {
+	if (!used.some((other) => same(other, name))) return name;
+	const stem = name.slice(0, NAME_MAX);
+	for (let n = 2; ; n++) {
+		const suffix = ` (${n})`;
+		const candidate = `${stem.slice(0, NAME_MAX - suffix.length).trimEnd()}${suffix}`;
+		if (!used.some((other) => same(other, candidate))) return candidate;
+	}
+}
+
+/**
  * Delete a topic. "promote" (default) removes only that topic: its direct children are reparented to
  * its parent, its files move to the parent's scope (or subject-wide), and its deadlines follow — nothing
  * is orphaned. "cascade" removes the topic and every descendant with their files and deadlines; the
@@ -293,9 +309,20 @@ export function deleteTopic(lib: Library, id: string, mode: DeleteMode = "promot
 	}
 	const parentId = topic.parentId ?? null;
 	const childIds = new Set(lib.topics.filter((t) => (t.parentId ?? null) === id).map((t) => t.id));
+	// Reparent through the same sibling-name check create/move use: the target parent's existing children
+	// keep their names, and a colliding child gets a unique suffix instead of creating a duplicate sibling.
+	const usedNames = lib.topics.filter((t) => (t.parentId ?? null) === parentId && t.id !== id).map((t) => t.name);
+	const renames = new Map<string, string>();
+	for (const child of lib.topics.filter((t) => childIds.has(t.id))) {
+		const unique = uniqueSiblingName(child.name, usedNames);
+		usedNames.push(unique);
+		if (unique !== child.name) renames.set(child.id, unique);
+	}
 	let next: Library = {
 		...lib,
-		topics: lib.topics.filter((t) => t.id !== id).map((t) => childIds.has(t.id) ? { ...t, parentId } : t),
+		topics: lib.topics.filter((t) => t.id !== id).map((t) => childIds.has(t.id)
+			? { ...t, parentId, name: renames.get(t.id) ?? t.name }
+			: t),
 	};
 	const targetScope: StudyScope = parentId ? { subjectId: topic.subjectId, topicId: parentId } : { subjectId: topic.subjectId };
 	// Promote each file to the target scope. A non-note file already there with the same hash stays a single
