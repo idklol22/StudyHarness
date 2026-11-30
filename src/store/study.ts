@@ -3,6 +3,7 @@
  *
  *   library.json                      subjects, topics, material references (core/study/model.ts)
  *   index.json / index.md             the global library catalogue + hash cache (02-T135)
+  *   links.json                        cross-subject topic/idea links (01-T162; own file)
  *   materials/<sha256>.pdf            ONE managed copy per distinct file
  *   memory/<sha256>.json              the file's page memory (core/study/material-memory.ts)
  *   pages/<sha256>/<n>.<jpg|png>      rendered page images (cache; pruned, see prunePages)
@@ -17,6 +18,7 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { PATHS } from "../../config.ts";
 import { emptyLibrary, SHA256, type Library } from "../core/study/model.ts";
+import { emptyLinks, parseLinks, type LinksFile } from "../core/study/links.ts";
 import { MEDIA_EXTENSIONS, type MediaExtension } from "../core/study/media.ts";
 import { emptyMemory, type MaterialMemory } from "../core/study/material-memory.ts";
 import { parseNoteFile, serializeNoteFile, type NoteFileMeta } from "../core/study-space/note-save.ts";
@@ -79,6 +81,16 @@ export function createStudyStore(root: string, announce: () => void = () => {}, 
 			removeLeftoverTemps(libraryFile);
 			announce();
 		},
+
+		// ── Cross-subject links (T162) ─────────────────────────────────────────
+		/** The links file is separate from library.json (never embedded in a subject/topic/idea). */
+		linksFile: () => dir("links.json"),
+		/** Corrupt, missing or wrong-version links.json behaves as empty — never throws. */
+		readLinks(): LinksFile {
+			try { return parseLinks(fs.readFileSync(dir("links.json"), "utf8")); }
+			catch { return emptyLinks(); }
+		},
+		writeLinks(file: LinksFile): void { writeJson(dir("links.json"), file); announce(); },
 
 		// ── Library index (T135) ───────────────────────────────────────────────
 		/** Path of one index file: `index.json` (machine, with cache) or `index.md` (human). */

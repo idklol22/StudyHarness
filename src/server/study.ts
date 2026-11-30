@@ -31,6 +31,10 @@ import type { SuggestedTopic } from "../core/study/model.ts";
 import type { TextRun } from "../core/study/text-boxes.ts";
 import type { FigureRegion } from "../core/study/figures.ts";
 import { guessField } from "../core/study/fields.ts";
+import {
+	addLink as addLinkRule, pruneLinks, removeLink as removeLinkRule, setRelation as setRelationRule,
+	suggestSameLinks, validateLink, type LinkRelation, type LinksFile, type StudyLink,
+} from "../core/study/links.ts";
 import { sha256Of, type PageImage, type StudyStore } from "../store/study.ts";
 
 export const MAX_MATERIAL_BYTES = 150 * 1024 * 1024;
@@ -94,6 +98,16 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 		}
 	};
 	const withRemoval = (r: Removal) => ({ library: r.library, result: undefined, orphaned: r.orphaned });
+
+	// Links live in their own file. A link whose endpoint is deleted is pruned on read
+	// (and persisted, so stored JSON never keeps dangling ids) and on every delete action.
+	const readLinks = (): LinksFile => {
+		const file = store.readLinks();
+		const pruned = pruneLinks(file, store.readLibrary());
+		if (pruned.links.length !== file.links.length) store.writeLinks(pruned);
+		return pruned;
+	};
+	const pruneStoredLinks = () => store.writeLinks(pruneLinks(store.readLinks(), store.readLibrary()));
 
 	/** A markdown / plain-text file: cut into virtual pages and remembered straight away (the text is the content, no model read). */
 	async function addText(bytes: Buffer, input: { fileName: string; scope: StudyScope }): Promise<{ material: Material; created: boolean; alreadyStored: boolean }> {
@@ -187,9 +201,38 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 			const topicIds = lib.topics.filter((t) => t.subjectId === id).map((t) => t.id);
 			change((l) => withRemoval(deleteSubject(l, id)));
 			dropScopeDocs([id, ...topicIds]);
+			pruneStoredLinks();
 		}),
-		deleteTopic: (id: string) => guard(() => { change((lib) => withRemoval(deleteTopic(lib, id))); dropScopeDocs([id]); }),
+		deleteTopic: (id: string) => guard(() => { change((lib) => withRemoval(deleteTopic(lib, id))); dropScopeDocs([id]); pruneStoredLinks(); }),
 		setContext: (target: { subjectId: string; topicId?: string }, context: string) => guard(() => change((lib) => ({ library: setContext(lib, target, context), result: undefined }))),
+
+		// ── Cross-subject links (T162) ───────────────────────────────────────────
+		/** All links plus likely-same SUGGESTIONS (never persisted); dangling endpoints are pruned on read. */
+		links: (): { links: StudyLink[]; suggestions: ReturnType<typeof suggestSameLinks> } => {
+			const file = readLinks();
+			return { links: file.links, suggestions: suggestSameLinks(store.readLibrary(), file.links) };
+		},
+		/** Add a validated link. A duplicate pair is a no-op returning the existing link (stable id). */
+		addLink: (input: { a: unknown; b: unknown; relation: unknown }): { link: StudyLink; links: StudyLink[] } => guard(() => {
+			const link = validateLink(store.readLibrary(), input);
+			const file = readLinks();
+			const r = addLinkRule(file, link);
+			if (r.links !== file) store.writeLinks(r.links);
+			return { link: r.link, links: r.links.links };
+		}),
+		removeLink: (id: string): { links: StudyLink[] } => guard(() => {
+			if (typeof id !== "string" || !id) throw new StudyInputError("id is required.");
+			const file = readLinks();
+			if (!file.links.some((l) => l.id === id)) throw new StudyInputError("That link no longer exists.");
+			const next = removeLinkRule(file, id);
+			store.writeLinks(next);
+			return { links: next.links };
+		}),
+		setRelation: (id: string, relation: LinkRelation): { link: StudyLink; links: StudyLink[] } => guard(() => {
+			const r = setRelationRule(readLinks(), id, relation);
+			store.writeLinks(r.links);
+			return { link: r.link, links: r.links.links };
+		}),
 
 		/** Add a PDF from its bytes to a scope. Idempotent per (file, scope); the stored copy is shared across scopes. */
 		async addMaterial(input: { bytes: Uint8Array; fileName: string; scope: StudyScope }): Promise<{ material: Material; created: boolean; alreadyStored: boolean }> {
@@ -225,7 +268,10 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 		acceptSuggestion: (id: string, edits?: Record<number, string | SuggestionEdit>) => guard(() => change((lib) => { const r = acceptSuggestion(lib, id, edits); return { library: r.library, result: r.topics }; })),
 		addIdea: (target: { subjectId: string; topicId?: string }, idea: { name: string; summary?: string }) => guard(() => change((lib) => ({ library: addIdea(lib, target, idea), result: undefined }))),
 		editIdea: (target: { subjectId: string; topicId?: string }, id: string, patch: { name?: string; summary?: string }) => guard(() => change((lib) => ({ library: editIdea(lib, target, id, patch), result: undefined }))),
-		removeIdea: (target: { subjectId: string; topicId?: string }, id: string) => guard(() => change((lib) => ({ library: removeIdea(lib, target, id), result: undefined }))),
+		removeIdea: (target: { subjectId: string; topicId?: string }, id: string) => guard(() => {
+			change((lib) => ({ library: removeIdea(lib, target, id), result: undefined }));
+			pruneStoredLinks();
+		}),
 		linkMaterial: (materialId: string, to: { topicId?: string; newTopicName?: string }) => guard(() => change((lib) => { const r = linkMaterial(lib, materialId, to); return { library: r.library, result: { topicId: r.topicId, material: r.material } }; })),
 		assignMaterial: (materialId: string, to: { topicId?: string; newTopicName?: string }) => guard(() => change((lib) => { const r = assignMaterial(lib, materialId, to); return { library: r.library, result: { topicId: r.topicId, material: r.material } }; })),
 		dismissSuggestion: (id: string) => guard(() => change((lib) => ({ library: dismissSuggestion(lib, id), result: undefined }))),

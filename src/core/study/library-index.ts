@@ -8,6 +8,7 @@
  * the summariser, the head-text reader and `now`. Nothing here mutates its inputs.
  */
 import type { Library } from "./model.ts";
+import type { StudyLink } from "./links.ts";
 
 export interface IndexSection { heading: string; from: number; to: number }
 export interface IndexFile {
@@ -20,7 +21,17 @@ export interface IndexFile {
 	outline: IndexSection[];
 }
 export interface IndexSubject { id: string; name: string; files: IndexFile[] }
-export interface LibraryIndex { version: 1; generatedAt: string; subjects: IndexSubject[] }
+export interface LibraryIndex {
+	version: 1;
+	generatedAt: string;
+	subjects: IndexSubject[];
+	/**
+	 * Optional seam for 02-T163: cross-subject links belong to `study/links.json`,
+	 * never to a subject/topic/idea or to this index. A caller may attach them to
+	 * render a link section; 01 only carries the field, it never writes or renders it.
+	 */
+	links?: StudyLink[];
+}
 /** Cached once per content hash — never per material, so a shared file is summarised once. */
 export interface IndexCacheEntry { summary: string; outline: IndexSection[]; sha256: string }
 export interface IndexUpdateResult {
@@ -85,6 +96,23 @@ const section = (value: unknown, pages: number): IndexSection | null => {
 
 const sections = (value: unknown, pages: number): IndexSection[] =>
 	(Array.isArray(value) ? value : []).map((s) => section(s, pages)).filter((s): s is IndexSection => s !== null).slice(0, MAX_SECTIONS);
+
+/** Defensive read of the optional links seam: bad entries are dropped, never fatal. */
+function indexLinks(value: unknown): StudyLink[] | undefined {
+	if (!Array.isArray(value)) return undefined;
+	const out: StudyLink[] = [];
+	for (const item of value) {
+		if (!item || typeof item !== "object") continue;
+		const l = item as Record<string, unknown>;
+		const a = l.a as Record<string, unknown> | undefined;
+		const b = l.b as Record<string, unknown> | undefined;
+		if (typeof l.id !== "string" || (l.relation !== "same" && l.relation !== "related")) continue;
+		const valid = [a, b].every((e) => e && typeof e === "object" && (e.kind === "topic" || e.kind === "idea") && typeof e.id === "string");
+		if (!valid) continue;
+		out.push({ id: l.id, a: a as StudyLink["a"], b: b as StudyLink["b"], relation: l.relation });
+	}
+	return out;
+}
 
 /** No headings at all: honest page-chunk titles ("Pages 1–10", "Pages 11–20", …). */
 export function pageChunkSections(pages: number): IndexSection[] {
@@ -258,7 +286,8 @@ export function parseIndexJson(raw: string): LibraryIndex | null {
 		}
 		subjects.push({ id: s.id, name: s.name, files });
 	}
-	return { version: 1, generatedAt: typeof root.generatedAt === "string" ? root.generatedAt : "", subjects };
+	const links = indexLinks(root.links);
+	return { version: 1, generatedAt: typeof root.generatedAt === "string" ? root.generatedAt : "", subjects, ...(links ? { links } : {}) };
 }
 
 /** The machine-only cache stored under `cache` in `index.json`. Bad entries are dropped, never crash. */
