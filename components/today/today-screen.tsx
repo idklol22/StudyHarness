@@ -14,6 +14,7 @@ import { SidebarToggle } from "@/components/sidebar";
 import { openSearchPalette } from "@/components/search-palette";
 import { countDone, countTasks, insertTaskView, localDateISO, replaceTaskView } from "@/src/core";
 import { todayLayout } from "@/src/core/today/layout";
+import { readSnapshot, writeSnapshot } from "@/src/lib/snapshot-cache";
 import { CalendarCard } from "./calendar-card";
 import { NewChatDialog } from "./new-chat-dialog";
 import { TasksCard } from "./tasks-card";
@@ -45,7 +46,12 @@ export function TodayScreen({
 	 *  (the date the API echoes) is selected. */
 	const [pickedDate, setPickedDate] = useState<string | null>(null);
 	const [reloadKey, setReloadKey] = useState(0);
-	const [state, setState] = useState<FetchState>({ data: null, loading: true, error: null });
+	/** Snapshot-first: the last good response for this date paints on the
+	 * first frame of the prerendered shell; the fetch below only refreshes. */
+	const [state, setState] = useState<FetchState>(() => {
+		const cached = readSnapshot<TodayResponse>(`today:${today}`);
+		return cached ? { data: cached, loading: false, error: null } : { data: null, loading: true, error: null };
+	});
 	/** Monotonic request id: an aborted fetch can still resolve (a mocked or
 	 *  non-cancellable transport), so a late response must not overwrite the
 	 *  newest date's data. */
@@ -72,7 +78,10 @@ export function TodayScreen({
 		// screen while the new one loads would paint last month's calendar and
 		// tasks under the new heading. A failed load still keeps the last good
 		// data for the *same* date; a date change is a new view, not a refetch.
-		if (next !== date) setState({ data: null, loading: true, error: null });
+		if (next !== date) {
+			const cached = readSnapshot<TodayResponse>(`today:${next}`);
+			setState({ data: cached, loading: !cached, error: null });
+		}
 		setPickedDate(next);
 		setDate(next);
 	}, [date]);
@@ -116,6 +125,7 @@ export function TodayScreen({
 				return (await response.json()) as TodayResponse;
 			})
 			.then((data) => {
+				writeSnapshot(`today:${date}`, data);
 				if (live && requestId === requestRef.current) setState({ data, loading: false, error: null });
 			})
 			.catch((error: unknown) => {

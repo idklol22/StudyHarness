@@ -1,8 +1,13 @@
-import { SubjectPage } from "@/components/study/subject-page";
+import { SubjectRouteScreen } from "@/components/static/screens";
+import { subjectParams } from "@/src/static-routes";
 
-export const dynamic = "force-dynamic";
+/** The HTML ships with the placeholder param; the client reads the real
+ * subject id from usePathname(). CA rewrites /subjects/<id> to this file. */
+export const dynamicParams = false;
+export function generateStaticParams() {
+	return subjectParams();
+}
 
-export default async function SubjectRoute({ params }: { params: Promise<{ subjectId: string }> }) {
-	const { subjectId } = await params;
-	return <SubjectPage subjectId={subjectId} />;
+export default function SubjectRoute() {
+	return <SubjectRouteScreen />;
 }

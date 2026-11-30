@@ -1,8 +1,28 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
+import { dirname } from "node:path";
 import type { NextConfig } from "next";
 import { MAX_IMPORT_BODY_BYTES } from "./lib/notes-import-limits.ts";
 
 const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")) as { version: string; homepage: string };
+
+/**
+ * 01-T169: the Electron renderer needs no server. `npm run build:static`
+ * sets LH_STATIC_EXPORT=1, which writes a prerendered app to out/ instead
+ * of the standalone server. The normal build/dev path is untouched.
+ */
+export const isStaticExport = process.env.LH_STATIC_EXPORT === "1";
+
+// This worktree shares node_modules through a junction outside its own
+// root; Turbopack refuses to resolve `next/package.json` from ./app unless
+// its root covers both the app and the linked package tree. Only the static
+// build widens the root, so the normal build/dev config stays as it was.
+function linkedModulesRoot(): string | undefined {
+	try {
+		const linked = realpathSync(new URL("./node_modules", import.meta.url));
+		const project = realpathSync(new URL(".", import.meta.url)).replace(/[\\/]$/, "");
+		return linked.startsWith(project) ? undefined : dirname(project);
+	} catch { return undefined; }
+}
 
 const nextConfig: NextConfig = {
 	// The dev-only Next.js badge sits bottom-right so it never covers the
@@ -14,12 +34,24 @@ const nextConfig: NextConfig = {
 	// proxy buffer, not a rejection gate: the import route also bounds reads,
 	// validates actual file bytes and handles incomplete multipart bodies.
 	experimental: { proxyClientMaxBodySize: MAX_IMPORT_BODY_BYTES, agentUpgrade: "security" },
+	turbopack: isStaticExport && linkedModulesRoot() ? { root: linkedModulesRoot() } : undefined,
+	// The renderer export does not bundle the authoring plugins; their type
+	// packages are only installed by the full `npm run build` prep. `npm run
+	// typecheck` (and the lane CHECK) still type-checks the whole tree.
+	typescript: isStaticExport ? { ignoreBuildErrors: true } : undefined,
 	// Desktop target (Electron wrapper, 2026-09-17): standalone output = a
 	// self-contained .next/standalone/server.js the Electron shell spawns
 	// on 127.0.0.1. Harmless for plain web deploys (extra build output).
 	// The manual copies the docs require — public/ and .next/static — are
 	// done by scripts/build-server.mjs.
-	output: "standalone",
+	// Static export (renderer for app://lh/): prerender every page into out/.
+	// `trailingSlash` gives the stable .../index.html filenames the protocol
+	// rewrite in src/static-routes.ts maps real ids onto. `unoptimized` keeps
+	// next/image from needing the server-side optimizer. Both are no-ops in
+	// the normal server build, which keeps standalone output.
+	output: isStaticExport ? "export" : "standalone",
+	trailingSlash: isStaticExport ? true : undefined,
+	images: isStaticExport ? { unoptimized: true } : undefined,
 	// SAFETY (empirically verified 2026-09-17): without this, output file
 	// tracing sweeps the repo's real data/ — chat records, graph ledgers —
 	// INTO the standalone bundle. A shipped desktop app would carry the

@@ -1,13 +1,7 @@
-import { redirect } from "next/navigation";
+import { SettingsScreen } from "@/components/static/screens";
 
-/**
- * The settings surface graduated into a centered dialog over the app
- * (settings-app wave, 2026-09-20 — owner decision: modal-only, no page).
- * The URL stays routed but redirects: nothing should land on a dead
- * page. T76 adds `?settings=1` to the redirect, which the provider consumes
- * once after mount to open this same modal; old bookmarks still work, and
- * mod+, and the rail's Settings item open it directly.
- */
+/** Settings is dialog-only. The redirect is client-side so the URL stays
+ * routable in the static export (server redirects are not exportable). */
 export default function SettingsPage() {
-	redirect("/chat/new?settings=1");
+	return <SettingsScreen />;
 }

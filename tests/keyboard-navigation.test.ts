@@ -81,8 +81,9 @@ describe("T76 app-navigation bindings", () => {
 });
 
 describe("/settings URL entry point", () => {
-	it("redirects to /chat/new?settings=1", () => {
-		assert.match(source("../app/settings/page.tsx"), /redirect\("\/chat\/new\?settings=1"\)/);
+	it("redirects to /chat/new?settings=1 on the client (exportable shell)", () => {
+		assert.match(source("../app/settings/page.tsx"), /<SettingsScreen\b/);
+		assert.match(source("../components/static/screens.tsx"), /router\.replace\("\/chat\/new\?settings=1"\)/);
 	});
 
 	it("consumes the flag once after mount, calls open(), and strips the query", () => {

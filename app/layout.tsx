@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
 import { IBM_Plex_Mono, IBM_Plex_Sans, Kalam } from "next/font/google";
-import { connection } from "next/server";
 import "katex/dist/katex.min.css";
 import "./globals.css";
 import { AppShell, SidebarProvider } from "@/components/sidebar";
@@ -13,7 +12,8 @@ import { PluginsProvider } from "@/components/plugins";
 import { SearchPalette } from "@/components/search-palette";
 import { ThemeScene } from "@/components/theme-scene";
 import { effectiveTune } from "@/src/core";
-import { readThemeBoot } from "@/src/server";
+import { readLayoutTheme } from "@/src/lib/layout-theme-static";
+import { ThemeSeed } from "@/components/static/theme-seed";
 
 // IBM Plex Sans for the whole interface, prose and titles; Plex Mono only for code (owner 2026-11-19).
 const ui = IBM_Plex_Sans({ subsets: ["latin"], weight: ["400", "500", "600", "700"], variable: "--font-plex" });
@@ -26,16 +26,14 @@ export const metadata: Metadata = {
 	description: "A teacher agent with a memory — sessions, quizzes, and a knowledge graph of what you know.",
 };
 
+/**
+ * 01-T169: the normal build keeps its disk-read first paint (through the
+ * guarded helper outside app/); the static export gets factory values and a
+ * client ThemeSeed instead. No server-only import lives in this file.
+ */
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
-	// The theme is server-rendered — its class AND its color variables —
-	// so no first frame ever shows the wrong theme. connection(): the
-	// record and the theme files are per-machine disk state — without it a
-	// prerendered route (settings) would bake the BUILD machine's record.
-	await connection();
-	const { appearance, theme, vars, glassAttr } = readThemeBoot();
+	const { appearance, theme, vars, glassAttr } = await readLayoutTheme();
 	const tune = effectiveTune(theme, appearance?.glassEffects);
-	// T90: the glass-panels toggle owns data-glass ("on"/"off"); the legacy
-	// glassEffects tune keeps its own "1"/"0" attribute for theme glass.
 	return (
 		<html
 			lang="en"
@@ -55,6 +53,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 			<ServerEventsProvider>
 				<PluginsProvider>
 					<AppearanceProvider initialAppearance={appearance} initialTheme={theme}>
+						<ThemeSeed />
 						<ThemeScene />
 						<SidebarProvider>
 							<ActivityProvider>
