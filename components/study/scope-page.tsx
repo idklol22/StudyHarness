@@ -97,7 +97,9 @@ export function ScopePage({ subjectId, topicId }: { subjectId: string; topicId?:
 		setFilesTrigger(false);
 	}, [activeTab, filesTrigger]);
 
-	if (!library) return <div className="p-6 text-sm text-muted-foreground">Loading…</div>;
+	// A failed first read never sets `library`, so the error message set by
+	// load() would otherwise stay invisible behind a permanent "Loading…".
+	if (!library) return <div className="p-6 text-sm text-muted-foreground" role={message ? "alert" : "status"}>{message || "Loading…"}{message ? " Refresh to retry." : ""}</div>;
 	const subject = subjectOf(library, subjectId);
 	const topic = topicId ? topicOf(library, topicId) : undefined;
 	if (!subject || (topicId && (!topic || topic.subjectId !== subjectId))) {

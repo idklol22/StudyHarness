@@ -96,7 +96,9 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 		card?.scrollIntoView?.({ block: "nearest" });
 	}, [highlightMaterialId, activeTab]);
 
-	if (!library) return <div className="p-6 text-sm text-muted-foreground">Loading…</div>;
+	// A failed first read never sets `library`, so the error message set by
+	// load() would otherwise stay invisible behind a permanent "Loading…".
+	if (!library) return <div className="p-6 text-sm text-muted-foreground" role={message ? "alert" : "status"}>{message || "Loading…"}{message ? " Refresh to retry." : ""}</div>;
 	const subject = subjectOf(library, subjectId);
 	if (!subject) {
 		return <div className="p-6 text-sm"><p>That subject no longer exists.</p><Link href="/" className="mt-2 inline-block underline">Back to home</Link></div>;
