@@ -19,6 +19,7 @@ import { SessionStarter } from "@/components/start-session";
 import { LAST_CHOICE_KEY, placementFromChoice } from "./placement";
 import { ScopeTabs, tabFromHash } from "./scope-tabs";
 import { SubjectFiles } from "./subject-files";
+import { BatchUploadSheet } from "./batch-upload-sheet";
 import { SubjectColor } from "./subject-color";
 import { SubjectMap } from "./subject-map";
 import { SubjectIdeaOverlay } from "./subject-idea-overlay";
@@ -65,6 +66,7 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 	const [progress, setProgress] = useState<MaterialProgress[]>(snapshot?.progress ?? []);
 	const [message, setMessage] = useState("");
 	const [busy, setBusy] = useState(false);
+	const [batchFiles, setBatchFiles] = useState<File[] | null>(null);
 	const [renaming, setRenaming] = useState(false);
 	const [dragging, setDragging] = useState(false);
 	const [menuOpen, setMenuOpen] = useState(false);
@@ -146,6 +148,7 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 	const upload = async (list: FileList | File[]) => {
 		const pdfs = Array.from(list).filter((f) => /\.(pdf|md|markdown|txt)$/i.test(f.name) || f.type === "application/pdf");
 		if (!pdfs.length) { setMessage("Only PDF, Markdown (.md) and text (.txt) files can be added. Export slides (PowerPoint, Keynote) to PDF first."); return; }
+		if (pdfs.length > 1) { setBatchFiles(pdfs); return; }
 		setBusy(true); setMessage("");
 		const body = new FormData();
 		body.set("subjectId", subjectId);
@@ -273,6 +276,7 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 								progress={progress}
 								highlightMaterialId={highlightMaterialId}
 								onAddFiles={addFiles}
+								onSetTags={(ids, tags) => { void run({ action: "set-tags", ids, tags }); }}
 								onRetryTopics={(id) => { void run({ action: "understand-material", id }, () => setMessage("Looking for topics again — watch the activity panel.")); }}
 								busy={busy}
 							/>
@@ -299,6 +303,7 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 							)}
 						</div>
 					)}
+					{batchFiles && <BatchUploadSheet subjectId={subjectId} files={batchFiles} onClose={() => setBatchFiles(null)} onLibrary={commitLibrary} />}
 					<input ref={picker} type="file" accept=".pdf,.md,.markdown,.txt,application/pdf,text/markdown,text/plain" multiple hidden data-testid="material-input" onChange={(e) => { const list = e.currentTarget.files; if (list?.length) void upload(list); e.currentTarget.value = ""; }} />
 				</div>
 				{dragging && <div className="pointer-events-none absolute inset-2 z-20 flex items-center justify-center rounded-lg border-2 border-dashed border-primary bg-background/85 text-sm">Drop files to add them to {title}</div>}

@@ -107,3 +107,15 @@ describe("batch merge", () => {
 		assert.equal(batchNotesInstruction(l, { mode: "syllabus", year: 1999 }), undefined);
 	});
 });
+
+describe("batch suggestion accept", () => {
+	it("files every file of the batch, not just the first", () => {
+		const f = setup();
+		const a = add(f.lib, "a", { subjectId: f.sid }); const b = add(a.library, "b", { subjectId: f.sid }); const c = add(b.library, "c", { subjectId: f.sid });
+		const topics = [{ name: "Trees", pages: { from: 1, to: 5 }, summary: "", ideas: [] }];
+		const { library, suggestion } = addSuggestion(c.library, a.material.id, topics, undefined, undefined, { batchId: "b1", materialIds: [a.material.id, b.material.id, c.material.id] });
+		const r = acceptSuggestion(library, suggestion!.id);
+		const tid = r.topics[0]!.topicId;
+		for (const sha of ["a", "b", "c"]) assert.equal(r.library.materials.find((m) => m.sha256 === h(sha))!.scope.topicId, tid);
+	});
+});

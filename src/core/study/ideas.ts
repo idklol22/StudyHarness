@@ -146,6 +146,15 @@ export function acceptSuggestion(lib: Library, id: string, edits: Readonly<Recor
 		next = setIdeas(next, scope, mergeIdeas(ideasOf(next, scope), ideas.map((i) => ({ name: i.name, summary: i.summary, file: { materialId: material.id, pages: i.pages } }))));
 		out.push({ topicId, material, suggested, created });
 	});
+	// T185: a batch suggestion covers several files; the rest are filed in the first accepted topic (the lead file already moved).
+	const firstTopic = out[0]?.topicId;
+	if (firstTopic) {
+		for (const mid of suggestion.materialIds ?? []) {
+			if (mid === source.id) continue;
+			const other = next.materials.find((m) => m.id === mid);
+			if (other && other.scope.subjectId === subjectId) next = moveMaterial(next, mid, checkScope(next, { subjectId, topicId: firstTopic }));
+		}
+	}
 	return { library: next, topics: out };
 }
 
