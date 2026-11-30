@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 import { subjectColor, type Library, type MaterialProgress } from "@/src/core";
 import { formatSubjectFileMeta, subjectFileTotals } from "@/src/core";
 import { subjectActivation } from "@/src/core/graph-3d-focus.ts";
+import { writeSnapshot } from "@/src/lib/snapshot-cache";
 /** T166: only the selected graph view is downloaded; the 3D and 2D map
  *  stacks are mutually exclusive and both are heavy. */
 import { useSnapshot } from "@/src/lib/use-snapshot";
@@ -42,6 +43,27 @@ const NARROW = 720;
  *  graph points at the panel's + (unlike Home's "Start a chat below" copy). */
 const GRAPH_EMPTY_COPY = "Nothing here yet. Add a subject with the + button in the panel on the left: subjects, their topics and key ideas grow here.";
 type GraphView = "2d" | "3d";
+
+/** T180: creating a subject returns the new library in the POST response.
+ *  Applying that payload directly is what makes the row appear even when a
+ *  separate library refresh fails or answers from a stale snapshot. Exported
+ *  so the contract can be pinned without mounting Next's router/browser hooks. */
+export type CreateSubjectResult = { ok: true; library: Library } | { ok: false; error: string };
+
+export async function postCreateSubject(name: string, fetcher: typeof fetch = fetch): Promise<CreateSubjectResult> {
+	try {
+		const response = await fetcher("/api/study/library", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ action: "create-subject", name }),
+		});
+		const data = await response.json() as { library?: Library; error?: string };
+		if (!response.ok || !data.library) return { ok: false, error: data.error ?? "Could not add the subject." };
+		return { ok: true, library: data.library };
+	} catch (error) {
+		return { ok: false, error: error instanceof Error ? error.message : "Could not reach the app." };
+	}
+}
 
 const GHOST =
 	"flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
@@ -338,12 +360,15 @@ export function SubjectsOverview() {
 	}, []);
 
 	const createSubject = useCallback((name: string) => {
-		void fetch("/api/study/library", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ action: "create-subject", name }),
-		}).then(() => { setAdding(false); refresh(); }).catch(() => {});
-	}, [refresh]);
+		void postCreateSubject(name).then((result) => {
+			// T180: keep the form open on failure so the name is not lost, and
+			// never wait on a second GET: an earlier in-flight refresh can land
+			// after the POST and put the pre-create list back into the snapshot.
+			if (!result.ok) return;
+			writeSnapshot("library", result.library);
+			setAdding(false);
+		});
+	}, []);
 
 	const focusRequest = useMemo(
 		() => focusedSubjectId ? { subjectId: focusedSubjectId, token: focusToken } : null,

@@ -378,6 +378,54 @@ function directorySize(directory) {
 	return bytes;
 }
 
+/** T180: add a subject as a person does — the + action, the inline name field,
+ *  Enter — then find it in the list and on its own page. The direct POST check
+ *  above proves the backend; this proves the UI wiring, the snapshot update and
+ *  the exported `/subjects/<id>` rewrite all agree on the new subject. */
+async function verifyUiAddSubject() {
+	const name = `UI ${SUBJECT_NAME}`;
+	await observeLoad("02a-ui-subjects",
+		() => page.goto("app://lh/subjects", { waitUntil: "domcontentloaded", timeout: 60000 }),
+		'[data-testid="subjects-overview"]', { expectedPath: "/subjects" });
+	const plus = 'button[aria-label="New subject"]:not([data-testid])';
+	await waitForVisible(plus);
+	await page.evaluate((selector) => {
+		const button = document.querySelector(selector);
+		if (!button) throw new Error(`missing ${selector}`);
+		button.click();
+	}, plus);
+	await waitForVisible('input[aria-label="New subject name"]');
+	await page.waitForFunction(() => document.activeElement === document.querySelector('input[aria-label="New subject name"]'), { timeout: 10000 });
+	// page.type needs the field to own the keystrokes: a lost autoFocus used to
+	// send them to <body>, leaving the form open with no POST at all (T180).
+	await page.type('input[aria-label="New subject name"]', name);
+	await page.keyboard.press("Enter");
+	const deadline = Date.now() + 20000;
+	let row = null;
+	while (Date.now() < deadline && !row) {
+		row = await page.evaluate((label) => {
+			const found = [...document.querySelectorAll('[data-testid^="subject-row-"]')]
+				.find((element) => element.textContent?.includes(label));
+			return found ? { id: found.getAttribute("data-testid")?.replace(/^subject-row-/, ""), href: found.getAttribute("href"), text: found.textContent } : null;
+		}, name);
+		if (!row) await sleep(200);
+	}
+	assert.ok(row, `the subject created through the UI is in the list (${name})`);
+	assert.equal(await page.evaluate(() => !!document.querySelector('input[aria-label="New subject name"]')), false, "the form closed after the subject was added");
+	checks.push(`add-subject UI created ${name} and showed it in the list (${row.id})`);
+	// The new id has no baked snapshot yet; seed it exactly as for an API-created
+	// subject so the first paint of its page is the subject, not a loading line.
+	await seedSubject(row.id);
+
+	await observeLoad("02b-ui-subject-page",
+		() => page.goto(`app://lh/subjects/${encodeURIComponent(row.id)}`, { waitUntil: "domcontentloaded", timeout: 60000 }),
+		'[data-testid="subject-left-column"]', { expectedPath: `/subjects/${row.id}` });
+	const onPage = await page.evaluate((label) => document.body.innerText.includes(label), name);
+	assert.ok(onPage, `the exported subject page shows the UI-created subject (${name})`);
+	checks.push(`the new subject's page rendered from the static export (/subjects/${row.id})`);
+	return row;
+}
+
 async function verifySse() {
 	// /api/events streams over the MessagePort bridge. Trigger a real event so
 	// the first frame is data, not just an open connection.
@@ -516,6 +564,7 @@ try {
 	const afterGet = await api("/study/library");
 	assert.ok(afterGet.json.library.subjects.some((item) => item.id === subject.id), "the GET sees the created subject");
 	checks.push(`GET and POST /api/study/library work over app://lh (subject ${subject.id})`);
+	await verifyUiAddSubject();
 	await seedSnapshot("library", "/study/library", "library");
 	await seedSubject(subject.id);
 
