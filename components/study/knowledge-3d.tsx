@@ -24,6 +24,7 @@ import { hubId, type GraphTuning } from "@/components/graph-3d-layout";
 import type { PlacementState } from "./placement-picker";
 import { SubjectMap } from "./subject-map";
 import { useStudyLinks } from "./use-study-links";
+import { STUDY_MAP_SNAPSHOT_KEY, readLocalSnapshot, writeLocalSnapshot } from "@/lib/local-snapshot";
 
 const CENTRE_KEY = "lh.knowledge.centre.v1";
 const CAMERA_KEY = "lh.knowledge.camera3d.v4";
@@ -55,7 +56,9 @@ export function Knowledge3D({ placement, embedded = false, focusRequest = null, 
 	/** Only a NEW token from a list activation may re-frame via focusSubject. Renderer-originated
 	 *  onFocusChange emits a fresh focusRequest object with the same token; it must not re-glide. */
 	const lastAppliedFocusToken = useRef(0);
-	const [map, setMap] = useState<StudyMap | null>(null);
+	// Owner rule: the graph paints from the last map on this device while the
+	// API refresh lands quietly — no blank panel or loading state on first paint.
+	const [map, setMap] = useState<StudyMap | null>(() => readLocalSnapshot<StudyMap>(STUDY_MAP_SNAPSHOT_KEY));
 	const [noGl, setNoGl] = useState("");
 	const [selected, setSelected] = useState<string | null>(null);
 	const [centre, setCentre] = useState(true);
@@ -134,7 +137,14 @@ export function Knowledge3D({ placement, embedded = false, focusRequest = null, 
 	mapRef.current = map;
 
 	const load = useCallback(async () => {
-		try { const r = await fetch("/api/study/map", { cache: "no-store" }); if (r.ok) setMap(((await r.json()) as { map: StudyMap }).map); } catch { /* keep the last map */ }
+		try {
+			const r = await fetch("/api/study/map", { cache: "no-store" });
+			if (r.ok) {
+				const next = ((await r.json()) as { map: StudyMap }).map;
+				setMap(next);
+				writeLocalSnapshot(STUDY_MAP_SNAPSHOT_KEY, next);
+			}
+		} catch { /* keep the last map */ }
 	}, []);
 	useEffect(() => { void load(); }, [load]);
 	useServerEvent("sources-changed", () => { void load(); });

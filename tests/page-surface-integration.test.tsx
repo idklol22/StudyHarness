@@ -54,6 +54,13 @@ async function withPage(page: Page, run: (f: {
 	Object.defineProperty(globalThis, "ResizeObserver", { configurable: true, writable: true, value: class {
 		observe() {} unobserve() {} disconnect() {}
 	} });
+	// The graph now renders synchronously (no dynamic null), so its 2D
+	// fallback also mounts in this fixture: stub the reduced-motion query it
+	// listens to, as a browser would provide.
+	const mediaDescriptor = Object.getOwnPropertyDescriptor(globalThis, "matchMedia");
+	Object.defineProperty(globalThis, "matchMedia", { configurable: true, writable: true, value: () => ({
+		matches: false, addEventListener() {}, removeEventListener() {},
+	}) });
 	try {
 	const f = await mountPluginChrome({ activate(ctx) {
 		ui = ctx.ui;
@@ -86,6 +93,8 @@ async function withPage(page: Page, run: (f: {
 	} finally {
 		if (observerDescriptor) Object.defineProperty(globalThis, "ResizeObserver", observerDescriptor);
 		else Reflect.deleteProperty(globalThis, "ResizeObserver");
+		if (mediaDescriptor) Object.defineProperty(globalThis, "matchMedia", mediaDescriptor);
+		else Reflect.deleteProperty(globalThis, "matchMedia");
 	}
 }
 

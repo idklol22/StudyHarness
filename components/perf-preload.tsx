@@ -10,12 +10,20 @@ import { useEffect } from "react";
 
 const HEAVY_MODULES: ReadonlyArray<() => Promise<unknown>> = [
 	() => import("@/components/graph-3d"),          // three.js + the 3D globe
+	() => import("@/components/study/knowledge-3d"), // Today's graph (its local-data fallback paints first)
 	() => import("@streamdown/code"),              // code highlighting
 	() => import("@streamdown/math"),              // KaTeX plugin
 	() => import("@streamdown/mermaid"),           // diagrams
 	() => import("katex"),                         // inline math glyphs
 	() => import("pdfjs-dist"),                    // PDF reader
 	() => import("force-graph"),                   // subject map
+	// Owner rule overrides "load only when selected": selecting a scene must
+	// never download a chunk on click or show a still backdrop first.
+	() => import("@/components/theme-scenes/grove.ts"),
+	() => import("@/components/theme-scenes/cyber.ts"),
+	() => import("@/components/theme-scenes/drive.ts"),
+	() => import("@/components/theme-scenes/life.ts"),
+	() => import("@/components/theme-scenes/room.ts"),
 ];
 
 type IdleWindow = Window & {

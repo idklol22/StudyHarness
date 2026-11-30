@@ -23,19 +23,19 @@ describe("extra scene config", () => {
 		assert.deepEqual(Object.keys(SCENE_CONFIG).sort(), ["cyber", "drive", "grove", "life", "room"]);
 		assert.deepEqual(EXTRA_SCENES, ["grove", "cyber", "drive", "life", "room"]);
 		assert.deepEqual(SCENE_CONFIG, {
-			grove: { scale: 4, frameGapMs: 80, pixel: true, opaque: true },
-			cyber: { scale: 4, frameGapMs: 66, pixel: true, opaque: true },
-			drive: { scale: 5, frameGapMs: 66, pixel: true, opaque: true },
-			life: { scale: 5, frameGapMs: 170, pixel: true, opaque: true },
-			room: { scale: 1, frameGapMs: 100, pixel: false, opaque: true },
+			grove: { scale: 4, pixel: true, opaque: true },
+			cyber: { scale: 4, pixel: true, opaque: true },
+			drive: { scale: 5, pixel: true, opaque: true },
+			life: { scale: 5, pixel: true, opaque: true },
+			room: { scale: 1, pixel: false, opaque: true },
 		});
 	});
 
-	it("keeps resolution and frame gap in the safe band with boolean flags", () => {
+	it("has no frame-gap throttle: the shared loop paints at display rate", () => {
 		for (const id of EXTRA_SCENES) {
 			const c = SCENE_CONFIG[id];
 			assert.ok(c.scale >= 1 && c.scale <= 6, `${id}: scale ${c.scale}`);
-			assert.ok(c.frameGapMs >= 33, `${id}: gap ${c.frameGapMs} (<=30 fps)`);
+			assert.equal("frameGapMs" in c, false, `${id}: no fixed frame gap`);
 			assert.equal(typeof c.pixel, "boolean", `${id}: pixel`);
 			assert.equal(typeof c.opaque, "boolean", `${id}: opaque`);
 		}

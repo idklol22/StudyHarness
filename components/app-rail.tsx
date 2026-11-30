@@ -18,7 +18,7 @@
  * gutter; Windows/Linux WCO gutters are untouched.
  */
 
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -158,10 +158,15 @@ export function AppRail() {
 	const pathname = usePathname();
 	const router = useRouter();
 	const { open, toggle } = useSidebar();
+	// The pathname lives in a ref so the callback (and therefore the idle
+	// warm effect) keeps ONE identity: changing the route must not re-prefetch
+	// all three surfaces, only the initial idle pass does that.
+	const pathnameRef = useRef(pathname);
+	pathnameRef.current = pathname;
 	const prefetch = useCallback((href: string) => {
-		if (href === pathname) return;
+		if (href === pathnameRef.current) return;
 		try { router.prefetch(href); } catch { /* prefetch is best effort */ }
-	}, [pathname, router]);
+	}, [router]);
 	// Warm the three main routes once the shell is idle, so a click switches
 	// without waiting for a dynamic-route server round trip.
 	useEffect(() => {

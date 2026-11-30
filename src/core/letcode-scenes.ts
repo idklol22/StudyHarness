@@ -9,8 +9,8 @@ export type ExtraScene = "grove" | "cyber" | "drive" | "life" | "room";
 export interface ExtraSceneConfig {
 	/** 1 / scale of the window is the backing-canvas resolution. */
 	scale: number;
-	/** Minimum ms between frames: all five run at <= 30 fps. */
-	frameGapMs: number;
+	/** The scene loop paints on every rAF (display rate); quality is adapted
+	 *  by the measured cost of `painter.frame()`, not by a fixed frame gap. */
 	/** Render with the crisp pixel-art upscale class. */
 	pixel: boolean;
 	/** The painter always paints every pixel of its canvas. */
@@ -18,11 +18,11 @@ export interface ExtraSceneConfig {
 }
 
 export const SCENE_CONFIG: Readonly<Record<ExtraScene, ExtraSceneConfig>> = {
-	grove: { scale: 4, frameGapMs: 80, pixel: true, opaque: true },
-	cyber: { scale: 4, frameGapMs: 66, pixel: true, opaque: true },
-	drive: { scale: 5, frameGapMs: 66, pixel: true, opaque: true },
-	life: { scale: 5, frameGapMs: 170, pixel: true, opaque: true },
-	room: { scale: 1, frameGapMs: 100, pixel: false, opaque: true },
+	grove: { scale: 4, pixel: true, opaque: true },
+	cyber: { scale: 4, pixel: true, opaque: true },
+	drive: { scale: 5, pixel: true, opaque: true },
+	life: { scale: 5, pixel: true, opaque: true },
+	room: { scale: 1, pixel: false, opaque: true },
 };
 
 export const EXTRA_SCENES = Object.keys(SCENE_CONFIG) as ExtraScene[];

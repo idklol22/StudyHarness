@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { Activity, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AppRail } from "@/components/app-rail";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -32,7 +32,9 @@ import { PluginSidebarActions } from "@/components/plugin-chrome";
 import { HostContentRootContext, HostRouteLifetimeProvider } from "@/components/host-content-root";
 import { isInteractionScopeEligible } from "@/components/plugin-input-focus";
 import { InteractionLayersProvider, useInteractionLayers, useOptionalInteractionLayers } from "@/components/interaction-layers";
-import { VirtualList } from "@/components/virtual-list";
+import { VirtualList, type VirtualListApi } from "@/components/virtual-list";
+import { CHATS_SNAPSHOT_KEY, readLocalSnapshot, writeLocalSnapshot } from "@/lib/local-snapshot";
+import { createIdleWriter } from "@/lib/idle-write";
 
 /**
  * Toggleable sidebar — NOT a modal drawer: no backdrop, no focus theft. It
@@ -498,7 +500,9 @@ export function TagFilterBar({ chats, filter, onToggle, onClear }: TagFilterBarP
 function SessionsSidebar() {
 	const interactions = useInteractionLayers();
 	const { open, toggle } = useSidebar();
-	const [chats, setChats] = useState<ChatListItem[] | null>(null);
+	const [chats, setChats] = useState<ChatListItem[]>(() => readLocalSnapshot<ChatListItem[]>(CHATS_SNAPSHOT_KEY) ?? []);
+	const chatsLoaded = useRef(false);
+	const snapshotWriter = useRef(createIdleWriter<ChatListItem[]>((value) => writeLocalSnapshot(CHATS_SNAPSHOT_KEY, value)));
 	const [query, setQuery] = useState("");
 	const [tagFilter, setTagFilter] = useState<TagFilter>(emptyTagFilter);
 	const tagFilterActive = tagFilter.topics.length > 0 || tagFilter.files.length > 0;
@@ -512,11 +516,10 @@ function SessionsSidebar() {
 	const { library, refresh: refreshLibrary } = useLibrary();
 	useServerEvent("sources-changed", refreshLibrary);
 	// The flat Sessions list follows displayOrder — the keyboard walk follows what is on screen.
-	const grouped = useMemo(() => (chats ? groupChats(library, chats) : null), [library, chats]);
+	const grouped = useMemo(() => groupChats(library, chats), [library, chats]);
 	const shown = useMemo(() => {
 		const q = query.trim();
 		const list = chats;
-		if (!list) return list;
 		// The tag filter runs AFTER the existing query filter: title-only fuzzy
 		// ranking (no tags in the score), then the same AND/OR tag predicate.
 		const ranked = q
@@ -555,13 +558,24 @@ function SessionsSidebar() {
 		try {
 			const res = await fetch("/api/chats", { cache: "no-store" });
 			const d = (await res.json()) as { chats: ChatListItem[] };
+			chatsLoaded.current = true;
 			setChats(d.chats);
 		} catch {
-			// a transient failure keeps the last snapshot
-			setChats((prev) => prev ?? []);
+			// a transient failure keeps the device snapshot on screen
 		} finally {
 			refreshInFlightRef.current = false;
 		}
+	}, []);
+
+	// One idle write per burst of optimistic list changes; pagehide/unmount
+	// flushes so the next cold start still paints from the latest snapshot.
+	useEffect(() => {
+		if (chatsLoaded.current) snapshotWriter.current.queue(chats);
+	}, [chats]);
+	useEffect(() => {
+		const flush = () => snapshotWriter.current.flush();
+		window.addEventListener("pagehide", flush);
+		return () => { window.removeEventListener("pagehide", flush); snapshotWriter.current.flush(); };
 	}, []);
 
 	/* Instant rename propagation (2026-09-17): the chat header's rename
@@ -650,6 +664,7 @@ function SessionsSidebar() {
 	const [kbdIndex, setKbdIndex] = useState<number | null>(null);
 	const searchRef = useRef<HTMLInputElement>(null);
 	const listRef = useRef<HTMLDivElement>(null);
+	const listApi = useRef<VirtualListApi | null>(null);
 
 	const applyFilter = useCallback((next: TagFilter) => {
 		const clean: TagFilter = { topics: [], files: next.files };
@@ -758,19 +773,17 @@ function SessionsSidebar() {
 		return () => window.removeEventListener("lh:kbd-sessions-search", onFocusSearch);
 	}, [open, toggle, interactions]);
 
-	// Keep the kbd-selected row in view (the rows are the container's only
-	// buttons, so the index matches).
+	// The virtual list mounts only its visible slice, so the Nth DOM button is
+	// NOT the Nth session. Ask the window for an index-aware scroll instead.
 	useEffect(() => {
 		if (kbdIndex === null) return;
-		listRef.current?.querySelectorAll("button")[kbdIndex]?.scrollIntoView({ block: "nearest" });
+		listApi.current?.scrollToIndex(kbdIndex);
 	}, [kbdIndex]);
 
-	useEffect(() => {
-		if (!open) return;
-		void refresh();
-		// Opening + navigation refetch; while open, the events channel owns
-		// freshness (S6) — no interval, nothing standing.
-	}, [open, pathname, refresh]);
+	// One quiet refresh at startup. The device snapshot is already on screen;
+	// opening the drawer or switching routes must never refetch or unmount it
+	// — the push channel (and resync) owns freshness after this.
+	useEffect(() => { void refresh(); }, [refresh]);
 
 	return (
 		<aside
@@ -896,11 +909,9 @@ function SessionsSidebar() {
 					</Hint>
 				</div>
 
-				{/* File chips sit between the Sessions header and the
-				    scrollable rows; hidden until chats load and when untagged. */}
-				{chats !== null && (
-					<TagFilterBar chats={chats} filter={tagFilter} onToggle={toggleTag} onClear={clearTags} />
-				)}
+				{/* File chips sit between the Sessions header and the rows. The
+				    bar hides itself when untagged — no "wait for chats" gate. */}
+				<TagFilterBar chats={chats} filter={tagFilter} onToggle={toggleTag} onClear={clearTags} />
 
 				{(() => {
 					// Subjects/topics live in the panel above; Sessions is always a flat,
@@ -928,17 +939,15 @@ function SessionsSidebar() {
 								onContextMenu={(e) => openContext(e, c)}
 							/>
 						);
-					if (shown === null || shown.length === 0) {
+					if (shown.length === 0) {
 						return (
 							<div ref={listRef} className="min-h-0 flex-1 overflow-y-auto p-2">
 								<div className="px-2 py-4 text-xs text-muted-foreground">
-									{shown === null
-										? "Loading…"
-										: query.trim()
-											? "No sessions match."
-											: tagFilterActive
-												? "No sessions match these tags."
-												: "No sessions yet."}
+									{query.trim()
+										? "No sessions match."
+										: tagFilterActive
+											? "No sessions match these tags."
+											: "No sessions yet."}
 								</div>
 							</div>
 						);
@@ -946,8 +955,10 @@ function SessionsSidebar() {
 					return (
 						<VirtualList
 							hostRef={listRef}
+							apiRef={listApi}
 							items={shown}
 							rowHeight={68}
+							rowHeightAt={(c) => (renamingId === c.id ? 76 : 68)}
 							getKey={(c) => c.id}
 							className="min-h-0 flex-1 overflow-y-auto p-2"
 							renderRow={row}
@@ -1078,17 +1089,37 @@ function SessionsSidebar() {
 	);
 }
 
+/** The route surfaces that stay mounted across navigation. Settings is the
+ *  shell-level dialog (SettingsDialogProvider), not a page — it is already
+ *  permanently mounted. */
+const MAIN_SURFACES: readonly string[] = ["/", "/subjects", "/workspace"];
+
 /** The app frame: sidebar inline + content. Rendered once in the root layout. */
-export function AppShell({ children }: { children: React.ReactNode }) {
+export function AppShell({ children }: { children: ReactNode }) {
 	const [contentRoot, setContentRoot] = useState<HTMLElement | null>(null);
 	const pathname = usePathname();
+	/* Owner rule: visited main routes stay mounted, hidden with Activity's
+	 * `mode="hidden"` (display:none). React runs effect cleanups on hide, so
+	 * their animations/rAF loops pause; state, DOM and scroll stay put and a
+	 * switch back needs no refetch or re-render from scratch. Keys and their
+	 * order are stable, so the visible route reuses its hidden instance. */
+	const surfaces = useRef(new Map<string, ReactNode>());
+	if (MAIN_SURFACES.includes(pathname)) surfaces.current.set(pathname, children);
+	const keys = MAIN_SURFACES.filter((key) => surfaces.current.has(key));
+	if (!MAIN_SURFACES.includes(pathname)) keys.push(pathname);
 	return (
 		<HostRouteLifetimeProvider pathname={pathname}>
 		<HostContentRootContext.Provider value={contentRoot}>
 			<InteractionLayersProvider><SettingsDialogProvider>
 				<AppRail />
 				<SessionsSidebar />
-				<FilePathDropZone className="relative isolate min-w-0 flex-1" onContentRoot={setContentRoot}>{children}</FilePathDropZone>
+				<FilePathDropZone className="relative isolate min-w-0 flex-1" onContentRoot={setContentRoot}>
+					{keys.map((key) => (
+						<Activity key={key} mode={key === pathname ? "visible" : "hidden"} name={`route:${key}`}>
+							{key === pathname ? children : surfaces.current.get(key)}
+						</Activity>
+					))}
+				</FilePathDropZone>
 				{/* The single document-level keydown listener (keyboard wave A) —
 				    after the content in the tree, but it's window-level so order only
 				    matters for the events it dispatches, never for DOM priority. */}

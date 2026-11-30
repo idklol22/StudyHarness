@@ -171,9 +171,13 @@ function lowPowerNow(): boolean {
  * No pixels of the scene are visible then, so its loop must stop (T166).
  */
 export function sceneCovered(doc: Document = document): boolean {
+	// The app's real modal surfaces are `<div role="dialog" aria-modal="true">`
+	// (settings, viewers, shortcut gallery, note forms, lightboxes) and the
+	// active interaction-layer boundaries (`[data-interaction-layer]` carries
+	// aria-modal while active). `data-open` does not exist in this codebase.
 	return Boolean(
 		doc.fullscreenElement
-		|| doc.querySelector('dialog[open], [aria-modal="true"][data-open="true"], [data-lh-fullscreen="true"], [data-lh-surface="fullscreen"]'),
+		|| doc.querySelector('dialog[open], [aria-modal="true"], [data-lh-fullscreen="true"], [data-lh-surface="fullscreen"]'),
 	);
 }
 
@@ -203,12 +207,14 @@ export function ThemeScene() {
 				: swirlPainter(g, ink, bg);
 		}
 		const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-		let raf = 0, last = 0, lowBattery = false, onBattery = false, disposed = false;
+		let raf = 0, lowBattery = false, onBattery = false, disposed = false;
 		let blurTimer = 0, blurOld = false;
 		const quality = createSceneQuality();
 		const baseK = cfg?.scale ?? SCALE[scene as Exclude<ThemeScene, ExtraScene>];
-		// rAF already caps at the display rate; never ask for more than 60 Hz.
-		const fpsGap = Math.max(cfg?.frameGapMs ?? (scene === "dust" || scene === "smoke" ? 33 : 80), 1000 / 60);
+		// rAF IS the display clock: paint on every callback instead of
+		// holding a per-scene gap that showed 6-15 fps even after the painters
+		// got cheap. Adaptive backing resolution below buys the budget back
+		// on slower machines, so full quality stays identical on fast ones.
 		const still = () => !animate || reduced.matches || lowBattery || lowPowerNow();
 		// T166: a scene that cannot be seen costs nothing. A short blur keeps
 		// animating so an alt-tab back is instant; after 30 s the loop stops.
@@ -224,14 +230,15 @@ export function ThemeScene() {
 		const loop = (now: number) => {
 			raf = 0;
 			if (disposed || paused() || still()) return;
-			if (now - last >= fpsGap) {
-				last = now;
-				const start = performance.now();
-				painter.frame(now);
-				// Adaptive DPR: sustained over-budget paint lowers the backing
-				// resolution; fast frames walk it back to the original visuals.
-				if (quality.sample(performance.now() - start)) size();
-			}
+			const start = performance.now();
+			painter.frame(now);
+			const frameMs = performance.now() - start;
+			// The perf probe samples this (not rAF deltas) to tell paint cost
+			// from the display clock; it is a no-op without instrumentation.
+			(window as Window & { __lhPerf?: { sceneFrame?: (ms: number) => void } }).__lhPerf?.sceneFrame?.(frameMs);
+			// Adaptive DPR: sustained over-budget paint lowers the backing
+			// resolution; fast frames walk it back to the original visuals.
+			if (quality.sample(frameMs)) size();
 			schedule();
 		};
 		// Battery pushes can arrive after this effect has been replaced (the
@@ -305,7 +312,7 @@ export function ThemeScene() {
 
 	if (scene === "none") return null;
 	return (
-		<div id="lh-scene" data-scene={scene} aria-hidden="true" style={{ contain: "paint" }}>
+		<div id="lh-scene" data-scene={scene} aria-hidden="true">
 			<canvas ref={canvasRef} className={scene === "clouds" || scene === "swirl" || Boolean(cfg?.pixel) ? "lh-scene-pixel" : undefined} />
 			<div className="lh-scene-veil" />
 		</div>

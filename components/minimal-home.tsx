@@ -19,13 +19,13 @@
  * lifts the pick set; the chip opens the overlay in select mode).
  */
 import { useCallback, useEffect, useState } from "react";
-import dynamic from "next/dynamic";
 import { ListTreeIcon } from "lucide-react";
-/** T166: the chain table pulls the whole markdown/highlighter stack and the
- *  cost pill pulls the graph view. Neither belongs in Today's first load;
- *  both are only rendered when the learner opens them. */
-const ChainTableOverlay = dynamic(() => import("@/components/chain-table.tsx").then((mod) => mod.ChainTableOverlay), { ssr: false });
-const GraphCostControl = dynamic(() => import("@/components/graph-view.tsx").then((mod) => mod.GraphCostControl), { ssr: false });
+/** Review / owner rule: an implicit-null dynamic pops these panels in late
+ *  and leaves a blank gap on first paint. Both render synchronously from the
+ *  device snapshot below; their heavy modules are warmed at idle. */
+import { ChainTableOverlay } from "@/components/chain-table.tsx";
+import { GraphCostControl } from "@/components/graph-view.tsx";
+import { CHATS_SNAPSHOT_KEY, GRAPH_COSTS_SNAPSHOT_KEY, GRAPH_SNAPSHOT_KEY, readLocalSnapshot, writeLocalSnapshot } from "@/lib/local-snapshot";
 import { NotesImportControl, NotesImportErrors, NotesImportNotices, useNotesImport } from "@/components/notes-import.tsx";
 import { Hint } from "@/components/ui/hint";
 import type { ChatSummary, GraphCostSummary, GraphSnapshot } from "@/src/core";
@@ -98,23 +98,25 @@ export function MinimalHome({
 	onPracticeSelectionChange?: (nodes: { id: string; name: string; statement: string }[]) => void;
 	onChainSelectClose?: () => void;
 }) {
-	const [snapshot, setSnapshot] = useState<GraphSnapshot | null>(null);
-	const [costs, setCosts] = useState<GraphCostSummary | null>(null);
-	const [chats, setChats] = useState<ChatSummary[]>([]);
+	// All three paint from the last device snapshot; the fetches below only
+	// reconcile that picture in place.
+	const [snapshot, setSnapshot] = useState<GraphSnapshot | null>(() => readLocalSnapshot<GraphSnapshot>(GRAPH_SNAPSHOT_KEY));
+	const [costs, setCosts] = useState<GraphCostSummary | null>(() => readLocalSnapshot<GraphCostSummary>(GRAPH_COSTS_SNAPSHOT_KEY));
+	const [chats, setChats] = useState<ChatSummary[]>(() => readLocalSnapshot<ChatSummary[]>(CHATS_SNAPSHOT_KEY) ?? []);
 	const [chainsOpen, setChainsOpen] = useState(false);
 
 	const readState = useCallback(() => {
 		fetch("/api/graph")
 			.then((res) => res.json() as Promise<GraphSnapshot>)
-			.then(setSnapshot)
+			.then((next) => { setSnapshot(next); writeLocalSnapshot(GRAPH_SNAPSHOT_KEY, next); })
 			.catch(() => {});
 		fetch("/api/graph/costs")
 			.then((res) => res.json() as Promise<GraphCostSummary>)
-			.then(setCosts)
+			.then((next) => { setCosts(next); writeLocalSnapshot(GRAPH_COSTS_SNAPSHOT_KEY, next); })
 			.catch(() => {});
 		fetch("/api/chats")
 			.then((res) => res.json() as Promise<{ chats: ChatSummary[] }>)
-			.then((body) => setChats(body.chats))
+			.then((body) => { setChats(body.chats); writeLocalSnapshot(CHATS_SNAPSHOT_KEY, body.chats); })
 			.catch(() => {});
 	}, []);
 	useEffect(() => {

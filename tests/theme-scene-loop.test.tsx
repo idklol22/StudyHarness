@@ -12,13 +12,32 @@ import { BUILTIN_THEMES } from "../src/core/index.ts";
 const { AppearanceProvider } = await import("../components/settings/appearance.tsx");
 const { ThemeScene, sceneCovered } = await import("../components/theme-scene.tsx");
 
-it("sceneCovered detects on-top surfaces", () => {
+it("sceneCovered detects the app's real modal surfaces", () => {
 	const dom = parseHTML("<html><body><div id='app'></div></body></html>");
-	assert.equal(sceneCovered(dom.document as unknown as Document), false);
+	const doc = dom.document as unknown as Document;
+	assert.equal(sceneCovered(doc), false);
 	const dialog = dom.document.createElement("dialog");
 	dialog.setAttribute("open", "");
 	dom.document.body.appendChild(dialog);
-	assert.equal(sceneCovered(dom.document as unknown as Document), true);
+	assert.equal(sceneCovered(doc), true, "a native open dialog");
+	dialog.remove();
+	// The real markup: settings dialog / viewers / gallery / note forms all
+	// use a div with role=dialog aria-modal=true, never data-open.
+	const settings = dom.document.createElement("div");
+	settings.setAttribute("role", "dialog");
+	settings.setAttribute("aria-modal", "true");
+	settings.setAttribute("data-testid", "settings-dialog");
+	dom.document.body.appendChild(settings);
+	assert.equal(sceneCovered(doc), true, "[role=dialog][aria-modal=true] covers the scene");
+	settings.remove();
+	assert.equal(sceneCovered(doc), false, "closing the modal uncovers the scene");
+	// Active interaction-layer boundaries set aria-modal while they are on top.
+	const layer = dom.document.createElement("div");
+	layer.setAttribute("role", "dialog");
+	layer.setAttribute("aria-modal", "true");
+	layer.setAttribute("data-interaction-layer", "settings");
+	dom.document.body.appendChild(layer);
+	assert.equal(sceneCovered(doc), true, "an active interaction layer covers the scene");
 });
 
 it("ThemeScene stops its rAF loop while hidden and resumes on visibilitychange", async () => {

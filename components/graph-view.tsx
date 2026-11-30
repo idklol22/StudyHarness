@@ -1156,6 +1156,11 @@ export function GraphView({
 	// changes (its camera is never reset by either); `posRef` carries the
 	// frozen layout out of the layout effect.
 	const rendererRef = useRef<GraphRenderer | null>(null);
+	/** Bumped once the deferred 3D renderer is assigned. Every feed below
+	 *  depends on it: on first mount the async import has not resolved yet, so
+	 *  their ordinary deps would otherwise all fire against a null renderer and
+	 *  never re-fire — a blank globe (same contract as Knowledge3D). */
+	const [rendererReady, setRendererReady] = useState(0);
 	// The globe needs WebGL; when it is unavailable (or the context is lost) the view
 	// falls back to the 2D graph and says why.
 	const [gl3dProblem, setGl3dProblem] = useState<string | null>(null);
@@ -1585,6 +1590,7 @@ export function GraphView({
 			} else renderer = new GraphCanvasRenderer(canvas, callbacks, initialCamera);
 			if (disposed) { renderer?.destroy(); return; }
 			rendererRef.current = renderer;
+			setRendererReady((n) => n + 1);
 		};
 		void build().catch((error) => setGl3dProblem(error instanceof Error ? error.message : "Could not load the 3D graph"));
 		return () => {
@@ -1637,14 +1643,14 @@ export function GraphView({
 			// Match the app typography (Geist via the body's stack).
 			fontFamily: getComputedStyle(document.body).fontFamily,
 		});
-	}, [snapshot, isEmpty, resolvedMode, colors, gl3dProblem]);
+	}, [snapshot, isEmpty, resolvedMode, colors, gl3dProblem, rendererReady]);
 
 	// Feed #2 — settings: just marks the frame dirty. No rebuild, no
 	// re-layout, no camera touch (the whole point of the new renderer).
 	const deferredSettings = useDeferredValue(settings);
 	useEffect(() => {
 		rendererRef.current?.setSettings(deferredSettings);
-	}, [deferredSettings, isEmpty, gl3dProblem]);
+	}, [deferredSettings, isEmpty, gl3dProblem, rendererReady]);
 
 	// Feed #3 — visibility: hidden nodes drop out of rendering, picking,
 	// hover, AND labels; edges drop when either endpoint is hidden.
@@ -1652,7 +1658,7 @@ export function GraphView({
 		rendererRef.current?.setVisible(filtering ? visibleIds : null);
 		// The open detail card cannot outlive its node's visibility.
 		setSelected((sel) => (sel && visibleIds.has(sel.node.id) ? sel : null));
-	}, [visibleIds, filtering, isEmpty, gl3dProblem]);
+	}, [visibleIds, filtering, isEmpty, gl3dProblem, rendererReady]);
 
 	// Feed #4 — physics tuning: rebuilds the live sim in place (drag pins
 	// survive; a mid-settle change re-anneals, the honest response).
@@ -1661,19 +1667,19 @@ export function GraphView({
 	// null renderer and would never re-fire.
 	useEffect(() => {
 		rendererRef.current?.setPhysicsTuning(physicsTuning);
-	}, [physicsTuning, isEmpty, gl3dProblem]);
+	}, [physicsTuning, isEmpty, gl3dProblem, rendererReady]);
 
 	useEffect(() => {
 		rendererRef.current?.setRotationLocked?.(rotationLocked);
-	}, [rotationLocked, isEmpty, gl3dProblem]);
+	}, [rotationLocked, isEmpty, gl3dProblem, rendererReady]);
 	useEffect(() => {
 		rendererRef.current?.setCentreVisible?.(centreShown);
-	}, [centreShown, isEmpty, gl3dProblem, snapshot]);
+	}, [centreShown, isEmpty, gl3dProblem, snapshot, rendererReady]);
 
 	// The 3D graph keeps its own highlight ring: mirror the open card (and its closing) into it.
 	useEffect(() => {
 		rendererRef.current?.setSelected?.(selected?.node.id ?? null);
-	}, [selected, gl3dProblem]);
+	}, [selected, gl3dProblem, rendererReady]);
 
 	// Position the detail card: below the clicked node, flipped above near
 	// the bottom edge, clamped horizontally. Measure before paint, then keep
