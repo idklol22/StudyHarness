@@ -237,6 +237,7 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 								progress={progress}
 								highlightMaterialId={highlightMaterialId}
 								onAddFiles={addFiles}
+								onRetryTopics={(id) => { void run({ action: "understand-material", id }, () => setMessage("Looking for topics again — watch the activity panel.")); }}
 								busy={busy}
 							/>
 						</div>

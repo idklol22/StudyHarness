@@ -24,6 +24,8 @@ import { study } from "./study-runtime.ts";
 const TEXT_BATCH = 40;
 /** The cheap model reads a compact outline of the text layer (~3k tokens), never the whole file. */
 export const DIGEST_OUTLINE_CHARS = 12000;
+/** A `pending` digest older than this was interrupted by a reload/hot-reload and can be re-run. */
+export const STALE_DIGEST_MS = 5 * 60 * 1000;
 const running = new Set<string>();
 
 /** The whole-document outline from the file's memory (page texts, else the skim's summaries). */
@@ -43,6 +45,8 @@ export function digestMaterial(materialId: string, deps: StudyDeps, chatId?: str
 		const first = study.library().materials.find((x) => x.id === materialId);
 		if (!first) return;
 		const work = beginStudyWork(`Understanding ${first.fileName}`, `New file in ${first.scope.topicId ? "the topic" : "the subject"}: ${first.pageCount} page${first.pageCount === 1 ? "" : "s"}`);
+		try { study.setDigestStatus(materialId, "pending"); } catch { /* status is best-effort */ }
+		let fallbackError: unknown;
 		try {
 			// 1. Full text, no model.
 			if (first.kind !== "text") {
@@ -73,7 +77,11 @@ export function digestMaterial(materialId: string, deps: StudyDeps, chatId?: str
 				fileName: m.fileName, pageCount: m.pageCount, outline,
 				existing: topicsOf(lib, m.scope.subjectId).map((t) => ({ id: t.id, name: t.name, context: t.context })),
 				...(topic ? { intoTopic: topic.name } : {}),
-			}, { engine: deps.engineFor("extractor"), signal: deps.signal, chatId, onUsage: (u) => deps.onUsage?.(u) });
+			}, {
+				engine: deps.engineFor("extractor"), signal: deps.signal, chatId, onUsage: (u) => deps.onUsage?.(u),
+				// The pure outline fallback still produced topics, but the model failed: record it so the UI can offer Retry.
+				onTopicFallback: (error) => { fallbackError = error; },
+			});
 			const suggested: SuggestedTopic[] = proposals.map((p) => ({ name: p.name, ...(p.existingTopicId ? { topicId: p.existingTopicId } : {}), pages: { from: p.from, to: p.to }, summary: p.summary, ideas: p.ideas }));
 			if (topic) {
 				const ideas = suggested[0]?.ideas ?? [];
@@ -85,13 +93,51 @@ export function digestMaterial(materialId: string, deps: StudyDeps, chatId?: str
 			}
 			// 5. The owning scope learns what the file holds.
 			const digest = suggested.map((s) => `${s.name} (pages ${s.pages.from}–${s.pages.to}): ${s.summary}\nIdeas: ${s.ideas.map((i) => `${i.name} — ${i.summary}`).join("; ")}`).join("\n\n");
-			if (digest) await refreshContext(m.scope, `New file ${m.fileName} (${m.pageCount} pages):\n${digest}`, deps, chatId, "Learning from new files");
+			try {
+				if (digest) await refreshContext(m.scope, `New file ${m.fileName} (${m.pageCount} pages):\n${digest}`, deps, chatId, "Learning from new files");
+			} catch (error) {
+				// Topics are already saved: a context-keeper failure must not undo them
+				// or mask the topic finder's outcome below.
+				console.error("[study] could not refresh context after digest:", error);
+				work.say(`The scope context could not be updated: ${error instanceof Error ? error.message : String(error)}`);
+			}
+			if (fallbackError !== undefined) {
+				const message = fallbackError instanceof Error ? fallbackError.message : String(fallbackError);
+				study.setDigestStatus(m.id, "failed", message);
+				work.say(`Topic finder could not submit (${message}); topics came from the file's own outline. Retry to ask the model again.`);
+			} else {
+				study.setDigestStatus(m.id, "done");
+			}
 			work.say(`Understood ${m.fileName}.`);
 		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			try { study.setDigestStatus(materialId, "failed", message); } catch { /* status is best-effort */ }
 			console.error("[study] could not digest a file:", error);
-			work.say(`Could not finish understanding ${first.fileName}: ${error instanceof Error ? error.message : String(error)}`);
+			work.say(`Could not finish understanding ${first.fileName}: ${message}`);
 		} finally { work.done(); running.delete(materialId); }
 	})();
+}
+
+/**
+ * T159 — startup sweep for files that have no topics:
+ *  - files added before digest statuses existed (no status, suggestion or ideas), and
+ *  - files left `pending` by an interrupted reload/hot-reload (older than the grace period).
+ * A fresh `pending` digest is still running and is left alone; a successful or
+ * dismissed digest is never repeated. Safe on every boot; each file keeps its
+ * own "running" guard.
+ */
+export function redigestPendingMaterials(deps: StudyDeps): void {
+	const lib = study.library();
+	const suggested = new Set((lib.suggestions ?? []).map((s) => s.materialId));
+	const withIdeas = new Set(
+		lib.materials.flatMap((m) => ideasOf(lib, m.scope).flatMap((i) => i.files.map((f) => f.materialId))),
+	);
+	const now = Date.now();
+	for (const m of lib.materials) {
+		const started = m.digest?.status === "pending" ? Date.parse(m.digest.at) : Number.NaN;
+		const stale = m.digest?.status === "pending" && (!Number.isFinite(started) || now - started > STALE_DIGEST_MS);
+		if (stale || (!m.digest && !suggested.has(m.id) && !withIdeas.has(m.id))) digestMaterial(m.id, deps);
+	}
 }
 
 /** After topics were accepted: each topic's context is seeded from its summary, ideas and the text of its pages. */

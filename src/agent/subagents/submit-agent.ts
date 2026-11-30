@@ -10,6 +10,7 @@
 import type { Usage } from "@earendil-works/pi-ai";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { TSchema } from "typebox";
+import { Value } from "typebox/value";
 import { invalidInputResult, toToolResult } from "../tool-execute.ts";
 import type { ModelRole } from "../../../config.ts";
 import type { PiEngine } from "../models.ts";
@@ -57,6 +58,51 @@ export function healStringifiedArrays(raw: unknown): unknown {
 	return out;
 }
 
+/**
+ * T159 — pull the first JSON object out of a model's text answer. Handles a
+ * bare object, a ```json fenced block, or an object embedded in a sentence
+ * ("Here is the answer: {...} Hope that helps."). Best effort: anything that
+ * does not parse to an object is left for the caller to reject.
+ */
+export function extractJsonObject(text: string): unknown | undefined {
+	if (typeof text !== "string" || !text.trim()) return undefined;
+	const candidates: string[] = [text.trim()];
+	const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+	if (fenced?.[1]) candidates.push(fenced[1].trim());
+	const start = text.indexOf("{");
+	const end = text.lastIndexOf("}");
+	if (start >= 0 && end > start) candidates.push(text.slice(start, end + 1));
+	for (const candidate of candidates) {
+		if (!candidate.startsWith("{")) continue;
+		try {
+			const parsed: unknown = JSON.parse(candidate);
+			if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+		} catch { /* next candidate */ }
+	}
+	return undefined;
+}
+
+/**
+ * T159 — a reusable text-answer seam for runSubmitAgent: parse the JSON,
+ * convert/check it at the SAME TypeBox boundary the tool uses (so a JSON
+ * number lands in an integer field exactly as it would in a tool call), apply
+ * the caller's defaults, then the caller's semantic validation. Anything
+ * malformed returns undefined — the submit failure stays honest.
+ */
+export function jsonTextFallback<T>(schema: TSchema, fill: (input: any) => T, check?: (value: T) => string | null): (text: string) => T | undefined {
+	return (text) => {
+		const raw = extractJsonObject(text);
+		if (!raw) return undefined;
+		const converted = structuredClone(raw);
+		Value.Convert(schema, converted);
+		if (!Value.Check(schema, converted)) return undefined;
+		const cleaned = Value.Clean(schema, converted) as any;
+		const filled = fill(cleaned);
+		if (check?.(filled)) return undefined;
+		return filled;
+	};
+}
+
 export function runSubmitAgent<T>(opts: SubmitAgentOptions<T>): Promise<T> {
 	return withUsageTask(submitTaskLabel(opts.toolName, opts.role), () => runSubmitAgentInner(opts), {
 		chatId: opts.chatId,
@@ -97,6 +143,11 @@ interface SubmitAgentOptions<T> {
 	 *  a problem string yields an isError result (invalidInputResult) →
 	 *  the model retries within maxTurns. null = accept. */
 	validate?: (value: T) => string | null;
+	/** T159: weak/free small-task models sometimes answer in TEXT instead of
+	 *  calling the submit tool. When no valid tool submission was captured,
+	 *  parse the assistant's final text with this seam and accept a well-formed
+	 *  answer. Returning undefined keeps the honest "did not submit" failure. */
+	textFallback?: (text: string) => T | undefined;
 	/** Label this one job as background in the usage ledger (T19 free
 	 *  helpers). Absent = keep the engine's own flag — every older caller
 	 *  behaves exactly as before. */
@@ -155,7 +206,14 @@ async function runSubmitAgentInner<T>(opts: SubmitAgentOptions<T>): Promise<T> {
 			shouldStop: (_message, toolResults) => toolResults.some((r) => r.toolName === opts.toolName && !r.isError),
 		},
 	);
-	void result;
+	// T159: a text-only answer is not a submit — but a WELL-FORMED JSON answer
+	// in that text is the same deliverable, just delivered on the wrong channel.
+	// Only accept it after the schema/defaults/semantic checks, exactly as the
+	// tool seam would. A plain "I can't" still fails honestly.
+	if (!submitted && opts.textFallback) {
+		const fromText = opts.textFallback(result.text);
+		if (fromText !== undefined) submitted = fromText;
+	}
 	if (!submitted) throw new Error(opts.neverSubmitted);
 	return submitted;
 }
