@@ -78,6 +78,16 @@ test("HTTP controls reject cross-origin, simple-form and private credential oper
 	assert.equal((await subscriptionControlsResponse(huge)).status, 413);
 	const browser = new Request("http://localhost:3000/api/subscriptions/browser?id=00000000-0000-4000-8000-000000000001");
 	assert.equal((await subscriptionBrowserResponse(browser)).status, 403);
+	// Packaged Tauri opens the one-use sign-in URL from the OS browser: no
+	// initiator, so Sec-Fetch-Site is "none". A UUID-shaped id is allowed past
+	// the gate (then 410 because the fake store has no such one-use action),
+	// while a malformed id or site is still refused.
+	const opaque = new Request("http://localhost:3000/api/subscriptions/browser?id=00000000-0000-4000-8000-000000000001", { headers: { "sec-fetch-site": "none" } });
+	assert.equal((await subscriptionBrowserResponse(opaque)).status, 410);
+	const forgedSite = new Request("http://localhost:3000/api/subscriptions/browser?id=00000000-0000-4000-8000-000000000001", { headers: { "sec-fetch-site": "cross-site" } });
+	assert.equal((await subscriptionBrowserResponse(forgedSite)).status, 403);
+	const malformedId = new Request("http://localhost:3000/api/subscriptions/browser?id=nope", { headers: { "sec-fetch-site": "none" } });
+	assert.equal((await subscriptionBrowserResponse(malformedId)).status, 403);
 	for (const [marker, secret] of [["1", undefined], [undefined, "fixture-capability"]]) {
 		if (marker) process.env.LH_DESKTOP_SERVER = marker; else delete process.env.LH_DESKTOP_SERVER;
 		if (secret) process.env.LH_DESKTOP_API_SECRET = secret; else delete process.env.LH_DESKTOP_API_SECRET;
