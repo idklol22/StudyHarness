@@ -298,6 +298,8 @@ export class Graph3DRenderer {
 			this.graphSignature = signature;
 			this.layout.setGraph(data.nodes.map((n, i) => ({ id: n.id, x: n.x, y: n.y, cluster: firstGroup[i] ?? null, ...(data.parents?.[n.id] ? { parent: data.parents[n.id] } : {}) })), data.edges, anchors, this.topicIds);
 		}
+		// T183: linked topics attract each other; the strength scales with the number of links (capped in the layout).
+		this.layout.setLinkEdges(data.edges.filter((e) => (e as { kind?: string }).kind === "link"));
 		// Layout index space: the input nodes first (same order), then the topic hubs, then the centre.
 		const L = this.layout, n = L.count, ids = L.ids, index = new Map(ids.map((id, i) => [id, i]));
 		this.clusterOf = L.group.slice();

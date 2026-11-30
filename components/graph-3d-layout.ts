@@ -40,6 +40,72 @@ export interface Layout3DNode {
 
 export interface Layout3DEdge { from: string; to: string }
 
+/**
+ * T183 — pure cross-subject link force. Returns per-node [x,y,z] force contributions for
+ * nodes in `ids`, pulling linked nodes together. `strength` is capped and scaled by the
+ * number of links between each pair. Unlinked nodes get no force, so unrelated subjects
+ * keep their distance. Deterministic and independent of three.js.
+ *
+ * `linkPairs` is an iterable of [indexA, indexB] (indices into `ids`). `cap` bounds the
+ * per-pair strength so a subject that shares many links is not dragged across the graph.
+ */
+export function linkForce(
+	ids: ReadonlyArray<string>,
+	pos: Float32Array,
+	linkPairs: Iterable<readonly [number, number]>,
+	strength = 0.06,
+	cap = 0.24,
+): Float32Array {
+	const out = new Float32Array(ids.length * 3);
+	const counts = new Map<string, number>();
+	const pairs: Array<readonly [number, number]> = [];
+	for (const [a, b] of linkPairs) {
+		if (a < 0 || b < 0 || a >= ids.length || b >= ids.length || a === b) continue;
+		const key = a < b ? `${a}|${b}` : `${b}|${a}`;
+		counts.set(key, (counts.get(key) ?? 0) + 1);
+		pairs.push([a, b]);
+	}
+	for (const [a, b] of pairs) {
+		const key = a < b ? `${a}|${b}` : `${b}|${a}`;
+		const f = Math.min(cap, strength * (counts.get(key) ?? 1));
+		const dx = pos[b * 3]! - pos[a * 3]!, dy = pos[b * 3 + 1]! - pos[a * 3 + 1]!, dz = pos[b * 3 + 2]! - pos[a * 3 + 2]!;
+		for (let k = 0; k < 3; k++) { const d = k === 0 ? dx : k === 1 ? dy : dz; out[a * 3 + k]! += d * f; out[b * 3 + k]! -= d * f; }
+	}
+	return out;
+}
+
+/** T183: translate link endpoints (ids) into index pairs a layout can consume. */
+export function linkPairsFromEdges(ids: ReadonlyArray<string>, edges: Iterable<{ from: string; to: string }>): Array<readonly [number, number]> {
+	const index = new Map(ids.map((id, i) => [id, i] as const));
+	const out: Array<readonly [number, number]> = [];
+	for (const e of edges) { const a = index.get(e.from), b = index.get(e.to); if (a !== undefined && b !== undefined) out.push([a, b]); }
+	return out;
+}
+
+/**
+ * T183: after a link set changes, nudge each subject cluster centre toward the subjects it
+ * shares links with (strength scaled by link count, capped). Unlinked clusters stay put.
+ * Pure: `centres` maps cluster id → [x,y,z]; `weights` maps "a|b" (sorted) → link count.
+ */
+export function pullLinkedClusters(
+	centres: ReadonlyMap<string, readonly [number, number, number]>,
+	weights: ReadonlyMap<string, number>,
+	strength = 0.12,
+	cap = 0.4,
+): Map<string, [number, number, number]> {
+	const out = new Map<string, [number, number, number]>();
+	for (const [id, c] of centres) out.set(id, [c[0], c[1], c[2]]);
+	for (const [key, w] of weights) {
+		const [a, b] = key.split("|");
+		const ca = out.get(a!), cb = out.get(b!);
+		if (!ca || !cb) continue;
+		const f = Math.min(cap, strength * w);
+		const d: [number, number, number] = [(cb[0] - ca[0]) * f, (cb[1] - ca[1]) * f, (cb[2] - ca[2]) * f];
+		for (let k = 0; k < 3; k++) { ca[k]! += d[k]! / 2; cb[k]! -= d[k]! / 2; }
+	}
+	return out;
+}
+
 export const LAYOUT_LINK_DISTANCE = 40;
 
 /**
@@ -369,6 +435,8 @@ export class Layout3D {
 	private twigOffset = new Float32Array(0);
 	private isTwig: boolean[] = [];
 	private cross: Array<[number, number]> = [];
+	/** T183: explicit link pairs (indices) attracting their endpoints in the layout. */
+	private linkPairs: Array<readonly [number, number]> = [];
 	private index = new Map<string, number>();
 	private junctions = new Map<number, number[]>();
 	alpha = 0;
@@ -441,6 +509,22 @@ export class Layout3D {
 		this.placeJunctions();
 		this.alpha = previous.size === 0 ? 1 : Math.min(0.6, 0.08 + (fresh / Math.max(n, 1)) * 2);
 	}
+
+	/**
+	 * T183: replace the cross-subject link edges driving the attraction force (ids, not indices).
+	 * Called by the renderer whenever setData changes the link set. Repeated calls with the same
+	 * links are a no-op for stability.
+	 */
+	setLinkEdges(edges: ReadonlyArray<{ from: string; to: string }>): void {
+		const pairs = linkPairsFromEdges(this.ids, edges);
+		const signature = JSON.stringify(pairs);
+		if (signature === this.linkSignature) return;
+		this.linkSignature = signature;
+		this.linkPairs = pairs;
+	}
+
+	private linkPairs: Array<readonly [number, number]> = [];
+	private linkSignature = "";
 
 	/** The topic an index is anchored to (ungrouped ideas share the LOOSE region). */
 	private regionKey(i: number): string | null {
@@ -714,6 +798,12 @@ export class Layout3D {
 			const f = ((d - L) / d) * LINK_PULL * alpha;
 			fx[a * 3]! += dx * f; fx[a * 3 + 1]! += dy * f; fx[a * 3 + 2]! += dz * f;
 			fx[b * 3]! -= dx * f; fx[b * 3 + 1]! -= dy * f; fx[b * 3 + 2]! -= dz * f;
+		}
+		// T183: explicit cross-subject topic links attract their endpoints (and, through the tree,
+		// their subject clusters). Capped and alpha-scaled so unrelated subjects keep their distance.
+		if (this.linkPairs.length) {
+			const f = linkForce(this.ids, pos, this.linkPairs, T183_LINK_STRENGTH, T183_LINK_CAP);
+			for (let c = 0; c < fx.length; c++) fx[c]! += f[c]! * alpha;
 		}
 		for (let i = 0; i < n; i++) {
 			if (!moves(i)) continue;

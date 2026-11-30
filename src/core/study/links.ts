@@ -282,7 +282,7 @@ interface Candidate { endpoint: LinkEndpoint; name: string; summary: string }
  * Jaccard (≥ 0.5) must hold. Already-linked pairs, empty names and endpoints
  * without a subject are skipped; capped at 8, scored desc then pairKey asc.
  */
-export function suggestSameLinks(lib: Library, links: LinksInput): SameSuggestion[] {
+export function suggestSameLinks(lib: Library, links: LinksInput, options: AutoLinkOptions = {}): SameSuggestion[] {
 	const candidates: Candidate[] = [];
 	for (const subject of lib.subjects) {
 		for (const topic of lib.topics.filter((t) => t.subjectId === subject.id)) {
@@ -296,12 +296,14 @@ export function suggestSameLinks(lib: Library, links: LinksInput): SameSuggestio
 		}
 	}
 	const linked = new Set(listOf(links).map((l) => pairKey(l.a, l.b)));
+	const dismissed = options.dismissed ?? new Set("links" in links ? links.dismissed ?? [] : []);
 	const found: SameSuggestion[] = [];
 	for (let i = 0; i < candidates.length; i++) {
 		const a = candidates[i]!, ka = key(a.name);
 		for (let j = i + 1; j < candidates.length; j++) {
 			const b = candidates[j]!, kb = key(b.name);
-			if (!ka || !kb || linked.has(pairKey(a.endpoint, b.endpoint))) continue;
+			const k = pairKey(a.endpoint, b.endpoint);
+			if (!ka || !kb || linked.has(k) || dismissed.has(k)) continue;
 			const nameJ = jaccard(tokens(ka), tokens(kb));
 			const summaryJ = jaccard(tokens(a.summary), tokens(b.summary));
 			const sameName = ka === kb;
@@ -422,14 +424,15 @@ export function reconcileAutoLinks(lib: Library, file: LinksFile, options: AutoL
 	let next: LinksFile = file;
 	let removed = 0;
 	// Retire an auto link when its endpoints no longer resolve or no longer have equal normalised names.
+	const names = new Map(lib.topics.map((t) => [t.id, t.name] as const));
 	const keep = next.links.filter((l) => {
 		if (l.auto !== true) return true;
 		if (l.relation !== "same") { removed++; return false; }
 		const ra = resolveEndpoint(lib, l.a), rb = resolveEndpoint(lib, l.b);
 		if (!ra || !rb || ra.subjectId === rb.subjectId) { removed++; return false; }
-		const names = new Map(lib.topics.map((t) => [t.id, t.name] as const));
 		const na = names.get(l.a.id), nb = names.get(l.b.id);
-		if (!na || !nb || !matchTopics(na, nb) || matchTopics(na, nb)!.relation !== "same") { removed++; return false; }
+		const match = na && nb ? matchTopics(na, nb) : null;
+		if (!match || match.relation !== "same") { removed++; return false; }
 		return true;
 	});
 	if (removed) next = { ...next, links: keep };
@@ -455,10 +458,8 @@ export function linkSuggestions(lib: Library, file: LinksInput = emptyLinks(), o
 }
 
 /** A `linkTo` hint for a pending topic suggestion: an existing same-named topic in another subject. */
-export function linkToForTopic(lib: Library, name: string, subjectId: string, file: LinksInput = emptyLinks()): LinkTarget | undefined {
-	const matches = topicCandidates(lib).find((c) => c.subjectId !== subjectId && matchTopics(c.name, name)?.relation === "same");
-	if (!matches) return undefined;
-	const key = pairKey({ kind: "topic", id: matches.endpoint.id }, { kind: "topic", id: "pending" });
-	void key;
-	return matches.endpoint;
+export function linkToForTopic(lib: Library, name: string, subjectId: string, _file: LinksInput = emptyLinks()): LinkTarget | undefined {
+	// A pending topic with the same name as an existing topic in ANOTHER subject gets a linkTo hint:
+	// accepting the suggestion creates the topic and its  link (ideas.ts acceptSuggestion).
+	return topicCandidates(lib).find((c) => c.subjectId !== subjectId && matchTopics(c.name, name)?.relation === "same")?.endpoint;
 }

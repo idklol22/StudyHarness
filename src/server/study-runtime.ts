@@ -12,3 +12,9 @@ export const study = createStudyService(
 	{ pageCount: pdfPageCount, texts: pdfPageTexts, render: renderPdfPages, textBoxes: pdfTextBoxes },
 	{ onMaterialsChanged: refreshIndexFromLibrary },
 );
+
+// 01-T183: auto-create the `same` links for topics that already match on a fresh run
+// (the links store starts empty). Pure rules only — no model needed. Wrap in try/catch
+// so a corrupt/partial data file can never take the app down at import time.
+try { study.syncAutoLinks(); }
+catch (error) { console.error("[study] startup auto-link sync failed:", error); }

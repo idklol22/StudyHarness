@@ -14,7 +14,13 @@ const FILLER = [
 	"introduction to", "intro to", "fundamentals of", "overview of", "basics of",
 	"introduction", "fundamentals", "overview", "basics", "an", "the", "of",
 ] as const;
-/** A tiny, explicit acronym table; expansion is applied to whole names and single tokens. */
+/**
+ * A tiny, explicit acronym table. Each KEY expands to a whitespace-separated
+ * PHRASE. Expansion happens on tokens BEFORE singularisation, so every expanded
+ * token goes through exactly the same normalisation as a literal name. That is
+ * why `nn` → "neural networks" and a typed "Neural networks" both end up as the
+ * identical key "neural network" (fix for the four broken acronym entries).
+ */
 export const ACRONYMS: Readonly<Record<string, string>> = {
 	ml: "machine learning",
 	ai: "artificial intelligence",
@@ -22,28 +28,45 @@ export const ACRONYMS: Readonly<Record<string, string>> = {
 	os: "operating systems",
 	stats: "statistics",
 };
+/**
+ * Conservative stem map for words the simple plural rule cannot align
+ * ("statistics" → "statistic" but "statistical" ends in a consonant). This is
+ * what lets "Basics of statistics" relate to "Statistical Methods in AI"
+ * without stemming unrelated words.
+ */
+const STEMS: Readonly<Record<string, string>> = { statistical: "statistic" };
 
+/** Lowercase, strip non-alphanumerics and collapse whitespace to single spaces. */
+const clean = (value: string): string => String(value ?? "").toLowerCase().normalize("NFKD").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+/**
+ * One token's comparison form. Simple plural (words ending in `s` but not
+ * `ss`/`us`/`is`, with a stem longer than one letter), then a conservative stem.
+ */
 const normaliseWord = (word: string): string => {
-	const lower = word.toLowerCase().normalize("NFKD").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-	// Simple plural: only words ending in s, not ss/us/is, and not a one-letter stem.
-	if (lower.length > 3 && lower.endsWith("s") && !/(ss|us|is)$/.test(lower)) return lower.slice(0, -1);
-	return lower;
+	const lower = clean(word);
+	if (!lower) return "";
+	const stemmed = lower.length > 3 && lower.endsWith("s") && !/(ss|us|is)$/.test(lower) ? lower.slice(0, -1) : lower;
+	return STEMS[stemmed] ?? stemmed;
 };
 
-/** Stable comparison key: lowercase, filler removed, plurals singularised, whitespace collapsed. */
+/**
+ * Stable comparison key: lowercase, filler removed, acronyms expanded,
+ * plurals singularised, a few conservative stems, whitespace collapsed.
+ */
 export function normaliseTopicName(name: string): string {
-	let text = String(name ?? "").toLowerCase().normalize("NFKD").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+	let text = clean(name);
 	for (const word of FILLER) {
 		if (word.includes(" ")) text = text.split(word).join(" ");
 		else text = text.split(new RegExp(`\\b${word}\\b`, "g")).join(" ");
 	}
-	text = text.split(/\s+/).filter(Boolean).map(normaliseWord).join(" ");
-	// Expand multi-word names first ("ml" → "machine learning"), then leftover single tokens.
-	for (const [short, long] of Object.entries(ACRONYMS)) {
-		if (text === short) text = long;
-		else text = text.replace(new RegExp(`\\b${short}\\b`, "g"), long);
+	const tokens: string[] = [];
+	for (const token of text.split(/\s+/).filter(Boolean)) {
+		const expansion = ACRONYMS[token];
+		if (expansion) tokens.push(...expansion.split(/\s+/).filter(Boolean));
+		else tokens.push(token);
 	}
-	return text.replace(/\s+/g, " ").trim();
+	return tokens.map(normaliseWord).filter(Boolean).join(" ");
 }
 
 /** Tokens of a normalised name, acronym-expanded. */

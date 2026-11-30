@@ -12,6 +12,7 @@
 import { fieldOf, suggestTopics } from "../agent/subagents/study-workers.ts";
 import { FIELDS, isField } from "../core/study/fields.ts";
 import { ideasOf } from "../core/study/ideas.ts";
+import { linkToForTopic } from "../core/study/links.ts";
 import { parseRange } from "../core/study/material-memory.ts";
 import { subjectOf, topicOf, topicsOf, type Material, type SuggestedTopic } from "../core/study/model.ts";
 import { documentOutline } from "../core/study/outline.ts";
@@ -85,6 +86,10 @@ export function digestMaterial(materialId: string, deps: StudyDeps, chatId?: str
 			const suggested: SuggestedTopic[] = proposals.map((p) => {
 				// BU owns emitting these from the finder; pass them through when present (no prompt/schema edits here).
 				const extra = p as typeof p & { parentTopicId?: string; linkTo?: SuggestedTopic["linkTo"] };
+				// T183: a pending topic with the same name as an existing topic in ANOTHER subject
+				// gets a `linkTo` hint, so accepting it creates both the topic and its same link.
+				// The digest has no model configured in many installs — this is pure, deterministic.
+				const linkTo = extra.linkTo ?? linkToForTopic(lib, p.name, m.scope.subjectId, studyStore.readLinks());
 				return {
 					name: p.name,
 					...(p.existingTopicId ? { topicId: p.existingTopicId } : {}),
@@ -92,7 +97,7 @@ export function digestMaterial(materialId: string, deps: StudyDeps, chatId?: str
 					summary: p.summary,
 					ideas: p.ideas,
 					...(extra.parentTopicId ? { parentTopicId: extra.parentTopicId } : {}),
-					...(extra.linkTo ? { linkTo: extra.linkTo } : {}),
+					...(linkTo ? { linkTo } : {}),
 				};
 			});
 			if (topic) {

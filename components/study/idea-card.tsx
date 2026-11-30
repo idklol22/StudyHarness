@@ -114,15 +114,23 @@ export function AlsoInLines({ lines, more = 0, className = "" }: {
 	);
 }
 
-async function postLink(a: LinkEndpoint, b: LinkEndpoint, relation: LinkRelation): Promise<boolean> {
+async function postLinkAction(body: Record<string, unknown>): Promise<boolean> {
 	try {
 		const response = await fetch("/api/study/links", {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ action: "add", a, b, relation }),
+			body: JSON.stringify(body),
 		});
 		return response.ok;
 	} catch { return false; }
+}
+
+async function postLink(a: LinkEndpoint, b: LinkEndpoint, relation: LinkRelation): Promise<boolean> {
+	return postLinkAction({ action: "add", a, b, relation });
+}
+
+async function dismissLink(a: LinkEndpoint, b: LinkEndpoint): Promise<boolean> {
+	return postLinkAction({ action: "dismiss", a, b });
 }
 
 /** The header control + its popover. Escape/↑/↓/Enter and outside-click all close or act; every
@@ -210,12 +218,17 @@ function AddLinkButton({ own, candidates, onAdd }: {
 	);
 }
 
-/** The quiet auto-detect bar: the first suggestion touching this endpoint, hidden after Dismiss. */
+/**
+ * The calm auto-detect chip for a related/same match touching this endpoint.
+ * `related` matches are the central T183 UX: a quiet "related to <Subject> › <Topic>"
+ * chip with ✓ (accept as related) and ✕ (dismiss, persisted via POST dismiss).
+ * `same` matches keep the older "Also taught in …?" wording. Hidden after dismiss.
+ */
 function LinkSuggestion({ endpoint, suggestions, resolve, onLink }: {
 	endpoint: LinkEndpoint;
 	suggestions: SameSuggestion[];
 	resolve: (endpoint: LinkEndpoint) => ResolvedNode | null;
-	onLink: (other: LinkEndpoint) => void;
+	onLink: (other: LinkEndpoint, relation: LinkRelation) => void;
 }) {
 	const [dismissed, setDismissed] = useState(false);
 	const suggestion = suggestions.find((s) => endpointKey(s.a) === endpointKey(endpoint) || endpointKey(s.b) === endpointKey(endpoint));
@@ -223,14 +236,23 @@ function LinkSuggestion({ endpoint, suggestions, resolve, onLink }: {
 	const other = endpointKey(suggestion.a) === endpointKey(endpoint) ? suggestion.b : suggestion.a;
 	const label = resolve(other);
 	if (!label) return null;
+	const relation: LinkRelation = suggestion.relation ?? "same";
+	const dismiss = () => {
+		setDismissed(true); // calm: hide immediately, then persist (silent failure keeps it hidden this session)
+		void dismissLink(endpoint, other);
+	};
 	return (
-		<div data-testid="link-suggestion"
+		<div data-testid="link-suggestion" data-relation={relation}
 			className="mt-2 flex flex-wrap items-center gap-1.5 rounded-lg border border-border bg-muted/40 px-2.5 py-2 text-[11px] text-muted-foreground">
-			<span className="min-w-0 basis-full sm:basis-auto sm:flex-1">Also taught in {label.subjectName} › {label.nodeName}?</span>
+			<span className="min-w-0 basis-full sm:basis-auto sm:flex-1">
+				{relation === "related"
+					? <>related to {label.subjectName} › {label.nodeName}?</>
+					: <>Also taught in {label.subjectName} › {label.nodeName}?</>}
+			</span>
 			<span className="flex items-center gap-1.5">
-				<button type="button" data-testid="link-suggestion-accept" onClick={() => onLink(other)}
+				<button type="button" data-testid="link-suggestion-accept" onClick={() => onLink(other, relation)}
 					className="inline-flex min-h-8 items-center gap-1 rounded-md border border-border px-2 text-[11px] text-foreground hover:bg-accent">✓ Link</button>
-				<button type="button" data-testid="link-suggestion-dismiss" onClick={() => setDismissed(true)}
+				<button type="button" data-testid="link-suggestion-dismiss" onClick={dismiss}
 					className="inline-flex min-h-8 items-center gap-1 rounded-md border border-border px-2 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground">× Dismiss</button>
 			</span>
 		</div>
@@ -260,7 +282,7 @@ export function IdeaCard({ picked, library, onClose }: { picked: { idea: MapIdea
 					<button type="button" aria-label="Close details" onClick={onClose} className="rounded-md px-2 py-1 text-muted-foreground hover:bg-accent hover:text-foreground">×</button>
 				</div>
 			</div>
-			<LinkSuggestion endpoint={own} suggestions={suggestions} resolve={resolve} onLink={(other) => void add(other, "same")} />
+			<LinkSuggestion endpoint={own} suggestions={suggestions} resolve={resolve} onLink={(other, relation) => void add(other, relation)} />
 			{topicHref && (
 				<Link href={topicHref} data-testid="idea-open-topic" className="mt-2 inline-flex w-fit items-center gap-1 rounded-md border px-3 py-1.5 text-xs text-foreground hover:bg-accent">Open topic</Link>
 			)}
@@ -327,7 +349,7 @@ export function TopicCard({ picked, onClose }: { picked: { topic: MapTopic; subj
 					<button type="button" aria-label="Close details" onClick={onClose} className="rounded-md px-2 py-1 text-muted-foreground hover:bg-accent hover:text-foreground">×</button>
 				</div>
 			</div>
-			<LinkSuggestion endpoint={own} suggestions={suggestions} resolve={resolve} onLink={(other) => void add(other, "same")} />
+			<LinkSuggestion endpoint={own} suggestions={suggestions} resolve={resolve} onLink={(other, relation) => void add(other, relation)} />
 			<p className="py-3 leading-relaxed text-muted-foreground">
 				{picked.topic.ideas.length ? picked.topic.ideas.map((i) => i.name).join(", ") : "No ideas yet."}
 			</p>

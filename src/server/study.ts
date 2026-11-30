@@ -33,9 +33,9 @@ import { promoteIdea } from "../core/study/promotion.ts";
 import type { TextRun } from "../core/study/text-boxes.ts";
 import type { FigureRegion } from "../core/study/figures.ts";
 import { guessField } from "../core/study/fields.ts";
-import { resolveEndpoint, type LinkEndpoint } from "../core/study/links.ts";
+import type { LinkEndpoint } from "../core/study/links.ts";
 import {
-	addLink as addLinkRule, autoLinkMatches, dismissLinkPair, matchTopicsToLinks, pairKey, pruneLinks, reconcileAutoLinks,
+	addLink as addLinkRule, dismissLinkPair, linkToForTopic, matchTopicsToLinks, pairKey, pruneLinks, reconcileAutoLinks,
 	removeLink as removeLinkRule, setRelation as setRelationRule, suggestSameLinks, validateLink,
 	type LinkRelation, type LinkSuggestion, type LinksFile, type StudyLink,
 } from "../core/study/links.ts";
@@ -164,6 +164,13 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 		return pruned;
 	};
 	const pruneStoredLinks = () => store.writeLinks(pruneLinks(store.readLinks(), store.readLibrary()));
+	/** T183: keep automatic  links in sync with the library after every topic create/rename/accept. */
+	const reconcileLinks = () => {
+		const file = readLinks();
+		const r = reconcileAutoLinks(store.readLibrary(), file);
+		if (r.links !== file) store.writeLinks(r.links);
+		return r;
+	};
 
 	/** A markdown / plain-text file: cut into virtual pages and remembered straight away (the text is the content, no model read). */
 	async function addText(bytes: Buffer, input: { fileName: string; scope: StudyScope }): Promise<{ material: Material; created: boolean; alreadyStored: boolean }> {
@@ -249,7 +256,7 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 		editDeadline: (id: string, patch: { title?: unknown; due?: unknown; kind?: unknown }) => guard(() => change((lib) => ({ library: editDeadline(lib, id, patch), result: undefined }))),
 		removeDeadline: (id: string) => guard(() => change((lib) => ({ library: removeDeadline(lib, id), result: undefined }))),
 		toggleDeadline: (id: string) => guard(() => change((lib) => ({ library: toggleDeadline(lib, id), result: undefined }))),
-		createTopic: (subjectId: string, name: unknown, parentId?: string | null) => guard(() => change((lib) => { const r = createTopic(lib, subjectId, name, parentId); return { library: r.library, result: r.topic }; })),
+		createTopic: (subjectId: string, name: unknown, parentId?: string | null) => guard(() => { const topic = change((lib) => { const r = createTopic(lib, subjectId, name, parentId); return { library: r.library, result: r.topic }; }); reconcileLinks(); return topic; }),
 		/** Reparent a topic, keeping its order; every tree rule is validated in the pure core. */
 		moveTopic: (id: string, parentId: string | null) => guard(() => change((lib) => {
 			const error = validateMove(lib, id, parentId);
@@ -305,10 +312,8 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 		},
 		/** T183: reconcile automatic links after a topic is created/renamed (and on demand at startup). */
 		syncAutoLinks: (): { links: StudyLink[]; created: number; removed: number } => {
-			const file = readLinks();
-			const result = reconcileAutoLinks(store.readLibrary(), file);
-			if (result.links !== file) store.writeLinks(result.links);
-			return { links: result.links.links, created: result.created, removed: result.removed };
+			const r = reconcileLinks();
+			return { links: r.links.links, created: r.created, removed: r.removed };
 		},
 		/** T183: a dismissed suggestion never comes back (pair keys persist in links.json). */
 		dismissLinkSuggestion: (a: unknown, b: unknown): { dismissed: string[] } => {
