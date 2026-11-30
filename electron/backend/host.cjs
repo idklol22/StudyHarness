@@ -8,6 +8,7 @@
  * The V8 compile cache lives under userData (passed by the shell) so a cold
  * launch does not recompile the whole module graph on every start.
  */
+const fs = require("node:fs");
 const path = require("node:path");
 
 try {

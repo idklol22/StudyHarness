@@ -57,3 +57,16 @@ describe("in-process backend runtime roots", () => {
 		assert.match(main, /loadSubscriptionSDK\(path\.join\(backendDir\(\), "dist"\)\)/);
 	});
 });
+
+describe("in-process backend host entry", () => {
+	it("requires every node builtin it uses (a missing fs crashed the packaged backend on start)", () => {
+		const host = read("../electron/backend/host.cjs");
+		assert.match(host, /const fs = require\("node:fs"\)/);
+	});
+
+	it("is booted by the smoke gate, so a crash on start fails the build", () => {
+		const smoke = read("../scripts/smoke-server.mjs");
+		assert.match(smoke, /verifyHostBoots\(\)/);
+		assert.match(smoke, /host\.cjs/);
+	});
+});

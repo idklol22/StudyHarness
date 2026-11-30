@@ -9,6 +9,7 @@
  * A tiny loopback adapter also runs the old core-plugin gate over HTTP.
  */
 import * as fs from "node:fs";
+import { fork } from "node:child_process";
 import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -44,6 +45,31 @@ process.chdir(path.dirname(BUNDLE));
 const request = (route, headers = {}, method = "GET", body) => new Request(`app://lh${route}`, {
 	method, headers: { [HEADER]: secret, ...headers }, body,
 });
+
+async function verifyHostBoots() {
+	const bootHome = fs.mkdtempSync(path.join(os.tmpdir(), "lh-smoke-host-"));
+	const child = fork(path.join(ROOT, "electron", "backend", "host.cjs"), [], {
+		env: { ...process.env, LH_DATA_DIR: path.join(bootHome, "data") },
+		stdio: ["ignore", "pipe", "pipe", "ipc"],
+	});
+	let stderr = "";
+	child.stderr.on("data", (chunk) => { stderr += chunk; });
+	try {
+		await new Promise((resolve, reject) => {
+			const timer = setTimeout(() => reject(new Error("host.cjs did not report ready within 20s")), 20000);
+			child.on("message", (m) => {
+				if (m?.type === "ready") { clearTimeout(timer); resolve(); }
+				else if (m?.type === "fatal") { clearTimeout(timer); reject(new Error(m.message)); }
+			});
+			child.on("exit", (code) => { clearTimeout(timer); reject(new Error(`host.cjs exited (code=${code}) before ready: ${stderr.trim()}`)); });
+		});
+		console.log("[smoke-server] host.cjs boots and reports ready");
+	} finally {
+		child.removeAllListeners("exit");
+		child.kill();
+		fs.rmSync(bootHome, { recursive: true, force: true });
+	}
+}
 
 let dispatch;
 let adapter;
@@ -121,6 +147,11 @@ try {
 	const address = adapter.address();
 	const url = `http://127.0.0.1:${address.port}`;
 	await verifyCorePlugins({ root: ROOT, standalone: path.dirname(BUNDLE), dataDirectory: path.join(home, "data"), url });
+
+	// 6) The real utility-process entry (host.cjs), not just the bundle: it must
+	// boot and announce ready. A crash in the shell around the bundle (data
+	// lock, missing require) otherwise ships as a 503 on every /api request.
+	await verifyHostBoots();
 
 	console.log("[smoke-server] smoke passed — the in-process backend boots and serves");
 } catch (error) {
