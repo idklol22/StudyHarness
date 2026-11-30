@@ -1,0 +1,87 @@
+"use client";
+
+/**
+ * 02-T163 — the one client reader for the cross-subject link store. The link API
+ * (GET /api/study/links → { links, suggestions }) is unchanged: only `links` is
+ * consumed here. A module-level cache means every card/map/panel on a page shares
+ * one payload, and a failed fetch is silent (an empty list, never an error state).
+ */
+import { useCallback, useEffect, useState } from "react";
+import { useServerEvent } from "@/components/server-events";
+import {
+	alsoInLines, endpointKey, linksFor, parseLinks, resolveEndpoint,
+	type AlsoInLine, type Library, type LinkEndpoint, type MapIdea, type StudyLink, type StudyMap,
+} from "@/src/core";
+
+let cache: StudyLink[] | null = null;
+/** One GET for every mounted consumer. A failed refresh keeps the last good payload. */
+let inflight: Promise<StudyLink[]> | null = null;
+
+/** Current shared payload (null = never loaded). Also a test seam for static renders. */
+export function cachedStudyLinks(): StudyLink[] | null { return cache; }
+export function primeStudyLinks(links: StudyLink[] | null): void { cache = links ? [...links] : null; }
+
+function loadStudyLinks(): Promise<StudyLink[]> {
+	if (inflight) return inflight;
+	inflight = (async () => {
+		try {
+			const response = await fetch("/api/study/links", { cache: "no-store" });
+			if (!response.ok) throw new Error("bad");
+			const data = (await response.json()) as { links?: unknown };
+			const next = parseLinks({ version: 1, links: Array.isArray(data.links) ? data.links : [] }).links;
+			cache = next;
+			return next;
+		} catch {
+			// Silent empty only when nothing was ever loaded: never wipe a good cache.
+			if (cache === null) cache = [];
+			return cache ?? [];
+		} finally {
+			inflight = null;
+		}
+	})();
+	return inflight;
+}
+
+export function useStudyLinks(): { links: StudyLink[]; refresh: () => Promise<void> } {
+	// No placeholder and no flicker: the cache is read synchronously on first render;
+	// before anything has loaded the list is simply empty.
+	const [links, setLinks] = useState<StudyLink[]>(() => cache ?? []);
+	const refresh = useCallback(async () => {
+		setLinks(await loadStudyLinks());
+	}, []);
+	useEffect(() => { void refresh(); }, [refresh]);
+	useServerEvent("sources-changed", () => { void refresh(); });
+	return { links, refresh };
+}
+
+/** The map is already fetched by the cards and both maps; fold it into the minimal
+ *  Library shape the pure link resolvers read (no new endpoint, no extra payload). */
+export function libraryFromStudyMap(map: StudyMap): Library {
+	const ideaOf = (i: MapIdea) => ({
+		id: i.id,
+		name: i.name,
+		summary: i.summary,
+		files: i.files.map((f) => ({ materialId: f.materialId, ...(f.pages ? { pages: f.pages } : {}) })),
+		chats: i.chats.map((c) => c.id),
+	});
+	return {
+		version: 1,
+		subjects: map.subjects.map((s) => ({
+			id: s.id, name: s.name, createdAt: "", context: "",
+			...(s.ideas.length ? { ideas: s.ideas.map(ideaOf) } : {}),
+		})),
+		topics: map.subjects.flatMap((s) => s.topics.map((t) => ({
+			id: t.id, subjectId: s.id, name: t.name, order: 0, createdAt: "", context: "",
+			...(t.ideas.length ? { ideas: t.ideas.map(ideaOf) } : {}),
+		}))),
+		materials: [],
+	};
+}
+
+/** "Also in" lines plus how many resolved peers were left out by the three-line cap. */
+export function alsoInView(lib: Library, links: ReadonlyArray<StudyLink>, endpoint: LinkEndpoint): { lines: AlsoInLine[]; more: number } {
+	const lines = alsoInLines(lib, links, endpoint);
+	const key = endpointKey(endpoint);
+	const resolved = linksFor(links, endpoint).filter((l) => resolveEndpoint(lib, endpointKey(l.a) === key ? l.b : l.a) !== null).length;
+	return { lines, more: Math.max(0, resolved - lines.length) };
+}

@@ -173,6 +173,8 @@ export * from "./study/links.ts";
 export * from "./study/coverage.ts";
 export * from "./study/fields.ts";
 export * from "./study/knowledge-graph.ts";
+// 01-T162: cross-subject topic/idea links (own store, pure rules; suggestions only).
+export * from "./study/links.ts";
 // 02-T135: the pure global library index (hash-cached summaries + outlines).
 // The four index DATA types are intentionally NOT re-exported here: T136 owns
 // the public retrieval shapes of those names (see ./library-index.ts below).

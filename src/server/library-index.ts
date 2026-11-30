@@ -10,6 +10,7 @@ import { runSubmitAgent } from "../agent/subagents/submit-agent.ts";
 import { textOutline, textPages } from "../core/study/text-material.ts";
 import type { TocEntry } from "../core/study/material-memory.ts";
 import type { Library, Material } from "../core/study/model.ts";
+import { emptyLinks, type LinksFile } from "../core/study/links.ts";
 import {
 	emptyLibraryIndex, parseIndexCache, parseIndexJson, renderIndexMarkdown, updateLibraryIndex,
 	type IndexCacheEntry, type IndexSection, type IndexSummarise, type IndexUpdateResult, type LibraryIndex,
@@ -25,6 +26,8 @@ export interface IndexStore {
 	readText(hash: string): string;
 	readMemory(hash: string): { toc: TocEntry[]; pages: Record<number, string> };
 	indexFile(kind?: "json" | "md"): string;
+	/** Optional 01-T162 seam: links live in their own file; 02-T163 renders them, 01 only exposes them. */
+	readLinks?(): LinksFile;
 }
 
 export interface RefreshDeps {
@@ -48,11 +51,17 @@ export interface LoadedIndex {
 	index: LibraryIndex;
 	cache: Record<string, IndexCacheEntry>;
 	previous: Record<string, string>;
+	/** Optional links seam (own store file; never written into index.json). */
+	links: LinksFile;
 }
 
 /** Load `index.json` defensively. Cache and previous snapshot live under `cache`/`materials` in the same (machine-only) file. */
 export function loadIndex(store: IndexStore): LoadedIndex {
-	const empty: LoadedIndex = { index: emptyLibraryIndex(""), cache: {}, previous: {} };
+	let links: LinksFile = emptyLinks();
+	if (typeof store.readLinks === "function") {
+		try { links = store.readLinks(); } catch { links = emptyLinks(); }
+	}
+	const empty: LoadedIndex = { index: emptyLibraryIndex(""), cache: {}, previous: {}, links };
 	let raw = "";
 	try { raw = store.readIndex(); } catch (error) { console.warn("[study] could not read library index:", error); }
 	if (!raw.trim()) return empty;
@@ -61,7 +70,7 @@ export function loadIndex(store: IndexStore): LoadedIndex {
 		console.warn("[study] index.json is corrupt or from a newer version; treating it as empty (rebuild on next refresh)");
 		return empty;
 	}
-	return { index, cache: parseIndexCache(raw), previous: parseMaterialHashes(raw) };
+	return { index, cache: parseIndexCache(raw), previous: parseMaterialHashes(raw), links };
 }
 
 /** Persist both forms atomically: the machine file carries the cache + snapshot, the markdown never does. */
@@ -179,7 +188,7 @@ const snapshotOf = (previous: Record<string, string>) => ({
  * summariser leaves that file's summary empty and the other files intact.
  */
 export async function refreshIndex(library: Library, deps: RefreshDeps, now: () => string): Promise<IndexUpdateResult> {
-	const { cache: loadedCache, previous: loadedPrevious } = loadIndex(deps.store);
+	const { cache: loadedCache, previous: loadedPrevious, links: loadedLinks } = loadIndex(deps.store);
 	const cache = deps.cache ?? loadedCache;
 	const previous = deps.previous ?? loadedPrevious;
 	const materialOf = (sha256: string) => library.materials.find((m) => m.sha256 === sha256);
@@ -190,7 +199,7 @@ export async function refreshIndex(library: Library, deps: RefreshDeps, now: () 
 		const engine = deps.engineFor ? deps.engineFor("extractor") : await defaultEngine();
 		summarise = (input) => runIndexed(input, engine);
 	}
-	return updateLibraryIndex(library, cache, headings, summarise, now, readHeadText, snapshotOf(previous));
+	return updateLibraryIndex(library, cache, headings, summarise, now, readHeadText, snapshotOf(previous), loadedLinks);
 }
 
 /**

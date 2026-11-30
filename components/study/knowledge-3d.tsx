@@ -23,6 +23,7 @@ import { SubjectColor } from "./subject-color";
 import { hubId, type GraphTuning } from "@/components/graph-3d-layout";
 import type { PlacementState } from "./placement-picker";
 import { SubjectMap } from "./subject-map";
+import { useStudyLinks } from "./use-study-links";
 
 const CENTRE_KEY = "lh.knowledge.centre.v1";
 const CAMERA_KEY = "lh.knowledge.camera3d.v4";
@@ -149,7 +150,8 @@ export function Knowledge3D({ placement, embedded = false, focusRequest = null, 
 		return () => window.removeEventListener("keydown", onKey);
 	}, []);
 
-	const graph = useMemo(() => (map ? knowledgeGraph(map) : null), [map]);
+	const { links } = useStudyLinks();
+	const graph = useMemo(() => (map ? knowledgeGraph(map, links) : null), [map, links]);
 	// A distinct colour per subject: hues spaced by the golden angle in name order (stable as subjects are added).
 	const subjectHues = useMemo(() => Object.fromEntries((map?.subjects ?? []).map((s) => [s.id, subjectColor(map!.subjects, s.id)])), [map]);
 	// A single click on a subject/topic node also steers the composer's placement; idea clicks only show their card.

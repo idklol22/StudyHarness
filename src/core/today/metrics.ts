@@ -6,6 +6,7 @@
 import { buildSubjectBoard } from "../study/board.ts";
 import type { Card } from "../study/cards.ts";
 import { isDue } from "../study/fsrs.ts";
+import type { StudyLink } from "../study/links.ts";
 import type { ChatPlacement, Deadline, Library, Material } from "../study/model.ts";
 import { daysUntil, materialTitle } from "../study/overview.ts";
 import { readingTotals, uniqueMaterialsByHash, type FileReading } from "../study/reading-totals.ts";
@@ -22,13 +23,21 @@ const msOf = (now: Date | number | undefined): number => {
 	return typeof at === "number" ? at : at.getTime();
 };
 
-/** Average of the non-null topic masteries of subjects that actually hold cards. */
-export function readiness(library: Library, cards: CardsBySubject, chats: ChatsBySubject, now?: Date | number): number | null {
+/** Average of the non-null topic masteries of subjects that actually hold cards.
+ *  With links, every subject's cards are in scope: a `same` peer in another subject
+ *  contributes stats to a topic that holds no cards of its own. */
+export function readiness(
+	library: Library, cards: CardsBySubject, chats: ChatsBySubject, now?: Date | number, links: StudyLink[] = [],
+): number | null {
 	const values: number[] = [];
+	const allCards = links.length ? Object.values(cards).flatMap((list) => [...list]) : [];
 	for (const subject of library.subjects) {
 		const mine = cards[subject.id] ?? [];
-		if (!mine.length) continue;
-		const tiles = buildSubjectBoard({ subjectId: subject.id, library, cards: mine, chats: chats[subject.id] ?? [], now });
+		if (!mine.length && !links.length) continue;
+		const tiles = buildSubjectBoard(
+			{ subjectId: subject.id, library, cards: links.length ? allCards : mine, chats: chats[subject.id] ?? [], now },
+			links,
+		);
 		for (const tile of tiles) if (tile.mastery != null) values.push(tile.mastery);
 	}
 	return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
@@ -199,12 +208,14 @@ export interface WidgetInput {
 	memories: MemoryReads;
 	mtimes: MemoryTimes;
 	now?: Date | number;
+	/** 02-T163: the same link store the client reads; merged into readiness via `same` groups. */
+	links?: StudyLink[];
 }
 
 export function buildWidgets(input: WidgetInput): TodayWidgets {
-	const { library, cards, chats, deadlines, memories, mtimes, now } = input;
+	const { library, cards, chats, deadlines, memories, mtimes, now, links } = input;
 	const widgets: TodayWidgets = {
-		readiness: readiness(library, cards, chats, now),
+		readiness: readiness(library, cards, chats, now, links),
 		cardsDue: cardsDue(cards, now),
 		nextExam: nextExam(deadlines, now),
 		continue: continueReading(library, memories, mtimes),
