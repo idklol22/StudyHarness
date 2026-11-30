@@ -19,6 +19,7 @@ import { SessionStarter } from "@/components/start-session";
 import { LAST_CHOICE_KEY, placementFromChoice } from "./placement";
 import { ScopeTabs, tabFromHash } from "./scope-tabs";
 import { SubjectFiles } from "./subject-files";
+import { SuggestionsCard } from "./suggestions-card";
 import { SubjectColor } from "./subject-color";
 import { SubjectMap } from "./subject-map";
 import { SubjectIdeaOverlay } from "./subject-idea-overlay";
@@ -230,6 +231,10 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 					<ScopeTabs panel tabs={tabs} active={active} onChange={setActiveTab} />
 					{active === "files" && (
 						<div ref={filesPanel} className="flex min-h-0 flex-1 flex-col" data-testid="materials-section">
+							{/* The topic finder's proposals live here: without this card they are saved but never shown. */}
+							<div className="max-h-[55%] shrink-0 overflow-y-auto px-[18px] empty:hidden">
+								<SuggestionsCard library={library} subjectId={subjectId} act={(body) => run(body)} />
+							</div>
 							<SubjectFiles
 								library={library}
 								subjectId={subjectId}
