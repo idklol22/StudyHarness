@@ -28,7 +28,8 @@ import { SubjectProgressCard } from "./subject-progress-card";
 import { SubjectPageLeftColumn } from "./subject-page-layout";
 import { TopicTree } from "./topic-tree";
 import { RenameField } from "./rename-field";
-import { readSnapshot, writeSnapshot } from "@/src/lib/snapshot-cache";
+import { writeSnapshot } from "@/src/lib/snapshot-cache";
+import { useSnapshot } from "@/src/lib/use-snapshot";
 
 const SUBJECT_TAB_IDS: readonly string[] = ["files", "flashcards", "chats"];
 
@@ -47,8 +48,10 @@ async function act(body: unknown): Promise<{ library?: Library; error?: string; 
 
 export function SubjectPage({ subjectId }: { subjectId: string }) {
 	const router = useRouter();
-	/** Recent subject pages paint from the last API response immediately. */
-	const [snapshot] = useState(() => readSnapshot<SubjectSnapshot>(`subject:${subjectId}`));
+	/** Recent subject pages paint from the last API response immediately.
+	 *  useSyncExternalStore keeps hydration's first render empty (like the
+	 *  prerendered HTML) and swaps in the saved data right afterwards. */
+	const snapshot = useSnapshot<SubjectSnapshot>(`subject:${subjectId}`);
 	const [library, setLibrary] = useState<Library | null>(snapshot?.library ?? null);
 	const [chats, setChats] = useState<ChatListItem[]>(snapshot?.chats ?? []);
 	const [progress, setProgress] = useState<MaterialProgress[]>(snapshot?.progress ?? []);

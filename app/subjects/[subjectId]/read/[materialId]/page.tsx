@@ -1,4 +1,3 @@
-import { Suspense } from "react";
 import { ReadRouteScreen } from "@/components/static/screens";
 import { materialParams } from "@/src/static-routes";
 
@@ -9,5 +8,5 @@ export function generateStaticParams() {
 }
 
 export default function ReadRoute() {
-	return <Suspense fallback={null}><ReadRouteScreen /></Suspense>;
+	return <ReadRouteScreen />;
 }

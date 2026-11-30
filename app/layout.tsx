@@ -13,6 +13,8 @@ import { SearchPalette } from "@/components/search-palette";
 import { ThemeScene } from "@/components/theme-scene";
 import { effectiveTune } from "@/src/core";
 import { readLayoutTheme } from "@/src/lib/layout-theme-static";
+import { isStaticExport } from "@/src/lib/static-mode";
+import { staticThemeBootScript } from "@/src/lib/theme-boot-script";
 import { ThemeSeed } from "@/components/static/theme-seed";
 
 // IBM Plex Sans for the whole interface, prose and titles; Plex Mono only for code (owner 2026-11-19).
@@ -28,8 +30,10 @@ export const metadata: Metadata = {
 
 /**
  * 01-T169: the normal build keeps its disk-read first paint (through the
- * guarded helper outside app/); the static export gets factory values and a
- * client ThemeSeed instead. No server-only import lives in this file.
+ * guarded helper outside app/). The static export prerenders factory values,
+ * but a blocking inline script in <head> applies the saved snapshot theme
+ * before the first frame; ThemeSeed then only refreshes quietly from /api.
+ * No server-only import lives in this file.
  */
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
 	const { appearance, theme, vars, glassAttr } = await readLayoutTheme();
@@ -45,6 +49,14 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 			data-theme-glass={tune.glass ? "1" : "0"}
 			suppressHydrationWarning
 		>
+			{isStaticExport && (
+				<head>
+					{/* Static only: a blocking inline script paints the saved theme
+					    before the body parses. No build-machine data is embedded
+					    (only public theme ids and the snapshot keys). */}
+					<script id="lh-static-theme-boot" dangerouslySetInnerHTML={{ __html: staticThemeBootScript() }} />
+				</head>
+			)}
 			<body className="min-h-dvh antialiased">
 			{/* Installs window.lh in Tauri before hydration; a no-op in browsers. */}
 			<TauriBridgeBootstrap />

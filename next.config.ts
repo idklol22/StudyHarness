@@ -2,6 +2,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { dirname } from "node:path";
 import type { NextConfig } from "next";
 import { MAX_IMPORT_BODY_BYTES } from "./lib/notes-import-limits.ts";
+import { isStaticExport } from "./src/lib/static-mode.ts";
 
 const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")) as { version: string; homepage: string };
 
@@ -10,7 +11,7 @@ const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), 
  * sets LH_STATIC_EXPORT=1, which writes a prerendered app to out/ instead
  * of the standalone server. The normal build/dev path is untouched.
  */
-export const isStaticExport = process.env.LH_STATIC_EXPORT === "1";
+export { isStaticExport };
 
 // This worktree shares node_modules through a junction outside its own
 // root; Turbopack refuses to resolve `next/package.json` from ./app unless
@@ -29,7 +30,9 @@ const nextConfig: NextConfig = {
 	// 64px app rail (Today / Subjects / Settings) on the left.
 	devIndicators: { position: "bottom-right" },
 	// Public build metadata only; no new runtime Electron version API.
-	env: { LH_VERSION: pkg.version, LH_HOMEPAGE: pkg.homepage },
+	// LH_STATIC_EXPORT is inlined into the client bundle only for the export,
+	// so the redirect seam can choose window.location.replace on app://lh/.
+	env: { LH_VERSION: pkg.version, LH_HOMEPAGE: pkg.homepage, ...(isStaticExport ? { LH_STATIC_EXPORT: "1" } : {}) },
 	// Leave multipart headroom above the 25 MiB file allowance. This is a
 	// proxy buffer, not a rejection gate: the import route also bounds reads,
 	// validates actual file bytes and handles incomplete multipart bodies.

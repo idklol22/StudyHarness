@@ -16,7 +16,8 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { CheckIcon, ChevronRightIcon, LightbulbIcon, MessageSquarePlusIcon, PlusIcon, XIcon } from "lucide-react";
 import { emptyLibrary, linkLabel, subjectColor, topicTreeRows, topicsOf, type Library, type Subject, type Topic, type TopicTreeRow } from "@/src/core";
-import { readSnapshot, writeSnapshot } from "@/src/lib/snapshot-cache";
+import { writeSnapshot } from "@/src/lib/snapshot-cache";
+import { useSnapshot } from "@/src/lib/use-snapshot";
 // The row builder is pure and lives in core; re-export it here for panel consumers/tests.
 export { topicTreeRows };
 import { cn } from "@/lib/utils";
@@ -29,14 +30,13 @@ const GHOSTS_KEY = "lh.suggestions.visible.v1";
 
 /** The library for the sidebar; the caller refetches on `sources-changed`. */
 export function useLibrary(): { library: Library; refresh: () => void } {
-	const [library, setLibrary] = useState<Library>(() => readSnapshot<Library>("library") ?? emptyLibrary());
+	const library = useSnapshot<Library>("library") ?? emptyLibrary();
 	const refresh = useCallback(() => {
 		void fetch("/api/study/library", { cache: "no-store" })
 			.then((r) => r.json() as Promise<{ library?: Library }>)
 			.then((d) => {
 				if (!d.library) return;
 				writeSnapshot("library", d.library);
-				setLibrary(d.library);
 			})
 			.catch(() => {});
 	}, []);

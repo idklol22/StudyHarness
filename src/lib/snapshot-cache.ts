@@ -9,6 +9,12 @@
  *
  * The envelope carries a schema version. A bump drops every older envelope,
  * so a shape change can never feed stale data to a newer component.
+ *
+ * Reads are also exposed through useSyncExternalStore: the reference for a
+ * given key stays stable until its stored bytes change, and the server
+ * snapshot is always empty. Hydration therefore starts from the same empty
+ * value the build server rendered and React re-renders with the real snapshot
+ * immediately afterwards, instead of disagreeing on the first render.
  */
 
 export const SNAPSHOT_SCHEMA_VERSION = 1;
@@ -42,6 +48,10 @@ export interface SnapshotCache {
 	readonly version: number;
 	/** Synchronous. Returns null on a miss, corrupt JSON or a schema mismatch. */
 	read<T>(key: string): T | null;
+	/** `read` without storage cleanup — safe to call during a React render. */
+	peek<T>(key: string): T | null;
+	/** Subscribe to committed writes (useSyncExternalStore). */
+	subscribe(listener: () => void): () => void;
 	/** Debounced write; call flush() to persist immediately (used by tests). */
 	write<T>(key: string, data: T): void;
 	flush(key?: string): void;
@@ -81,6 +91,12 @@ export function createSnapshotCache(options: SnapshotCacheOptions = {}): Snapsho
 	const fullKey = (key: string) => `${PREFIX}${version}:${key}`;
 	const timers = new Map<string, ReturnType<typeof setTimeout>>();
 	const pendingWrites = new Map<string, string>();
+	// useSyncExternalStore requires a referentially stable value: reparse only
+	// when the stored bytes actually change.
+	const parsed = new Map<string, { raw: string; value: unknown }>();
+	const listeners = new Set<() => void>();
+	const notify = () => { for (const listener of [...listeners]) listener(); };
+	const invalidate = (key: string) => { parsed.delete(key); };
 
 	function purgeOutdated() {
 		if (typeof storage.length !== "number" || typeof storage.key !== "function") return;
@@ -88,24 +104,41 @@ export function createSnapshotCache(options: SnapshotCacheOptions = {}): Snapsho
 			const key = storage.key(index);
 			if (key?.startsWith("lh.snapshot.") && !key.startsWith(`${PREFIX}${version}:`)) {
 				storage.removeItem(key);
+				invalidate(key);
 			}
 		}
 	}
 
-	function read<T>(key: string): T | null {
-		const raw = storage.getItem(fullKey(key));
-		if (raw === null) { purgeOutdated(); return null; }
+	function decode<T>(keyFull: string, raw: string | null): T | null {
+		if (raw === null) { invalidate(keyFull); return null; }
+		const cached = parsed.get(keyFull);
+		if (cached && cached.raw === raw) return cached.value as T | null;
 		try {
 			const envelope = JSON.parse(raw) as Envelope<T>;
-			if (envelope.version !== version) {
-				storage.removeItem(fullKey(key));
-				return null;
-			}
+			if (envelope.version !== version) { invalidate(keyFull); return null; }
+			parsed.set(keyFull, { raw, value: envelope.data });
 			return envelope.data;
 		} catch {
-			storage.removeItem(fullKey(key));
+			invalidate(keyFull);
 			return null;
 		}
+	}
+
+	function read<T>(key: string): T | null {
+		const keyFull = fullKey(key);
+		const raw = storage.getItem(keyFull);
+		if (raw === null) { purgeOutdated(); invalidate(keyFull); return null; }
+		return decode<T>(keyFull, raw);
+	}
+
+	function peek<T>(key: string): T | null {
+		const keyFull = fullKey(key);
+		return decode<T>(keyFull, storage.getItem(keyFull));
+	}
+
+	function subscribe(listener: () => void): () => void {
+		listeners.add(listener);
+		return () => { listeners.delete(listener); };
 	}
 
 	function write<T>(key: string, data: T) {
@@ -121,7 +154,11 @@ export function createSnapshotCache(options: SnapshotCacheOptions = {}): Snapsho
 			timers.delete(keyFull);
 			const value = pendingWrites.get(keyFull);
 			pendingWrites.delete(keyFull);
-			if (value !== undefined) storage.setItem(keyFull, value);
+			if (value !== undefined) {
+				storage.setItem(keyFull, value);
+				invalidate(keyFull);
+				notify();
+			}
 		}, debounceMs));
 	}
 
@@ -133,7 +170,11 @@ export function createSnapshotCache(options: SnapshotCacheOptions = {}): Snapsho
 			const value = pendingWrites.get(keyFull);
 			pendingWrites.delete(keyFull);
 			timers.delete(keyFull);
-			if (value !== undefined) storage.setItem(keyFull, value);
+			if (value !== undefined) {
+				storage.setItem(keyFull, value);
+				invalidate(keyFull);
+				notify();
+			}
 		}
 	}
 
@@ -142,7 +183,9 @@ export function createSnapshotCache(options: SnapshotCacheOptions = {}): Snapsho
 			cancel(timer);
 			timers.delete(keyFull);
 			pendingWrites.delete(keyFull);
+			invalidate(keyFull);
 		}
+		notify();
 		if (typeof storage.length !== "number" || typeof storage.key !== "function") return;
 		for (let index = storage.length - 1; index >= 0; index--) {
 			const key = storage.key(index);
@@ -150,9 +193,22 @@ export function createSnapshotCache(options: SnapshotCacheOptions = {}): Snapsho
 		}
 	}
 
+	// Another window (or the in-process backend) updating the record must
+	// refresh mounted screens too. The listener is inert outside a browser.
+	try {
+		const target = globalThis as unknown as { addEventListener?: (type: string, listener: (event: { key?: string | null }) => void) => void };
+		if (typeof target.addEventListener === "function") {
+			target.addEventListener("storage", (event) => {
+				if (event.key?.startsWith("lh.snapshot.")) { invalidate(event.key); notify(); }
+			});
+		}
+	} catch { /* non-browser storage: nothing to listen to */ }
+
 	return {
 		version,
 		read,
+		peek,
+		subscribe,
 		write,
 		flush,
 		clear,
@@ -169,6 +225,11 @@ export function readSnapshot<T>(key: string): T | null {
 
 export function writeSnapshot<T>(key: string, data: T): void {
 	snapshotCache.write(key, data);
+}
+
+/** Persist a debounced write now (used for the pre-paint theme payload). */
+export function flushSnapshot(key?: string): void {
+	snapshotCache.flush(key);
 }
 
 export function flushSnapshots(): void {

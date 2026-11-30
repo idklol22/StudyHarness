@@ -19,6 +19,18 @@ function sourceFiles(directory: string): string[] {
 }
 
 describe("static export source guard", () => {
+	it("no page shell blanks its subtree or reads search params on the server", () => {
+		process.env.LH_STATIC_EXPORT = "1";
+		const shells = sourceFiles(APP);
+		for (const file of shells) {
+			const source = fs.readFileSync(file, "utf8");
+			assert.equal(/<Suspense[^>]*fallback=\{null\}/.test(source), false, `${path.relative(ROOT, file)} blanks the prerendered shell`);
+			assert.equal(/useSearchParams\(/.test(source), false, `${path.relative(ROOT, file)} uses useSearchParams`);
+		}
+		const screens = fs.readFileSync(path.join(ROOT, "components/static/screens.tsx"), "utf8");
+		assert.equal(/useSearchParams\(/.test(screens), false, "the client screens must read window.location.search");
+	});
+
 	it("no app page or layout imports fs, node:* or src/server/*", () => {
 		process.env.LH_STATIC_EXPORT = "1";
 		const shells = sourceFiles(APP).filter((file) => /(?:^|[\\/])(?:page|layout)\.(?:ts|tsx)$/.test(file));

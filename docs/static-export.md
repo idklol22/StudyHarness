@@ -47,13 +47,54 @@ Rule: serve the exact file if it exists; otherwise match the URL against the
 table above and serve that HTML, preserving the original URL in the address
 bar. Query strings and hashes are not part of the match.
 
+## RSC / prefetch requests
+
+An exported app has no flight payload to stream. `src/static-routes.ts`
+exports `STATIC_RSC_POLICY` (`strategy: "serve-html"`) and `isRscRequest()` for
+this contract: for a request carrying `?_rsc=…` or the `RSC: 1` header, CA
+serves **the same prerendered HTML document** as for the plain pathname, with
+`Content-Type: text/html`. Do not synthesize an RSC stream or answer with an
+empty body — that leaves `/settings` and the other redirect pages blank.
+The app itself does not rely on this: `SettingsScreen`, `HomeScreen` (`?view=map`),
+and the chat/tiles 404 redirects now use `window.location.replace` in the
+export (`src/lib/static-navigation.ts`), which is a deterministic full
+document load. The dev/server build keeps `router.replace`.
+
 ## Client ids
 
 The baked `_` is never used as an id. `components/static/route-ids.ts` reads
-the real values from `usePathname()` via `routeIdsFromPathname()` in
-`src/static-routes.ts`, which decodes segments and returns `null` for the
-placeholder. Links and `router.push` keep real URLs, so client navigation
-works without a server.
+the real values from `window.location.pathname` (via `useSyncExternalStore`,
+with an empty server snapshot so hydration cannot mismatch) and decodes them
+with `routeIdsFromPathname()` in `src/static-routes.ts`, which returns `null`
+for the placeholder. Query strings are likewise read from
+`window.location.search` in an effect, never with `useSearchParams()` — that
+hook would client-render the subtree and write an empty fallback into the
+HTML. Links and `router.push` keep real URLs, so client navigation works
+without a server.
+
+Snapshot reads go through `useSnapshot()` (`src/lib/use-snapshot.ts`), a
+`useSyncExternalStore` wrapper over the versioned cache: the build renders an
+empty value, hydration re-renders with the saved data in the same commit, and
+no React mismatch or empty flash occurs. A `200 {settings: null}` response is
+treated as "no update" while a snapshot exists (first boot / file-access
+error); only an explicit clear drops saved UI state.
+
+## Pre-paint theme
+
+The prerendered HTML carries factory palette attributes. A blocking inline
+script in the static layout's head reads the versioned `settings` snapshot and
+the precomputed `theme-boot` payload written by `ThemeSeed`, then sets the
+`<html>` class, `data-*` attributes and CSS variables before the first frame —
+including imported custom themes. `ThemeSeed` afterwards only syncs React
+state to that palette and quietly refreshes `/api/settings`.
+
+## Verification
+
+`npx tsx scripts/verify-static.mts` serves `out/` through the rewrite rule and
+asserts route-specific content markers (`STATIC_CONTENT_MARKERS` in
+`src/static-routes.ts`) on every page, plus the absence of build-machine data.
+`tests/static-*.test.ts` keep those assertions, the hydration behaviour and
+the RSC policy as regressions.
 
 ## No loading states
 

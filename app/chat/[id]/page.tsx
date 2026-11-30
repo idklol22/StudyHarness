@@ -1,4 +1,3 @@
-import { Suspense } from "react";
 import { ChatRouteScreen } from "@/components/static/screens";
 import { chatParams } from "@/src/static-routes";
 
@@ -8,5 +7,5 @@ export function generateStaticParams() {
 }
 
 export default function ChatPage() {
-	return <Suspense fallback={null}><ChatRouteScreen /></Suspense>;
+	return <ChatRouteScreen />;
 }

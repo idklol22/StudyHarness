@@ -127,3 +127,56 @@ export const topicParams = () => [{ subjectId: STATIC_PLACEHOLDER, topicId: STAT
 export const materialParams = () => [{ subjectId: STATIC_PLACEHOLDER, materialId: STATIC_PLACEHOLDER }];
 export const chatParams = () => [{ id: STATIC_PLACEHOLDER }];
 export const pluginParams = () => [{ pluginId: STATIC_PLACEHOLDER, viewId: STATIC_PLACEHOLDER }];
+
+/**
+ * 01-T169 review fix 6 — the HTML each exported route MUST contain. Both
+ * scripts/verify-static.mts and the regression test assert these, so a build
+ * that ships empty Suspense shells again fails loudly. No build-machine data
+ * may appear: every value here is a fixed, public content marker.
+ */
+export const STATIC_CONTENT_MARKERS: Readonly<Record<string, readonly string[]>> = {
+	"/index.html": ["data-testid=\"today-header\"", "Search, or ask about your material", "New chat"],
+	"/subjects/index.html": ["data-testid=\"subjects-overview\""],
+	"/subjects/_/index.html": ["data-testid=\"subject-route-shell\""],
+	"/subjects/_/_/index.html": ["data-testid=\"topic-route-shell\""],
+	"/subjects/_/read/_/index.html": ["data-testid=\"reader-route-shell\""],
+	"/workspace/index.html": ["data-testid=\"workflow-name\""],
+	"/settings/index.html": ["data-testid=\"settings-route-shell\""],
+	"/chat/new/index.html": ["New session"],
+	"/tiles/index.html": ["data-testid=\"tiles-route-shell\""],
+	"/chat/_/index.html": ["data-testid=\"chat-route-shell\""],
+	"/plugins/_/_/index.html": ["data-testid=\"plugin-route-shell\""],
+	"/study-notes/print/index.html": ["data-testid=\"print-route-shell\""],
+};
+
+/** No server-rendered dependency or build-machine data may be baked into an
+ * exported page: no server data path, no persisted snapshot envelope. */
+export const STATIC_FORBIDDEN_MARKERS = ["data/settings.json", '"savedAt":'] as const;
+
+/**
+ * 01-T169 review fix 5 — contract for Next's RSC/prefetch traffic on app://.
+ * There is no server to stream a flight payload, so CA serves the same static
+ * HTML for RSC requests; the redirect routes use window.location.replace and
+ * therefore never need one.
+ */
+export const STATIC_RSC_POLICY = {
+	/** What CA must do with a `?_rsc=` query or `RSC: 1` request. */
+	strategy: "serve-html",
+	queryMarker: "_rsc",
+	headerMarker: "rsc",
+	headerValue: "1",
+	redirectsUseFullNavigation: true,
+} as const;
+
+/** Pure helper CA can use to classify a request under the policy above. */
+export function isRscRequest(
+	requestUrl: string,
+	headers: Readonly<Record<string, string>> = {},
+): boolean {
+	const query = requestUrl.split("?")[1]?.split("#")[0] ?? "";
+	const fromQuery = new URLSearchParams(query).has(STATIC_RSC_POLICY.queryMarker);
+	const fromHeader = Object.entries(headers).some(([name, value]) =>
+		name.toLowerCase() === STATIC_RSC_POLICY.headerMarker && String(value).includes(STATIC_RSC_POLICY.headerValue),
+	);
+	return fromQuery || fromHeader;
+}

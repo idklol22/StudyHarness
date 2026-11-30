@@ -5,12 +5,16 @@
  *
  * Every server-side data read that used to live in an app page file happens
  * here against the same relative /api/... endpoints the dev server serves.
- * Data is seeded from the snapshot cache so the first painted frame is real
- * data rather than a loading state; the network refresh is quiet.
+ * Data is seeded from the snapshot cache (via useSyncExternalStore, so
+ * hydration cannot mismatch) so the first painted frame is real data rather
+ * than a loading state; the network refresh is quiet.
+ *
+ * Query strings come from window.location.search in an effect, never from
+ * the useSearchParams hook: that hook makes Next client-render the subtree and
+ * write an empty Suspense fallback into the exported HTML.
  */
 
-import { useEffect, useState, type ComponentProps } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useEffect, useMemo, useState, type ComponentProps } from "react";
 import {
 	parseTileIds,
 	placementTopicIds,
@@ -22,6 +26,9 @@ import {
 	type UserSettings,
 } from "@/src/core";
 import { readSnapshot, writeSnapshot } from "@/src/lib/snapshot-cache";
+import { useSnapshot } from "@/src/lib/use-snapshot";
+import { mergeSettingsResponse } from "@/src/lib/settings-snapshot";
+import { useReplaceRoute } from "@/src/lib/static-navigation";
 import { TodayScreen } from "@/components/today/today-screen";
 import { Chat } from "@/components/chat";
 import { NewSession } from "@/components/new-session";
@@ -30,36 +37,58 @@ import { ScopePage } from "@/components/study/scope-page";
 import { MaterialReader } from "@/components/study/material-reader";
 import { PluginViewScreen } from "@/components/plugin-view";
 import type { TiledChatPayload } from "@/components/workspace";
-import { useRouteId, useRouteIds } from "./route-ids";
+import { useBrowserLocation, useQueryString, useRouteId, useRouteIds, useRouteIdsState } from "./route-ids";
 
-/** GET /api/settings → the whole delta record. Shared by the screens that
- * used to ask the server for `slotsConfigured` / `resolveSettings`. */
-function useSettingsSeed() {
-	const [record, setRecord] = useState<UserSettings | null>(() => readSnapshot<UserSettings | null>("settings"));
+/** Query params without useSearchParams — the server render sees no query,
+ * so the exported HTML always contains a real page shell. */
+function useQueryParams(): URLSearchParams {
+	const search = useQueryString();
+	return useMemo(() => new URLSearchParams(search), [search]);
+}
+
+/** A real, prerenderable shell for routes whose data is client-owned. It is
+ * what the build writes into HTML and what hydrates until the API/snapshot
+ * supplies the screen — never a spinner or an empty Suspense fallback. */
+function RouteShell({ label, testId }: { label: string; testId: string }) {
+	return (
+		<div data-testid={testId} className="flex h-dvh min-w-0 flex-col">
+			<header className="flex h-[58px] shrink-0 items-center px-4 text-[19px] font-semibold tracking-tight">{label}</header>
+		</div>
+	);
+}
+
+/** GET /api/settings → the whole delta record. A null response while a
+ * snapshot exists means "no update" (first boot / file-access error), not a
+ * reset: keep the saved theme and setup state on screen. */
+function useSettingsSeed(): UserSettings | null {
+	const saved = useSnapshot<UserSettings | null>("settings");
+	const [override, setOverride] = useState<UserSettings | null | undefined>(undefined);
 	useEffect(() => {
 		let live = true;
 		void fetch("/api/settings", { cache: "no-store" })
 			.then((response) => response.ok ? response.json() as Promise<{ settings?: UserSettings | null }> : Promise.resolve({ settings: null } as { settings?: UserSettings | null }))
 			.then((body) => {
-				const next = body.settings ?? null;
-				writeSnapshot("settings", next);
-				if (live) setRecord(next);
+				const result = mergeSettingsResponse(body.settings ?? null, readSnapshot<UserSettings | null>("settings"));
+				if (!result.update) return;
+				writeSnapshot("settings", result.value);
+				if (live) setOverride(result.value);
 			})
 			.catch(() => { /* the snapshot stays on screen */ });
 		return () => { live = false; };
 	}, []);
-	return record;
+	return override !== undefined ? override : saved;
 }
 
 /** Today, with the old `?view=map` escape hatch kept as client navigation. */
 export function HomeScreen() {
-	const params = useSearchParams();
-	const router = useRouter();
-	const view = params.get("view") ?? undefined;
+	const { search, ready } = useBrowserLocation();
+	const viewParam = useMemo(() => new URLSearchParams(search).get("view") ?? undefined, [search]);
+	const [view, setView] = useState<string | undefined>(undefined);
+	const replace = useReplaceRoute();
 	const map = todayViewForParam(view) === "map";
 	const record = useSettingsSeed();
-	useEffect(() => { if (map) router.replace("/subjects"); }, [map, router]);
-	if (map) return null;
+	useEffect(() => { setView(viewParam); }, [viewParam]);
+	useEffect(() => { if (ready && map) replace("/subjects"); }, [map, ready, replace]);
 	return (
 		<TodayScreen
 			initialConfigured={slotsConfigured(record?.models)}
@@ -100,52 +129,63 @@ function chatProps(chat: ChatPayload, configured: boolean, prompt?: string): Com
 
 /** /chat/[id] — the record now arrives from GET /api/chats/<id>. */
 export function ChatRouteScreen() {
-	const id = useRouteId("/chat/[id]", "id");
-	const params = useSearchParams();
-	const router = useRouter();
+	const chatRoute = useRouteIdsState("/chat/[id]");
+	const id = chatRoute.ids?.id ?? null;
+	const promptParam = useQueryParams().get("prompt") ?? undefined;
+	const [prompt, setPrompt] = useState<string | undefined>(undefined);
+	const replace = useReplaceRoute();
 	const record = useSettingsSeed();
-	const prompt = params.get("prompt") ?? undefined;
-	const [chat, setChat] = useState<ChatPayload | null>(() => id ? readSnapshot<ChatPayload>(`chat:${id}`) : null);
+	const saved = useSnapshot<ChatPayload | null>(id ? `chat:${id}` : "chat:none");
+	const [override, setOverride] = useState<ChatPayload | null | undefined>(undefined);
+	const chat = override !== undefined ? override : saved;
+	useEffect(() => { setPrompt(promptParam); }, [promptParam]);
 	useEffect(() => {
-		if (!id) { router.replace("/chat/new"); return; }
+		// Never redirect on the empty hydration value: wait until the real
+		// pathname has been read from window.location.
+		if (!chatRoute.ready) return;
+		if (!id) { replace("/chat/new"); return; }
 		let live = true;
 		void fetch(`/api/chats/${encodeURIComponent(id)}`, { cache: "no-store" })
 			.then(async (response) => {
-				if (response.status === 404) { router.replace("/"); return null; }
+				if (response.status === 404) { if (live) replace("/"); return null; }
 				if (!response.ok) throw new Error(`Chat request failed (${response.status}).`);
 				return await response.json() as ChatPayload;
 			})
 			.then((next) => {
 				if (!next || !live) return;
 				writeSnapshot(`chat:${id}`, next);
-				setChat(next);
+				setOverride(next);
 			})
 			.catch(() => { /* keep the last good snapshot */ });
 		return () => { live = false; };
-	}, [id, router]);
-	if (!id || !chat) return null;
+	}, [chatRoute.ready, id, replace]);
+	if (!id || !chat) return <RouteShell testId="chat-route-shell" label="Chat" />;
 	return <Chat key={chat.id} {...chatProps(chat, slotsConfigured(record?.models), prompt)} />;
 }
 
 /** /chat/new — no session is created until the first message is sent. */
 export function NewSessionScreen() {
-	const params = useSearchParams();
+	const modeParam = useQueryParams().get("mode");
+	const [mode, setMode] = useState<"teach" | "practice">("teach");
 	const record = useSettingsSeed();
-	const mode = params.get("mode") === "practice" ? "practice" : "teach";
+	useEffect(() => { setMode(modeParam === "practice" ? "practice" : "teach"); }, [modeParam]);
 	return <NewSession initialConfigured={slotsConfigured(record?.models)} mode={mode} />;
 }
 
 /** /tiles — the tiled board reads each chat through the same API route. */
 export function TilesScreen() {
-	const params = useSearchParams();
-	const router = useRouter();
+	const { search, ready } = useBrowserLocation();
+	const idsParam = useMemo(() => new URLSearchParams(search).getAll("ids").join("|"), [search]);
+	const ids = useMemo(() => parseTileIds(idsParam ? idsParam.split("|") : []), [idsParam]);
+	const replace = useReplaceRoute();
 	const record = useSettingsSeed();
-	const ids = parseTileIds(params.getAll("ids"));
-	const [chats, setChats] = useState<Record<string, TiledChatPayload>>(() => {
-		const saved = readSnapshot<Record<string, TiledChatPayload>>("tiles");
-		return saved ?? {};
-	});
+	const saved = useSnapshot<Record<string, TiledChatPayload> | null>("tiles");
+	const [override, setOverride] = useState<Record<string, TiledChatPayload> | null | undefined>(undefined);
+	const chats: Record<string, TiledChatPayload> = override === undefined ? (saved ?? {}) : (override ?? {});
 	useEffect(() => {
+		// As with the chat route, an empty query during hydration is not an
+		// invalid /tiles request — wait for the real browser URL.
+		if (!ready) return;
 		let live = true;
 		void Promise.all(ids.map(async (id): Promise<[string, ChatPayload] | null> => {
 			try {
@@ -176,14 +216,14 @@ export function TilesScreen() {
 				};
 			}
 			writeSnapshot("tiles", next);
-			setChats(next);
+			setOverride(next);
 			const valid = ids.filter((id) => !!next[id]);
-			if (valid.length === 0) router.replace("/");
+			if (valid.length === 0) replace("/");
 		});
 		return () => { live = false; };
-	}, [ids.join("|"), record, router]);
+	}, [ids, ready, record, replace]);
 	const valid = ids.filter((id) => !!chats[id]);
-	if (valid.length === 0) return null;
+	if (valid.length === 0) return <RouteShell testId="tiles-route-shell" label="Tiles" />;
 	const host = chats[valid[0]!]!;
 	const hostChat: ChatPayload = {
 		id: host.id,
@@ -203,31 +243,32 @@ export function TilesScreen() {
  * the browser URL; the prerendered `_` values are never used as ids. */
 export function SubjectRouteScreen() {
 	const subjectId = useRouteId("/subjects/[subjectId]", "subjectId");
-	return subjectId ? <SubjectPage subjectId={subjectId} /> : null;
+	return subjectId ? <SubjectPage subjectId={subjectId} /> : <RouteShell testId="subject-route-shell" label="Subject" />;
 }
 
 export function TopicRouteScreen() {
 	const ids = useRouteIds("/subjects/[subjectId]/[topicId]");
-	return ids ? <ScopePage subjectId={ids.subjectId!} topicId={ids.topicId} /> : null;
+	return ids ? <ScopePage subjectId={ids.subjectId!} topicId={ids.topicId} /> : <RouteShell testId="topic-route-shell" label="Topic" />;
 }
 
 export function ReadRouteScreen() {
 	const ids = useRouteIds("/subjects/[subjectId]/read/[materialId]");
-	const params = useSearchParams();
-	if (!ids) return null;
-	const raw = params.get("page");
-	const startPage = raw && /^\d+$/.test(raw) ? Number(raw) : undefined;
+	const pageParam = useQueryParams().get("page");
+	const [startPage, setStartPage] = useState<number | undefined>(undefined);
+	useEffect(() => { setStartPage(pageParam && /^\d+$/.test(pageParam) ? Number(pageParam) : undefined); }, [pageParam]);
+	if (!ids) return <RouteShell testId="reader-route-shell" label="Material reader" />;
 	return <MaterialReader subjectId={ids.subjectId!} materialId={ids.materialId!} startPage={startPage} />;
 }
 
 export function PluginRouteScreen() {
 	const ids = useRouteIds("/plugins/[pluginId]/[viewId]");
-	return ids ? <PluginViewScreen pluginId={ids.pluginId!} viewId={ids.viewId!} /> : null;
+	return ids ? <PluginViewScreen pluginId={ids.pluginId!} viewId={ids.viewId!} /> : <RouteShell testId="plugin-route-shell" label="Plugin" />;
 }
 
-/** Settings is dialog-only; the URL stays routable for old bookmarks. */
+/** Settings is dialog-only; the URL stays routable for old bookmarks. The
+ * static export uses a full document replace so no RSC response is needed. */
 export function SettingsScreen() {
-	const router = useRouter();
-	useEffect(() => { router.replace("/chat/new?settings=1"); }, [router]);
-	return null;
+	const replace = useReplaceRoute();
+	useEffect(() => { replace("/chat/new?settings=1"); }, [replace]);
+	return <RouteShell testId="settings-route-shell" label="Settings" />;
 }
