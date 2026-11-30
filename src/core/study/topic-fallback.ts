@@ -6,6 +6,8 @@
  * IO, no invented content. The shape matches study-workers' TopicProposal.
  */
 
+import type { LinkTarget } from "./links.ts";
+
 export interface OutlineTopic {
 	name: string;
 	existingTopicId?: string;
@@ -13,6 +15,9 @@ export interface OutlineTopic {
 	to: number;
 	summary: string;
 	ideas: Array<{ name: string; summary: string; pages?: string }>;
+	/** Types only — BU owns actually emitting these from the topic finder. */
+	parentTopicId?: string;
+	linkTo?: LinkTarget;
 }
 
 export interface TopicFallbackInput {

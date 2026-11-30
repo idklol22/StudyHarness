@@ -10,7 +10,7 @@ import Link from "next/link";
 import { ChevronDownIcon, ChevronRightIcon, CopyPlusIcon, EllipsisIcon, FileTextIcon, FolderInputIcon, LayoutGridIcon, ListIcon, PencilIcon, SearchIcon, SparklesIcon, Trash2Icon, UploadIcon } from "lucide-react";
 import { useServerEvent } from "@/components/server-events";
 import { coverageByFile, guessLectureMeta, materialTopicName, otherTopicsOf, sortMaterials, topicOf, topicsOf, type Library, type Material, type MaterialMeta } from "@/src/core";
-import { PutInTopic, SuggestionsCard } from "./suggestions-card";
+import { PutInTopic } from "./suggestions-card";
 
 type Act = (body: unknown) => Promise<void>;
 interface NotebookCover { id: string; title: string; scopeName: string; href: string; covers?: Array<{ materialId: string; from: number; to: number }> }
@@ -302,9 +302,6 @@ export function FilesTable({
 
 	return (
 		<div data-testid="files-table">
-			{/* The caller may show the banner instead; showing it here keeps the Files tab self-contained. */}
-			{!topicPage && <SuggestionsCard library={library} subjectId={subjectId} act={act} />}
-
 			<div
 				className={`mb-2 mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-dashed px-2 py-2 ${over ? "border-primary bg-primary/5" : "border-border"}`}
 				data-testid="files-table-header"

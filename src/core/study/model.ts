@@ -15,6 +15,7 @@
  * Each subject and topic carries a `context` document: a compact running summary kept by the context
  * keeper (see context.ts), injected into chats instead of raw material.
  */
+import type { LinkTarget, StudyLink } from "./links.ts";
 
 export interface StudyScope {
 	subjectId: string;
@@ -48,6 +49,8 @@ export interface Topic {
 	contextUpdatedAt?: string;
 	/** The key ideas this topic covers, each linked to the files (pages) and chats about it (see ideas.ts). */
 	ideas?: Idea[];
+	/** Parent topic (same subject); null/absent = top level. Max depth 3. */
+	parentId?: string | null;
 }
 
 /** A key idea of a topic or subject, linked to where it is covered. */
@@ -67,6 +70,10 @@ export interface SuggestedTopic {
 	pages: { from: number; to: number };
 	summary: string;
 	ideas: Array<{ name: string; summary: string; pages?: string }>;
+	/** Suggested parent topic (same subject); a stale id falls back to top level on accept. */
+	parentTopicId?: string;
+	/** "Same" concept elsewhere in the library, resolved against ANY subject. */
+	linkTo?: LinkTarget;
 }
 export interface Suggestion { id: string; materialId: string; createdAt: string; topics: SuggestedTopic[] }
 
@@ -127,6 +134,8 @@ export interface Library {
 	suggestions?: Suggestion[];
 	/** Deadlines of subjects (and, optionally, their topics). */
 	deadlines?: Deadline[];
+	/** Cross-topic concept links (see links.ts). */
+	links?: StudyLink[];
 }
 
 export const emptyLibrary = (): Library => ({ version: 1, subjects: [], topics: [], materials: [] });

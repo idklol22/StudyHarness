@@ -1,79 +1,20 @@
 "use client";
 
 /**
- * Topics and ideas the learner controls (owner 2026-11-19).
- *  - SuggestionsCard: the 1–2 topics proposed for a file added to a subject. Everything is editable before accepting:
- *    the topic's name, using one of the existing topics instead, and its ideas (remove, rename, add).
+ * Topics and ideas the learner controls (owner 2026-11-19). Suggestions now live as faint inline
+ * ghost rows in the sidebar topic tree; this module keeps the learner's own topic/idea controls.
  *  - PutInTopic: choose the topic for a file yourself (an existing one or a new name); its ideas are then found.
  *  - IdeasSection: a topic's (or the subject's own) ideas, each editable, removable, and linked to its files and chats.
  */
 import { useState } from "react";
 import Link from "next/link";
-import { CheckIcon, LightbulbIcon, PencilIcon, PlusIcon, Trash2Icon, XIcon } from "lucide-react";
-import { ideasOf, suggestionsIn, topicsOf, type Library, type Suggestion } from "@/src/core";
+import { PencilIcon, PlusIcon, Trash2Icon, XIcon } from "lucide-react";
+import { ideasOf, topicsOf, type Library } from "@/src/core";
 
 type Act = (body: unknown) => Promise<void>;
-interface DraftIdea { name: string; summary: string; pages?: string }
-interface DraftTopic { name: string; topicId: string; ideas: DraftIdea[] }
 
 const chip = "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px]";
 const input = "h-7 min-w-0 rounded-md border border-border bg-background px-2 text-sm outline-none focus-visible:border-ring";
-
-function SuggestionEditor({ library, subjectId, s, act }: { library: Library; subjectId: string; s: Suggestion; act: Act }) {
-	const [draft, setDraft] = useState<DraftTopic[]>(() => s.topics.map((t) => ({ name: t.name, topicId: t.topicId ?? "", ideas: t.ideas.map((i) => ({ name: i.name, summary: i.summary, ...(i.pages ? { pages: i.pages } : {}) })) })));
-	const [adding, setAdding] = useState<Record<number, string>>({});
-	const [busy, setBusy] = useState(false);
-	const topics = topicsOf(library, subjectId);
-	const file = library.materials.find((m) => m.id === s.materialId);
-	const update = (i: number, patch: Partial<DraftTopic>) => setDraft((d) => d.map((t, k) => (k === i ? { ...t, ...patch } : t)));
-	const run = async (body: unknown) => { setBusy(true); try { await act(body); } finally { setBusy(false); } };
-	const accept = () => run({ action: "accept-suggestion", id: s.id, edits: Object.fromEntries(draft.map((t, i) => [i, { ...(t.topicId ? { topicId: t.topicId } : { name: t.name }), ideas: t.ideas }])) });
-	return (
-		<li className="rounded-lg border p-3" data-testid="suggestion">
-			<div className="mb-2 truncate text-xs text-muted-foreground">{file?.fileName}</div>
-			{draft.map((t, i) => (
-				<div key={i} className="mb-3 last:mb-0">
-					<div className="flex flex-wrap items-center gap-2">
-						<select value={t.topicId} onChange={(e) => update(i, { topicId: e.target.value })} aria-label="Topic" className={`${input} text-xs`}>
-							<option value="">New topic:</option>
-							{topics.map((x) => <option key={x.id} value={x.id}>Existing: {x.name}</option>)}
-						</select>
-						{!t.topicId && <input value={t.name} onChange={(e) => update(i, { name: e.target.value })} aria-label="Topic name" maxLength={80} className={`${input} flex-1 font-medium`} />}
-						<span className="text-xs text-muted-foreground">pages {s.topics[i]!.pages.from}–{s.topics[i]!.pages.to}</span>
-					</div>
-					{s.topics[i]!.summary && <p className="mt-1 text-xs text-muted-foreground">{s.topics[i]!.summary}</p>}
-					<div className="mt-1.5 flex flex-wrap items-center gap-1" data-testid="suggested-ideas">
-						{t.ideas.map((idea, k) => (
-							<span key={k} title={idea.summary} className={chip}>
-								<input value={idea.name} onChange={(e) => update(i, { ideas: t.ideas.map((x, j) => (j === k ? { ...x, name: e.target.value } : x)) })} aria-label="Idea name" className="w-[9ch] min-w-0 bg-transparent outline-none" style={{ width: `${Math.max(6, idea.name.length + 1)}ch` }} />
-								<button type="button" aria-label={`Remove ${idea.name}`} onClick={() => update(i, { ideas: t.ideas.filter((_, j) => j !== k) })} className="text-muted-foreground hover:text-destructive"><XIcon className="size-3" /></button>
-							</span>
-						))}
-						<form className="inline-flex" onSubmit={(e) => { e.preventDefault(); const v = (adding[i] ?? "").trim(); if (v) { update(i, { ideas: [...t.ideas, { name: v, summary: "" }] }); setAdding((a) => ({ ...a, [i]: "" })); } }}>
-							<input value={adding[i] ?? ""} onChange={(e) => setAdding((a) => ({ ...a, [i]: e.target.value }))} placeholder="+ idea" aria-label="Add an idea" className="h-6 w-24 rounded-full border border-dashed bg-transparent px-2 text-[11px] outline-none focus-visible:border-ring" />
-						</form>
-					</div>
-				</div>
-			))}
-			<div className="mt-2 flex gap-2">
-				<button type="button" disabled={busy || draft.some((t) => !t.topicId && !t.name.trim())} data-testid="accept-suggestion" onClick={() => void accept()} className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"><CheckIcon className="size-3.5" />Accept</button>
-				<button type="button" disabled={busy} data-testid="dismiss-suggestion" onClick={() => void run({ action: "dismiss-suggestion", id: s.id })} className="inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-xs hover:bg-accent disabled:opacity-50"><XIcon className="size-3.5" />Dismiss</button>
-			</div>
-		</li>
-	);
-}
-
-export function SuggestionsCard({ library, subjectId, act }: { library: Library; subjectId: string; act: Act }) {
-	const list = suggestionsIn(library, subjectId);
-	if (!list.length) return null;
-	return (
-		<section className="mt-4 rounded-xl border border-primary/40 bg-card p-4" data-testid="suggestions-card">
-			<h2 className="mb-1 flex items-center gap-1.5 text-sm font-medium"><LightbulbIcon className="size-4 text-primary" />Suggested topics</h2>
-			<p className="mb-3 text-xs text-muted-foreground">From the files you added. Change the topic (or pick an existing one), edit the ideas, then accept: the file moves into the topic.</p>
-			<ul className="flex flex-col gap-3">{list.map((s) => <SuggestionEditor key={s.id} library={library} subjectId={subjectId} s={s} act={act} />)}</ul>
-		</section>
-	);
-}
 
 /** Choose a file's topic yourself (move), or add it to another topic as well (link): an existing topic or a new one. */
 export function PutInTopic({ library, subjectId, materialId, act, onDone, mode = "move" }: { library: Library; subjectId: string; materialId: string; act: Act; onDone: () => void; mode?: "move" | "link" }) {
