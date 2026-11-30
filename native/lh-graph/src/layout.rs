@@ -19,6 +19,15 @@ const TARGET_PULL: f64 = 0.22;
 const LINK_PULL: f64 = 0.08;
 const BALL_GUARD: f64 = 0.5;
 const BALL_SLACK: f64 = 1.12;
+/// The web's large-graph fallback: above this many nodes, repulsion samples
+/// a fixed number of pairs per node instead of the O(n²) full product.
+pub const FULL_PAIRS_LIMIT: usize = 700;
+pub const SAMPLE_PER_NODE: usize = 90;
+
+fn angle_between(a: Vec3, b: Vec3) -> f64 {
+    let dot = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]).clamp(-1.0, 1.0);
+    dot.acos()
+}
 
 pub fn hub_id(cluster: &str) -> String {
     format!("__lh_hub__:{cluster}")
@@ -317,6 +326,8 @@ pub struct Layout3D {
     anchors: HashMap<String, Vec3>,
     topic_ids: HashSet<String>,
     explicit: bool,
+    large: bool,
+    step_seed: u32,
     index: HashMap<String, usize>,
 }
 
@@ -326,7 +337,8 @@ impl Default for Layout3D {
             ids: Vec::new(), kind: Vec::new(), parent: Vec::new(), depth: Vec::new(), group: Vec::new(),
             pos: Vec::new(), radius: LAYOUT_LINK_DISTANCE * 4.0, alpha: 0.0,
             cross: Vec::new(), target: Vec::new(), vel: Vec::new(), anchors: HashMap::new(),
-            topic_ids: HashSet::new(), explicit: false, index: HashMap::new(),
+            topic_ids: HashSet::new(), explicit: false, large: false, step_seed: 0,
+            index: HashMap::new(),
         }
     }
 }
@@ -377,6 +389,8 @@ impl Layout3D {
         self.group = tree.group;
         self.cross = tree.cross;
         self.index = self.ids.iter().enumerate().map(|(i, id)| (id.clone(), i)).collect();
+        self.large = self.ids.len() > FULL_PAIRS_LIMIT;
+        self.step_seed = 0;
         self.compute_targets();
         let count = self.ids.len();
         self.pos = vec![0.0; count * 3];
@@ -444,32 +458,62 @@ impl Layout3D {
                 if length < 1e-9 { [0.0, 0.0, 1.0] } else { [direction[0] / length, direction[1] / length, direction[2] / length] }
             })
             .collect();
+        // Half the angular room to the neighbouring subject caps each cone, so
+        // neighbouring clusters no longer overlap (`graph-3d-layout.ts:579`).
+        let room: Vec<f64> = directions
+            .iter()
+            .enumerate()
+            .map(|(index, direction)| {
+                if directions.len() == 1 {
+                    return std::f64::consts::PI / 2.0;
+                }
+                directions
+                    .iter()
+                    .enumerate()
+                    .filter(|(other, _)| *other != index)
+                    .map(|(_, other)| angle_between(*direction, *other) / 2.0)
+                    .fold(f64::INFINITY, f64::min)
+            })
+            .collect();
         for (index, &top) in tops.iter().enumerate() {
             let direction = directions[index];
             self.set_target(top, scale(direction, r1));
             let topics = &children[top];
-            let width = (0.12 + 0.09 * topics.len() as f64).min(0.85);
-            let topic_directions = cone_directions(direction, if topics.len() == 1 { 0.0 } else { width }, topics.len());
+            let topic_width = (room[index] * 0.85).min(0.12 + 0.09 * topics.len() as f64);
+            let topic_directions = cone_directions(direction, if topics.len() == 1 { 0.0 } else { topic_width }, topics.len());
             for (topic_index, &topic) in topics.iter().enumerate() {
                 let topic_direction = topic_directions[topic_index];
                 self.set_target(topic, scale(topic_direction, r2));
                 let below = &children[topic];
-                let subtopics: Vec<usize> = below.iter().copied().filter(|&i| self.topic_ids.contains(&self.ids[i])).collect();
-                let ideas: Vec<usize> = below.iter().copied().filter(|&i| !self.topic_ids.contains(&self.ids[i])).collect();
-                let idea_width = (0.07 + 0.045 * ideas.len() as f64).min(0.5);
+                // A topic at depth 3 is a subtopic; a plain idea with children
+                // at that depth is not (`graph-3d-layout.ts:557`).
+                let subtopics: Vec<usize> = below
+                    .iter()
+                    .copied()
+                    .filter(|&i| self.topic_ids.contains(&self.ids[i]) && self.depth[i] == 3)
+                    .collect();
+                let ideas: Vec<usize> = below.iter().copied().filter(|&i| !subtopics.contains(&i)).collect();
+                let kids = below.len().max(1) as f64;
+                let room_t = if below.len() > 1 {
+                    (0.08_f64).max(topic_width * 1.6 / kids.sqrt())
+                } else {
+                    room[index] * 0.8
+                };
+                let idea_width = room_t.min((0.07 + 0.045 * ideas.len() as f64) * if subtopics.is_empty() { 1.0 } else { 0.5 });
                 for (idea_index, &idea) in ideas.iter().enumerate() {
-                    let directions = cone_directions(topic_direction, if ideas.len() == 1 { 0.0 } else { idea_width }, ideas.len());
-                    self.set_target(idea, scale(directions[idea_index], r3));
+                    let dirs = cone_directions(topic_direction, if ideas.len() == 1 { 0.0 } else { idea_width }, ideas.len());
+                    self.set_target(idea, scale(dirs[idea_index], r3));
                 }
-                let subtopic_width = (0.06 + 0.02 * subtopics.len() as f64).min(0.22);
+                let subtopic_width = 0.08_f64.min(room_t * 0.3);
                 for (sub_index, &subtopic) in subtopics.iter().enumerate() {
-                    let directions = cone_directions(topic_direction, if subtopics.len() == 1 { 0.0 } else { subtopic_width }, subtopics.len());
-                    let sub_direction = directions[sub_index];
+                    let dirs = cone_directions(topic_direction, if subtopics.len() == 1 { 0.0 } else { subtopic_width }, subtopics.len());
+                    let sub_direction = dirs[sub_index];
                     self.set_target(subtopic, scale(sub_direction, r2b));
                     let sub_ideas = &children[subtopic];
+                    let sub_idea_width = 0.06_f64.min(subtopic_width * 0.8);
                     for (idea_index, idea) in sub_ideas.iter().enumerate() {
-                        let directions = cone_directions(sub_direction, 0.12, sub_ideas.len());
-                        self.set_target(*idea, scale(directions[idea_index], r3));
+                        let dirs = cone_directions(sub_direction, if sub_ideas.len() == 1 { 0.0 } else { sub_idea_width }, sub_ideas.len());
+                        self.set_target(*idea, scale(dirs[idea_index], r3));
                     }
                 }
             }
@@ -553,26 +597,33 @@ impl Layout3D {
                 force[a * 3 + axis] += (self.target[a * 3 + axis] - self.pos[a * 3 + axis]) * TARGET_PULL as f32 * alpha as f32;
             }
         }
-        // Short-range repulsion keeps neighbours from overlapping.
-        for a in 0..count {
-            if !moves(self.kind[a]) {
-                continue;
+        // Short-range repulsion keeps neighbours from overlapping. Above the
+        // web's FULL_PAIRS_LIMIT, sample SAMPLE_PER_NODE pairs per node rather
+        // than doing the O(n²) product on the UI thread.
+        if self.large {
+            for a in 0..count {
+                if !moves(self.kind[a]) {
+                    continue;
+                }
+                for _ in 0..SAMPLE_PER_NODE {
+                    self.step_seed = self.step_seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let b = self.step_seed as usize % count;
+                    if b == a || !moves(self.kind[b]) || self.parent[a] == b as i32 || self.parent[b] == a as i32 {
+                        continue;
+                    }
+                    self.repulse(&mut force, a, b, alpha);
+                }
             }
-            for b in a + 1..count {
-                if !moves(self.kind[b]) || self.parent[a] == b as i32 || self.parent[b] == a as i32 {
+        } else {
+            for a in 0..count {
+                if !moves(self.kind[a]) {
                     continue;
                 }
-                let delta = [self.pos[a * 3] - self.pos[b * 3], self.pos[a * 3 + 1] - self.pos[b * 3 + 1], self.pos[a * 3 + 2] - self.pos[b * 3 + 2]];
-                let squared: f32 = delta.iter().map(|value| value * value).sum();
-                if squared > (LAYOUT_LINK_DISTANCE * 0.8) as f32 * (LAYOUT_LINK_DISTANCE * 0.8) as f32 {
-                    continue;
-                }
-                let magnitude = squared.max(1e-4).sqrt().max(1e-3);
-                let strength = LAYOUT_LINK_DISTANCE * LAYOUT_LINK_DISTANCE * 0.08 / (squared as f64 + 30.0) * alpha;
-                for axis in 0..3 {
-                    let push = delta[axis] / magnitude * strength as f32;
-                    force[a * 3 + axis] += push;
-                    force[b * 3 + axis] -= push;
+                for b in a + 1..count {
+                    if !moves(self.kind[b]) || self.parent[a] == b as i32 || self.parent[b] == a as i32 {
+                        continue;
+                    }
+                    self.repulse(&mut force, a, b, alpha);
                 }
             }
         }
@@ -604,6 +655,21 @@ impl Layout3D {
         let _ = BALL_GUARD;
         let _ = BALL_SLACK;
         self.alpha *= ALPHA_DECAY;
+    }
+
+    fn repulse(&self, force: &mut [f32], a: usize, b: usize, alpha: f64) {
+        let delta = [self.pos[a * 3] - self.pos[b * 3], self.pos[a * 3 + 1] - self.pos[b * 3 + 1], self.pos[a * 3 + 2] - self.pos[b * 3 + 2]];
+        let squared: f32 = delta.iter().map(|value| value * value).sum();
+        if squared > (LAYOUT_LINK_DISTANCE * 0.8) as f32 * (LAYOUT_LINK_DISTANCE * 0.8) as f32 {
+            return;
+        }
+        let magnitude = squared.max(1e-4).sqrt().max(1e-3);
+        let strength = LAYOUT_LINK_DISTANCE * LAYOUT_LINK_DISTANCE * 0.08 / (squared as f64 + 30.0) * alpha;
+        for axis in 0..3 {
+            let push = delta[axis] / magnitude * strength as f32;
+            force[a * 3 + axis] += push;
+            force[b * 3 + axis] -= push;
+        }
     }
 
     pub fn settle(&mut self, max_steps: usize) {
@@ -731,6 +797,36 @@ mod tests {
         assert!(radius > 0.0 && centre.iter().all(|value| value.is_finite()));
         let index = layout.index_of("s1") as usize;
         assert!(magnitude([layout.pos[index * 3] as f64, layout.pos[index * 3 + 1] as f64, layout.pos[index * 3 + 2] as f64]) > 50.0, "the subject sits on its shell");
+    }
+
+    #[test]
+    fn large_graphs_sample_repulsion_and_depth_four_topics_are_subtopics() {
+        assert_eq!(FULL_PAIRS_LIMIT, 700);
+        assert_eq!(SAMPLE_PER_NODE, 90);
+        let nodes: Vec<Node> = (0..(FULL_PAIRS_LIMIT + 2))
+            .map(|index| Node { id: format!("i{index}"), cluster: Some("s1".into()), parent: None })
+            .collect();
+        let mut anchors = HashMap::new();
+        anchors.insert("s1".to_string(), [1.0, 0.0, 0.0]);
+        let mut layout = Layout3D::default();
+        layout.set_graph(&nodes, &[], anchors, HashSet::new());
+        assert!(layout.large, "the sampled fallback engages above the full-pairs limit");
+        layout.tick(2);
+        assert!(layout.pos.iter().all(|value| value.is_finite()));
+
+        // A topic at depth 3 is a subtopic; a plain idea at depth 3 is not.
+        let tree = build_knowledge_tree(
+            &[
+                Node { id: "t1".into(), cluster: Some("s1".into()), parent: Some("s1".into()) },
+                Node { id: "t2".into(), cluster: Some("s1".into()), parent: Some("t1".into()) },
+                Node { id: "i1".into(), cluster: Some("s1".into()), parent: Some("t2".into()) },
+            ],
+            &[], &[],
+        );
+        let t2 = tree.ids.iter().position(|id| id == "t2").unwrap();
+        let i1 = tree.ids.iter().position(|id| id == "i1").unwrap();
+        assert_eq!(tree.depth[t2], 3);
+        assert_eq!(tree.depth[i1], 4);
     }
 
     #[test]

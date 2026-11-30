@@ -1,4 +1,5 @@
 import { ThemeTokens } from "theme.slint";
+export { ThemeTokens } from "theme.slint";
 import { TodayPanel } from "today.slint";
 import { SettingsPanel } from "settings.slint";
 export { TodayState, TaskRow, CalendarCell, AgendaRow, WidgetTile } from "today.slint";
@@ -10,7 +11,7 @@ export { StudyState, StudyActions, SubjectTile, TopicRowUi, FileRowUi, LinkChipU
 // T179: chat and the 3D graph plug in with imports, one visibility binding and
 // two page instances; the rail and all shell geometry stay untouched.
 import { ChatPage, ChatTile, ChatState, ChatActions } from "chat.slint";
-import { GraphPage, GraphState, GraphActions } from "graph.slint";
+import { GraphPage, GraphToggle, GraphState, GraphActions } from "graph.slint";
 export { ChatState, ChatActions, ChatRowUi, ChatMessageUi, ChatRunUi, ChatSpanUi, SubjectChipUi } from "chat.slint";
 export { GraphState, GraphActions, HubLabelUi } from "graph.slint";
 
@@ -211,7 +212,7 @@ export component App inherits Window {
         }
 
         Rectangle {
-            background: ThemeTokens.background;
+            background: GraphState.underlay-active ? transparent : ThemeTokens.background;
             TodayPanel {
                 detail: root.today-detail;
                 active: root.page == 0;
@@ -223,6 +224,12 @@ export component App inherits Window {
             GraphPage {
                 active: root.page == 1 && GraphState.graph-view && !StudyState.in-subject && !StudyState.in-reader;
             }
+            // Persistent 3D/List toggle: the graph is never a one-way trap.
+            GraphToggle {
+                x: parent.width - 112px;
+                y: 16px;
+                page-active: root.page == 1 && !GraphState.graph-view && !StudyState.in-subject && !StudyState.in-reader;
+            }
             PageFrame {
                 title: "Workspace";
                 detail: root.workspace-detail;
@@ -233,6 +240,7 @@ export component App inherits Window {
             ChatTile {
                 x: parent.width - 228px;
                 y: parent.height - 96px;
+                width: 228px;
                 page-active: root.page == 2 && !ChatState.open;
                 visible: root.page == 2 && !ChatState.open;
             }

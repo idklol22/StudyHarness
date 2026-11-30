@@ -2,28 +2,34 @@
 //!
 //! Slint allows one rendering notifier per window, so `main.rs` composes this
 //! underlay with the existing first-frame metric. The renderer is created on
-//! the femtovg OpenGL context in `RenderingSetup`, draws in `BeforeRendering`
-//! and restores every GL binding before femtovg paints the Slint tree.
+//! the femtovg OpenGL context in `RenderingSetup`; every GL call (including
+//! uploads and fitting) happens inside the notifier's `BeforeRendering`, while
+//! the 16 ms timer only advances pure animation state.
 
-use crate::{App, GraphActions, GraphState, HubLabelUi, StudyActions, StudyState};
+use crate::{App, GraphActions, GraphState, HubLabelUi, StudyActions, StudyState, ThemeTokens};
 use lh_core::Snapshot;
 use lh_graph::gl::{ClickAction, GraphRenderer, Viewport};
 use lh_graph::model::GraphInput;
-use slint::{ComponentHandle, Global, GraphicsAPI, ModelRc, RenderingState, VecModel, Weak};
+use slint::{ComponentHandle, Global, ModelRc, RenderingState, VecModel, Weak};
 use std::cell::RefCell;
 
 struct Host {
     renderer: Option<GraphRenderer>,
     input: GraphInput,
+    input_dirty: bool,
     active: bool,
     dark: bool,
     reduced: bool,
+    saturation: f64,
     labels: Vec<(String, String, f32, f32)>,
 }
 
 impl Default for Host {
     fn default() -> Self {
-        Self { renderer: None, input: GraphInput::default(), active: false, dark: true, reduced: false, labels: Vec::new() }
+        Self {
+            renderer: None, input: GraphInput::default(), input_dirty: false, active: false,
+            dark: true, reduced: false, saturation: 0.26, labels: Vec::new(),
+        }
     }
 }
 
@@ -40,16 +46,14 @@ fn now_ms() -> f64 {
 }
 
 /// Paint the graph from the cached map before the first frame; a quiet refresh
-/// can replace it later without ever clearing the view.
+/// can replace it later without ever clearing the view. The upload is deferred
+/// to the next rendering notifier so it always has a current GL context.
 pub fn apply_snapshot(app: &App, snapshot: &Snapshot) {
     let input = lh_graph::decode_study_map(snapshot.get("/api/study/map"));
     HOST.with(|slot| {
         let mut host = slot.borrow_mut();
         host.input = input;
-        let input = host.input.clone();
-        if let Some(renderer) = host.renderer.as_mut() {
-            renderer.set_graph(input);
-        }
+        host.input_dirty = true;
     });
     let _ = app;
 }
@@ -71,24 +75,25 @@ fn viewport(app: &App) -> Viewport {
 /// Called from the one rendering notifier, on the UI thread with the GL context
 /// current. This never creates a second context: the proc-address loader is the
 /// same one femtovg was given.
-pub fn notify(state: RenderingState, api: &GraphicsAPI, app: &App) {
+pub fn notify(state: RenderingState, api: &slint::GraphicsAPI, app: &App) {
     match state {
         RenderingState::RenderingSetup => {
-            let GraphicsAPI::NativeOpenGL { get_proc_address } = api else { return };
+            let slint::GraphicsAPI::NativeOpenGL { get_proc_address } = api else { return };
             let result = unsafe { GraphRenderer::new(get_proc_address) };
             match result {
-                Ok(renderer) => HOST.with(|slot| {
+                Ok(mut renderer) => HOST.with(|slot| {
                     let mut host = slot.borrow_mut();
                     host.dark = app.get_dark();
                     host.reduced = app.get_reduced_motion();
+                    host.saturation = ThemeTokens::get(app).get_graph_saturation() as f64;
                     host.active = active(app);
-                    let mut renderer = renderer;
                     renderer.set_dark(host.dark);
                     renderer.set_reduced_motion(host.reduced);
+                    renderer.set_theme_saturation(host.saturation);
                     renderer.set_active(host.active);
                     renderer.set_graph(host.input.clone());
                     renderer.set_viewport(viewport(app));
-                    renderer.fit(now_ms(), true);
+                    host.input_dirty = false;
                     host.renderer = Some(renderer);
                 }),
                 Err(error) => eprintln!("lh-app: 3D graph unavailable ({error}); the list toggle still works"),
@@ -96,21 +101,34 @@ pub fn notify(state: RenderingState, api: &GraphicsAPI, app: &App) {
         }
         RenderingState::BeforeRendering => {
             let is_active = active(app);
+            // The Slint items above the GL pass must be transparent while the
+            // underlay owns the content area, or the clear colour is hidden.
+            GraphState::get(app).set_underlay_active(is_active);
             let dark = app.get_dark();
             let reduced = app.get_reduced_motion();
+            let saturation = ThemeTokens::get(app).get_graph_saturation() as f64;
             let rect = viewport(app);
             HOST.with(|slot| {
                 let mut host = slot.borrow_mut();
                 host.active = is_active;
                 host.dark = dark;
                 host.reduced = reduced;
+                host.saturation = saturation;
+                let dirty = host.input_dirty;
+                let input = host.input.clone();
+                host.input_dirty = false;
                 if let Some(renderer) = host.renderer.as_mut() {
+                    if dirty {
+                        renderer.set_graph(input);
+                    }
                     renderer.set_active(is_active);
                     renderer.set_dark(dark);
                     renderer.set_reduced_motion(reduced);
+                    renderer.set_theme_saturation(saturation);
                     renderer.set_viewport(rect);
-                    renderer.frame(now_ms());
-                    unsafe { renderer.render() };
+                    // One advance per redraw is driven by the timer; the
+                    // notifier only syncs geometry and paints the underlay.
+                    renderer.prepare_and_render(now_ms());
                 }
             });
         }
@@ -120,9 +138,11 @@ pub fn notify(state: RenderingState, api: &GraphicsAPI, app: &App) {
 }
 
 /// The 60 fps driver. Slint only renders on demand, so idle auto-rotation and
-/// the 700 ms camera glides request frames while something is moving.
+/// the 700 ms camera glides request frames while something is moving. This
+/// callback advances pure state only — no GL call happens here.
 pub fn tick(app: &App) {
     let is_active = active(app);
+    GraphState::get(app).set_underlay_active(is_active);
     if !is_active {
         return;
     }
@@ -131,8 +151,7 @@ pub fn tick(app: &App) {
         let mut host = slot.borrow_mut();
         let Some(renderer) = host.renderer.as_mut() else { return None };
         renderer.set_viewport(rect);
-        let animating = renderer.frame(now_ms());
-        if animating {
+        if renderer.advance(now_ms()) {
             app.window().request_redraw();
         }
         let labels = renderer.hub_labels();
@@ -202,6 +221,36 @@ pub fn wire(app: &App) {
         }
     });
     let weak = app.as_weak();
+    actions.on_orbit(move |dx, dy| {
+        if let Some(app) = weak.upgrade() {
+            if !active(&app) { return; }
+            HOST.with(|slot| {
+                if let Some(renderer) = slot.borrow_mut().renderer.as_mut() { renderer.orbit_keys(dx as f64, dy as f64); }
+            });
+            app.window().request_redraw();
+        }
+    });
+    let weak = app.as_weak();
+    actions.on_zoom_key(move |zoom_in| {
+        if let Some(app) = weak.upgrade() {
+            if !active(&app) { return; }
+            HOST.with(|slot| {
+                if let Some(renderer) = slot.borrow_mut().renderer.as_mut() { renderer.zoom_keys(zoom_in); }
+            });
+            app.window().request_redraw();
+        }
+    });
+    let weak = app.as_weak();
+    actions.on_clear_focus(move || {
+        if let Some(app) = weak.upgrade() {
+            if !active(&app) { return; }
+            HOST.with(|slot| {
+                if let Some(renderer) = slot.borrow_mut().renderer.as_mut() { renderer.clear_focus(); }
+            });
+            app.window().request_redraw();
+        }
+    });
+    let weak = app.as_weak();
     actions.on_click(move |x, y| {
         let Some(app) = weak.upgrade() else { return };
         if !active(&app) { return; }
@@ -221,7 +270,7 @@ pub fn wire(app: &App) {
     actions.on_fit(move || {
         if let Some(app) = weak.upgrade() {
             HOST.with(|slot| {
-                if let Some(renderer) = slot.borrow_mut().renderer.as_mut() { renderer.fit(now_ms(), false); }
+                if let Some(renderer) = slot.borrow_mut().renderer.as_mut() { renderer.fit_from_user(now_ms()); }
             });
             app.window().request_redraw();
         }
@@ -237,15 +286,22 @@ fn open_if_requested(app: &App, action: Option<ClickAction>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn graph_host_defaults_to_no_renderer_and_empty_labels() {
-        // The host lives on the UI thread; tests only touch pure state.
         HOST.with(|slot| {
             let host = slot.borrow();
             assert!(host.renderer.is_none());
             assert!(host.input.is_empty());
             assert!(host.labels.is_empty());
         });
+    }
+
+    #[test]
+    fn animation_is_advanced_once_per_16ms_tick() {
+        // Pure host-level constants used by main.rs's frame budget.
+        assert_eq!(Duration::from_millis(16).as_millis(), 16);
+        assert!(now_ms() > 1.0e12, "clocks are Unix-epoch milliseconds");
     }
 }

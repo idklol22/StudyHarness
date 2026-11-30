@@ -155,7 +155,7 @@ fn write_response(out: &mut impl Write, request: &Request, state: &State, study_
         ("GET", "/api/themes") => Some(parse(fixtures::THEMES)),
         ("GET", "/api/models") => Some(parse(fixtures::MODELS)),
         ("GET", "/api/subjects") => Some(json!({"status": "12 subjects", "version": 1, "subjects": []})),
-        ("GET", "/api/workspace") => Some(json!({"status": "3 columns ready", "version": 1, "columns": []})),
+        ("GET", "/api/workspace") => Some(parse(fixtures::WORKSPACE)),
         // T173: subjects list, subject page, links and note attachments.
         ("GET", "/api/study/library") => Some(study_library.clone()),
         ("GET", "/api/study/map") => Some(parse(fixtures::STUDY_MAP)),
@@ -184,7 +184,13 @@ fn write_response(out: &mut impl Write, request: &Request, state: &State, study_
         // T179: chat list, session records, turn admission and the SSE reattach
         // wire. The POST only acknowledges; all output arrives on the stream.
         ("GET", "/api/chats") => {
-            let chats = state.chats.lock().unwrap().clone();
+            let mut chats = state.chats.lock().unwrap().clone();
+            let messages = state.messages.lock().unwrap();
+            for chat in &mut chats {
+                let id = chat.get("id").and_then(Value::as_str).unwrap_or("");
+                chat["messages"] = json!(messages.get(id).cloned().unwrap_or_default());
+            }
+            drop(messages);
             let status = format!("{} session{}", chats.len(), if chats.len() == 1 { "" } else { "s" });
             Some(json!({"status": status, "chats": chats}))
         }
@@ -374,7 +380,9 @@ fn write_turn_stream(out: &mut impl Write, id: u64, chat_id: &str, state: &State
         return write_bytes(out, id, b"data: {\"type\":\"turn-settled\"}\n\ndata: [DONE]\n\n");
     };
     let message_id = format!("{chat_id}-streamed");
-    let mut events = vec![r#"{"type":"agent_start"}"#.to_string()];
+    // One frame per token, with a small delay, so the native chat visibly
+    // assembles the answer token by token instead of a back-to-back burst.
+    write_sse_event(out, id, r#"{"type":"agent_start"}"#)?;
     let mut partial = String::new();
     for (index, token) in answer.split_whitespace().enumerate() {
         if index > 0 {
@@ -383,25 +391,34 @@ fn write_turn_stream(out: &mut impl Write, id: u64, chat_id: &str, state: &State
         partial.push_str(token);
         let message = json!({"id": message_id, "role": "assistant", "content": [{"type": "text", "text": partial}]});
         let kind = if index == 0 { "message_start" } else { "message_update" };
-        events.push(json!({"type": kind, "message": message}).to_string());
+        write_sse_event(out, id, &json!({"type": kind, "message": message}).to_string())?;
+        // Persist only what has actually streamed. An aborted turn leaves a
+        // partial record, never the complete answer.
+        let mut messages = state.messages.lock().unwrap();
+        if let Some(rows) = messages.get_mut(chat_id) {
+            let content = json!([{"type": "text", "text": partial}]);
+            if let Some(row) = rows.iter_mut().find(|row| row.get("id").and_then(Value::as_str) == Some(message_id.as_str())) {
+                row["content"] = content;
+            } else {
+                rows.push(json!({"id": message_id, "role": "assistant", "content": content}));
+            }
+        }
+        drop(messages);
+        std::thread::sleep(Duration::from_millis(24));
     }
     let final_message = json!({"id": message_id, "role": "assistant", "content": [{"type": "text", "text": answer}]});
-    events.push(json!({"type": "message_end", "message": final_message.clone()}).to_string());
-    events.push(json!({"type": "agent_end", "messages": [final_message]}).to_string());
-    events.push(r#"{"type":"turn-settled"}"#.to_string());
-    let mut body = String::new();
-    for event in events {
-        body.push_str("data: ");
-        body.push_str(&event);
-        body.push_str("\n\n");
-    }
-    body.push_str("data: [DONE]\n\n");
-    let mut messages = state.messages.lock().unwrap();
-    if let Some(rows) = messages.get_mut(chat_id) {
-        rows.push(json!({"id": message_id, "role": "assistant", "content": [{"type": "text", "text": answer}]}));
-    }
-    drop(messages);
-    write_bytes(out, id, body.as_bytes())
+    write_sse_event(out, id, &json!({"type": "message_end", "message": final_message}).to_string())?;
+    write_sse_event(out, id, &json!({"type": "agent_end", "messages": [json!({"id": message_id, "role": "assistant", "content": [{"type": "text", "text": answer}]})]}).to_string())?;
+    write_sse_event(out, id, r#"{"type":"turn-settled"}"#)?;
+    write_sse_event(out, id, "[DONE]")
+}
+
+/// Write one SSE frame as base64 chunk lines, flush it, then pause briefly.
+fn write_sse_event(out: &mut impl Write, id: u64, event: &str) -> io::Result<()> {
+    let frame = format!("data: {event}\n\n");
+    write_bytes(out, id, frame.as_bytes())?;
+    std::thread::sleep(Duration::from_millis(12));
+    Ok(())
 }
 
 fn write_json(out: &mut impl Write, id: u64, status: u16, body: Value) -> io::Result<()> {

@@ -15,25 +15,56 @@ export struct HubLabelUi {
 export global GraphState {
     in-out property <[HubLabelUi]> hub-labels;
     in-out property <bool> graph-view: true;
+    // True while the GL pass owns the Subjects content area's base colour.
+    in-out property <bool> underlay-active: false;
 }
 
 export global GraphActions {
-    // The graph's viewport in logical window coordinates, reported on init and
-    // on every resize so the host can hand an exact rectangle to the underlay.
+    // The graph's window-space origin and size, reported on init and resize
+    // so gl.viewport can place the underlay. Pointer hits and labels are local.
     callback viewport(float, float, float, float);
     callback pointer-down(float, float);
     callback pointer-move(float, float);
     callback pointer-up();
     callback wheel(float);
+    callback orbit(float, float);
+    callback zoom-key(bool);
+    callback clear-focus();
     callback click(float, float);
     callback double-click(float, float);
     callback fit();
 }
 
+// A persistent toggle: the 3D page can be restored from the 2D list without
+// restarting, and both buttons remain mouse- and keyboard-reachable.
+export component GraphToggle inherits Rectangle {
+    in property <bool> page-active: true;
+    width: 96px;
+    height: 30px;
+    visible: root.page-active;
+    HorizontalLayout {
+        spacing: 4px;
+        FocusButton {
+            text: "3D";
+            width: 42px; height: 26px;
+            fill: GraphState.graph-view ? ThemeTokens.accent : transparent;
+            clicked => { GraphState.graph-view = true; }
+        }
+        FocusButton {
+            text: "List";
+            width: 42px; height: 26px;
+            fill: !GraphState.graph-view ? ThemeTokens.accent : transparent;
+            clicked => { GraphState.graph-view = false; }
+        }
+    }
+}
+
 export component GraphPage inherits Rectangle {
     in property <bool> active;
     visible: root.active;
-    background: ThemeTokens.background;
+    // The base colour is painted by the GL pass while the underlay owns this
+    // area; an opaque fill here would cover nodes and edges completely.
+    background: GraphState.underlay-active ? transparent : ThemeTokens.background;
 
     area := Rectangle {
         x: 0px; y: 0px;
@@ -43,7 +74,42 @@ export component GraphPage inherits Rectangle {
         changed width => { GraphActions.viewport(area.absolute-position.x / 1px, area.absolute-position.y / 1px, area.width / 1px, area.height / 1px); }
         changed height => { GraphActions.viewport(area.absolute-position.x / 1px, area.absolute-position.y / 1px, area.width / 1px, area.height / 1px); }
 
-        // Subject names are crisp Slint text over the GL underlay.
+        // Slint dispatches pointer events front-to-back: declare the full-size
+        // input surfaces FIRST so labels and buttons above them receive clicks.
+        ta := TouchArea {
+            width: 100%; height: 100%;
+            enabled: root.active;
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down) { GraphActions.pointer-down(ta.mouse-x / 1px, ta.mouse-y / 1px); }
+                if (event.kind == PointerEventKind.up) { GraphActions.pointer-up(); }
+            }
+            moved => { GraphActions.pointer-move(ta.mouse-x / 1px, ta.mouse-y / 1px); }
+            clicked => { GraphActions.click(ta.mouse-x / 1px, ta.mouse-y / 1px); }
+            double-clicked => { GraphActions.double-click(ta.mouse-x / 1px, ta.mouse-y / 1px); }
+            scroll-event(event) => {
+                GraphActions.wheel(event.delta-y / 1px);
+                return accept;
+            }
+        }
+
+        fs := FocusScope {
+            width: 100%; height: 100%;
+            enabled: root.active;
+            key-pressed(event) => {
+                if (event.text == Key.LeftArrow) { GraphActions.orbit(-24, 0); return accept; }
+                if (event.text == Key.RightArrow) { GraphActions.orbit(24, 0); return accept; }
+                if (event.text == Key.UpArrow) { GraphActions.orbit(0, -24); return accept; }
+                if (event.text == Key.DownArrow) { GraphActions.orbit(0, 24); return accept; }
+                if (event.text == "+" || event.text == "=") { GraphActions.zoom-key(true); return accept; }
+                if (event.text == "-" || event.text == "_") { GraphActions.zoom-key(false); return accept; }
+                if (event.text == "f" || event.text == "F" || event.text == Key.Home) { GraphActions.fit(); return accept; }
+                if (event.text == Key.Escape) { GraphActions.clear-focus(); return accept; }
+                reject
+            }
+        }
+
+        // Subject names are crisp Slint text over the GL underlay. Hub label
+        // positions are graph-local pixels, matching the TouchArea's space.
         for label in GraphState.hub-labels : Rectangle {
             x: label.x * 1px - 48px;
             y: label.y * 1px + 12px;
@@ -61,7 +127,8 @@ export component GraphPage inherits Rectangle {
             label-ta := TouchArea {
                 width: 100%; height: 100%;
                 enabled: root.active;
-                clicked => { GraphActions.double-click(label.x, label.y); }
+                // The same activateNode path as a canvas pick (focus → open).
+                clicked => { GraphActions.click(label.x, label.y); }
             }
         }
 
@@ -104,39 +171,6 @@ export component GraphPage inherits Rectangle {
                     font-size: 11px;
                     color: ThemeTokens.muted-foreground;
                 }
-            }
-        }
-
-        fs := FocusScope {
-            width: 100%; height: 100%;
-            enabled: root.active;
-            key-pressed(event) => {
-                if (event.text == Key.LeftArrow || event.text == Key.RightArrow || event.text == Key.UpArrow || event.text == Key.DownArrow) {
-                    GraphActions.pointer-move(event.text == Key.LeftArrow ? -12 : event.text == Key.RightArrow ? 12 : 0, event.text == Key.UpArrow ? -12 : event.text == Key.DownArrow ? 12 : 0);
-                    return accept;
-                }
-                if (event.text == "+" || event.text == "-") {
-                    GraphActions.wheel(event.text == "+" ? -120 : 120);
-                    return accept;
-                }
-                if (event.text == "f" || event.text == "F") { GraphActions.fit(); return accept; }
-                reject
-            }
-        }
-
-        ta := TouchArea {
-            width: 100%; height: 100%;
-            enabled: root.active;
-            pointer-event(event) => {
-                if (event.kind == PointerEventKind.down) { GraphActions.pointer-down(ta.mouse-x / 1px, ta.mouse-y / 1px); }
-                if (event.kind == PointerEventKind.up) { GraphActions.pointer-up(); }
-            }
-            moved => { GraphActions.pointer-move(ta.mouse-x / 1px, ta.mouse-y / 1px); }
-            clicked => { GraphActions.click(ta.mouse-x / 1px, ta.mouse-y / 1px); }
-            double-clicked => { GraphActions.double-click(ta.mouse-x / 1px, ta.mouse-y / 1px); }
-            scroll-event(event) => {
-                GraphActions.wheel(event.delta-y / 1px);
-                return accept;
             }
         }
     }

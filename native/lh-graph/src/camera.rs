@@ -16,8 +16,47 @@ pub const AUTO_ROTATE_RAD_PER_SEC: f64 = std::f64::consts::PI * 2.0 * AUTO_ROTAT
 pub const FIT_RADIUS_FLOOR: f64 = 40.0;
 pub const STUDY_FIT_MARGIN: f64 = 1.08;
 pub const DEFAULT_FIT_MARGIN: f64 = 0.92;
+/// The web's Study framing uses a projected fit with a 10% margin.
 pub const STUDY_FIT_MARGIN_PROJECTED: f64 = 1.1;
 pub const FOV_Y: f64 = 50.0;
+/// OrbitControls' `rotateSpeed` and wheel scale, ported from the web graph.
+pub const ROTATE_SPEED: f64 = 0.75;
+pub const WHEEL_NOTCH: f64 = 120.0;
+pub const WHEEL_TOGGLE_FACTOR: f64 = 1.057;
+pub const KEY_ZOOM_IN_FACTOR: f64 = 0.85;
+pub const KEY_ZOOM_OUT_FACTOR: f64 = 1.18;
+/// OrbitControls clamps the radius to `fitDist * 5`, never a fixed world size.
+pub const FIT_MAX_DISTANCE_FACTOR: f64 = 5.0;
+/// The web's initial Study camera direction: `dir.set(0.22, 1, 0.42)`.
+pub const STUDY_VIEW_DIR: Vec3 = [0.22, 1.0, 0.42];
+
+/// Radians turned per pixel for a viewport of `height` logical pixels — three.js
+/// OrbitControls uses `2π * dx / clientHeight * rotateSpeed`, so sensitivity no
+/// longer changes with the window size.
+pub fn orbit_step(dx: f64, height: f64) -> f64 {
+    std::f64::consts::PI * 2.0 * ROTATE_SPEED * dx / height.max(1.0)
+}
+
+/// The first frame's idle rotation is at most one 16 ms frame's worth: a clock
+/// that jumps from zero to Unix-epoch milliseconds must never add ~10⁸ radians.
+pub fn rotation_delta(now: f64, last: f64, frame_ms: f64) -> f64 {
+    if last <= 0.0 {
+        0.0
+    } else {
+        let elapsed = (now - last).clamp(0.0, frame_ms.max(0.0));
+        AUTO_ROTATE_RAD_PER_SEC * elapsed / 1000.0
+    }
+}
+
+/// Convert a view direction into the yaw/pitch pair the camera stores.
+pub fn direction_to_yaw_pitch(direction: Vec3) -> (f64, f64) {
+    let length = magnitude_vec(direction).max(1e-9);
+    (direction[0].atan2(direction[2]), (direction[1] / length).clamp(-1.0, 1.0).asin())
+}
+
+fn magnitude_vec(v: Vec3) -> f64 {
+    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+}
 
 pub const FRAME_FILL_SUBJECT: f64 = 0.7;
 pub const FRAME_FILL_TOPIC: f64 = 0.6;
@@ -219,6 +258,30 @@ pub fn projected_fit(nodes: &[Vec3], view_dir: Vec3, up: Vec3, fov_degrees: f64,
     (target, if dist.is_finite() { dist } else { floor_distance })
 }
 
+/// The Study frame the web uses: a projected fit of the subject hubs on the
+/// first view, or of the whole graph after the first interaction. The camera
+/// looks down `STUDY_VIEW_DIR`, matching `dir.set(0.22, 1, 0.42)`.
+pub fn fit_study_frame(
+    first_view: bool,
+    nodes: &[FramingNode],
+    hubs: &[FramingNode],
+    fov_degrees: f64,
+    aspect: f64,
+) -> FitFrame {
+    let source: Vec<Vec3> = if first_view && !hubs.is_empty() {
+        hubs.iter().map(|node| [node.x, node.y, node.z]).collect()
+    } else {
+        nodes.iter().map(|node| [node.x, node.y, node.z]).collect()
+    };
+    let (target, dist) = projected_fit(&source, STUDY_VIEW_DIR, [0.0, 1.0, 0.0], fov_degrees, aspect, STUDY_FIT_MARGIN_PROJECTED);
+    let radius = if first_view && !hubs.is_empty() {
+        FIT_RADIUS_FLOOR.max(cluster_bounds(hubs).radius)
+    } else {
+        FIT_RADIUS_FLOOR.max(cluster_bounds(nodes).radius)
+    };
+    FitFrame { target, radius, dist }
+}
+
 // ── Glide (700 ms ease-in-out cubic) ────────────────────────────────────────
 
 pub fn ease_in_out_cubic(t: f64) -> f64 {
@@ -347,11 +410,14 @@ pub struct Camera {
     pub yaw: f64,
     pub pitch: f64,
     pub distance: f64,
+    /// The web's `fitDist * 5` ceiling, refreshed whenever the graph is fitted.
+    pub max_distance: f64,
 }
 
 impl Default for Camera {
     fn default() -> Self {
-        Self { target: [0.0; 3], yaw: 0.75, pitch: 0.42, distance: 480.0 }
+        let (yaw, pitch) = direction_to_yaw_pitch(STUDY_VIEW_DIR);
+        Self { target: [0.0; 3], yaw, pitch, distance: 480.0, max_distance: 50_000.0 }
     }
 }
 
@@ -365,13 +431,22 @@ impl Camera {
         ]
     }
 
-    pub fn orbit(&mut self, dx: f64, dy: f64) {
-        self.yaw -= dx * 0.006;
-        self.pitch = (self.pitch + dy * 0.006).clamp(-1.45, 1.45);
+    /// Orbit by a pointer/keyboard delta, scaled by the viewport height as in
+    /// three.js OrbitControls (a fixed rad/px made sensitivity window-dependent).
+    pub fn orbit(&mut self, dx: f64, dy: f64, viewport_height: f64) {
+        let step = orbit_step(1.0, viewport_height);
+        self.yaw -= orbit_step(dx, viewport_height);
+        self.pitch = (self.pitch + dy * step).clamp(-1.45, 1.45);
     }
 
     pub fn zoom(&mut self, factor: f64) {
-        self.distance = (self.distance * factor).clamp(12.0, 50_000.0);
+        self.distance = (self.distance * factor).clamp(12.0, self.max_distance.max(12.0));
+    }
+
+    pub fn set_fit_distance(&mut self, fit_dist: f64) {
+        if fit_dist.is_finite() && fit_dist > 0.0 {
+            self.max_distance = fit_dist * FIT_MAX_DISTANCE_FACTOR;
+        }
     }
 
     pub fn glide_to(&mut self, glide: &Glide, now: f64) {
@@ -499,6 +574,35 @@ mod tests {
         assert_eq!(rotation_output(state, 4600.0).speed, 1.0);
         assert!((AUTO_ROTATE_SPEED - 0.5775).abs() < 1e-9);
         assert!(AUTO_ROTATE_RAD_PER_SEC > 0.0 && AUTO_ROTATE_RAD_PER_SEC < 0.1);
+    }
+
+    #[test]
+    fn first_frame_rotation_is_at_most_one_frame_and_orbit_scales_with_height() {
+        assert_eq!(rotation_delta(1.7e12, 0.0, 16.0), 0.0, "an epoch clock cannot jump the camera");
+        let one_frame = rotation_delta(1.7e12 + 16.0, 1.7e12, 16.0);
+        assert!(one_frame > 0.0 && one_frame <= AUTO_ROTATE_RAD_PER_SEC * 0.016 + 1e-9);
+        assert_eq!(rotation_delta(1.7e12 + 1000.0, 1.7e12, 16.0), one_frame, "long gaps are capped");
+        assert!((orbit_step(100.0, 1000.0) / orbit_step(100.0, 500.0) - 0.5).abs() < 1e-9);
+        let mut camera = Camera::default();
+        camera.set_fit_distance(400.0);
+        assert_eq!(camera.max_distance, 400.0 * FIT_MAX_DISTANCE_FACTOR);
+        camera.zoom(1_000.0);
+        assert_eq!(camera.distance, 400.0 * FIT_MAX_DISTANCE_FACTOR, "zoom stops at fitDist * 5");
+        let (yaw, pitch) = direction_to_yaw_pitch(STUDY_VIEW_DIR);
+        assert!((yaw - 0.22_f64.atan2(0.42)).abs() < 1e-9);
+        assert!(pitch > 0.0 && pitch < 1.5, "the Study view looks down from above");
+    }
+
+    #[test]
+    fn study_frame_is_projected_and_gates_on_first_view() {
+        let hubs = [FramingNode { x: -300.0, y: 0.0, z: 0.0, radius: 7.5 }, FramingNode { x: 300.0, y: 0.0, z: 0.0, radius: 7.5 }];
+        let nodes = [FramingNode { x: -300.0, y: 0.0, z: 0.0, radius: 7.5 }, FramingNode { x: 300.0, y: 0.0, z: 400.0, radius: 2.5 }];
+        let first = fit_study_frame(true, &nodes, &hubs, FOV_Y, 1.6);
+        let later = fit_study_frame(false, &nodes, &hubs, FOV_Y, 1.6);
+        assert!(first.dist.is_finite() && later.dist.is_finite());
+        assert!(first.dist > 0.0 && later.dist > 0.0);
+        assert!((first.radius - FIT_RADIUS_FLOOR.max(cluster_bounds(&hubs).radius)).abs() < 1e-6);
+        assert!((later.radius - FIT_RADIUS_FLOOR.max(cluster_bounds(&nodes).radius)).abs() < 1e-6);
     }
 
     #[test]

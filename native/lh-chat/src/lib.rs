@@ -46,12 +46,32 @@ impl ChatSummary {
     }
 }
 
+/// The roles the web view projects. Anything else (e.g. `system`) is ignored
+/// rather than shown as an empty "Assistant" bubble.
+pub fn is_renderable_role(role: &str) -> bool {
+    matches!(role, "user" | "assistant" | "toolResult" | "custom")
+}
+
+pub fn message_role(message: &Value) -> String {
+    message.get("role").and_then(Value::as_str).unwrap_or("assistant").to_string()
+}
+
 /// Flatten one native agent message's content to the text the web view shows.
 /// User text is plain; assistant text parts are rendered as Markdown by the
-/// host. Tool calls/results are not prose and contribute no message text.
+/// host. `thinking` blocks are reasoning, not prose, and are surfaced through
+/// `reasoning_text` instead.
 pub fn message_text(message: &Value) -> String {
     if let Some(text) = message.get("text").and_then(Value::as_str) {
         return text.to_string();
+    }
+    let role = message_role(message);
+    if role == "toolResult" {
+        return message
+            .get("details")
+            .or_else(|| message.get("output"))
+            .and_then(|value| value.get("text").and_then(Value::as_str).or_else(|| value.as_str()))
+            .unwrap_or_else(|| message.get("errorText").and_then(Value::as_str).unwrap_or("Tool result"))
+            .to_string();
     }
     let Some(content) = message.get("content") else { return String::new() };
     if let Some(text) = content.as_str() {
@@ -60,11 +80,19 @@ pub fn message_text(message: &Value) -> String {
     let Some(parts) = content.as_array() else { return String::new() };
     parts
         .iter()
-        .filter(|part| {
-            part.get("type").and_then(Value::as_str) == Some("text")
-                || part.get("type").and_then(Value::as_str) == Some("thinking")
-        })
+        .filter(|part| part.get("type").and_then(Value::as_str) == Some("text"))
         .filter_map(|part| part.get("text").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Reasoning lives in `block.thinking`, not `block.text` (`src/core/view.ts`).
+pub fn reasoning_text(message: &Value) -> String {
+    let Some(parts) = message.get("content").and_then(Value::as_array) else { return String::new() };
+    parts
+        .iter()
+        .filter(|part| part.get("type").and_then(Value::as_str) == Some("thinking"))
+        .filter_map(|part| part.get("thinking").and_then(Value::as_str))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -75,6 +103,8 @@ pub struct ChatMessage {
     pub id: String,
     pub role: String,
     pub text: String,
+    /// Collapsible reasoning, read from `block.thinking`.
+    pub reasoning: String,
     /// The turn was stopped before it settled (the partial answer is kept).
     pub stopped: bool,
     pub error: String,
@@ -88,11 +118,12 @@ impl ChatMessage {
             .filter(|id| !id.is_empty())
             .unwrap_or(fallback_id)
             .to_string();
-        let role = value.get("role").and_then(Value::as_str).unwrap_or("assistant").to_string();
+        let role = message_role(value);
         Self {
             id,
             role,
             text: message_text(value),
+            reasoning: reasoning_text(value),
             stopped: false,
             error: value
                 .get("errorMessage")
@@ -112,7 +143,24 @@ pub fn decode_record(value: Option<&Value>) -> Vec<ChatMessage> {
     messages
         .iter()
         .enumerate()
+        .filter(|(_, message)| is_renderable_role(&message_role(message)))
         .map(|(index, message)| ChatMessage::from_value(message, &format!("record-{index}")))
+        .collect()
+}
+
+/// `GET /api/chats` rows may carry their cached transcripts. The first frame
+/// paints from those records without waiting for a per-session GET.
+pub fn decode_snapshot_transcripts(value: Option<&Value>) -> std::collections::HashMap<String, Vec<ChatMessage>> {
+    let Some(rows) = value.and_then(|value| value.get("chats")).and_then(Value::as_array) else {
+        return std::collections::HashMap::new();
+    };
+    rows.iter()
+        .filter_map(|row| {
+            let id = row.get("id")?.as_str()?.to_string();
+            let messages = row.get("messages").and_then(Value::as_array)?;
+            Some((id, messages.iter().enumerate().filter(|(_, m)| is_renderable_role(&message_role(m)))
+                .map(|(index, m)| ChatMessage::from_value(m, &format!("record-{index}"))).collect()))
+        })
         .collect()
 }
 
@@ -221,6 +269,9 @@ pub struct StreamAssembler {
     pub finished: bool,
     pub cancelled: bool,
     pub error: String,
+    /// Incremented on each new turn; stream callbacks carry it so late chunks
+    /// from a cancelled turn cannot corrupt a newer one.
+    pub turn: u64,
     next_local: usize,
 }
 
@@ -271,6 +322,10 @@ impl StreamAssembler {
     }
 
     fn upsert(&mut self, value: &Value, streaming: bool) {
+        let role = message_role(value);
+        if !is_renderable_role(&role) {
+            return;
+        }
         self.next_local += 1;
         let fallback = self.streaming_id.clone().unwrap_or_else(|| format!("local-{}", self.next_local));
         let incoming = ChatMessage::from_value(value, &fallback);
@@ -306,8 +361,21 @@ impl StreamAssembler {
         if messages.is_empty() {
             return;
         }
+        let partial = if self.cancelled {
+            self.last_streaming_id.as_ref().and_then(|id| {
+                self.messages.iter().find(|message| message.id == *id && message.stopped).cloned()
+            })
+        } else {
+            None
+        };
         self.last_streaming_id = None;
         self.messages = messages;
+        if let Some(partial) = partial {
+            match self.messages.iter().position(|message| message.id == partial.id) {
+                Some(index) => self.messages[index] = partial,
+                None => self.messages.push(partial),
+            }
+        }
     }
 
     /// Begin a new turn on the same assembler.
@@ -317,6 +385,7 @@ impl StreamAssembler {
         self.finished = false;
         self.cancelled = false;
         self.error.clear();
+        self.turn = self.turn.wrapping_add(1);
     }
 
     /// Add the learner's optimistic message before the POST is acknowledged.
@@ -326,6 +395,7 @@ impl StreamAssembler {
             id: format!("local-{}", self.next_local),
             role: "user".into(),
             text,
+            reasoning: String::new(),
             stopped: false,
             error: String::new(),
         });
@@ -354,10 +424,126 @@ pub fn sanitize_view_subjects(raw: Option<&Value>) -> Vec<String> {
     out
 }
 
+/// One line of the web's `buildContextHeader` (`context-header.ts`).
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextEntry {
+    pub kind: String,
+    pub title: String,
+    pub file_id: Option<String>,
+    pub page: Option<u32>,
+}
+
+pub const CONTEXT_HEADER_MAX_LINES: usize = 12;
+pub const CONTEXT_HEADER_MAX_CHARS: usize = 1200;
+const TITLE_MAX_CHARS: usize = 57;
+
+fn clean_title(raw: &str) -> String {
+    let cleaned: String = raw.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
+    let trimmed = cleaned.trim();
+    if trimmed.chars().count() <= TITLE_MAX_CHARS {
+        return trimmed.to_string();
+    }
+    let prefix: String = trimmed.chars().take(TITLE_MAX_CHARS).collect();
+    format!("{prefix}…")
+}
+
+/// Port of `buildContextHeader`: at most 12 lines and 1200 characters; an
+/// entry that would overflow is dropped, never partially emitted.
+pub fn build_context_header(entries: &[ContextEntry]) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    let mut chars = 0usize;
+    for entry in entries {
+        if lines.len() >= CONTEXT_HEADER_MAX_LINES {
+            break;
+        }
+        let title = clean_title(&entry.title);
+        if title.is_empty() {
+            continue;
+        }
+        let page = entry.page.filter(|page| *page > 0).map(|page| format!(" p. {page}")).unwrap_or_default();
+        let line = match entry.kind.as_str() {
+            "chat" => format!("- Chat: {title}"),
+            "slides" => format!("- {title} (slides){page}"),
+            _ => format!("- {title}{page}"),
+        };
+        let key = match &entry.file_id {
+            Some(file_id) => format!("file:{file_id}:{}", entry.page.map(|p| p.to_string()).unwrap_or_default()),
+            None => format!("tile:{}:{}", entry.kind, line),
+        };
+        if seen.iter().any(|value| value == &key) {
+            continue;
+        }
+        let cost = line.chars().count() + 1;
+        if chars + cost > CONTEXT_HEADER_MAX_CHARS {
+            continue;
+        }
+        seen.push(key);
+        chars += cost;
+        lines.push(line);
+    }
+    lines.join("\n")
+}
+
+/// `viewSubjectsOf(tiles)`: open, non-chat subjects in first-seen order, at
+/// most `MAX_VIEW_SUBJECTS` ids (`chat-tile.tsx:77-103`).
+pub fn view_subjects_of(open_subject_ids: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for id in open_subject_ids {
+        let id = id.trim();
+        if id.is_empty() || out.iter().any(|seen| seen == id) {
+            continue;
+        }
+        out.push(id.to_string());
+        if out.len() >= MAX_VIEW_SUBJECTS {
+            break;
+        }
+    }
+    out
+}
+
+/// A small lexical rank over the library's subject/topic/idea names, standing
+/// in for the web's `rankSections(readLibraryIndex(), query, 8)`.
+pub fn rank_library(value: Option<&Value>, query: &str, limit: usize) -> Vec<(String, f64)> {
+    let Some(subjects) = value.and_then(|value| value.get("subjects")).and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let tokens: Vec<String> = query
+        .to_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|token| token.len() >= 3)
+        .map(str::to_string)
+        .collect();
+    let mut scored: Vec<(String, f64)> = subjects
+        .iter()
+        .filter_map(|subject| {
+            let id = subject.get("id")?.as_str()?.to_string();
+            let mut text = subject.get("name").and_then(Value::as_str).unwrap_or("").to_lowercase();
+            for topic in subject.get("topics").and_then(Value::as_array).into_iter().flatten() {
+                text.push(' ');
+                text.push_str(topic.get("name").and_then(Value::as_str).unwrap_or(""));
+                for idea in topic.get("ideas").and_then(Value::as_array).into_iter().flatten() {
+                    text.push(' ');
+                    text.push_str(idea.get("name").and_then(Value::as_str).unwrap_or(""));
+                }
+            }
+            let haystack = text.to_lowercase();
+            let score = tokens.iter().filter(|token| haystack.contains(token.as_str())).count() as f64;
+            Some((id, score))
+        })
+        .filter(|(_, score)| *score > 0.0)
+        .collect();
+    scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(&b.0)));
+    scored.truncate(limit);
+    scored
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct SubjectRef {
     pub id: String,
     pub name: String,
+    /// The subject's own colour or the library's golden-angle fallback.
+    pub hue: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -551,6 +737,47 @@ mod tests {
     }
 
     #[test]
+    fn evidence_helpers_follow_the_web_context_contract() {
+        let header = build_context_header(&[
+            ContextEntry { kind: "file".into(), title: "Chapter 13".into(), file_id: Some("f1".into()), page: Some(8) },
+            ContextEntry { kind: "file".into(), title: "Duplicate".into(), file_id: Some("f1".into()), page: Some(8) },
+            ContextEntry { kind: "chat".into(), title: "Cell structure".into(), file_id: None, page: None },
+        ]);
+        assert_eq!(header, "- Chapter 13 p. 8\n- Chat: Cell structure");
+        assert_eq!(view_subjects_of(&["s1".into(), " s1 ".into(), "s2".into(), "".into()]), vec!["s1", "s2"]);
+        let library = json!({"subjects": [
+            {"id": "bio", "name": "Biology", "topics": [{"name": "Cells", "ideas": [{"name": "Mitochondria"}]}]},
+            {"id": "hist", "name": "History", "topics": []}
+        ]});
+        assert_eq!(rank_library(Some(&library), "cells mitochondria", 8).first().map(|row| row.0.as_str()), Some("bio"));
+        let transcripts = decode_snapshot_transcripts(Some(&json!({"chats": [
+            {"id": "c1", "messages": [message("u", "user", "hi"), message("s", "system", "ignored")]}
+        ]})));
+        assert_eq!(transcripts["c1"].len(), 1, "non-renderable roles never become empty bubbles");
+        assert_eq!(reasoning_text(&json!({"content": [{"type": "thinking", "thinking": "hmm"}, {"type": "text", "text": "answer"}]})), "hmm");
+    }
+
+    #[test]
+    fn reconcile_keeps_a_stopped_partial_and_turns_are_tagged() {
+        let mut stream = StreamAssembler::default();
+        stream.apply(TurnEvent::MessageUpdate(message("a1", "assistant", "Half an answer")));
+        stream.cancel();
+        stream.reconcile(vec![lh_chat_message("a1", "assistant", "Full persisted answer")]);
+        assert_eq!(stream.messages[0].text, "Half an answer", "the stopped badge and partial survive reconciliation");
+        assert!(stream.messages[0].stopped);
+        let before = stream.turn;
+        stream.reset();
+        assert_eq!(stream.turn, before + 1);
+        let mut system = StreamAssembler::default();
+        system.apply(TurnEvent::MessageUpdate(message("s", "system", "invisible")));
+        assert!(system.messages.is_empty(), "system events are not rendered");
+    }
+
+    fn lh_chat_message(id: &str, role: &str, text: &str) -> ChatMessage {
+        ChatMessage { id: id.into(), role: role.into(), text: text.into(), reasoning: String::new(), stopped: false, error: String::new() }
+    }
+
+    #[test]
     fn summary_decodes_the_web_list_shape() {
         let summaries = ChatSummary::decode_list(Some(&json!({"chats": [
             {"id": "a", "title": "First", "placement": {"subjectId": "s1"}, "messageCount": 3, "busy": true},
@@ -567,8 +794,8 @@ mod tests {
     #[test]
     fn subject_inference_follows_the_web_precedence() {
         let subjects = vec![
-            SubjectRef { id: "bio".into(), name: "Biology".into() },
-            SubjectRef { id: "hist".into(), name: "History".into() },
+            SubjectRef { id: "bio".into(), name: "Biology".into(), hue: 150.0 },
+            SubjectRef { id: "hist".into(), name: "History".into(), hue: 35.0 },
         ];
         // An explicit name wins over an open-tile majority.
         let decision = infer_workspace_subject(&ScopeEvidence {
