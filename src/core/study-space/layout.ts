@@ -780,7 +780,7 @@ function reduce(state: StudySpaceState, action: StudySpaceAction): StudySpaceSta
 				if (index !== target) return column;
 				// A fresh group inside a stacked column needs a height slot.
 				const groups = column.groups.slice();
-				if (!groups[groupIndex]) groups[groupIndex] = makeGroup([], nextGroupId(groups));
+				if (!groups[groupIndex]) groups[groupIndex] = makeGroup([], nextGroupId(allGroupsOf(columns)));
 				const group = groups[groupIndex]!;
 				groups[groupIndex] = {
 					...group,
@@ -898,7 +898,7 @@ function reduce(state: StudySpaceState, action: StudySpaceAction): StudySpaceSta
 			// T154 — a column holds at most three windows.
 			if (bucket.groups.length >= MAX_GROUPS_PER_COLUMN) return state;
 			const at = isFiniteNumber(index) ? clamp(Math.trunc(index), 0, bucket.groups.length) : bucket.groups.length;
-			const group = makeGroup([id], nextGroupId(bucket.groups));
+			const group = makeGroup([id], nextGroupId(allGroupsOf(columns)));
 			bucket.groups.splice(at, 0, group);
 			columns = reconcileHeights(state.columns, pruneEmptyGroups(columns));
 			if (isColumnWidth(width)) {
@@ -933,7 +933,7 @@ function reduce(state: StudySpaceState, action: StudySpaceAction): StudySpaceSta
 			const surviving = column.groups.findIndex((group) => group.id === target.group.id);
 			if (surviving < 0) return state;
 			const at = clamp(edge === "top" ? surviving : surviving + 1, 0, column.groups.length);
-			const group = { ...makeGroup(tabs, nextGroupId(column.groups)), activeTabId: activate };
+			const group = { ...makeGroup(tabs, nextGroupId(allGroupsOf(columns))), activeTabId: activate };
 			column.groups.splice(at, 0, group);
 			column.heights = splitHeightsAt(column.heights, column.groups.length - 1, at);
 			return {
@@ -1281,7 +1281,7 @@ function reduce(state: StudySpaceState, action: StudySpaceAction): StudySpaceSta
 			if (!column || column.groups.length >= MAX_GROUPS_PER_COLUMN) return state;
 			let group = action.groupId ? column.groups.find((candidate) => candidate.id === action.groupId) : undefined;
 			if (!group) {
-				group = makeGroup([], nextGroupId(column.groups));
+				group = makeGroup([], nextGroupId(allGroupsOf(columns)));
 				column.groups.push(group);
 			}
 			column.groups = column.groups.map((candidate) => candidate.id === group!.id
@@ -1403,7 +1403,7 @@ function reduce(state: StudySpaceState, action: StudySpaceAction): StudySpaceSta
 				column = { ...home.column, groups: [] };
 				columns.splice(state.columns.indexOf(home.column), 0, column);
 			}
-			const group = { ...makeGroup(tabs, nextGroupId(column.groups)), activeTabId: id };
+			const group = { ...makeGroup(tabs, nextGroupId(allGroupsOf(columns))), activeTabId: id };
 			const at = edge === "top" ? 0 : column.groups.length;
 			column.groups.splice(at, 0, group);
 			column.heights = splitHeightsAt(column.heights, column.groups.length - 1, at);
@@ -1469,15 +1469,19 @@ function reduce(state: StudySpaceState, action: StudySpaceAction): StudySpaceSta
 		case "restoreQuarter": {
 			const snapshot = state.quarterSnapshot;
 			if (!snapshot) return state;
+			// The snapshot is only a layout memory: tiles may have been closed or
+			// opened since it was captured. Reconcile it against the LIVE tile map
+			// so restore cannot resurrect a closed tab or orphan a new one.
+			const restored = reconcileQuarterSnapshot(state, snapshot);
 			const next: StudySpaceState = {
 				...state,
-				columns: cloneQuarterColumns(snapshot.columns),
-				...(snapshot.rows ? { rows: snapshot.rows.map((row) => ({ ...row })) } : {}),
-				focusedTileId: snapshot.focusedTileId,
+				columns: restored.columns,
+				...(restored.rows ? { rows: restored.rows } : {}),
+				focusedTileId: restored.focusedTileId,
 				quarter: null,
 				quarterSnapshot: null,
 			};
-			if (snapshot.activeGroupId) next.activeGroupId = snapshot.activeGroupId;
+			if (restored.activeGroupId) next.activeGroupId = restored.activeGroupId;
 			else delete next.activeGroupId;
 			return next;
 		}
@@ -1701,7 +1705,7 @@ function reduce(state: StudySpaceState, action: StudySpaceAction): StudySpaceSta
 				const surviving = column.groups.findIndex((group) => group.id === target.groupId);
 				const base = surviving >= 0 ? surviving : destGroupIndex;
 				const at = clamp(target.edge === "top" ? base : base + 1, 0, column.groups.length);
-				const group = { ...makeGroup(tabs, nextGroupId(column.groups)), activeTabId: activate };
+				const group = { ...makeGroup(tabs, nextGroupId(allGroupsOf(columns))), activeTabId: activate };
 				column.groups.splice(at, 0, group);
 				column.heights = splitHeightsAt(column.heights, column.groups.length - 1, at);
 				return {
@@ -1764,6 +1768,51 @@ function captureQuarterSnapshot(state: StudySpaceState): QuarterSnapshot {
 		...(state.rows ? { rows: state.rows.map((row) => ({ ...row })) } : {}),
 		focusedTileId: state.focusedTileId,
 		...(state.activeGroupId ? { activeGroupId: state.activeGroupId } : {}),
+	};
+}
+
+/**
+ * A quarter snapshot remembers COLUMNS, not the live tile map. Restore must
+ * drop tabs the learner closed while quartered, repair active tabs/groups and
+ * give tiles opened in the meantime a real slot again — otherwise the strip
+ * renders tabs with no tile (or hides tiles with no slot).
+ */
+function reconcileQuarterSnapshot(state: StudySpaceState, snapshot: QuarterSnapshot): {
+	columns: Column[];
+	rows?: GridRow[];
+	focusedTileId: string | null;
+	activeGroupId?: string;
+} {
+	const live = new Set(Object.keys(state.tiles));
+	const columns: Column[] = [];
+	for (const column of cloneQuarterColumns(snapshot.columns)) {
+		const groups: TabGroup[] = [];
+		for (const group of column.groups) {
+			const tabIds = group.tabIds.filter((id) => live.has(id));
+			if (!tabIds.length) continue;
+			groups.push({
+				...group,
+				tabIds,
+				activeTabId: tabIds.includes(group.activeTabId) ? group.activeTabId : tabIds[0]!,
+			});
+		}
+		if (groups.length) columns.push({ ...column, groups });
+	}
+	const rows = snapshot.rows?.map((row) => ({ ...row }));
+	const placed = new Set(columns.flatMap((column) => column.groups.flatMap((group) => group.tabIds)));
+	const missing = [...live].filter((id) => !placed.has(id));
+	if (missing.length) {
+		const rowId = rows?.at(-1)?.id ?? BASE_ROW_ID;
+		columns.push(makeColumn(nextColumnId(columns), columns, missing, rowId));
+	}
+	const focusedTileId = snapshot.focusedTileId && live.has(snapshot.focusedTileId)
+		? snapshot.focusedTileId : state.focusedTileId && live.has(state.focusedTileId) ? state.focusedTileId : null;
+	const activeGroupId = columns.flatMap((column) => column.groups).find((group) => group.id === snapshot.activeGroupId)?.id;
+	return {
+		columns,
+		...(rows ? { rows } : {}),
+		focusedTileId,
+		...(activeGroupId ? { activeGroupId } : {}),
 	};
 }
 
@@ -2138,7 +2187,7 @@ export function parseStudySpace(raw: string | null | undefined): StudySpaceState
 	for (const id of Object.keys(tiles)) {
 		if (placed.has(id) || carried.has(id)) continue;
 		let last = columns[columns.length - 1]!;
-		if (!last.groups.length) last.groups.push(makeGroup([], nextGroupId(last.groups)));
+		if (!last.groups.length) last.groups.push(makeGroup([], nextGroupId(allGroupsOf(columns))));
 		const group = last.groups[last.groups.length - 1]!;
 		group.tabIds.push(id);
 		placed.add(id);

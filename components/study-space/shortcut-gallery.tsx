@@ -68,7 +68,10 @@ export function ShortcutGallery({ open, onClose, onRun }: ShortcutGalleryProps) 
 	// Rebinding listens on the window in capture phase, so the global shortcut
 	// dispatcher never fires while a new combo is being recorded.
 	useEffect(() => {
-		if (!listening) return;
+		// Closing the overlay mid-recording must release the capture listener
+		// AND the shared flag; otherwise every later keydown is swallowed by an
+		// unmounted dialog and the whole app looks keyboard-dead.
+		if (!listening || !open) return;
 		// The shell's capture listener registered first; this flag makes it
 		// stand down so the old chord cannot fire while we record (review 2).
 		recording.set(true);
@@ -107,7 +110,7 @@ export function ShortcutGallery({ open, onClose, onRun }: ShortcutGalleryProps) 
 			window.removeEventListener("keydown", onKeyDown, true);
 			recording.set(false);
 		};
-	}, [listening, overrides, recording]);
+	}, [listening, open, overrides, recording]);
 
 	// The overlay itself claims Esc; it never reaches the global abort/dismiss
 	// chain (same one-Esc law as the cheat sheet).

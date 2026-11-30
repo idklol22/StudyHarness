@@ -21,7 +21,19 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
-	const body = (await req.json().catch(() => ({}))) as { title?: unknown; kind?: unknown; graphContext?: unknown; placement?: unknown; workspace?: unknown };
+	// An empty body is a valid "create a default session"; a MALFORMED body is
+	// not — silently creating an "Untitled session" from garbage loses the
+	// client's intent and hides the transport error.
+	const raw = await req.text();
+	let parsed: unknown = {};
+	if (raw.trim()) {
+		try { parsed = JSON.parse(raw); }
+		catch { return Response.json({ error: "Invalid JSON body" }, { status: 400 }); }
+	}
+	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+		return Response.json({ error: "Expected a JSON object" }, { status: 400 });
+	}
+	const body = parsed as { title?: unknown; kind?: unknown; graphContext?: unknown; placement?: unknown; workspace?: unknown };
 	// Where the session lives in the Study library and how it starts (owner, 2026-11-19): validated
 	// against the library, never guessed — a stale subject/topic refuses.
 	let placement;
