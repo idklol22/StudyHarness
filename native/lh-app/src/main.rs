@@ -58,6 +58,16 @@ fn main() -> Result<(), slint::PlatformError> {
     apply_snapshot(&app);
     study::wire(&app);
     workspace::wire(&app);
+    // The page-scoped Workspace key scope must own focus before any chord is
+    // pressed; the rail keeps focus while any other page is shown.
+    let weak_for_page = app.as_weak();
+    app.on_page_changed(move |index| {
+        if index == 2 {
+            if let Some(app) = weak_for_page.upgrade() {
+                app.invoke_focus_workspace_keys();
+            }
+        }
+    });
     app.invoke_focus_rail();
 
     // Only a lightweight request handle goes to the view model. The Tokio

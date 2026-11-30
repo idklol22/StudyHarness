@@ -99,6 +99,12 @@ export component App inherits Window {
         root.focus-item(root.page);
     }
 
+    // T178 review fix: the Workspace owns a page-scoped key scope. Hand it
+    // focus when the page becomes active so chords arrive without a click.
+    public function focus-workspace-keys() {
+        workspace-page.focus-keys();
+    }
+
     public function toggle-dark() {
         ThemeTokens.dark = !ThemeTokens.dark;
     }
@@ -185,7 +191,7 @@ export component App inherits Window {
             StudyPage {
                 active: root.page == 1;
             }
-            WorkspacePage {
+            workspace-page := WorkspacePage {
                 detail: root.workspace-detail;
                 active: root.page == 2;
             }

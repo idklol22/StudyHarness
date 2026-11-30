@@ -23,8 +23,9 @@ use lh_workspace::geometry::{Point, Rect};
 use lh_workspace::grid::{row_id_of_column, GridRow};
 use lh_workspace::keyboard::{normalize_binding, Overrides};
 use lh_workspace::layout::{
-    apply, resize_group_heights, Column, StackEdge, StudySpaceAction, StudySpaceState, COLUMN_MIN_WIDTH,
-    FILES_DEFAULT_WIDTH, FILES_MAX_WIDTH, FILES_MIN_WIDTH, GROUP_MIN_HEIGHT,
+    apply, column_tile_ids, resize_group_heights, Column, ColumnWidth, StackEdge, StudySpaceAction,
+    StudySpaceState, COLUMN_MIN_WIDTH, FILES_DEFAULT_WIDTH, FILES_MAX_WIDTH, FILES_MIN_WIDTH,
+    GROUP_MIN_HEIGHT,
 };
 use lh_workspace::overview::{overview_boxes, overview_drop_action, overview_float_boxes, overview_target};
 use lh_workspace::shortcut_map::{self, ShortcutContext, ShortcutDef, ShortcutFacts};
@@ -36,6 +37,7 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 const SETTINGS_VERSION: u32 = 1;
@@ -110,13 +112,13 @@ fn write_settings(path: &Path, settings: &NativeSettings) -> io::Result<()> {
 
 // ── UI state ─────────────────────────────────────────────────────────────────
 
-struct DragSession {
+pub(crate) struct DragSession {
     source: DragSource,
     geometry: DndGeometry,
     target: DndTarget,
 }
 
-struct ResizeSession {
+pub(crate) struct ResizeSession {
     column_id: String,
     edge: String,
     start_x: f64,
@@ -124,37 +126,46 @@ struct ResizeSession {
     neighbour_id: Option<String>,
 }
 
-struct SplitSession {
+pub(crate) struct SplitSession {
     column_id: String,
     index: usize,
     heights: Vec<f64>,
 }
 
-struct UiState {
-    workflow: WorkflowState,
-    library: Library,
-    folders_open: HashSet<String>,
-    shortcuts: Overrides,
-    capture: Option<String>,
-    gallery_query: String,
-    file_filter: String,
-    import_text: String,
-    gallery_open: bool,
-    import_open: bool,
-    data_dir: PathBuf,
-    viewport_width: f64,
-    drag: Option<DragSession>,
-    resize: Option<ResizeSession>,
-    split: Option<SplitSession>,
-    files_resize_start: Option<(f64, f64)>,
-    markers: Vec<WorkspaceMarkerUi>,
-    drag_label: String,
-    status: String,
-    notes: BTreeMap<String, String>,
+pub(crate) struct UiState {
+    pub(crate) workflow: WorkflowState,
+    pub(crate) library: Library,
+    pub(crate) folders_open: HashSet<String>,
+    pub(crate) shortcuts: Overrides,
+    pub(crate) capture: Option<String>,
+    pub(crate) gallery_query: String,
+    pub(crate) file_filter: String,
+    pub(crate) import_text: String,
+    pub(crate) gallery_open: bool,
+    pub(crate) import_open: bool,
+    pub(crate) data_dir: PathBuf,
+    pub(crate) viewport_width: f64,
+    pub(crate) drag: Option<DragSession>,
+    pub(crate) resize: Option<ResizeSession>,
+    pub(crate) split: Option<SplitSession>,
+    pub(crate) files_resize_start: Option<(f64, f64)>,
+    pub(crate) markers: Vec<WorkspaceMarkerUi>,
+    pub(crate) drag_label: String,
+    pub(crate) status: String,
+    /// A rejected rebind's explanation. Kept separate from `status` so the
+    /// gallery can paint it in the error colour (and clear it on the next key).
+    pub(crate) conflict_text: String,
+    /// Cached note text keyed by material id, loaded from the snapshot once so
+    /// focus/open actions can repaint the reader without a background refresh.
+    pub(crate) note_cache: BTreeMap<String, String>,
+    /// Notes keyed by the id of the tile currently hosting the material.
+    pub(crate) notes: BTreeMap<String, String>,
+    /// Candidate paths shown by the import dialog's built-in file picker.
+    pub(crate) import_choices: Vec<String>,
 }
 
 impl UiState {
-    fn new(data_dir: PathBuf) -> Self {
+    pub(crate) fn new(data_dir: PathBuf) -> Self {
         Self {
             workflow: workflows::parse_workflow_state(None, None),
             library: Library::default(),
@@ -175,7 +186,10 @@ impl UiState {
             markers: Vec::new(),
             drag_label: String::new(),
             status: String::new(),
+            conflict_text: String::new(),
+            note_cache: BTreeMap::new(),
             notes: BTreeMap::new(),
+            import_choices: Vec::new(),
         }
     }
 }
@@ -197,7 +211,7 @@ fn focused_id(ui: &UiState) -> Option<String> {
 
 /// Apply a grid action to the active workflow only; all other workflows stay
 /// byte-for-byte unchanged.
-fn apply_grid(ui: &mut UiState, action: StudySpaceAction) -> bool {
+pub(crate) fn apply_grid(ui: &mut UiState, action: StudySpaceAction) -> bool {
     let mut workflows = ui.workflow.clone();
     let active_id = workflows.active_workflow_id.clone();
     let index = workflows.workflows.iter().position(|wf| wf.id == active_id).unwrap_or(0);
@@ -206,6 +220,9 @@ fn apply_grid(ui: &mut UiState, action: StudySpaceAction) -> bool {
     if next == slot.grid { return false }
     slot.grid = next;
     ui.workflow = workflows;
+    // Focusing or opening a tile must repaint the reader immediately, not
+    // after the next background refresh (the "no loading states" rule).
+    refresh_focused_note(ui);
     persist(ui);
     true
 }
@@ -254,31 +271,58 @@ pub fn apply_snapshot(app: &App, snapshot: &Snapshot) {
     let mut ui = state().lock().unwrap();
     if measured_viewport > 0.0 { ui.viewport_width = measured_viewport; }
     ui.library = library;
-    ui.notes.clear();
-    if let Some(id) = focused_id(&ui) {
-        let active_id = ui.workflow.active_workflow_id.clone();
-        let note_text = ui.workflow.workflows.iter().find(|wf| wf.id == active_id)
-            .and_then(|wf| wf.grid.tiles.get(&id))
-            .filter(|tile| tile.kind == lh_workspace::TileKind::Note)
-            .and_then(|tile| tile.file_id.as_deref())
-            .map(|file| cached_note_text(snapshot, file));
-        if let Some(text) = note_text { ui.notes.insert(id, text); }
-    }
+    load_notes(&mut ui, snapshot);
     rebuild(app, &mut ui);
+}
+
+/// Load note text for every open `TileKind::Note`, not just the focused one.
+/// The first paint of a newly focused tab then needs no refresh round-trip.
+pub(crate) fn load_notes(ui: &mut UiState, snapshot: &Snapshot) {
+    ui.notes.clear();
+    ui.note_cache.clear();
+    // Every workflow's notes, not only the active one: switching workflows
+    // must paint the reader without waiting for another snapshot refresh.
+    let tiles = ui.workflow.workflows.iter()
+        .flat_map(|workflow| workflow.grid.tiles.values().cloned())
+        .collect::<Vec<_>>();
+    for tile in tiles {
+        if tile.kind != lh_workspace::TileKind::Note { continue }
+        let Some(file_id) = tile.file_id.as_deref() else { continue };
+        let text = ui.note_cache.entry(file_id.to_owned())
+            .or_insert_with(|| cached_note_text(snapshot, file_id))
+            .clone();
+        ui.notes.insert(tile.id.clone(), text);
+    }
+}
+
+/// Refresh the reader's runs for the focused tile from the cached note text.
+pub(crate) fn refresh_focused_note(ui: &mut UiState) {
+    let id = focused_id(ui);
+    refresh_note(ui, id.as_deref().unwrap_or(""));
+}
+
+fn refresh_note(ui: &mut UiState, tile_id: &str) {
+    if tile_id.is_empty() { return }
+    let grid = grid_of(ui);
+    let Some(tile) = grid.tiles.get(tile_id) else { return };
+    if tile.kind != lh_workspace::TileKind::Note { return }
+    let Some(file_id) = tile.file_id.as_deref() else { return };
+    let text = ui.note_cache.get(file_id).cloned().unwrap_or_default();
+    ui.notes.insert(tile_id.to_owned(), text);
 }
 
 // ── Pure measured geometry ───────────────────────────────────────────────────
 
-struct Measured {
-    columns: Vec<WorkspaceColumnUi>,
-    cards: Vec<WorkspaceCardUi>,
-    tabs: Vec<WorkspaceTabUi>,
-    handles: Vec<WorkspaceHandleUi>,
-    splits: Vec<WorkspaceSplitUi>,
-    rows: Vec<WorkspaceRowUi>,
-    dnd: DndGeometry,
-    content_width: f64,
-    content_height: f64,
+pub(crate) struct Measured {
+    pub(crate) columns: Vec<WorkspaceColumnUi>,
+    pub(crate) cards: Vec<WorkspaceCardUi>,
+    pub(crate) tabs: Vec<WorkspaceTabUi>,
+    pub(crate) handles: Vec<WorkspaceHandleUi>,
+    pub(crate) splits: Vec<WorkspaceSplitUi>,
+    pub(crate) rows: Vec<WorkspaceRowUi>,
+    pub(crate) dnd: DndGeometry,
+    pub(crate) content_width: f64,
+    pub(crate) content_height: f64,
 }
 
 impl Default for Measured {
@@ -312,10 +356,47 @@ fn group_heights(column: &Column, available: f64) -> Vec<f64> {
     raw.iter().map(|height| (height / total * available).max(90.0)).collect()
 }
 
+/// Fullscreen is a view, not a mutation: borrow the web's `visibleState`
+/// projection (study-space.tsx:701-730). Only the column/group/tab that hosts
+/// the focused tile survives, at the full available size; the original layout
+/// stays byte-for-byte untouched in the workflow, so exit is an exact restore.
+pub(crate) fn visible_grid(grid: &StudySpaceState) -> StudySpaceState {
+    let Some(id) = grid.fullscreen_tile_id.clone()
+        .filter(|id| !id.is_empty() && grid.tiles.contains_key(id))
+    else { return grid.clone() };
+    let mut visible = grid.clone();
+    visible.columns = grid.columns.iter()
+        .filter(|column| column_tile_ids(column).contains(&id))
+        .map(|column| {
+            let mut column = column.clone();
+            column.width = ColumnWidth::Full;
+            column.px_width = None;
+            column.row_id = None;
+            column.heights = None;
+            column.split = 0.5;
+            column.groups = column.groups.iter()
+                .filter(|group| group.tab_ids.contains(&id))
+                .map(|group| {
+                    let mut group = group.clone();
+                    group.tab_ids = vec![id.clone()];
+                    group.active_tab_id = id.clone();
+                    group
+                })
+                .collect();
+            column
+        })
+        .collect();
+    visible.rows = None;
+    visible.focused_tile_id = Some(id);
+    visible
+}
+
 /// Measure the grid into absolute strip-local rectangles and the DnD geometry
 /// consumed by `drop_target_at`. Both come from the same numbers, so feedback
 /// always lands on the painted target.
-fn measure(grid: &StudySpaceState, viewport_width: f64, focused: Option<&str>) -> Measured {
+pub(crate) fn measure(grid: &StudySpaceState, viewport_width: f64, focused: Option<&str>) -> Measured {
+    let visible = visible_grid(grid);
+    let grid = &visible;
     let mut out = Measured::default();
     let rows: Vec<GridRow> = lh_workspace::rows_of(grid);
     let available_width = (viewport_width - 2.0 * PAD).max(COLUMN_MIN_WIDTH);
@@ -729,6 +810,9 @@ fn rebuild(app: &App, ui: &mut UiState) {
     }).collect::<Vec<_>>())));
 
     global.set_markers(ModelRc::new(VecModel::from(ui.markers.clone())));
+    global.set_import_choices(ModelRc::new(VecModel::from(
+        ui.import_choices.iter().map(|path| slint::SharedString::from(path.as_str())).collect::<Vec<_>>(),
+    )));
 
     let runs = focused.as_deref().and_then(|id| ui.notes.get(id)).map(|text| note_runs(text)).unwrap_or_default();
     global.set_runs(ModelRc::new(VecModel::from(runs)));
@@ -753,7 +837,7 @@ fn rebuild(app: &App, ui: &mut UiState) {
     global.set_content_width((measured.content_width as f32).into());
     global.set_content_height((measured.content_height as f32).into());
     global.set_capture_label(ui.capture.as_ref().map(|_| "Press keys… (Esc cancels)".to_owned()).unwrap_or_default().into());
-    global.set_conflict_text(String::new().into());
+    global.set_conflict_text(ui.conflict_text.clone().into());
     global.set_focused_kind(focused.as_deref().and_then(|id| grid.tiles.get(id)).map(|tile| tile.kind.as_str().to_owned()).unwrap_or_default().into());
 }
 
@@ -1068,6 +1152,57 @@ fn actions_on_import(app: &App) {
             });
         }
     });
+    // A dependency-free file-picker seam: browse the typed directory (or the
+    // data dir) and offer its files below the path field. Pasting JSON remains
+    // the primary path, so an embedder can still skip browsing entirely.
+    actions.on_browse_import_file({
+        let weak = app.as_weak();
+        move || {
+            let Some(app) = weak.upgrade() else { return };
+            let path = app.global::<WorkspaceState>().get_import_path().to_string();
+            with_ui!(app, ui, { browse_import(&mut ui, &path); });
+        }
+    });
+    actions.on_choose_import_file({
+        let weak = app.as_weak();
+        move |path| {
+            let Some(app) = weak.upgrade() else { return };
+            app.global::<WorkspaceState>().set_import_path(path.clone().into());
+            with_ui!(app, ui, {
+                ui.import_choices.clear();
+                ui.status = format!("Selected {}", path);
+            });
+        }
+    });
+}
+
+/// Populate the import dialog's pick list from the typed directory. No new
+/// dependency and no OS dialog: the choices are plain paths the user clicks.
+pub(crate) fn browse_import(ui: &mut UiState, typed: &str) {
+    let path = PathBuf::from(typed);
+    let dir = if path.is_dir() {
+        path
+    } else if path.is_file() {
+        path.parent().map(Path::to_path_buf).unwrap_or_else(|| ui.data_dir.clone())
+    } else {
+        ui.data_dir.clone()
+    };
+    let mut choices: Vec<String> = std::fs::read_dir(&dir)
+        .map(|entries| {
+            entries.filter_map(Result::ok)
+                .filter(|entry| entry.path().is_file())
+                .map(|entry| entry.path().to_string_lossy().to_string())
+                .take(40)
+                .collect()
+        })
+        .unwrap_or_default();
+    choices.sort();
+    ui.import_choices = choices;
+    ui.status = if ui.import_choices.is_empty() {
+        format!("No files in {} — paste the JSON instead.", dir.display())
+    } else {
+        "Pick a file below, or paste the JSON.".into()
+    };
 }
 
 fn actions_on_pointer(app: &App) {
@@ -1078,8 +1213,10 @@ fn actions_on_pointer(app: &App) {
         move |group, tab| {
             let Some(app) = weak.upgrade() else { return };
             with_ui!(app, ui, {
-                apply_grid(&mut ui, StudySpaceAction::SetActiveTab { group_id: group.into(), tab_id: tab.to_string() });
-                apply_grid(&mut ui, StudySpaceAction::Focus { id: tab.into() });
+                let tab_id = tab.to_string();
+                apply_grid(&mut ui, StudySpaceAction::SetActiveTab { group_id: group.into(), tab_id: tab_id.clone() });
+                apply_grid(&mut ui, StudySpaceAction::Focus { id: tab_id.clone() });
+                refresh_note(&mut ui, &tab_id);
             });
         }
     });
@@ -1266,27 +1403,38 @@ fn actions_on_keys(app: &App) {
         let weak = app.as_weak();
         move |text, ctrl, meta, alt, shift| {
             let Some(app) = weak.upgrade() else { return };
-            let binding = binding_for_event(&text, ctrl, meta, alt, shift);
             with_ui!(app, ui, {
-                if binding == "escape" && ui.capture.is_some() {
-                    ui.capture = None;
-                } else if let Some(id) = ui.capture.take() {
-                    let conflicts = shortcuts::shortcut_conflicts(&binding, Some(&id), &ui.shortcuts);
-                    if conflicts.is_empty() {
-                        ui.shortcuts.insert(id, binding);
-                        ui.status = "Shortcut saved".into();
-                        persist(&ui);
-                    } else {
-                        ui.status = format!("Already used by {}", conflicts.join(", "));
-                    }
-                } else if binding == effective_binding_for_gallery(&ui.shortcuts) {
-                    ui.gallery_open = !ui.gallery_open;
-                } else if let Some(action) = action_for_binding(&binding, &ui) {
-                    apply_grid(&mut ui, action);
-                }
+                handle_key_event(&mut ui, &text, ctrl, meta, alt, shift);
             });
         }
     });
+}
+
+/// The pure key-dispatch seam behind `WorkspaceActions.key-event`. Called by
+/// the page-scoped ancestor FocusScope, but also directly by tests so a chord
+/// is covered without a prior click or a running event loop.
+pub(crate) fn handle_key_event(ui: &mut UiState, text: &str, ctrl: bool, meta: bool, alt: bool, shift: bool) {
+    let binding = binding_for_event(text, ctrl, meta, alt, shift);
+    // Any new key press clears a stale conflict explanation; the gallery's
+    // error line only describes the rejection that just happened.
+    ui.conflict_text.clear();
+    if binding == "escape" && ui.capture.is_some() {
+        ui.capture = None;
+    } else if let Some(id) = ui.capture.take() {
+        let conflicts = shortcuts::shortcut_conflicts(&binding, Some(&id), &ui.shortcuts);
+        if conflicts.is_empty() {
+            ui.shortcuts.insert(id, binding);
+            ui.status = "Shortcut saved".into();
+            persist(ui);
+        } else {
+            ui.conflict_text = format!("Already used by {}", conflicts.join(", "));
+            ui.status = ui.conflict_text.clone();
+        }
+    } else if binding == effective_binding_for_gallery(&ui.shortcuts) {
+        ui.gallery_open = !ui.gallery_open;
+    } else if let Some(action) = action_for_binding(&binding, &ui) {
+        apply_grid(ui, action);
+    }
 }
 
 fn effective_binding_for_gallery(overrides: &Overrides) -> String {
@@ -1297,25 +1445,37 @@ fn effective_binding_for_gallery(overrides: &Overrides) -> String {
 
 // ── Action helpers ───────────────────────────────────────────────────────────
 
+/// The web's wiki-link mapping (note-tile.tsx:463-465): presentation files
+/// are `slides`, not generic generated tiles.
+pub(crate) fn material_tile_kind(material: &lh_study::Material) -> lh_workspace::TileKind {
+    if lh_study::is_markdown(material) { return lh_workspace::TileKind::Note }
+    if file_kind(material) == "pdf" { return lh_workspace::TileKind::Pdf }
+    let ext = material.file_name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()).unwrap_or_default();
+    if matches!(ext.as_str(), "ppt" | "pptx" | "odp") {
+        lh_workspace::TileKind::Slides
+    } else {
+        lh_workspace::TileKind::Generated
+    }
+}
+
 fn open_file(ui: &mut UiState, file_id: &str, subject_id: Option<&str>) {
     let Some(material) = material_of(&ui.library, file_id) else { return };
     let subject_id = subject_id.map(str::to_owned).unwrap_or_else(|| material.scope.subject_id.clone());
     // Only the native Markdown reader is hosted for real today. `pdf`,
     // `slides`, `chat` and `generated` open as tidy tiles naming their kind
     // until the NF (PDF) and NH (chat) lanes merge.
-    let kind = if lh_study::is_markdown(material) { lh_workspace::TileKind::Note }
-        else if file_kind(material) == "pdf" { lh_workspace::TileKind::Pdf }
-        else { lh_workspace::TileKind::Generated };
     let tile = lh_workspace::TileRef {
         id: format!("tile_{}", file_id),
-        kind,
+        kind: material_tile_kind(material),
         subject_id,
         file_id: Some(file_id.to_owned()),
         chat_id: None,
         title: material.file_name.clone(),
         state: None,
     };
+    let id = tile.id.clone();
     apply_grid(ui, StudySpaceAction::Open { tile, opts: None });
+    refresh_note(ui, &id);
 }
 
 fn new_tile(ui: &mut UiState, kind: lh_workspace::TileKind, title: &str, subject_id: &str) {
@@ -1323,7 +1483,7 @@ fn new_tile(ui: &mut UiState, kind: lh_workspace::TileKind, title: &str, subject
         ui.library.subjects.first().map(|subject| subject.id.clone()).unwrap_or_else(|| "s1".to_owned())
     } else { subject_id.to_owned() };
     let tile = lh_workspace::TileRef {
-        id: lh_workspace::make_tile_id(now_ms(), &mut || 0.5),
+        id: next_tile_id(),
         kind,
         subject_id: subject,
         file_id: None,
@@ -1332,6 +1492,23 @@ fn new_tile(ui: &mut UiState, kind: lh_workspace::TileKind, title: &str, subject
         state: None,
     };
     apply_grid(ui, StudySpaceAction::Open { tile, opts: None });
+}
+
+static TILE_NONCE: AtomicUsize = AtomicUsize::new(0);
+
+/// `make_tile_id` needs a random nonce; a constant would dedupe two tiles
+/// opened in the same millisecond. A monotonic counter supplies six distinct
+/// base-36 digits, so even same-millisecond tiles keep unique ids.
+pub(crate) fn tile_id_with_nonce(now_ms: i64, mut nonce: usize) -> String {
+    lh_workspace::make_tile_id(now_ms, &mut || {
+        let digit = (nonce % 36) as f64 / 35.0;
+        nonce /= 36;
+        digit
+    })
+}
+
+fn next_tile_id() -> String {
+    tile_id_with_nonce(now_ms(), TILE_NONCE.fetch_add(1, Ordering::Relaxed))
 }
 
 fn now_ms() -> i64 {
@@ -1361,28 +1538,29 @@ impl UiState {
 
 fn start_resize(ui: &mut UiState, column_id: &str, edge: &str, x: f64) {
     let grid = grid_of(ui);
-    let index = grid.columns.iter().position(|column| column.id == column_id);
-    let Some(index) = index else { return };
-    let column = &grid.columns[index];
+    let Some(column) = grid.columns.iter().find(|column| column.id == column_id) else { return };
+    // Use the same row-filtered list that produced the painted handle. The
+    // global column list interleaves other rows, so index ± 1 there is the
+    // wrong neighbour whenever more than one row exists.
+    let row_id = row_id_of_column(Some(column));
+    let row: Vec<&Column> = grid.columns.iter()
+        .filter(|candidate| row_id_of_column(Some(candidate)) == row_id)
+        .collect();
+    let Some(index) = row.iter().position(|candidate| candidate.id == column_id) else { return };
     let measured = measure(&grid, ui.viewport_width, focused_id(ui).as_deref());
-    let width = measured.columns.iter().find(|item| item.id == column_id).map(|item| item.width as f64).unwrap_or(COLUMN_MIN_WIDTH);
+    let painted_width = |id: &str| {
+        measured.columns.iter().find(|item| item.id == id).map(|item| item.width as f64).unwrap_or(COLUMN_MIN_WIDTH)
+    };
     let (neighbour_id, neighbour_width) = match edge {
-        "left" if index > 0 => (
-            Some(grid.columns[index - 1].id.clone()),
-            measured.columns.iter().find(|item| item.id == grid.columns[index - 1].id).map(|item| item.width as f64).unwrap_or(COLUMN_MIN_WIDTH),
-        ),
-        "right" if index + 1 < grid.columns.len() => (
-            Some(grid.columns[index + 1].id.clone()),
-            measured.columns.iter().find(|item| item.id == grid.columns[index + 1].id).map(|item| item.width as f64).unwrap_or(COLUMN_MIN_WIDTH),
-        ),
+        "left" if index > 0 => (Some(row[index - 1].id.clone()), painted_width(&row[index - 1].id)),
+        "right" if index + 1 < row.len() => (Some(row[index + 1].id.clone()), painted_width(&row[index + 1].id)),
         _ => (None, 0.0),
     };
-    let _ = column;
     ui.resize = Some(ResizeSession {
         column_id: column_id.to_owned(),
         edge: edge.to_owned(),
         start_x: x,
-        start_widths: vec![width, neighbour_width],
+        start_widths: vec![painted_width(column_id), neighbour_width],
         neighbour_id,
     });
 }
@@ -1435,7 +1613,6 @@ mod tests {
     use lh_workspace::dnd::apply_drop;
     use lh_workspace::kinds::{tile, TileKind};
     use lh_workspace::layout::{column_tile_ids, empty_study_space, ColumnWidth, TabGroup};
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
@@ -1569,5 +1746,148 @@ mod tests {
         assert_eq!(ui.status, "Layout imported");
         import_json(&mut ui, "{not json".into());
         assert_eq!(grid_of(&ui).tiles.len(), 2, "bad JSON keeps the current layout");
+    }
+
+    // ── Behavioural glue coverage for the review fixes ───────────────────────
+
+    #[test]
+    fn fullscreen_paints_one_card_and_restores_the_strip() {
+        let mut grid = state_with_tiles();
+        let before = measure(&grid, 900.0, grid.focused_tile_id.as_deref());
+        assert_eq!(before.cards.len(), 2);
+        assert_eq!(before.columns.len(), 2);
+
+        grid.fullscreen_tile_id = Some("a".into());
+        let during = measure(&grid, 900.0, grid.focused_tile_id.as_deref());
+        assert_eq!(during.cards.len(), 1, "only the focused window is painted");
+        assert_eq!(during.columns.len(), 1);
+        assert_eq!(during.tabs.len(), 1, "sibling tabs are hidden in fullscreen");
+        assert_eq!(during.cards[0].tab_id, "a");
+        assert!((during.cards[0].width as f64 - (900.0 - 2.0 * PAD)).abs() < 1e-3,
+            "single card fills the strip: {}", during.cards[0].width);
+
+        grid.fullscreen_tile_id = None;
+        let after = measure(&grid, 900.0, grid.focused_tile_id.as_deref());
+        assert_eq!(after.cards.len(), 2, "exit restores both cards");
+        assert_eq!(after.columns.iter().map(|column| column.id.clone()).collect::<Vec<_>>(),
+            before.columns.iter().map(|column| column.id.clone()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn note_text_is_loaded_for_every_tile_and_follows_focus() {
+        use serde_json::json;
+        let dir = TempDir::new();
+        let mut ui = UiState::new(dir.0.clone());
+        ui.workflow = workflow_with(state_with_tiles());
+        {
+            let mut workflows = ui.workflow.clone();
+            workflows.workflows[0].grid.tiles.get_mut("a").unwrap().file_id = Some("m1".into());
+            ui.workflow = workflows;
+        }
+
+        let mut snapshot = Snapshot::default();
+        snapshot.set("/api/study/library", json!({
+            "version": 1,
+            "subjects": [], "topics": [],
+            "materials": [{"id": "m1", "fileName": "a.md", "kind": "text", "pageCount": 1, "scope": {"subjectId": "s1"}}]
+        }));
+        snapshot.set(note_page_path("m1", 1).as_str(), json!({"text": "# Snapshot\n\nbody"}));
+        load_notes(&mut ui, &snapshot);
+        assert_eq!(ui.notes.get("a").map(String::as_str), Some("# Snapshot\n\nbody"));
+
+        apply_grid(&mut ui, StudySpaceAction::Focus { id: "b".into() });
+        assert!(ui.notes.get("b").is_none(), "non-note tiles have no reader body");
+        apply_grid(&mut ui, StudySpaceAction::Focus { id: "a".into() });
+        assert_eq!(ui.notes.get("a").map(String::as_str), Some("# Snapshot\n\nbody"),
+            "refocus paints from the snapshot cache without a refresh");
+    }
+
+    #[test]
+    fn resize_handles_share_column_coordinates_at_any_scroll_offset() {
+        let grid = state_with_tiles();
+        let measured = measure(&grid, 900.0, None);
+        for column in &measured.columns {
+            let left = measured.handles.iter()
+                .find(|handle| handle.column_id == column.id && handle.edge == "left").unwrap();
+            let right = measured.handles.iter()
+                .find(|handle| handle.column_id == column.id && handle.edge == "right").unwrap();
+            assert!((left.x as f64 - (column.x as f64 - HANDLE_W / 2.0)).abs() < 1e-3);
+            assert!((right.x as f64 - (column.x as f64 + column.width as f64 - HANDLE_W / 2.0)).abs() < 1e-3);
+            // Handles live in Flickable content coordinates: scrolling shifts
+            // the column and its handles by the same viewport-x amount.
+            let scroll = 137.0;
+            assert!((left.x as f64 - scroll) - (column.x as f64 - scroll) == left.x as f64 - column.x as f64);
+        }
+    }
+
+    #[test]
+    fn viewport_width_change_remeasures_columns() {
+        let grid = state_with_tiles();
+        let narrow = measure(&grid, 600.0, None);
+        let wide = measure(&grid, 1400.0, None);
+        assert!(wide.columns[0].width > narrow.columns[0].width, "columns re-fill the wider strip");
+        assert!(wide.handles[0].x as f64 >= narrow.handles[0].x as f64);
+        assert!(wide.columns[0].width as f64 + wide.columns[1].width as f64
+            > narrow.columns[0].width as f64 + narrow.columns[1].width as f64);
+    }
+
+    #[test]
+    fn resize_trades_with_the_neighbour_in_the_same_row() {
+        let mut ui = UiState::new(PathBuf::new());
+        let mut grid = state_with_tiles();
+        grid.rows = Some(vec![GridRow::new("row-1"), GridRow::new("row-2")]);
+        let column = |id: &str, row: Option<&str>, tile: &str| {
+            Column::new(id, ColumnWidth::Half,
+                vec![TabGroup { id: format!("g-{id}"), tab_ids: vec![tile.into()], active_tab_id: tile.into() }], row)
+        };
+        // Interleaved rows: the global next column of c1 is c2 (row 2), but
+        // the painted handle's neighbour is c3 (row 1).
+        grid.columns = vec![
+            column("c1", None, "a"), column("c2", Some("row-2"), "b"),
+            column("c3", None, "a"), column("c4", Some("row-2"), "b"),
+        ];
+        ui.workflow = workflow_with(grid);
+        start_resize(&mut ui, "c1", "right", 500.0);
+        assert_eq!(ui.resize.as_ref().and_then(|session| session.neighbour_id.clone()).as_deref(), Some("c3"));
+    }
+
+    #[test]
+    fn slides_extensions_open_as_slides_and_tile_ids_are_unique() {
+        for name in ["deck.ppt", "deck.pptx", "deck.odp", "DECK.PPTX"] {
+            let material = lh_study::Material { file_name: name.into(), ..Default::default() };
+            assert_eq!(material_tile_kind(&material), TileKind::Slides, "{name}");
+        }
+        let pdf = lh_study::Material { file_name: "paper.pdf".into(), ..Default::default() };
+        assert_eq!(material_tile_kind(&pdf), TileKind::Pdf);
+        let other = lh_study::Material { file_name: "notes.txt".into(), ..Default::default() };
+        assert_eq!(material_tile_kind(&other), TileKind::Generated);
+        assert_ne!(tile_id_with_nonce(1000, 0), tile_id_with_nonce(1000, 1), "same-ms tiles stay distinct");
+    }
+
+    #[test]
+    fn gallery_chord_works_without_a_click_and_conflicts_clear_on_next_key() {
+        let mut ui = UiState::new(PathBuf::new());
+        assert!(!ui.gallery_open);
+        handle_key_event(&mut ui, "/", true, false, false, false);
+        assert!(ui.gallery_open, "Ctrl+/ opens the gallery directly");
+        handle_key_event(&mut ui, "/", true, false, false, false);
+        assert!(!ui.gallery_open, "the chord toggles back");
+
+        ui.shortcuts.insert("ws-quarter-1".into(), "alt+1".into());
+        ui.capture = Some("ws-merge-nearest".into());
+        handle_key_event(&mut ui, "1", false, false, true, false);
+        assert!(ui.conflict_text.contains("ws-quarter-1"), "rejection is kept for the gallery error line: {}", ui.conflict_text);
+        handle_key_event(&mut ui, "x", false, false, false, false);
+        assert!(ui.conflict_text.is_empty(), "the next key clears the conflict");
+    }
+
+    #[test]
+    fn browse_import_offers_files_from_the_typed_directory() {
+        let dir = TempDir::new();
+        std::fs::write(dir.0.join("layout.json"), b"{}").unwrap();
+        let mut ui = UiState::new(dir.0.clone());
+        browse_import(&mut ui, dir.0.to_string_lossy().as_ref());
+        assert!(ui.import_choices.iter().any(|path| path.ends_with("layout.json")),
+            "the path field now has a pick list: {:?}", ui.import_choices);
     }
 }

@@ -160,6 +160,7 @@ export global WorkspaceState {
     in-out property <string> conflict-text: "";
     in-out property <string> import-text: "";
     in-out property <string> import-path: "";
+    in-out property <[string]> import-choices;
     in-out property <string> focused-kind: "";
 
     in-out property <bool> gallery-open: false;
@@ -205,6 +206,8 @@ export global WorkspaceActions {
     callback set-import-text(string);
     callback import-text();
     callback import-file();
+    callback browse-import-file();
+    callback choose-import-file(string);
     callback files-resize-start(length);
     callback files-resize-move(length);
     callback key-event(string, bool, bool, bool, bool);
@@ -647,10 +650,44 @@ export component WorkspacePage inherits Rectangle {
     visible: root.active;
     background: ThemeTokens.background;
 
+    // Called from the shell when this page becomes active. The page-wide key
+    // scope must own keyboard focus before any chord can reach the host; the
+    // rail keeps focus while another page is shown.
+    public function focus-keys() {
+        if (root.active) { keys.focus(); }
+    }
+
+    // Ancestor key scope: it is declared BEFORE the controls it serves, and
+    // `focus-on-click: false` stops Slint's front-to-back hit test from eating
+    // the first click on a toolbar button, tab, handle or dialog control.
+    keys := FocusScope {
+    width: 100%;
+    height: 100%;
+    enabled: root.active;
+    focus-on-click: false;
+    key-pressed(event) => {
+        WorkspaceActions.key-event(
+            event.text,
+            event.modifiers.control,
+            event.modifiers.meta,
+            event.modifiers.alt,
+            event.modifiers.shift,
+        );
+        if (event.text == Key.Escape && (WorkspaceState.gallery-open || WorkspaceState.import-open)) {
+            WorkspaceActions.close-gallery();
+            WorkspaceActions.close-import();
+            return accept;
+        }
+        if (event.text == Key.Escape && WorkspaceState.fullscreen) { WorkspaceActions.exit-fullscreen(); return accept; }
+        reject
+    }
+
     VerticalLayout {
         // Header: title, quiet status caption, and the toolbar from the web
         // Workspace (Add chat, New note, Shortcuts, Add row, Overview, Import).
-        Rectangle {
+        // The web hides the header in fullscreen (study-space.tsx:733) so the
+        // projected window owns the whole viewport.
+        if !(WorkspaceState.fullscreen && WorkspaceState.zoom == "grid"): Rectangle {
             height: 44px;
             background: ThemeTokens.card;
             HorizontalLayout {
@@ -703,16 +740,24 @@ export component WorkspacePage inherits Rectangle {
 
         Rectangle {
             vertical-stretch: 1;
-            FilesPanel { page-active: root.active; }
+            if !(WorkspaceState.fullscreen && WorkspaceState.zoom == "grid"): FilesPanel { page-active: root.active; }
 
             strip := Rectangle {
-                x: WorkspaceState.files-collapsed ? 40px : WorkspaceState.files-width;
+                x: WorkspaceState.fullscreen && WorkspaceState.zoom == "grid"
+                    ? 0px
+                    : (WorkspaceState.files-collapsed ? 40px : WorkspaceState.files-width);
                 width: max(0px, parent.width - self.x);
                 height: 100%;
                 background: ThemeTokens.background;
                 init => { WorkspaceState.viewport-width = strip.width; }
+                // A window resize must re-measure columns, handles and DnD
+                // geometry, not just stretch the old rectangles.
+                changed width => {
+                    WorkspaceState.viewport-width = strip.width;
+                    WorkspaceActions.set-viewport-width(strip.width);
+                }
 
-                Flickable {
+                if WorkspaceState.zoom == "grid": Flickable {
                     width: 100%;
                     height: 100%;
                     content-width: WorkspaceState.content-width;
@@ -809,32 +854,161 @@ export component WorkspacePage inherits Rectangle {
                                 vertical-alignment: center;
                             }
                         }
+
+                        // Column resize handles live in Flickable content
+                        // coordinates beside the columns, so a scrolled strip
+                        // keeps each handle aligned with the edge it resizes.
+                        for handle in WorkspaceState.handles: Rectangle {
+                            x: handle.x;
+                            y: handle.y;
+                            width: handle.width;
+                            height: handle.height;
+                            background: handle-ta.has-hover ? ThemeTokens.ring : transparent;
+                            handle-ta := TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                enabled: root.active;
+                                mouse-cursor: ew-resize;
+                                pointer-event(event) => {
+                                    if (event.kind == PointerEventKind.down) {
+                                        WorkspaceActions.resize-start(handle.column-id, handle.edge, handle.x + handle-ta.mouse-x);
+                                    } else if (event.kind == PointerEventKind.move) {
+                                        WorkspaceActions.resize-move(handle.x + handle-ta.mouse-x);
+                                    } else if (event.kind == PointerEventKind.up) {
+                                        WorkspaceActions.resize-end();
+                                    }
+                                    return;
+                                }
+                            }
+                        }
                     }
                 }
 
-                // Column resize handles: both edges of every column trade
-                // pixels with their neighbour (or free-drag an end column).
-                for handle in WorkspaceState.handles: Rectangle {
-                    x: handle.x;
-                    y: handle.y;
-                    width: handle.width;
-                    height: handle.height;
-                    background: handle-ta.has-hover ? ThemeTokens.ring : transparent;
-                    handle-ta := TouchArea {
+                // Zoom stages replace only the strip: the header (and its
+                // toolbar) and the files panel stay reachable, as in the web.
+                if WorkspaceState.zoom == "overview": Rectangle {
+                    width: 100%;
+                    height: 100%;
+                    background: ThemeTokens.background;
+                    Flickable {
                         width: 100%;
                         height: 100%;
-                        enabled: root.active;
-                        mouse-cursor: ew-resize;
-                        pointer-event(event) => {
-                            if (event.kind == PointerEventKind.down) {
-                                WorkspaceActions.resize-start(handle.column-id, handle.edge, handle.x + handle-ta.mouse-x);
-                            } else if (event.kind == PointerEventKind.move) {
-                                WorkspaceActions.resize-move(handle.x + handle-ta.mouse-x);
-                            } else if (event.kind == PointerEventKind.up) {
-                                WorkspaceActions.resize-end();
+                        content-width: WorkspaceState.content-width;
+                        content-height: WorkspaceState.content-height;
+                        for box in WorkspaceState.overview-cards: Rectangle {
+                            x: box.x;
+                            y: box.y;
+                            width: box.width;
+                            height: box.height;
+                            border-width: 1px;
+                            border-radius: 10px;
+                            border-color: box.focused ? ThemeTokens.ring : ThemeTokens.border;
+                            background: ThemeTokens.card;
+                            VerticalLayout {
+                                padding: 8px;
+                                spacing: 4px;
+                                Text {
+                                    text: box.label;
+                                    font-family: ThemeTokens.font-family;
+                                    font-size: 11px;
+                                    color: ThemeTokens.muted-foreground;
+                                }
+                                Text {
+                                    text: box.summary;
+                                    font-family: ThemeTokens.font-family;
+                                    font-size: 12px;
+                                    color: ThemeTokens.foreground;
+                                    wrap: word-wrap;
+                                    vertical-stretch: 1;
+                                }
                             }
-                            return;
+                            overview-ta := TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                enabled: root.active;
+                                pointer-event(event) => {
+                                    if (event.kind == PointerEventKind.down) {
+                                        WorkspaceActions.drag-window(box.id, box.x + overview-ta.mouse-x, box.y + overview-ta.mouse-y);
+                                    } else if (event.kind == PointerEventKind.move) {
+                                        WorkspaceActions.drag-move(box.x + overview-ta.mouse-x, box.y + overview-ta.mouse-y);
+                                    } else if (event.kind == PointerEventKind.up) {
+                                        WorkspaceActions.overview-drop(box.id, box.x + overview-ta.mouse-x, box.y + overview-ta.mouse-y);
+                                    }
+                                    return;
+                                }
+                            }
                         }
+                    }
+                    WideButton {
+                        x: 14px;
+                        y: 12px;
+                        text: "Back to grid";
+                        clicked => { WorkspaceActions.zoom-in(); }
+                    }
+                }
+
+                if WorkspaceState.zoom == "workflows": Rectangle {
+                    width: 100%;
+                    height: 100%;
+                    background: ThemeTokens.background;
+                    Flickable {
+                        width: 100%;
+                        height: 100%;
+                        content-height: Math.max(root.height, 120px + WorkspaceState.workflows.length * 220px);
+                        VerticalLayout {
+                            padding: 24px;
+                            spacing: 16px;
+                            for wf in WorkspaceState.workflows: Rectangle {
+                                height: 200px;
+                                border-width: wf.active ? 2px : 1px;
+                                border-color: wf.active ? ThemeTokens.ring : ThemeTokens.border;
+                                border-radius: 10px;
+                                background: ThemeTokens.card;
+                                VerticalLayout {
+                                    padding: 12px;
+                                    spacing: 6px;
+                                    Text {
+                                        text: wf.name;
+                                        font-family: ThemeTokens.font-family;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        color: ThemeTokens.foreground;
+                                    }
+                                    Rectangle {
+                                        border-width: 1px;
+                                        border-color: ThemeTokens.border;
+                                        border-radius: 8px;
+                                        background: ThemeTokens.background;
+                                        Text {
+                                            text: wf.summary;
+                                            font-family: ThemeTokens.font-family;
+                                            font-size: 11px;
+                                            color: ThemeTokens.muted-foreground;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        WideButton { text: "Open"; clicked => { WorkspaceActions.select-workflow(wf.id); } }
+                                        WideButton { text: "Duplicate"; clicked => { WorkspaceActions.duplicate-workflow(wf.id); } }
+                                        if WorkspaceState.workflows.length > 1: WideButton { text: "Delete"; clicked => { WorkspaceActions.delete-workflow(wf.id); } }
+                                    }
+                                }
+                            }
+                            Rectangle {
+                                height: 80px;
+                                border-width: 1px;
+                                border-color: ThemeTokens.border-strong;
+                                border-radius: 10px;
+                                WideButton { text: "+ New workflow"; clicked => { WorkspaceActions.create-workflow(); } }
+                            }
+                        }
+                    }
+                    WideButton {
+                        x: 14px;
+                        y: 12px;
+                        text: "Back to overview";
+                        clicked => { WorkspaceActions.zoom-in(); }
                     }
                 }
             }
@@ -852,134 +1026,6 @@ export component WorkspacePage inherits Rectangle {
                     vertical-alignment: center;
                 }
             }
-        }
-    }
-
-    // ── Zoom stage 1: overview cards ─────────────────────────────────────────
-    if WorkspaceState.zoom == "overview": Rectangle {
-        width: 100%;
-        height: 100%;
-        background: ThemeTokens.background;
-        Flickable {
-            width: 100%;
-            height: 100%;
-            content-width: WorkspaceState.content-width;
-            content-height: WorkspaceState.content-height;
-            for box in WorkspaceState.overview-cards: Rectangle {
-                x: box.x;
-                y: box.y;
-                width: box.width;
-                height: box.height;
-                border-width: 1px;
-                border-radius: 10px;
-                border-color: box.focused ? ThemeTokens.ring : ThemeTokens.border;
-                background: ThemeTokens.card;
-                VerticalLayout {
-                    padding: 8px;
-                    spacing: 4px;
-                    Text {
-                        text: box.label;
-                        font-family: ThemeTokens.font-family;
-                        font-size: 11px;
-                        color: ThemeTokens.muted-foreground;
-                    }
-                    Text {
-                        text: box.summary;
-                        font-family: ThemeTokens.font-family;
-                        font-size: 12px;
-                        color: ThemeTokens.foreground;
-                        wrap: word-wrap;
-                        vertical-stretch: 1;
-                    }
-                }
-                overview-ta := TouchArea {
-                    width: 100%;
-                    height: 100%;
-                    enabled: root.active;
-                    pointer-event(event) => {
-                        if (event.kind == PointerEventKind.down) {
-                            WorkspaceActions.drag-window(box.id, box.x + overview-ta.mouse-x, box.y + overview-ta.mouse-y);
-                        } else if (event.kind == PointerEventKind.move) {
-                            WorkspaceActions.drag-move(box.x + overview-ta.mouse-x, box.y + overview-ta.mouse-y);
-                        } else if (event.kind == PointerEventKind.up) {
-                            WorkspaceActions.overview-drop(box.id, box.x + overview-ta.mouse-x, box.y + overview-ta.mouse-y);
-                        }
-                        return;
-                    }
-                }
-            }
-        }
-        WideButton {
-            x: 14px;
-            y: 12px;
-            text: "Back to grid";
-            clicked => { WorkspaceActions.zoom-in(); }
-        }
-    }
-
-    // ── Zoom stage 2: named workflows ────────────────────────────────────────
-    if WorkspaceState.zoom == "workflows": Rectangle {
-        width: 100%;
-        height: 100%;
-        background: ThemeTokens.background;
-        Flickable {
-            width: 100%;
-            height: 100%;
-            content-height: Math.max(root.height, 120px + WorkspaceState.workflows.length * 220px);
-            VerticalLayout {
-                padding: 24px;
-                spacing: 16px;
-                for wf in WorkspaceState.workflows: Rectangle {
-                    height: 200px;
-                    border-width: wf.active ? 2px : 1px;
-                    border-color: wf.active ? ThemeTokens.ring : ThemeTokens.border;
-                    border-radius: 10px;
-                    background: ThemeTokens.card;
-                    VerticalLayout {
-                        padding: 12px;
-                        spacing: 6px;
-                        Text {
-                            text: wf.name;
-                            font-family: ThemeTokens.font-family;
-                            font-size: 12px;
-                            font-weight: 600;
-                            color: ThemeTokens.foreground;
-                        }
-                        Rectangle {
-                            border-width: 1px;
-                            border-color: ThemeTokens.border;
-                            border-radius: 8px;
-                            background: ThemeTokens.background;
-                            Text {
-                                text: wf.summary;
-                                font-family: ThemeTokens.font-family;
-                                font-size: 11px;
-                                color: ThemeTokens.muted-foreground;
-                                wrap: word-wrap;
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: 6px;
-                            WideButton { text: "Open"; clicked => { WorkspaceActions.select-workflow(wf.id); } }
-                            WideButton { text: "Duplicate"; clicked => { WorkspaceActions.duplicate-workflow(wf.id); } }
-                            if WorkspaceState.workflows.length > 1: WideButton { text: "Delete"; clicked => { WorkspaceActions.delete-workflow(wf.id); } }
-                        }
-                    }
-                }
-                Rectangle {
-                    height: 80px;
-                    border-width: 1px;
-                    border-color: ThemeTokens.border-strong;
-                    border-radius: 10px;
-                    WideButton { text: "+ New workflow"; clicked => { WorkspaceActions.create-workflow(); } }
-                }
-            }
-        }
-        WideButton {
-            x: 14px;
-            y: 12px;
-            text: "Back to overview";
-            clicked => { WorkspaceActions.zoom-in(); }
         }
     }
 
@@ -1109,9 +1155,9 @@ export component WorkspacePage inherits Rectangle {
         }
         Rectangle {
             x: (parent.width - min(640px, parent.width - 48px)) / 2;
-            y: (parent.height - 360px) / 2;
+            y: max(0px, (parent.height - 420px) / 2);
             width: min(640px, parent.width - 48px);
-            height: 360px;
+            height: min(420px, parent.height - 24px);
             border-width: 1px;
             border-color: ThemeTokens.border-strong;
             border-radius: 12px;
@@ -1169,6 +1215,32 @@ export component WorkspacePage inherits Rectangle {
                             color: ThemeTokens.foreground;
                             vertical-alignment: center;
                         }
+                        WideButton {
+                            text: "Browse…";
+                            accessible-label: "Browse files for a layout";
+                            clicked => { WorkspaceActions.browse-import-file(); }
+                        }
+                    }
+                }
+                // Dependency-free file-picker seam: Browse fills this list
+                // with files from the typed directory; one click sets the path.
+                if WorkspaceState.import-choices.length > 0: Rectangle {
+                    height: 88px;
+                    border-width: 1px;
+                    border-color: ThemeTokens.border;
+                    border-radius: 6px;
+                    background: ThemeTokens.background;
+                    Flickable {
+                        width: 100%;
+                        height: 100%;
+                        VerticalLayout {
+                            padding: 4px;
+                            spacing: 2px;
+                            for choice in WorkspaceState.import-choices: WideButton {
+                                text: choice;
+                                clicked => { WorkspaceActions.choose-import-file(choice); }
+                            }
+                        }
                     }
                 }
                 HorizontalLayout {
@@ -1188,27 +1260,5 @@ export component WorkspacePage inherits Rectangle {
         }
     }
 
-    // Page-scoped keys: every bound chord is forwarded to the pure shortcut
-    // map. Hidden pages disable this scope, so Tab/keys never reach them.
-    keys := FocusScope {
-        width: 100%;
-        height: 100%;
-        enabled: root.active;
-        key-pressed(event) => {
-            WorkspaceActions.key-event(
-                event.text,
-                event.modifiers.control,
-                event.modifiers.meta,
-                event.modifiers.alt,
-                event.modifiers.shift,
-            );
-            if (event.text == Key.Escape && (WorkspaceState.gallery-open || WorkspaceState.import-open)) {
-                WorkspaceActions.close-gallery();
-                WorkspaceActions.close-import();
-                return accept;
-            }
-            if (event.text == Key.Escape && WorkspaceState.fullscreen) { WorkspaceActions.exit-fullscreen(); return accept; }
-            reject
-        }
-    }
+    } // keys FocusScope — wraps every page control so chords bubble up to it
 }
