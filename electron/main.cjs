@@ -33,11 +33,16 @@ const { attachSubscriptionChild, subscriptionControl } = require("./subscription
 const { desktopAPIHeaders } = require("./desktop-api.cjs");
 const { openWebSubscriptionBrowser } = require("./web-subscription-browser.cjs");
 const { randomBytes } = require("node:crypto");
+const { URL: URLParser } = require("node:url");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
 const net = require("node:net");
 const path = require("node:path");
+// T168: the packaged app has no server process. The in-process backend lives
+// in new files; main only registers the scheme (before ready) and installs it.
+const { registerAppScheme, installAppProtocol, stop: stopBackend } = require("./backend/app-protocol.cjs");
+registerAppScheme();
 
 // Mirrors SIDEBAR_AUTOCLOSE in components/sidebar.tsx — keep in sync (the
 // renderer owns the number; this is the IPC widen target).
@@ -67,14 +72,14 @@ function applyChrome(win) {
 	if (process.platform !== "darwin") win.setTitleBarOverlay(colors);
 }
 
-/** The packaged standalone server (extraResources → Resources/server).
- *  In dev LH_DEV_URL short-circuits everything: no spawn, no packaging —
+/** The in-process backend and CB's static export (both extraResources).
+ *  In dev LH_DEV_URL short-circuits everything: no bundle, no packaging —
  *  the window points at the running `next dev` server (full HMR). */
-function serverEntry() {
-	// extraResources ships the whole .next payload under server/standalone/
-	// (copied from .next with an explicit filter — see electron-builder.yml).
-	return path.join(process.resourcesPath, "server", "standalone", "server.js");
-}
+const backendDir = () => path.join(process.resourcesPath, "backend");
+const staticDir = () => path.join(process.resourcesPath, "out");
+/** WHATWG URL reports origin "null" for non-special schemes: compare the app
+ *  scheme by literal string everywhere a trust boundary uses the origin. */
+let appUrlOrigin = null;
 
 // ─── Single instance: two instances would fight over the data dir ─────────
 // ─── Browser-service helper (Wave E stage 3, owner 2026-10-10) ────────
@@ -146,6 +151,8 @@ if (process.argv.includes("--browser-service")) {
 }
 
 let serverProcess = null;
+let backendHandle = null;
+const backendAvailable = () => !!backendHandle;
 let chatgpt = null;
 let chatgptChild = null;
 let subscriptions = null;
@@ -253,61 +260,6 @@ function publishPowerState(state) {
 	if (changed) log(`power state: ${state}`);
 }
 
-function startServer(port) {
-	return new Promise((resolve, reject) => {
-		const child = spawn(
-			process.execPath,
-			// Only the macOS backend needs this: Next's native title setter
-			// otherwise checks this Node-mode process in as a foreground app.
-			process.platform === "darwin"
-				? ["--require", path.join(process.resourcesPath, "server-title-guard.cjs"), serverEntry()]
-				: [serverEntry()],
-			{
-				cwd: path.dirname(serverEntry()),
-				env: {
-					...process.env,
-					ELECTRON_RUN_AS_NODE: "1",
-					NODE_ENV: "production",
-					PORT: String(port),
-					HOSTNAME: "127.0.0.1", // the server defaults to 0.0.0.0 — never
-					LH_DATA_DIR: DATA_DIR(),
-					// The auth/keys store — the child reads AND writes this file itself
-					// (no env injection anymore: a spawn-time copy would shadow every
-					// settings-page key change until restart; env wins over file).
-					LH_AUTH_FILE: AUTH_FILE(),
-					LH_DESKTOP_SERVER: "1",
-					LH_DESKTOP_API_SECRET: desktopAPISecret,
-				},
-				stdio: ["ignore", "pipe", "pipe", "ipc"],
-			},
-		);
-		serverProcess = child;
-		chatgptChild = attachChatGPTChild(child, chatgpt);
-		subscriptionChild = attachSubscriptionChild(child, subscriptions);
-		const fwd = (buf) => buf.toString().trimEnd().split("\n").forEach((l) => l && log(`server: ${l}`));
-		child.stdout.on("data", fwd);
-		child.stderr.on("data", fwd);
-		// Without an 'error' listener Node throws an uncaught exception when a
-		// spawn fails (missing/corrupt standalone bundle). Clear the slot so
-		// the readiness poll fails fast instead of spinning for 30 seconds.
-		child.on("error", (err) => {
-			log(`server process error: ${err?.message ?? err}`);
-			serverProcess = null;
-		});
-		child.on("exit", (code, signal) => {
-			log(`server exited (code=${code} signal=${signal})`);
-			serverProcess = null;
-			chatgptChild?.dispose();
-			chatgptChild = null;
-			subscriptionChild?.dispose();
-			subscriptionChild = null;
-			chatgpt?.close();
-			subscriptions?.close();
-		});
-		resolve(child);
-	});
-}
-
 /** No "ready" event exists — poll until the server answers (docs-confirmed).
  *  A dead child or an application quit ends the poll immediately; a bare
  *  timeout after 30s of futile retries is neither actionable nor quiet.
@@ -351,6 +303,7 @@ function waitUntilUp(url, { tries = 150, signal, serverAlive, timeoutMs = 30000 
 }
 
 function killServer() {
+	try { stopBackend(); } catch { /* no backend in dev mode */ }
 	chatgpt?.close();
 	subscriptions?.close();
 	if (!serverProcess) return;
@@ -483,7 +436,7 @@ function createWindow(url) {
 	trustedAppWindows.add(win);
 	applyBackgroundThrottling(win);
 	win.once("closed", () => trustedAppWindows.delete(win));
-	const allowedOrigin = () => new URL(url).origin;
+	const allowedOrigin = () => (appUrlOrigin ?? new URL(url).origin);
 	// Deny-by-default; the ONLY grants are media (mic/STT groundwork) and
 	// clipboard-sanitized-write — the copy affordances in the transcript
 	// (md-blocks copy corners) call navigator.clipboard.writeText(), which
@@ -818,10 +771,11 @@ async function main() {
 	// spawn, no packaging, full HMR. The rest of this shell still applies
 	// (guards, menu, single instance).
 	const devUrl = process.env.LH_DEV_URL;
-	const url = devUrl ?? `http://127.0.0.1:${await freePort()}`;
+	const url = devUrl ?? "app://lh/";
+	appUrlOrigin = devUrl ? new URLParser(devUrl).origin : "app://lh";
 	if (!devUrl) {
 		desktopAPISecret = randomBytes(32).toString("hex");
-		const ownedOrigin = new URL(url).origin;
+		const ownedOrigin = (appUrlOrigin ?? new URL(url).origin);
 		// All URLs, not only /api: remove the header again on external redirects.
 		session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ["<all_urls>"] }, (details, callback) => {
 			callback({ requestHeaders: desktopAPIHeaders(details, ownedOrigin, desktopAPISecret, [...trustedAppWindows]) });
@@ -836,7 +790,7 @@ async function main() {
 		});
 		subscriptions = createSubscriptions({
 			directory: app.getPath("userData"),
-			loadSDK: () => loadSubscriptionSDK(path.dirname(serverEntry())),
+			loadSDK: () => loadSubscriptionSDK(backendDir()),
 			openExternal: (target) => shell.openExternal(target),
 			onChange: (snapshot) => {
 				subscriptionChild?.send(snapshot);
@@ -844,27 +798,19 @@ async function main() {
 			},
 		});
 		await subscriptions.ready;
-		log(`starting server: ${serverEntry()}`);
+		// No spawn, no port, no readiness poll: the scheme handler starts the
+		// utility-process backend and serves CB's static export; the window
+		// paints as soon as its HTML is ready (never a splash or loading state).
+		backendHandle = installAppProtocol({
+			staticDir: staticDir(),
+			backendDir: backendDir(),
+			dataDir: runtimeDataDir,
+			authFile: AUTH_FILE(),
+			desktopSecret: desktopAPISecret,
+			log,
+		})?.child ?? null;
+		log(`backend: ${backendDir()} · static: ${staticDir()}`);
 		log(`data dir: ${DATA_DIR()}${fs.existsSync(AUTH_FILE()) ? " · auth.json: present" : " · auth.json: ABSENT (no BYOK keys yet)"}`);
-		// Same cancellation contract as the dev path: a quit during startup
-		// must stop the poll (and its timers), not race a late window.
-		const startup = new AbortController();
-		const cancelStartup = () => startup.abort(new Error("Startup cancelled by application quit"));
-		app.once("before-quit", cancelStartup);
-		try {
-			await startServer(new URL(url).port);
-			await waitUntilUp(url, { signal: startup.signal, serverAlive: () => serverProcess !== null });
-			if (startup.signal.aborted) return;
-			log(`server up: ${url}`);
-		} catch (error) {
-			if (!startup.signal.aborted) {
-				log(`server startup failed: ${error?.message ?? error}`);
-				app.exit(1);
-			}
-			return;
-		} finally {
-			app.removeListener("before-quit", cancelStartup);
-		}
 	} else {
 		log(`dev mode: ${devUrl} — waiting for server`);
 		const { waitForDevServer } = require("./dev-server-readiness.cjs");
@@ -889,14 +835,14 @@ async function main() {
 	// Renderer controls contain no token/URL/code operation. The separate server
 	// child is the only recipient of credential leases over inherited IPC.
 	ipcMain.handle("lh:chatgpt:control", async (event, command) => {
-		if (!trustedDesktopSender(event, new URL(url).origin)) return { error: "Untrusted desktop request." };
-		if (!chatgpt || !serverProcess?.connected) return { available: false, pending: false, activeId: null, accounts: [], error: "ChatGPT sign-in requires the desktop app's private server connection. Browser-only and externally launched development servers keep API-key connections." };
+		if (!trustedDesktopSender(event, (appUrlOrigin ?? new URL(url).origin))) return { error: "Untrusted desktop request." };
+		if (!chatgpt || !backendAvailable()) return { available: false, pending: false, activeId: null, accounts: [], error: "ChatGPT sign-in requires the desktop app's private backend connection. Browser-only and externally launched development servers keep API-key connections." };
 		return chatGPTControl(command, chatgpt);
 	});
 
 	ipcMain.handle("lh:subscriptions:control", async (event, command) => {
-		if (!trustedDesktopSender(event, new URL(url).origin)) throw new Error("Untrusted desktop request.");
-		if (!subscriptions || !serverProcess?.connected) {
+		if (!trustedDesktopSender(event, (appUrlOrigin ?? new URL(url).origin))) throw new Error("Untrusted desktop request.");
+		if (!subscriptions || !backendAvailable()) {
 			if (command?.op === "status") return [];
 			throw new Error("Subscription sign-in requires the desktop app's private server connection.");
 		}
@@ -906,19 +852,19 @@ async function main() {
 	// The dev shell has no browser tabs. Only a one-use action on its own
 	// Next server may be resolved here; never accept an arbitrary external URL.
 	ipcMain.handle("lh:subscriptions:web-browser", async (event, action) => {
-		if (!devUrl || !trustedDesktopSender(event, new URL(url).origin)) throw new Error("Untrusted development request.");
-		await openWebSubscriptionBrowser(action, new URL(url).origin, { openExternal: (target) => shell.openExternal(target) });
+		if (!devUrl || !trustedDesktopSender(event, (appUrlOrigin ?? new URL(url).origin))) throw new Error("Untrusted development request.");
+		await openWebSubscriptionBrowser(action, (appUrlOrigin ?? new URL(url).origin), { openExternal: (target) => shell.openExternal(target) });
 	});
 
 	ipcMain.handle("lh:attachment:pick", (event, mode) => pickAttachmentPath(event, mode, {
-		BrowserWindow, dialog, trustedAppWindows, origin: new URL(url).origin,
+		BrowserWindow, dialog, trustedAppWindows, origin: (appUrlOrigin ?? new URL(url).origin),
 	}));
 
 	// Follow-up screenshot: primary display at native pixel size, returned as a
 	// PNG data URL. No filesystem path or arbitrary source crosses the bridge;
 	// the renderer crops the frame and keeps only the chosen region.
 	ipcMain.handle("lh:capture-screen", async (event) => {
-		if (!trustedDesktopSender(event, new URL(url).origin)) throw new Error("Untrusted desktop request.");
+		if (!trustedDesktopSender(event, (appUrlOrigin ?? new URL(url).origin))) throw new Error("Untrusted desktop request.");
 		const display = screen.getPrimaryDisplay();
 		const size = {
 			width: Math.max(1, Math.round(display.size.width * display.scaleFactor)),
@@ -936,11 +882,11 @@ async function main() {
 	// (Task Manager can change it behind our back), so there is no mirror in
 	// settings.json. Never touch it at boot — that is the user's OS choice.
 	ipcMain.handle("lh:login-item:get", (event) => {
-		if (!trustedDesktopSender(event, new URL(url).origin)) throw new Error("Untrusted desktop request.");
+		if (!trustedDesktopSender(event, (appUrlOrigin ?? new URL(url).origin))) throw new Error("Untrusted desktop request.");
 		return process.platform === "linux" ? false : app.getLoginItemSettings().openAtLogin;
 	});
 	ipcMain.handle("lh:login-item:set", (event, enabled) => {
-		if (!trustedDesktopSender(event, new URL(url).origin)) throw new Error("Untrusted desktop request.");
+		if (!trustedDesktopSender(event, (appUrlOrigin ?? new URL(url).origin))) throw new Error("Untrusted desktop request.");
 		if (typeof enabled !== "boolean") throw new Error("Invalid login-item setting.");
 		if (process.platform === "linux") return false;
 		app.setLoginItemSettings({ openAtLogin: enabled });
@@ -956,18 +902,18 @@ async function main() {
 	// Preload runs in every frame, including cross-origin iframes. Only the
 	// app window's own main frame may kill the server and quit-and-install.
 	ipcMain.on("lh:update-install", (event) => {
-		if (!trustedDesktopSender(event, new URL(url).origin)) {
+		if (!trustedDesktopSender(event, (appUrlOrigin ?? new URL(url).origin))) {
 			log("update install rejected: untrusted sender");
 			return;
 		}
 		installUpdateNow();
 	});
 	ipcMain.handle("lh:update:get", (event) => {
-		if (!trustedDesktopSender(event, new URL(url).origin)) throw new Error("Untrusted desktop request.");
+		if (!trustedDesktopSender(event, (appUrlOrigin ?? new URL(url).origin))) throw new Error("Untrusted desktop request.");
 		return updateState;
 	});
 	ipcMain.handle("lh:update:check", (event) => {
-		if (!trustedDesktopSender(event, new URL(url).origin)) throw new Error("Untrusted desktop request.");
+		if (!trustedDesktopSender(event, (appUrlOrigin ?? new URL(url).origin))) throw new Error("Untrusted desktop request.");
 		checkForUpdates({ manual: true });
 	});
 
@@ -981,11 +927,11 @@ async function main() {
 	ipcMain.handle("lh:zoom:get", (event) => BrowserWindow.fromWebContents(event.sender)?.webContents.getZoomFactor() ?? 1);
 	// Power snapshot for a renderer that subscribed after the last push.
 	ipcMain.handle("lh:power:get", (event) => {
-		if (!trustedDesktopSender(event, new URL(url).origin)) throw new Error("Untrusted desktop request.");
+		if (!trustedDesktopSender(event, (appUrlOrigin ?? new URL(url).origin))) throw new Error("Untrusted desktop request.");
 		return powerState;
 	});
 	ipcMain.on("lh:expand-window", (event) => {
-		if (!trustedDesktopSender(event, new URL(url).origin)) return;
+		if (!trustedDesktopSender(event, (appUrlOrigin ?? new URL(url).origin))) return;
 		const win = BrowserWindow.fromWebContents(event.sender);
 		if (!win) return;
 		const { x, y, width, height } = win.getBounds();
@@ -995,7 +941,7 @@ async function main() {
 	// The renderer reports every appearance write (and the record on load):
 	// the chrome follows without a restart.
 	ipcMain.on("lh:appearance", (event, next) => {
-		if (!trustedDesktopSender(event, new URL(url).origin)) return;
+		if (!trustedDesktopSender(event, (appUrlOrigin ?? new URL(url).origin))) return;
 		appearance = normalizeAppearance(next);
 		nativeTheme.themeSource = themeSourceFor(appearance.mode);
 		for (const win of BrowserWindow.getAllWindows()) applyChrome(win);

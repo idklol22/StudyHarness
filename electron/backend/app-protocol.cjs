@@ -1,0 +1,180 @@
+"use strict";
+
+/**
+ * The main-process side of `app://lh/`: scheme registration, API forwarding
+ * to the backend utility process over a MessagePort, and file serving from
+ * CB's static export. Kept in its own file so electron/main.cjs only needs a
+ * require and two calls (merge-friendly with the startup-polish lane).
+ */
+const fs = require("node:fs");
+const path = require("node:path");
+const { Readable } = require("node:stream");
+const { APP_ORIGIN, safeStaticPath, rewriteStaticPath, mimeType, cacheControl } = require("./static-files.cjs");
+const { HEADER } = require("../desktop-api.cjs");
+
+function electron() {
+	try { return require("electron"); } catch { return null; }
+}
+
+/** Must be called before app.whenReady(). No-op outside Electron (VM tests). */
+function registerAppScheme() {
+	const api = electron();
+	if (!api?.protocol?.registerSchemesAsPrivileged) return;
+	api.protocol.registerSchemesAsPrivileged([{
+		scheme: "app",
+		privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true },
+	}]);
+}
+
+let backend = null;
+let secret = null;
+let outDir = null;
+let nextId = 0;
+const pending = new Map();
+
+function stop() {
+	for (const entry of pending.values()) entry.close?.();
+	pending.clear();
+	if (backend) {
+		try { backend.kill("SIGTERM"); } catch { /* already gone */ }
+		backend = null;
+	}
+}
+
+function startBackend({ backendDir, dataDir, authFile, desktopSecret, log = () => {} }) {
+	const api = electron();
+	if (!api?.utilityProcess?.fork) return null;
+	secret = desktopSecret;
+	const cacheDir = path.join(dataDir, "v8-code-cache");
+	try { fs.mkdirSync(cacheDir, { recursive: true }); } catch { /* best effort */ }
+	const child = api.utilityProcess.fork(path.join(backendDir, "host.cjs"), [], {
+		cwd: backendDir,
+		serviceName: "learnharness-backend",
+		env: {
+			...process.env,
+			NODE_ENV: "production",
+			LH_DATA_DIR: dataDir,
+			LH_AUTH_FILE: authFile,
+			LH_DESKTOP_SERVER: "1",
+			LH_DESKTOP_API_SECRET: desktopSecret,
+			LH_APP_ORIGIN: APP_ORIGIN,
+			LH_COMPILE_CACHE: cacheDir,
+			NODE_COMPILE_CACHE: cacheDir,
+		},
+	});
+	child.on("message", (message) => {
+		if (!message || typeof message !== "object") return;
+		if (message.type === "fatal") log(`backend fatal: ${message.message}`);
+		else if (message.type !== "request") log(`backend: ${JSON.stringify(message)}`);
+	});
+	child.on("exit", (code) => {
+		log(`backend exited (code=${code})`);
+		backend = null;
+		for (const entry of pending.values()) entry.fail?.(new Error("backend exited"));
+		pending.clear();
+	});
+	backend = child;
+	return child;
+}
+
+/** One Request → one streaming Response. The renderer's own origin is the
+ *  only one allowed to trigger the capability header; a forged Origin header
+ *  is refused before anything reaches the dispatcher. */
+function forward(request) {
+	if (!backend) return Promise.resolve(new Response("Backend unavailable", { status: 503 }));
+	const origin = request.headers.get("origin");
+	if (origin && origin !== APP_ORIGIN) {
+		return Promise.resolve(Response.json({ error: "Desktop API access requires the trusted LearnHarness window." }, { status: 403 }));
+	}
+	const headers = new Headers(request.headers);
+	headers.delete(HEADER);
+	if (secret) headers.set(HEADER, secret);
+	const method = request.method.toUpperCase();
+
+	return (async () => {
+		const payload = method === "GET" || method === "HEAD" ? undefined : new Uint8Array(await request.arrayBuffer());
+		const api = electron();
+		const { port1, port2 } = new api.MessageChannelMain();
+		const id = ++nextId;
+		return new Promise((resolve) => {
+			let controller;
+			let meta;
+			let settled = false;
+			const stream = new ReadableStream({
+				start(value) { controller = value; },
+				cancel() { backend?.postMessage({ type: "cancel", id }); },
+			});
+			const finish = (error) => {
+				if (settled) return;
+				settled = true;
+				pending.delete(id);
+				try { port1.close(); } catch { /* already closed */ }
+				if (!meta) resolve(new Response("Backend unavailable", { status: 503 }));
+				if (error) controller.error(error);
+				else if (meta) {
+					try { controller.close(); } catch { /* reader already gone */ }
+				}
+			};
+			pending.set(id, {
+				close: () => finish(),
+				fail: (error) => finish(error),
+			});
+			port1.on("message", (event) => {
+				const message = event.data ?? event;
+				if (!message || message.id !== id) return;
+				if (message.type === "meta") {
+					meta = new Response(stream, { status: message.status, statusText: message.statusText, headers: message.headers });
+					resolve(meta);
+				} else if (message.type === "chunk") {
+					try { controller.enqueue(new Uint8Array(message.data)); } catch { /* reader gone */ }
+				} else if (message.type === "end") {
+					try { controller.close(); } catch { /* already closed */ }
+					finish();
+				} else if (message.type === "error") {
+					finish(new Error(message.message));
+				}
+			});
+			backend.postMessage({ type: "request", id, method, url: request.url, headers: [...headers.entries()], body: payload }, [port2]);
+		});
+	})();
+}
+
+function serveFile(request, url) {
+	let file = safeStaticPath(url.pathname, outDir);
+	if (!file || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+		file = safeStaticPath(rewriteStaticPath(url.pathname), outDir);
+	}
+	if (!file || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+		return new Response("Not Found", { status: 404, headers: { "Cache-Control": "no-cache" } });
+	}
+	const stream = Readable.toWeb(fs.createReadStream(file));
+	return new Response(stream, {
+		headers: {
+			"Content-Type": mimeType(file),
+			"Cache-Control": cacheControl(file),
+			"X-Content-Type-Options": "nosniff",
+		},
+	});
+}
+
+/** Install the protocol handler; call once after app-ready, before the window. */
+function installAppProtocol({ staticDir, backendDir, dataDir, authFile, desktopSecret, log = () => {} }) {
+	const api = electron();
+	if (!api?.protocol?.handle) return null;
+	outDir = path.resolve(staticDir);
+	const child = startBackend({ backendDir, dataDir, authFile, desktopSecret, log });
+	api.protocol.handle("app", (request) => {
+		let url;
+		try { url = new URL(request.url); } catch { return new Response("Bad Request", { status: 400 }); }
+		// Non-special schemes have URL.origin === "null" in WHATWG URL.
+		if (url.protocol !== "app:" || url.host !== "lh" || url.username || url.password) return new Response("Forbidden", { status: 403 });
+		if (url.pathname === "/api" || url.pathname.startsWith("/api/")) return forward(request);
+		return serveFile(request, url);
+	});
+	return { stop, child };
+}
+
+/** Test seam: install the file-serving root without booting Electron. */
+function configureStaticDir(directory) { outDir = path.resolve(directory); }
+
+module.exports = { APP_ORIGIN, registerAppScheme, installAppProtocol, stop, serveFile, forward, configureStaticDir };

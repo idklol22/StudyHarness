@@ -20,47 +20,51 @@ const mainFile = fileURLToPath(new URL("../electron/main.cjs", import.meta.url))
 const mainSource = readFileSync(mainFile, "utf8");
 const mainRequire = createRequire(mainFile);
 
-/** Boot the packaged branch (no LH_DEV_URL) with an owned fake child. The
- *  failure paths return before any window, menu or updater is constructed. */
-function packagedBoot({ respond = false } = {}) {
+/** Boot the packaged branch (no LH_DEV_URL) with fake Electron objects. The
+ *  serverless path must not spawn a process, open a port or poll for readiness. */
+function packagedBoot() {
 	const logs: string[] = [];
 	const exits: number[] = [];
+	const urls: string[] = [];
+	const options: Record<string, unknown>[] = [];
 	const app = Object.assign(new EventEmitter(), {
 		isPackaged: true, name: "LearnHarness", setName() {},
 		getPath: () => "/fixture/user-data", setPath() {},
 		requestSingleInstanceLock: () => false, quit() {}, exit: (code: number) => exits.push(code),
 		whenReady: async () => {},
 	});
-	const child = Object.assign(new EventEmitter(), {
-		stdout: new EventEmitter(), stderr: new EventEmitter(),
-		exitCode: null as number | null, signalCode: null as string | null, connected: true,
-		kill() { this.signalCode = "SIGTERM"; return true; },
-	});
+	class FakeWindow extends EventEmitter {
+		webContents = Object.assign(new EventEmitter(), {
+			mainFrame: { url: "app://lh/" },
+			setWindowOpenHandler() {}, send() {},
+			getZoomFactor: () => 1, setZoomFactor() {}, setBackgroundThrottling() {},
+			isDestroyed: () => false, isLoadingMainFrame: () => false,
+		});
+		constructor(opts: Record<string, unknown>) { super(); options.push(opts); }
+		loadURL(url: string) { urls.push(url); }
+		isDestroyed() { return false; }
+		setBackgroundColor() {}
+		setTitleBarOverlay() {}
+		show() {}
+		isMinimized() { return false; }
+		static getAllWindows() { return []; }
+		static fromWebContents() { return null; }
+	}
+	let spawns = 0;
 	let requests = 0;
-	const httpStub = {
-		get(_url: string, callback?: (response: EventEmitter) => void) {
-			requests++;
-			const request = Object.assign(new EventEmitter(), { destroy() {} });
-			queueMicrotask(() => {
-				if (respond) callback?.(Object.assign(new EventEmitter(), { statusCode: 200, resume() {} }));
-				else request.emit("error", new Error("ECONNREFUSED"));
-			});
-			return request;
-		},
-	};
 	const context = createContext({
 		require: (id: string) => {
 			if (id === "electron") return {
 				app,
-				BrowserWindow: class {},
-				nativeTheme: {},
+				BrowserWindow: FakeWindow,
+				nativeTheme: {}, powerMonitor: { isOnBatteryPower: () => false, on() {} },
 				Menu: { buildFromTemplate: (value: unknown) => value, setApplicationMenu() {} },
 				ipcMain: { on() {}, handle() {} },
 				session: { defaultSession: { webRequest: { onBeforeSendHeaders() {} }, setPermissionRequestHandler() {}, setPermissionCheckHandler() {} } },
 			};
-			if (id === "node:child_process") return { spawn: () => child };
-			if (id === "node:http") return httpStub;
-			if (id === "node:fs") return { readFileSync: () => "{}", mkdirSync() {}, appendFileSync() {}, writeFileSync() {}, existsSync: () => false };
+			if (id === "node:child_process") return { spawn: () => { spawns++; return new EventEmitter(); } };
+			if (id === "node:http") return { get: () => { requests++; return Object.assign(new EventEmitter(), { destroy() {} }); } };
+			if (id === "node:fs") return { ...mainRequire(id), readFileSync: () => "{}", mkdirSync() {}, appendFileSync() {}, writeFileSync() {}, existsSync: () => false };
 			if (id === "./appearance-chrome.cjs") return { ...mainRequire(id), readAppearance: () => ({ mode: "dark", background: "#050505" }) };
 			if (id === "./chatgpt.cjs") return { createChatGPT: () => ({ close() {}, pause() {}, resume() {} }), fileStore: () => ({}) };
 			if (id === "./subscriptions.cjs") return { createSubscriptions: () => ({ ready: Promise.resolve(), pause() {}, resume() {}, close() {} }), loadSubscriptionSDK: () => ({}) };
@@ -73,12 +77,12 @@ function packagedBoot({ respond = false } = {}) {
 			execPath: "/fixture/electron", resourcesPath: "/fixture/resources",
 		}),
 		console: { log: (line: string) => logs.push(line), error() {} },
-		__dirname: dirname(mainFile), URL, AbortController,
+		__dirname: dirname(mainFile), URL, AbortController, AbortSignal,
 		setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask,
 	});
 	runInContext(mainSource, context, { filename: mainFile });
 	const done = runInContext("main()", context) as Promise<void>;
-	return { app, child, logs, exits, done, get requests() { return requests; } };
+	return { app, logs, exits, urls, options, done, get spawns() { return spawns; }, get requests() { return requests; } };
 }
 
 describe("desktop window and menu lifecycle", () => {
@@ -148,32 +152,23 @@ describe("mutating IPC trust", () => {
 	});
 });
 
-describe("packaged server startup races", () => {
-	for (const [label, cause] of [["spawn error", "error"], ["early exit", "exit"]] as const) {
-		it(`${label} fails fast with an actionable log instead of a silent 30s poll`, async () => {
-			const f = packagedBoot();
-			await turn();
-			const start = Date.now();
-			if (cause === "error") f.child.emit("error", new Error("spawn ENOENT"));
-			else f.child.emit("exit", 1, null);
-			await f.done;
-			assert.ok(Date.now() - start < 1000, "startup did not wait for the full retry budget");
-			assert.deepEqual(f.exits, [1]);
-			assert.ok(f.logs.some(line => line.includes(cause === "error" ? "server process error: spawn ENOENT" : "server exited (code=1")));
-			assert.ok(f.logs.some(line => line.includes("server startup failed: server exited before answering")));
-			assert.ok(f.requests <= 1, "no repeated polling after the child died");
-			assert.equal(f.app.listenerCount("before-quit"), 1, "the temporary startup listener was detached");
-		});
-	}
-
-	it("a quit during startup cancels the poll without a failure exit or window", async () => {
+describe("packaged serverless startup", () => {
+	it("loads app://lh/ with no spawned server, port or readiness poll", async () => {
 		const f = packagedBoot();
-		while (f.app.listenerCount("before-quit") < 2) await turn();
-		f.app.emit("before-quit");
 		await f.done;
 		assert.deepEqual(f.exits, []);
-		assert.ok(!f.logs.some(line => line.includes("server startup failed")));
-		assert.equal(f.app.listenerCount("before-quit"), 1);
+		assert.equal(f.spawns, 0, "no standalone server process");
+		assert.equal(f.requests, 0, "no readiness poll");
+		assert.deepEqual(f.urls, ["app://lh/"]);
+		assert.ok(f.logs.some(line => line.includes("backend:")));
+	});
+
+	it("keeps the window hidden until ready-to-show, with no splash", async () => {
+		const f = packagedBoot();
+		await f.done;
+		assert.equal(f.options[0]?.show, false);
+		assert.deepEqual(f.urls, ["app://lh/"]);
+		assert.ok(!f.urls.some(url => url.startsWith("data:")), "no splash navigation");
 	});
 
 	it("a server that accepts the connection but never answers cannot hang startup", async () => {

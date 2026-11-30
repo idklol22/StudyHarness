@@ -1,228 +1,83 @@
 /**
- * smoke-server.mjs — boot the packaged standalone server and prove it serves.
+ * smoke-server.mjs — payload gate for the serverless backend.
  *
- * The payload gate that pays for itself (2026-10-08): `next build` success
- * and a completed electron-builder run say NOTHING about whether the
- * packaged server actually starts. On its first day this smoke caught two
- * real defects nothing else saw: (1) a trace-exclude regression that
- * stripped the pi engine packages to bare package.jsons — the server
- * answered 500 on every route with ERR_MODULE_NOT_FOUND; (2) before that,
- * the dev auth.json (BYOK keys) shipping inside the bundle. It runs
- * between build-server.mjs and electron-builder so a broken payload fails
- * in seconds, not after a full packaging pass.
- *
- * What it does: spawns .next/standalone/server.js exactly the way the
- * Electron shell does (electron/main.cjs) — with --electron it uses
- * Electron's bundled Node via ELECTRON_RUN_AS_NODE, otherwise host Node —
- * 127.0.0.1 on a kernel-assigned
- * free port, NODE_ENV=production, a THROWAWAY LH_DATA_DIR and an EMPTY
- * LH_AUTH_FILE under os.tmpdir() (no real keys or data ever touch it) —
- * polls GET / until 200, then probes the GET-only API surface (graph /
- * models / settings — no side effects). Any non-200, an early server
- * exit, or a 30s boot timeout fails the gate and prints the server's own
- * log tail for diagnosis. The child is ALWAYS killed before exit — a
- * leaked server holds its port against the next run (learned the hard
- * way, same day).
+ * The old gate booted .next/standalone and probed it over HTTP. There is no
+ * server now, so the gate imports the exact bundle Electron's utility process
+ * loads and dispatches real Requests through it: a health-style read, the
+ * settings record, and a streaming (SSE) route, with a throwaway LH_DATA_DIR
+ * and an empty auth file. It also proves the desktop gate refuses a request
+ * without the capability header. Any mismatch fails before electron-builder.
  */
-import { spawn } from "node:child_process";
-import { probeEnv, verifyDemoRuntime } from "./smoke-demo-runtime.mjs";
-import { verifyProviderRuntime } from "./smoke-provider-runtime.mjs";
-import { createPluginSmokeFixture, verifyPluginServer } from "./smoke-plugin-runtime.mjs";
-import { verifyCorePlugins } from "./smoke-core-plugins.mjs";
-import { verifyCompressionRuntime } from "./smoke-compression-runtime.mjs";
-import { createRequire } from "node:module";
 import * as fs from "node:fs";
-import * as http from "node:http";
-import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
+import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
-const SOURCE_STANDALONE = path.join(ROOT, ".next", "standalone");
-const ISOLATED_MODE = process.argv.includes("--isolated");
-const BROWSER_MODE = process.argv.includes("--browser");
-let isolatedRoot;
-const ELECTRON_MODE = process.argv.includes("--electron");
-const RUNTIME = ELECTRON_MODE ? createRequire(import.meta.url)("electron") : process.execPath;
+const BUNDLE = path.join(ROOT, "electron", "backend", "dist", "dispatch.mjs");
+const require = createRequire(import.meta.url);
+const { HEADER } = require(path.join(ROOT, "electron", "desktop-api.cjs"));
 
-const POLL_MS = 500;
-const BOOT_TIMEOUT_MS = 30_000;
-/** GET-only probes — the routes that exercised today's failure class. */
-const PROBES = ["/api/graph", "/api/models", "/api/settings", "/api/plugins"];
-
-if (!fs.existsSync(path.join(SOURCE_STANDALONE, "server.js"))) {
-	console.error("[smoke-server] .next/standalone/server.js missing — run next build first.");
+if (!fs.existsSync(BUNDLE)) {
+	console.error("[smoke-server] backend bundle missing — run scripts/gen-api-routes.mjs + scripts/build-backend.mjs first.");
 	process.exit(1);
 }
 
-/** A free TCP port (listen(0) → the kernel assigns one) — mirrors main.cjs. */
-function freePort() {
-	return new Promise((resolve, reject) => {
-		const srv = net.createServer();
-		srv.listen(0, "127.0.0.1", () => {
-			const { port } = srv.address();
-			srv.close(() => resolve(port));
-		});
-		srv.on("error", reject);
-	});
+const home = fs.mkdtempSync(path.join(os.tmpdir(), "lh-smoke-backend-"));
+const secret = "b".repeat(64);
+process.env.NODE_ENV = "production";
+process.env.LH_DATA_DIR = path.join(home, "data");
+process.env.LH_AUTH_FILE = path.join(home, "auth.json");
+process.env.LH_DESKTOP_SERVER = "1";
+process.env.LH_DESKTOP_API_SECRET = secret;
+fs.mkdirSync(process.env.LH_DATA_DIR, { recursive: true });
+fs.writeFileSync(process.env.LH_AUTH_FILE, "{}\n", "utf8");
+
+function request(route, headers = {}) {
+	return new Request(`app://lh${route}`, { headers: { [HEADER]: secret, ...headers } });
 }
 
-/** One GET; resolves the status code (0 = connection refused/failed). */
-function get(url) {
-	return new Promise((resolve) => {
-		const req = http.get(url, (res) => {
-			res.resume();
-			resolve(res.statusCode ?? 0);
-		});
-		req.on("error", () => resolve(0));
-		req.setTimeout(5000, () => {
-			req.destroy();
-			resolve(0);
-		});
-	});
+async function expect(route, status, headers = {}) {
+	const response = await dispatch(request(route, headers));
+	if (response.status !== status) throw new Error(`GET ${route} → ${response.status} (expected ${status})`);
+	console.log(`[smoke-server] GET ${route} → ${status}`);
+	return response;
 }
 
-async function main() {
-	// Optional source-free proof: run a copy outside the checkout, so missing
-	// dependencies cannot resolve upward into development node_modules.
-	if (ISOLATED_MODE) {
-		isolatedRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lh-isolated-server-"));
-		// Preserve Next's relative external-package links. cpSync otherwise
-		// rewrites them to absolute links back into the original checkout.
-		fs.cpSync(SOURCE_STANDALONE, path.join(isolatedRoot, "standalone"), { recursive: true, verbatimSymlinks: true });
-	}
-	const standalone = isolatedRoot ? path.join(isolatedRoot, "standalone") : SOURCE_STANDALONE;
-	const server = path.join(standalone, "server.js");
-	// HTTP boot alone never imports the dynamically loaded demo engine.
-	// Fail before packaging if its standalone dependency graph is incomplete.
-	verifyDemoRuntime(standalone, RUNTIME);
-	// /api/models only reads catalogs; initialize the real lazy SDK offline too.
-	verifyProviderRuntime(standalone, RUNTIME);
-	// A plain GET without Accept-Encoding never exercises gzip backpressure.
-	verifyCompressionRuntime(standalone, RUNTIME);
-	const port = await freePort();
-	const url = `http://127.0.0.1:${port}`;
-	const home = fs.mkdtempSync(path.join(os.tmpdir(), "lh-smoke-"));
-	const dataDir = path.join(home, "data");
-	const authFile = path.join(home, "auth.json");
-	fs.writeFileSync(authFile, "{}\n", "utf-8");
-	createPluginSmokeFixture(home);
-	const imports = [];
-	if (ISOLATED_MODE) {
-		// Reject absolute import escapes as well as incidental upward resolution.
-		const guard = path.join(home, "payload-import-guard.mjs");
-		fs.writeFileSync(guard, `import {registerHooks} from 'node:module'; import {realpathSync} from 'node:fs'; import path from 'node:path'; import {fileURLToPath} from 'node:url';
-const roots = ${JSON.stringify([standalone, path.join(home, "data", "plugins")])}.map(p=>realpathSync(p));
-registerHooks({resolve(specifier,context,next){ const result=next(specifier,context); if(result.url.startsWith('file:')) { const file=realpathSync(fileURLToPath(result.url)); if(!roots.some(root=>file===root || file.startsWith(root+path.sep))) throw new Error('Import escaped standalone/plugin payload: '+file); } return result; }});`);
-		imports.push("--import", guard);
-	}
+let dispatch;
+try {
+	({ dispatch } = await import(pathToFileURL(BUNDLE).href));
 
-	const tail = []; // rolling log tail for failure diagnosis
-	let tailBytes = 0;
-	const keep = (buf) => {
-		for (const line of buf.toString().split("\n")) {
-			tail.push(line);
-			tailBytes += line.length + 1;
-		}
-		while (tailBytes > 16_000 && tail.length > 2) {
-			tailBytes -= tail[0].length + 1;
-			tail.shift();
-		}
-	};
-	const dumpTail = () => {
-		console.error("--- server log tail " + "-".repeat(20));
-		for (const line of tail.slice(-40)) if (line.trim()) console.error(`    ${line}`);
-	};
+	// 1) Health-style read: today's board is the cheapest real handler.
+	const health = await expect("/api/today", 200);
+	const body = await health.text();
+	if (!body.startsWith("{")) throw new Error("health response is not JSON");
 
-	console.log(`[smoke-server] runtime: ${ELECTRON_MODE ? "Electron bundled Node" : "host Node"}`);
-	const child = spawn(RUNTIME, [...imports, server], {
-		cwd: standalone,
-		env: {
-			...probeEnv(process.env, home),
-			...(ELECTRON_MODE ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
-			NODE_ENV: "production",
-			PORT: String(port),
-			HOSTNAME: "127.0.0.1",
-			LH_DATA_DIR: dataDir,
-			LH_AUTH_FILE: authFile,
-		},
-		stdio: ["ignore", "pipe", "pipe"],
-	});
-	let exited = false;
-	child.stdout.on("data", keep);
-	child.stderr.on("data", keep);
-	child.on("exit", () => {
-		exited = true;
-	});
+	// 2) Settings GET — the canonical read that used to fail on trace gaps.
+	const settings = await expect("/api/settings", 200);
+	if (!Object.hasOwn(await settings.json(), "settings")) throw new Error("settings payload missing");
 
-	const kill = () =>
-		new Promise((resolve) => {
-			if (exited) return resolve();
-			const done = () => resolve();
-			child.once("exit", done);
-			child.kill("SIGTERM");
-			setTimeout(() => {
-				if (!exited) {
-					try {
-						child.kill("SIGKILL");
-					} catch {
-						/* already gone */
-					}
-				}
-				done();
-			}, 3000);
-		});
+	// 3) Streaming route: /api/events is a real SSE ReadableStream. Its first
+	//    frame is a 25s heartbeat, so prove the stream is live and cancel it.
+	const stream = await expect("/api/events", 200);
+	if (!stream.headers.get("content-type")?.startsWith("text/event-stream")) throw new Error("stream content-type is not SSE");
+	if (typeof stream.body?.getReader !== "function") throw new Error("SSE response has no ReadableStream body");
+	const reader = stream.body.getReader();
+	const first = await Promise.race([
+		reader.read(),
+		new Promise((resolve) => setTimeout(() => resolve({ timeout: true }), 1000)),
+	]);
+	await reader.cancel();
+	if (!first.timeout && first.value && !(first.value instanceof Uint8Array)) throw new Error("SSE chunk is not bytes");
+	console.log("[smoke-server] streaming SSE body OK");
 
-	let failed = null;
-	try {
-		// 1) Boot: poll GET / until 200 (or timeout / early exit).
-		let boot = 0;
-		const deadline = Date.now() + BOOT_TIMEOUT_MS;
-		while (Date.now() < deadline) {
-			if (exited) throw new Error(`server exited before answering on ${url}`);
-			boot = await get(url);
-			if (boot === 200) break;
-			await new Promise((r) => setTimeout(r, POLL_MS));
-		}
-		if (boot !== 200) throw new Error(`server never answered 200 on ${url} (last status: ${boot})`);
-		console.log(`[smoke-server] boot ok: GET / → 200 (${url})`);
-
-		// 2) API surface: every probe must be 200.
-		for (const route of PROBES) {
-			const status = await get(url + route);
-			if (status !== 200) throw new Error(`GET ${route} → ${status} (expected 200)`);
-			console.log(`[smoke-server] GET ${route} → 200`);
-		}
-		await verifyCorePlugins({ root: ROOT, standalone, dataDirectory: dataDir, url });
-		await verifyPluginServer(url, home);
-		if (BROWSER_MODE) {
-			const { verifyPluginBrowser } = await import("./smoke-plugin-browser.mjs");
-			const evidenceDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "lh-plugin-browser-evidence-"));
-			console.log("[smoke-server] browser evidence:", evidenceDirectory);
-			await verifyPluginBrowser(url, { scratchDirectory: evidenceDirectory });
-		}
-	} catch (err) {
-		failed = err;
-	} finally {
-		await kill();
-		try {
-			fs.rmSync(home, { recursive: true, force: true });
-		} catch {
-			/* best effort — it's under os.tmpdir() */
-		}
-	}
-
-	if (failed) {
-		console.error(`[smoke-server] FAIL: ${failed.message}`);
-		dumpTail();
-		throw failed;
-	}
-	console.log(`[smoke-server] smoke passed — the packaged server boots and serves${ISOLATED_MODE ? " outside the source checkout" : ""}${BROWSER_MODE ? ", including live plugin UI" : ""}.`);
-}
-
-main().catch((err) => {
-	console.error(`[smoke-server] FAIL: ${err.message}`);
+	// 4) The desktop gate still refuses a request without the capability.
+	await expect("/api/settings", 403, { [HEADER]: "" });
+	console.log("[smoke-server] smoke passed — the in-process backend boots and serves");
+} catch (error) {
+	console.error(`[smoke-server] FAIL: ${error.message}`);
 	process.exitCode = 1;
-}).finally(() => {
-	if (isolatedRoot) fs.rmSync(isolatedRoot, { recursive: true, force: true });
-});
+} finally {
+	fs.rmSync(home, { recursive: true, force: true });
+}

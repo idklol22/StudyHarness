@@ -1,10 +1,10 @@
 # electron-builder config — LearnHarness desktop (macOS arm64; Windows/Linux x64).
 #
-# Shape (fact-checked 2026-09-17):
-#   - the app's real server (.next/standalone, curated by
-#     scripts/build-server.mjs) ships via extraResources — OUTSIDE the asar,
-#     because native .node/dylib can't dlopen from a read-only archive and
-#     server.js process.chdir()s into its own dir;
+# Shape (T168, no server process):
+#   - CB's static export (out/) and the esbuild backend bundle (with its
+#     runtime assets + native packages) ship via extraResources — OUTSIDE the
+#     asar, because native .node/dylib can't dlopen from a read-only archive
+#     and the utility process needs a real cwd for its prompt/plugin assets;
 #   - the asar holds only the shell (electron/main.cjs + package.json);
 #   - signed + notarized since 2026-10-08 (Developer ID Application cert in
 #     the login keychain; notary credentials in the LH_NOTARY keychain
@@ -50,9 +50,13 @@ files:
   # ~1MB of package.json stubs would start landing — harmless. The
   # two-package.json layout avoids the collector entirely but
   # restructures the repo. app.asar.unpacked dies with it: the natives
-  # were only unpacked because their packages were packed.
+  # were only unpacked because their packages were packed; the backend now
+  # ships via extraResources.
   - "!**/*"
   - electron/**/*
+  # The compiled backend ships as extraResources (native addons cannot be
+  # dlopen'd from the read-only asar, and cwd must be writable-safe).
+  - "!electron/backend/dist/**/*"
   - package.json
   # Auto-update (Wave C, 2026-10-10): electron-updater + its runtime tree
   # re-included explicitly. The negation above excludes node_modules, and
@@ -87,24 +91,24 @@ extraResources:
   # Attribution/license for the bounded local Pi cutoff-selector port.
   - from: docs/compaction-accounting.md
     to: licenses/pi-compaction.md
-  # Copy from the PARENT dir (.next), not .next/standalone itself:
-  # electron-builder hard-excludes a copy's root node_modules and the
-  # default no-filter pattern is a literal path match (empirically both
-  # node_modules/ and .next/ were silently dropped → server died on
-  # "Cannot find module 'next'"). With `from: .next` the filter's
-  # relative paths start with standalone/, dodging the root-node_modules
-  # rule, and the explicit wildcard (minimatch dot:true) reaches
-  # standalone/.next and standalone/node_modules.
-  - from: .next
-    to: server
+  # T168: no server payload. CB's static export and the esbuild backend
+  # bundle (plus its prompts/skills/plugins and native platform packages)
+  # ride OUTSIDE the asar — the utility process needs a real cwd.
+  # Copy from the PARENT of the bundle so electron-builder's root-node_modules
+  # exclusion cannot silently drop backend/dist/node_modules (same workaround
+  # the old `.next/standalone` entry used). Relative filter paths start with
+  # `dist/`, which dodges that rule.
+  - from: electron/backend
+    to: backend
     filter:
-      - "standalone/**/*"
+      - "dist/**/*"
+      - "host.cjs"
+      - "bridge.cjs"
+  - from: out
+    to: out
+    filter:
+      - "**/*"
 mac:
-  # The backend's --require runs before Next loads. Keep this resource
-  # outside app.asar so early Node-mode loading needs no ASAR support.
-  extraResources:
-    - from: electron/server-title-guard.cjs
-      to: server-title-guard.cjs
   icon: build/icon.icon
   # zip rides next to dmg (flipped 2026-10-08): Squirrel.Mac — Electron's
   # macOS auto-updater — installs from ZIP and cannot read DMGs. DMG is

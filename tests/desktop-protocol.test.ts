@@ -1,0 +1,93 @@
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { createRequire } from "node:module";
+import { describe, it } from "node:test";
+
+const require = createRequire(import.meta.url);
+const files = require("../electron/backend/static-files.cjs") as {
+	APP_ORIGIN: string;
+	safeStaticPath: (pathname: string, outDir: string) => string | undefined;
+	rewriteStaticPath: (pathname: string) => string;
+	mimeType: (file: string) => string;
+	cacheControl: (file: string) => string;
+};
+const protocol = require("../electron/backend/app-protocol.cjs") as {
+	APP_ORIGIN: string;
+	configureStaticDir: (directory: string) => void;
+	serveFile: (request: Request, url: URL) => Response;
+};
+
+describe("app:// static file serving", () => {
+	it("serves real files with correct MIME types and a cache header for hashed assets", async () => {
+		const out = fs.mkdtempSync(path.join(os.tmpdir(), "lh-protocol-"));
+		try {
+			fs.mkdirSync(path.join(out, "_next", "static", "chunks"), { recursive: true });
+			fs.writeFileSync(path.join(out, "index.html"), "<html>home</html>");
+			fs.writeFileSync(path.join(out, "_next", "static", "chunks", "main-abc12345.js"), "console.log(1)");
+			fs.writeFileSync(path.join(out, "app.css"), "body{}");
+			protocol.configureStaticDir(out);
+			for (const [route, type] of [["/", "text/html"], ["/_next/static/chunks/main-abc12345.js", "text/javascript"], ["/app.css", "text/css"]] as const) {
+				const response = protocol.serveFile(new Request(`app://lh${route}`), new URL(`app://lh${route}`));
+				assert.equal(response.status, 200, route);
+				assert.ok(response.headers.get("content-type")!.startsWith(type), route);
+				assert.ok(await response.text(), route);
+			}
+			const hashed = protocol.serveFile(new Request("app://lh/_next/static/chunks/main-abc12345.js"), new URL("app://lh/_next/static/chunks/main-abc12345.js"));
+			assert.match(hashed.headers.get("cache-control")!, /immutable/);
+			const html = protocol.serveFile(new Request("app://lh/"), new URL("app://lh/"));
+			assert.equal(html.headers.get("cache-control"), "no-cache");
+			assert.equal(html.headers.get("x-content-type-Options"), "nosniff");
+		} finally {
+			fs.rmSync(out, { recursive: true, force: true });
+		}
+	});
+
+	it("blocks literal, encoded and doubled path traversal", () => {
+		const out = path.resolve("out");
+		for (const pathname of [
+			"/../secret.txt",
+			"/%2e%2e/secret.txt",
+			"/a/%2e%2e/%2e%2e/secret.txt",
+			"/%252e%252e/secret.txt",
+			"/a\\..\\secret.txt",
+			"/a/%5csecret.txt",
+			"/%00/secret.txt",
+		]) {
+			assert.equal(files.safeStaticPath(pathname, out), undefined, pathname);
+		}
+		assert.equal(files.safeStaticPath("/_next/static/app.js", out), path.join(out, "_next", "static", "app.js"));
+	});
+
+	it("rewrites unknown dynamic paths to the exported placeholder HTML", () => {
+		assert.equal(files.rewriteStaticPath("/subjects/abc123"), "/subjects/_/index.html");
+		assert.equal(files.rewriteStaticPath("/chat/abc123"), "/chat/_/index.html");
+		assert.equal(files.rewriteStaticPath("/subjects/s1/read/m2"), "/subjects/_/read/_/index.html");
+		assert.equal(files.rewriteStaticPath("/subjects/s1/t2"), "/subjects/_/_/index.html");
+		assert.equal(files.rewriteStaticPath("/plugins/p1/view1"), "/plugins/_/_/index.html");
+		assert.equal(files.rewriteStaticPath("/settings"), "/settings/index.html");
+	});
+
+	it("falls back to the matching placeholder page for an unknown route", async () => {
+		const out = fs.mkdtempSync(path.join(os.tmpdir(), "lh-protocol-rewrite-"));
+		try {
+			fs.mkdirSync(path.join(out, "subjects", "_"), { recursive: true });
+			fs.writeFileSync(path.join(out, "subjects", "_", "index.html"), "<html>subject</html>");
+			protocol.configureStaticDir(out);
+			const url = new URL("app://lh/subjects/some-id");
+			const response = protocol.serveFile(new Request(url), url);
+			assert.equal(response.status, 200);
+			assert.equal(await response.text(), "<html>subject</html>");
+			const missing = protocol.serveFile(new Request("app://lh/nope"), new URL("app://lh/nope"));
+			assert.equal(missing.status, 404);
+		} finally {
+			fs.rmSync(out, { recursive: true, force: true });
+		}
+	});
+
+	it("uses the exact app origin constant", () => {
+		assert.equal(files.APP_ORIGIN, "app://lh");
+		assert.equal(protocol.APP_ORIGIN, "app://lh");
+	});
+});

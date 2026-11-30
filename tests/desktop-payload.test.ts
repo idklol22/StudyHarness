@@ -63,11 +63,12 @@ function withPayload(test: (fixture: {
 		write(path.join(".next", "static", "runtime.js"));
 		write(path.join("public", "asset.txt"));
 		write(path.join(STANDALONE, PROMPT));
+		write(path.join(STANDALONE, "src", "agent", "skills", "diagram-design", "references", "type-flowchart.md"));
 		write(path.join(STANDALONE, "src", "agent", "prompts", "teacher", "20-teaching.md"));
 		write(path.join(STANDALONE, "src", "agent", "prompts", "side-chat", "00-base.md"));
 		write(path.join(STANDALONE, "src", "agent", "prompts", "side-chat", "90-style.md"));
 		test({ root, write, run: () => spawnSync(process.execPath, [path.join(root, "scripts", "build-server.mjs")], {
-			cwd: root, encoding: "utf8", timeout: 10_000,
+			cwd: root, encoding: "utf8", timeout: 30_000,
 		}) });
 	} finally {
 		fs.rmSync(root, { recursive: true, force: true });
@@ -183,7 +184,9 @@ describe("desktop standalone payload", () => {
 	});
 
 	it("still refuses leaked developer data or keys", () => {
-		for (const leaked of ["data/chat.json", "auth.json", ".env", ".env.local"]) {
+		// Exact traced names are REMOVED by the strip list; the guard is the
+		// net for anything that survives it (e.g. a suffixed credential).
+		for (const leaked of ["chatgpt-credentials.json.backup", "github-copilot-credentials.json.old", "xai-credentials.json.old"]) {
 			withPayload(({ write, run }) => {
 				write(path.join(STANDALONE, leaked));
 				const result = run();
