@@ -22,6 +22,19 @@ while it runs and restores them in a `finally` block, even on failure. The
 handlers themselves are bundled by lane CA; the renderer only calls their
 relative `/api/...` URLs.
 
+## Dynamic page variants (01-T182)
+
+Every dynamic route has two thin page files: `page.server.tsx` (dev and the
+normal standalone build) and `page.static.tsx` (the export). Next reads route
+segment config from the page file's AST and only accepts literals, so
+`dynamicParams` cannot be computed from the flag at runtime. `pageExtensions`
+in `next.config.ts` selects the variant: `server.tsx` is a page in dev/server
+builds, `static.tsx` in the export. The server variant has no segment config,
+so a subject, topic, material or chat created after compile still renders on
+demand. Only the static variant exports `dynamicParams = false` with the
+placeholder-only `generateStaticParams`, which is what the rewrite table below
+relies on. `tests/static-dynamic-params.test.ts` guards both sides.
+
 ## The rewrite rule CA must apply
 
 Every dynamic route is prerendered once with a single placeholder param `_`.

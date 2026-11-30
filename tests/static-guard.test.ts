@@ -33,7 +33,7 @@ describe("static export source guard", () => {
 
 	it("no app page or layout imports fs, node:* or src/server/*", () => {
 		process.env.LH_STATIC_EXPORT = "1";
-		const shells = sourceFiles(APP).filter((file) => /(?:^|[\\/])(?:page|layout)\.(?:ts|tsx)$/.test(file));
+		const shells = sourceFiles(APP).filter((file) => /(?:^|[\\/])(?:page|layout)(?:\.[a-z]+)?\.(?:ts|tsx)$/.test(file));
 		assert.ok(shells.length >= 10, "expected the app shells to be scanned");
 		const forbidden = /from\s*["'][^"']*(?:src\/server|node:)[^"']*["']|from\s*["']fs["']|require\s*\(\s*["'][^"']*(?:src\/server|node:|fs)["']\s*\)/;
 		for (const file of shells) {
@@ -43,13 +43,13 @@ describe("static export source guard", () => {
 		}
 	});
 
-	it("every dynamic segment exports a single placeholder param", () => {
+	it("every dynamic segment's static variant exports a single placeholder param", () => {
 		const dynamicPages = [
-			["subjects/[subjectId]/page.tsx", "generateStaticParams"],
-			["subjects/[subjectId]/[topicId]/page.tsx", "generateStaticParams"],
-			["subjects/[subjectId]/read/[materialId]/page.tsx", "generateStaticParams"],
-			["chat/[id]/page.tsx", "generateStaticParams"],
-			["plugins/[pluginId]/[viewId]/page.tsx", "generateStaticParams"],
+			["subjects/[subjectId]/page.static.tsx", "generateStaticParams"],
+			["subjects/[subjectId]/[topicId]/page.static.tsx", "generateStaticParams"],
+			["subjects/[subjectId]/read/[materialId]/page.static.tsx", "generateStaticParams"],
+			["chat/[id]/page.static.tsx", "generateStaticParams"],
+			["plugins/[pluginId]/[viewId]/page.static.tsx", "generateStaticParams"],
 		] as const;
 		for (const [relative, marker] of dynamicPages) {
 			const source = fs.readFileSync(path.join(APP, relative), "utf8");
