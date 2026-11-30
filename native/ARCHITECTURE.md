@@ -59,7 +59,10 @@ files. `write_atomic` writes a sibling `.tmp-<pid>` file, `sync_all`s it, then
 renames it over the target (with a remove-and-rename fallback for Windows
 filesystems that refuse replace). The client refreshes `SNAPSHOT_PATHS` in the
 background and writes the result atomically; a failed endpoint keeps its
-cached value.
+cached value. Cache keys stay stable across backends; `lh_core::model::
+snapshot_route` maps them to real dispatcher routes for the refresh and the
+real-sidecar test: health → `/api/themes`, subjects → `/api/study/library`,
+workspace → `/api/graph` (settings and today use their own routes).
 
 ## Theme and motion
 
@@ -99,9 +102,25 @@ every page stays instantiated in the tree.
   pages disable their focus scopes so Tab cannot reach them.
 * `App` exposes `dark`, `glass`, `reduced-motion`, the four page captions and
   `snapshot-status` to Rust; `apply_snapshot` derives honest captions from
-  cached JSON (strings are used raw, never JSON-quoted). The status line is
-  bottom-anchored (`parent.height - 44px`), so it stays visible at 1440×900
-  and at the 640×600 minimum; `lh-app/tests/layout.rs` guards that geometry.
+  the real dispatcher shapes (Today's date and task count, the settings
+  envelope's source, library subjects, graph nodes, the theme catalog).
+  Settings resolve from `GET /api/settings` with the web's factory defaults,
+  the catalog's theme mode, and the OS reduced-motion preference. The status
+  line is bottom-anchored (`parent.height - 44px`), so it stays visible at
+  1440×900 and at the 640×600 minimum; `lh-app/tests/layout.rs` guards that
+  geometry. A locked data dir is shown in those same window properties (the
+  App is constructed before the lock is acquired), never only on stderr.
+
+## Sidecar transport (T171)
+
+`electron/backend/stdio-host.ts` is a thin JSON-lines adapter around CA's
+`dispatch`: one compact request line → one web `Request` at `http://lh.local`
+→ one response line, or `{id, chunk}` base64 lines and a final `{id, end:true}`
+for `text/event-stream` bodies. Chunks are written as they arrive; requests
+are multiplexed concurrently by id and stdout writes are serialized one frame
+per line. Logs go to stderr only, and malformed lines return a `400` error
+frame instead of killing child or connection. The Rust supervisor sees the
+same protocol as the mock, so no client wire changes were needed.
 
 ## How later phases plug in
 
@@ -118,8 +137,20 @@ every page stays instantiated in the tree.
   (`layout.ts`, `grid.ts`, `fill.ts`, `shortcuts.ts`, `dnd.ts`, `geometry.ts`)
   into `lh-core`, with its pure tests ported too; the Workspace `PageFrame` is
   the mount point. Snapshot path `/api/workspace` already reserves its state.
-* **Real sidecar (CA)** — replace `LH_SIDECAR` with the dispatcher binary; the
-  wire format is unchanged (`PROTOCOL.md`), so `lh-client` needs no edits.
+* **Real sidecar (T171)** — done. `scripts/build-sidecar.mjs` bundles
+  `electron/backend/stdio-host.ts` together with CA's `dispatch.ts` (all 74
+  handlers) into one ESM file, then wraps it with Node's SEA
+  (`node --experimental-sea-config` + postject) as
+  `native/dist/lh-sidecar.exe`; runtime assets are copied beside it. The
+  wire format is unchanged (`PROTOCOL.md`). `lh-client::launch` resolves the
+  executable (`LH_SIDECAR`, else `lh-sidecar` beside the app, else the mock),
+  passes the shared `LH_DATA_DIR`/`LH_AUTH_FILE` seam and a fresh per-launch
+  desktop capability token through the child's **environment only**; the
+  host turns that token into the trusted-client header on each Request. Both
+  apps take the same `<data-dir>/.lh-data.lock` before writing (Electron in
+  `backend/host.cjs`, native in `DataDirLock`), with a clear fatal message
+  when the other app owns it and one reclaim of a stale lock. No UI file
+  changed for this lane.
 
 ## Build / run / test
 

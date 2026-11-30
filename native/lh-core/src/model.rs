@@ -62,9 +62,36 @@ pub const SNAPSHOT_PATHS: &[&str] = &[
     "/api/workspace",
 ];
 
+/// The dispatcher route that fills each snapshot slot. The cache keys stay
+/// stable (the mock sidecar speaks them); CA's real backend has no
+/// `/api/health`, `/api/subjects` or `/api/workspace` handler, so the refresh
+/// loop and the real-sidecar test translate through this one table.
+pub fn snapshot_route(path: &str) -> Option<&'static str> {
+    match path {
+        "/api/health" => Some("/api/themes"),
+        "/api/settings" => Some("/api/settings"),
+        "/api/today" => Some("/api/today"),
+        "/api/subjects" => Some("/api/study/library"),
+        "/api/workspace" => Some("/api/graph"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The generated dispatcher table is the authority on which routes exist.
+    const ROUTES: &str = include_str!("../../../electron/backend/routes.gen.ts");
+
+    #[test]
+    fn snapshot_routes_are_real_dispatcher_routes() {
+        for path in SNAPSHOT_PATHS {
+            let route = snapshot_route(path).expect("every snapshot path is mapped");
+            assert!(ROUTES.contains(&format!("pattern: \"{route}\"")), "no dispatcher route for {path} → {route}");
+        }
+        assert_eq!(snapshot_route("/api/unknown"), None);
+    }
 
     #[test]
     fn page_indices_round_trip() {
