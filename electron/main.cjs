@@ -1,27 +1,28 @@
 /**
- * LearnHarness — the Electron shell (wrapper milestone, 2026-09-17).
+ * LearnHarness — the Electron shell (T168, serverless desktop).
  *
  * What this process is and is not:
- *   IS:  a thin launcher + security guard around the app's real server —
- *        `next build`'s standalone server.js (Next 16), spawned as a child
- *        on 127.0.0.1 with the BYOK auth file and the LH_DATA_DIR seam.
- *   NOT: a host for any app logic. Everything — teacher turns, extraction,
- *        the graph — runs in the Next server, unchanged.
+ *   IS:  a thin launcher + security guard around the `app://lh/` protocol,
+ *        CB's prerendered renderer (out/) and the in-process backend — a
+ *        bundled Request→Response dispatcher running in an Electron
+ *        utility process. No standalone server, no port, no readiness poll.
+ *   NOT: a host for any app logic. Teacher turns, extraction, the graph and
+ *        every /api route run in the backend bundle, unchanged.
  *
- * Pattern (fact-checked 2026-09-17 against current Electron 44 / Next 16
- * docs — see .memory release-strategy + electron-wrapper notes):
- *   - spawn via process.execPath + ELECTRON_RUN_AS_NODE=1 (Electron's
- *     bundled Node 24; the runAsNode fuse must stay enabled);
- *   - the server dir ships UNPACKED via extraResources (asar archives are
- *     read-only and native .node/dylib can't dlopen from one);
+ * Pattern:
+ *   - `app` is a privileged, secure, standard scheme registered BEFORE ready;
+ *     `protocol.handle("app", …)` forwards /api/* over a MessagePort and
+ *     serves every other path as a file from the static export;
+ *   - both payloads ship UNPACKED via extraResources (native .node/dylib
+ *     can't dlopen from an asar, and the utility process needs a real cwd);
  *   - all mutable state under userData (never inside the .app bundle —
  *     translocated apps are read-only);
- *   - keys ride the child's ENV, never argv; auth.json (BYOK) is a flat
- *     {VAR: value} JSON map, plaintext, mode 0600 — server-managed since
- *     the auth-keys wave (2026-09-19): the child reads/writes it DIRECTLY
- *     (LH_AUTH_FILE below) and reflects values into its own env. The old
- *     spawn-time env injection retired with that wave — a copy made here
- *     would shadow every settings-page key change until restart.
+ *   - the per-launch capability secret is injected ONLY by main's
+ *     onBeforeSendHeaders hook (desktop-api.cjs) for the owned main frame's
+ *     API requests; Chromium's `Origin: null` for the opaque app:// origin
+ *     is compared by scheme+host, never by URL.origin (see app-origin.cjs);
+ *   - BYOK auth.json (flat {VAR: value}, 0600) is read/written by the
+ *     backend via LH_AUTH_FILE, so settings-page key changes need no restart.
  */
 
 const { app, BrowserWindow, Menu, ipcMain, nativeTheme, session, shell, dialog, desktopCapturer, screen, powerMonitor } = require("electron");
@@ -33,11 +34,19 @@ const { attachSubscriptionChild, subscriptionControl } = require("./subscription
 const { desktopAPIHeaders, HEADER } = require("./desktop-api.cjs");
 const { openWebSubscriptionBrowser } = require("./web-subscription-browser.cjs");
 const { randomBytes } = require("node:crypto");
-const { spawn } = require("node:child_process");
+const { URL: URLParser } = require("node:url");
 const fs = require("node:fs");
-const http = require("node:http");
 const net = require("node:net");
+// Retained from the startup-polish lane: the bounded readiness probe is still
+// a self-contained utility (the packaged shell no longer spawns a server).
+const http = require("node:http");
+// One scheme+host origin matcher for every trust boundary in the shell.
+const { APP_ORIGIN, isSameOrigin, isAppOrigin } = require("./app-origin.cjs");
 const path = require("node:path");
+// T168: the packaged app has no server process. The in-process backend lives
+// in new files; main only registers the scheme (before ready) and installs it.
+const { registerAppScheme, installAppProtocol, stop: stopBackend } = require("./backend/app-protocol.cjs");
+registerAppScheme();
 
 /** Startup timeline (scripts/perf-desktop-startup.mjs). Marks are deduped so a
  *  reload/reopen cannot rewrite an earlier milestone. Nothing is logged unless
@@ -84,14 +93,14 @@ function applyChrome(win) {
 	if (process.platform !== "darwin") win.setTitleBarOverlay(colors);
 }
 
-/** The packaged standalone server (extraResources → Resources/server).
- *  In dev LH_DEV_URL short-circuits everything: no spawn, no packaging —
+/** The in-process backend and CB's static export (both extraResources).
+ *  In dev LH_DEV_URL short-circuits everything: no bundle, no packaging —
  *  the window points at the running `next dev` server (full HMR). */
-function serverEntry() {
-	// extraResources ships the whole .next payload under server/standalone/
-	// (copied from .next with an explicit filter — see electron-builder.yml).
-	return path.join(process.resourcesPath, "server", "standalone", "server.js");
-}
+const backendDir = () => path.join(process.resourcesPath, "backend");
+const staticDir = () => path.join(process.resourcesPath, "out");
+/** The application origin as a matcher input: `app://lh` packaged, or the
+ *  dev server's origin. See app-origin.cjs — `URL.origin` is "null" for app://. */
+let appUrlOrigin = null;
 
 // ─── Single instance: two instances would fight over the data dir ─────────
 // ─── Browser-service helper (Wave E stage 3, owner 2026-10-10) ────────
@@ -163,6 +172,8 @@ if (process.argv.includes("--browser-service")) {
 }
 
 let serverProcess = null;
+let backendHandle = null;
+const backendAvailable = () => !!backendHandle;
 let chatgpt = null;
 let chatgptChild = null;
 let subscriptions = null;
@@ -349,96 +360,6 @@ function publishPowerState(state) {
 	if (changed) log(`power state: ${state}`);
 }
 
-/** Next's standalone server prints its listening line once it accepts
- *  connections. That line is the fast readiness signal; the bounded HTTP poll
- *  stays the fallback for builds that print a different banner. */
-const LISTENING_LINE = /(?:listening(?:\s+on)?|ready\s*-\s*started\s+server|Local:\s*http)/i;
-
-/** The hubs are created AFTER first paint. These delegates let the child's
- *  inherited IPC attach at spawn without capturing a null hub — an early
- *  request fails closed instead of leaking or blocking the boot. */
-const chatgptHub = {
-	status: () => (chatgpt ? chatgpt.status() : Promise.resolve({ status: "unavailable" })),
-	stamp: () => (chatgpt ? chatgpt.stamp() : {}),
-	models: () => (chatgpt ? chatgpt.models() : Promise.resolve([])),
-	lease: (...args) => (chatgpt ? chatgpt.lease(...args) : Promise.reject(new Error("ChatGPT hub not ready"))),
-};
-const subscriptionHub = {
-	snapshot: () => (subscriptions ? subscriptions.snapshot() : Promise.reject(new Error("Subscription hub not ready"))),
-	lease: (...args) => (subscriptions ? subscriptions.lease(...args) : Promise.reject(new Error("Subscription hub not ready"))),
-};
-
-function startServer(port) {
-	return new Promise((resolve) => {
-		// V8 code cache lives in userData (never in the read-only bundle). Node
-		// 22+ (Electron 44 bundles a newer Node) reuses it to skip recompiling
-		// the whole server module graph on every launch.
-		const cacheDir = path.join(app.getPath("userData"), "v8-code-cache");
-		// Never on the synchronous boot path: Node creates the cache dir itself
-		// when needed, and this mkdir only guarantees it exists beforehand.
-		if (typeof fs.promises?.mkdir === "function") void fs.promises.mkdir(cacheDir, { recursive: true }).catch(() => {});
-		else fs.mkdirSync(cacheDir, { recursive: true });
-		let signalListening;
-		const listening = new Promise((r) => { signalListening = r; });
-		const child = spawn(
-			process.execPath,
-			// Only the macOS backend needs this: Next's native title setter
-			// otherwise checks this Node-mode process in as a foreground app.
-			process.platform === "darwin"
-				? ["--require", path.join(process.resourcesPath, "server-title-guard.cjs"), serverEntry()]
-				: [serverEntry()],
-			{
-				cwd: path.dirname(serverEntry()),
-				env: {
-					...process.env,
-					ELECTRON_RUN_AS_NODE: "1",
-					NODE_ENV: "production",
-					PORT: String(port),
-					HOSTNAME: "127.0.0.1", // the server defaults to 0.0.0.0 — never
-					LH_DATA_DIR: DATA_DIR(),
-					// The auth/keys store — the child reads AND writes this file itself
-					// (no env injection anymore: a spawn-time copy would shadow every
-					// settings-page key change until restart; env wins over file).
-					LH_AUTH_FILE: AUTH_FILE(),
-					LH_DESKTOP_SERVER: "1",
-					LH_DESKTOP_API_SECRET: desktopAPISecret,
-					NODE_COMPILE_CACHE: cacheDir,
-				},
-				stdio: ["ignore", "pipe", "pipe", "ipc"],
-			},
-		);
-		serverProcess = child;
-		perfMark("server-spawned");
-		chatgptChild = attachChatGPTChild(child, chatgptHub);
-		subscriptionChild = attachSubscriptionChild(child, subscriptionHub);
-		const fwd = (buf) => buf.toString().trimEnd().split("\n").forEach((l) => {
-			if (!l) return;
-			log(`server: ${l}`);
-			if (LISTENING_LINE.test(l)) { perfMark("listening-signal"); signalListening(true); }
-		});
-		child.stdout.on("data", fwd);
-		child.stderr.on("data", fwd);
-		// Without an 'error' listener Node throws an uncaught exception when a
-		// spawn fails (missing/corrupt standalone bundle). Clear the slot so
-		// the readiness poll fails fast instead of spinning for 30 seconds.
-		child.on("error", (err) => {
-			log(`server process error: ${err?.message ?? err}`);
-			serverProcess = null;
-		});
-		child.on("exit", (code, signal) => {
-			log(`server exited (code=${code} signal=${signal})`);
-			serverProcess = null;
-			chatgptChild?.dispose();
-			chatgptChild = null;
-			subscriptionChild?.dispose();
-			subscriptionChild = null;
-			chatgpt?.close();
-			subscriptions?.close();
-		});
-		resolve({ child, listening });
-	});
-}
-
 /** No "ready" event exists — poll until the server answers (docs-confirmed).
  *  A dead child or an application quit ends the poll immediately; a bare
  *  timeout after 30s of futile retries is neither actionable nor quiet.
@@ -494,48 +415,8 @@ function waitUntilUp(url, { tries = 150, signal, serverAlive, timeoutMs = 30000,
 	});
 }
 
-/** Request each route once after the server answers. The API probe carries the
- *  same capability header the renderer gets — without it the desktop gate
- *  would answer 403. Bounded and best effort: a slow route never holds the
- *  window back. */
-function warmRoutes(baseUrl) {
-	const warmOne = (target) => new Promise((resolve) => {
-		let done = false;
-		let request;
-		const finish = () => {
-			if (done) return;
-			done = true;
-			clearTimeout(timer);
-			request?.destroy?.();
-			resolve();
-		};
-		const timer = setTimeout(finish, 1500);
-		if (typeof timer.unref === "function") timer.unref();
-		const reply = (res) => {
-			res?.resume?.();
-			if (typeof res?.on === "function") { res.on("end", finish); res.on("error", finish); }
-			else finish();
-		};
-		const api = new URL(target).pathname.startsWith("/api/");
-		const options = api && desktopAPISecret ? { headers: { [HEADER]: desktopAPISecret } } : undefined;
-		try { request = options ? http.get(target, options, reply) : http.get(target, reply); }
-		catch { finish(); return; }
-		request.on?.("error", finish);
-	});
-	// The spec's two required warms plus the other main routes the owner rule
-	// wants ready: every one is fetched once in parallel, never serially.
-	const routes = [
-		baseUrl,
-		`${baseUrl}/api/today`,
-		`${baseUrl}/workspace`,
-		`${baseUrl}/subjects`,
-		`${baseUrl}/chat/new`,
-		`${baseUrl}/settings`,
-	];
-	return Promise.allSettled(routes.map(warmOne));
-}
-
 function killServer() {
+	try { stopBackend(); } catch { /* no backend in dev mode */ }
 	chatgpt?.close();
 	subscriptions?.close();
 	if (!serverProcess) return;
@@ -610,9 +491,11 @@ function trustedDesktopSender(event, origin) {
 function attachAppGuards(win, url) {
 	if (win.__lhGuards) return;
 	win.__lhGuards = true;
-	const allowedOrigin = () => new URL(url).origin;
+	// app:// is an opaque origin (URL.origin === "null"), so compare scheme +
+	// host through the shared matcher rather than literal URL.origin.
+	const allowedOrigin = () => appUrlOrigin ?? new URL(url).origin;
 	win.webContents.on("will-navigate", (event, target) => {
-		if (new URL(target).origin !== allowedOrigin()) {
+		if (!isSameOrigin(target, allowedOrigin())) {
 			event.preventDefault();
 			openExternalLink(target);
 		}
@@ -625,8 +508,8 @@ function attachAppGuards(win, url) {
 
 /** Point an already-created, still hidden window at the REAL app. Kept
  *  separate from createWindow so the native surface can be built in parallel
- *  with server boot and only navigated once the server listens — one window
- *  for the whole boot, no splash, no blank surface, no second load. */
+ *  with backend boot (or dev readiness) and navigated exactly once — one
+ *  window for the whole boot, no splash, no blank surface, no second load. */
 function loadAppWindow(win, url) {
 	if (!win || (typeof win.isDestroyed === "function" && win.isDestroyed())) return null;
 	trustedAppWindows.add(win);
@@ -708,7 +591,7 @@ function createWindow(url) {
 	perfMark("window-created");
 	applyBackgroundThrottling(win);
 	win.once("closed", () => trustedAppWindows.delete(win));
-	const allowedOrigin = () => new URL(url).origin;
+	const allowedOrigin = () => (appUrlOrigin ?? new URL(url).origin);
 	// Deny-by-default; the ONLY grants are media (mic/STT groundwork) and
 	// clipboard-sanitized-write — the copy affordances in the transcript
 	// (md-blocks copy corners) call navigator.clipboard.writeText(), which
@@ -718,14 +601,24 @@ function createWindow(url) {
 	// and we do not ship that.
 	// "local-fonts": the appearance section's reading-font picker (2026-09-26).
 	const allowedPermissions = new Set(["media", "clipboard-sanitized-write", "local-fonts"]);
-	const fromOwnOrigin = (origin, permission) =>
-		origin === allowedOrigin() && allowedPermissions.has(permission);
-	session.defaultSession.setPermissionRequestHandler((_wc, permission, callback, details) => {
+	/** Chromium reports an opaque `Origin: null` for app:// pages. Trust it
+	 *  ONLY for an owned window whose main frame is at the app origin — an
+	 *  unrelated page with a null origin must never inherit our grants. */
+	const fromOwnOrigin = (candidate, webContents, permission) => {
+		if (!allowedPermissions.has(permission)) return false;
+		if (isSameOrigin(candidate, allowedOrigin())) return true;
+		if (candidate !== "null") return false;
+		try {
+			const owner = webContents && BrowserWindow.fromWebContents(webContents);
+			return !!owner && trustedAppWindows.has(owner) && isAppOrigin(new URL(owner.webContents.mainFrame.url));
+		} catch { return false; }
+	};
+	session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
 		const requestOrigin = details.requestingUrl ? new URL(details.requestingUrl).origin : null;
-		callback(fromOwnOrigin(requestOrigin, permission));
+		callback(fromOwnOrigin(requestOrigin, webContents, permission));
 	});
-	session.defaultSession.setPermissionCheckHandler((_wc, permission, origin) => {
-		return fromOwnOrigin(origin, permission);
+	session.defaultSession.setPermissionCheckHandler((webContents, permission, origin) => {
+		return fromOwnOrigin(origin, webContents, permission);
 	});
 
 	// Zoom truth reaches the renderer for EVERY load (reload, nav): the
@@ -1035,19 +928,19 @@ async function main() {
 	// spawn, no packaging, full HMR. The rest of this shell still applies
 	// (guards, menu, single instance).
 	const devUrl = process.env.LH_DEV_URL;
-	const url = devUrl ?? `http://127.0.0.1:${await freePort()}`;
-	let serverBoot = null;
+	const url = devUrl ?? "app://lh/";
+	appUrlOrigin = devUrl ? new URLParser(devUrl).origin : APP_ORIGIN;
 	let bootWindow = null;
 	if (!devUrl) {
 		desktopAPISecret = randomBytes(32).toString("hex");
-		const ownedOrigin = new URL(url).origin;
+		const ownedOrigin = (appUrlOrigin ?? new URL(url).origin);
 		// All URLs, not only /api: remove the header again on external redirects.
 		session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ["<all_urls>"] }, (details, callback) => {
 			callback({ requestHeaders: desktopAPIHeaders(details, ownedOrigin, desktopAPISecret, [...trustedAppWindows]) });
 		});
 		// The credential stores read/decrypt files on disk — real work that
-		// must not sit on the boot path. The child attaches to the delegates
-		// above at spawn; the hubs are swapped in after first paint.
+		// must not sit on the boot path (startup-polish lane). The SDK now lives
+		// in the esbuild backend bundle, not the old standalone server tree.
 		afterFirstPaint(() => {
 			chatgpt = createChatGPT({
 				store: fileStore(path.join(app.getPath("userData"), "chatgpt-credentials.json")),
@@ -1059,7 +952,7 @@ async function main() {
 			});
 			subscriptions = createSubscriptions({
 				directory: app.getPath("userData"),
-				loadSDK: () => loadSubscriptionSDK(path.dirname(serverEntry())),
+				loadSDK: () => loadSubscriptionSDK(path.join(backendDir(), "dist")),
 				openExternal: (target) => shell.openExternal(target),
 				onChange: (snapshot) => {
 					subscriptionChild?.send(snapshot);
@@ -1068,40 +961,24 @@ async function main() {
 			});
 			Promise.resolve(subscriptions.ready).catch((error) => log(`subscription hub failed: ${error?.message ?? error}`));
 		});
-		log(`starting server: ${serverEntry()}`);
-		log(`data dir: ${DATA_DIR()}`);
-		// startServer's executor spawns synchronously. Create the hidden,
-		// themed native window IMMEDIATELY afterwards — in parallel with the
-		// server's boot — and defer only loadURL until the server listens.
-		serverBoot = startServer(new URL(url).port);
+		// No spawn, no port, no readiness poll: the scheme handler starts the
+		// utility-process backend and serves CB's static export; the window
+		// paints as soon as its HTML is ready (never a splash or loading state).
+		backendHandle = installAppProtocol({
+			staticDir: staticDir(),
+			backendDir: backendDir(),
+			dataDir: runtimeDataDir,
+			authFile: AUTH_FILE(),
+			desktopSecret: desktopAPISecret,
+			log,
+		})?.child ?? null;
+		log(`backend: ${backendDir()} · static: ${staticDir()}`);
+		log(`data dir: ${DATA_DIR()}${fs.existsSync(AUTH_FILE()) ? " · auth.json: present" : " · auth.json: ABSENT (no BYOK keys yet)"}`);
+		// Startup-polish lane: build the hidden, themed native surface alongside
+		// the backend boot and navigate exactly once — no splash, no blank frame.
 		try { bootWindow = createWindow(url); }
 		catch (error) { log(`window unavailable: ${error?.message ?? error}`); }
-		const listening = (await serverBoot).listening;
-		// Same cancellation contract as the dev path: a quit during startup
-		// must stop the poll (and its timers), not race a late window.
-		const startup = new AbortController();
-		const cancelStartup = () => startup.abort(new Error("Startup cancelled by application quit"));
-		app.once("before-quit", cancelStartup);
-		try {
-			await waitUntilUp(url, { signal: startup.signal, serverAlive: () => serverProcess !== null, listening });
-			if (startup.signal.aborted) return;
-			log(`server up: ${url}`);
-			// The native surface already exists; only now point it at the real
-			// app. ready-to-show (and the deferred-work barrier) fires on the
-			// app's own first frame — never on a splash or a blank surface.
-			loadAppWindow(bootWindow, url);
-			// Warm the first route and its Today data. Fire-and-forget: a slow
-			// route never delays the paint.
-			void warmRoutes(url);
-		} catch (error) {
-			if (!startup.signal.aborted) {
-				log(`server startup failed: ${error?.message ?? error}`);
-				app.exit(1);
-			}
-			return;
-		} finally {
-			app.removeListener("before-quit", cancelStartup);
-		}
+		loadAppWindow(bootWindow, url);
 	} else {
 		// Same hidden, themed surface in dev — created in parallel with the
 		// dev-server readiness probe, loaded only once that probe succeeds.
@@ -1133,20 +1010,20 @@ async function main() {
 	// This is the real first-interactive-route mark (did-finish-load is only
 	// "document loaded", not "app usable").
 	ipcMain.on("lh:interactive", (event) => {
-		if (trustedDesktopSender(event, new URL(url).origin)) markInteractive();
+		if (trustedDesktopSender(event, (appUrlOrigin ?? new URL(url).origin))) markInteractive();
 	});
 
 	// Renderer controls contain no token/URL/code operation. The separate server
 	// child is the only recipient of credential leases over inherited IPC.
 	ipcMain.handle("lh:chatgpt:control", async (event, command) => {
-		if (!trustedDesktopSender(event, new URL(url).origin)) return { error: "Untrusted desktop request." };
-		if (!chatgpt || !serverProcess?.connected) return { available: false, pending: false, activeId: null, accounts: [], error: "ChatGPT sign-in requires the desktop app's private server connection. Browser-only and externally launched development servers keep API-key connections." };
+		if (!trustedDesktopSender(event, (appUrlOrigin ?? new URL(url).origin))) return { error: "Untrusted desktop request." };
+		if (!chatgpt || !backendAvailable()) return { available: false, pending: false, activeId: null, accounts: [], error: "ChatGPT sign-in requires the desktop app's private backend connection. Browser-only and externally launched development servers keep API-key connections." };
 		return chatGPTControl(command, chatgpt);
 	});
 
 	ipcMain.handle("lh:subscriptions:control", async (event, command) => {
-		if (!trustedDesktopSender(event, new URL(url).origin)) throw new Error("Untrusted desktop request.");
-		if (!subscriptions || !serverProcess?.connected) {
+		if (!trustedDesktopSender(event, (appUrlOrigin ?? new URL(url).origin))) throw new Error("Untrusted desktop request.");
+		if (!subscriptions || !backendAvailable()) {
 			if (command?.op === "status") return [];
 			throw new Error("Subscription sign-in requires the desktop app's private server connection.");
 		}
@@ -1156,19 +1033,19 @@ async function main() {
 	// The dev shell has no browser tabs. Only a one-use action on its own
 	// Next server may be resolved here; never accept an arbitrary external URL.
 	ipcMain.handle("lh:subscriptions:web-browser", async (event, action) => {
-		if (!devUrl || !trustedDesktopSender(event, new URL(url).origin)) throw new Error("Untrusted development request.");
-		await openWebSubscriptionBrowser(action, new URL(url).origin, { openExternal: (target) => shell.openExternal(target) });
+		if (!devUrl || !trustedDesktopSender(event, (appUrlOrigin ?? new URL(url).origin))) throw new Error("Untrusted development request.");
+		await openWebSubscriptionBrowser(action, (appUrlOrigin ?? new URL(url).origin), { openExternal: (target) => shell.openExternal(target) });
 	});
 
 	ipcMain.handle("lh:attachment:pick", (event, mode) => pickAttachmentPath(event, mode, {
-		BrowserWindow, dialog, trustedAppWindows, origin: new URL(url).origin,
+		BrowserWindow, dialog, trustedAppWindows, origin: (appUrlOrigin ?? new URL(url).origin),
 	}));
 
 	// Follow-up screenshot: primary display at native pixel size, returned as a
 	// PNG data URL. No filesystem path or arbitrary source crosses the bridge;
 	// the renderer crops the frame and keeps only the chosen region.
 	ipcMain.handle("lh:capture-screen", async (event) => {
-		if (!trustedDesktopSender(event, new URL(url).origin)) throw new Error("Untrusted desktop request.");
+		if (!trustedDesktopSender(event, (appUrlOrigin ?? new URL(url).origin))) throw new Error("Untrusted desktop request.");
 		const display = screen.getPrimaryDisplay();
 		const size = {
 			width: Math.max(1, Math.round(display.size.width * display.scaleFactor)),
@@ -1186,11 +1063,11 @@ async function main() {
 	// (Task Manager can change it behind our back), so there is no mirror in
 	// settings.json. Never touch it at boot — that is the user's OS choice.
 	ipcMain.handle("lh:login-item:get", (event) => {
-		if (!trustedDesktopSender(event, new URL(url).origin)) throw new Error("Untrusted desktop request.");
+		if (!trustedDesktopSender(event, (appUrlOrigin ?? new URL(url).origin))) throw new Error("Untrusted desktop request.");
 		return process.platform === "linux" ? false : app.getLoginItemSettings().openAtLogin;
 	});
 	ipcMain.handle("lh:login-item:set", (event, enabled) => {
-		if (!trustedDesktopSender(event, new URL(url).origin)) throw new Error("Untrusted desktop request.");
+		if (!trustedDesktopSender(event, (appUrlOrigin ?? new URL(url).origin))) throw new Error("Untrusted desktop request.");
 		if (typeof enabled !== "boolean") throw new Error("Invalid login-item setting.");
 		if (process.platform === "linux") return false;
 		app.setLoginItemSettings({ openAtLogin: enabled });
@@ -1205,18 +1082,18 @@ async function main() {
 	// Preload runs in every frame, including cross-origin iframes. Only the
 	// app window's own main frame may kill the server and quit-and-install.
 	ipcMain.on("lh:update-install", (event) => {
-		if (!trustedDesktopSender(event, new URL(url).origin)) {
+		if (!trustedDesktopSender(event, (appUrlOrigin ?? new URL(url).origin))) {
 			log("update install rejected: untrusted sender");
 			return;
 		}
 		installUpdateNow();
 	});
 	ipcMain.handle("lh:update:get", (event) => {
-		if (!trustedDesktopSender(event, new URL(url).origin)) throw new Error("Untrusted desktop request.");
+		if (!trustedDesktopSender(event, (appUrlOrigin ?? new URL(url).origin))) throw new Error("Untrusted desktop request.");
 		return updateState;
 	});
 	ipcMain.handle("lh:update:check", (event) => {
-		if (!trustedDesktopSender(event, new URL(url).origin)) throw new Error("Untrusted desktop request.");
+		if (!trustedDesktopSender(event, (appUrlOrigin ?? new URL(url).origin))) throw new Error("Untrusted desktop request.");
 		checkForUpdates({ manual: true });
 	});
 
@@ -1230,11 +1107,11 @@ async function main() {
 	ipcMain.handle("lh:zoom:get", (event) => BrowserWindow.fromWebContents(event.sender)?.webContents.getZoomFactor() ?? 1);
 	// Power snapshot for a renderer that subscribed after the last push.
 	ipcMain.handle("lh:power:get", (event) => {
-		if (!trustedDesktopSender(event, new URL(url).origin)) throw new Error("Untrusted desktop request.");
+		if (!trustedDesktopSender(event, (appUrlOrigin ?? new URL(url).origin))) throw new Error("Untrusted desktop request.");
 		return powerState;
 	});
 	ipcMain.on("lh:expand-window", (event) => {
-		if (!trustedDesktopSender(event, new URL(url).origin)) return;
+		if (!trustedDesktopSender(event, (appUrlOrigin ?? new URL(url).origin))) return;
 		const win = BrowserWindow.fromWebContents(event.sender);
 		if (!win) return;
 		const { x, y, width, height } = win.getBounds();
@@ -1244,7 +1121,7 @@ async function main() {
 	// The renderer reports every appearance write (and the record on load):
 	// the chrome follows without a restart.
 	ipcMain.on("lh:appearance", (event, next) => {
-		if (!trustedDesktopSender(event, new URL(url).origin)) return;
+		if (!trustedDesktopSender(event, (appUrlOrigin ?? new URL(url).origin))) return;
 		appearance = normalizeAppearance(next);
 		nativeTheme.themeSource = themeSourceFor(appearance.mode);
 		for (const win of BrowserWindow.getAllWindows()) applyChrome(win);

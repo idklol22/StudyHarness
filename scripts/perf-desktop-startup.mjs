@@ -1,228 +1,96 @@
 /**
- * perf-desktop-startup.mjs — timestamp the Electron shell's real boot path.
+ * perf-desktop-startup.mjs — cold-start measurement for the serverless path.
  *
- * Two modes:
- *   LH_PERF_APP=/path/to/Installed.exe node scripts/perf-desktop-startup.mjs
- *       Launches a packaged Electron app (or a repo checkout, see below) with
- *       LH_PERF=1 and parses the "[lh perf] <milestone> <ms>ms" lines the
- *       shell prints. Set LH_DEV_URL to measure the external-dev path too.
- *       LH_PERF_SIZE_PATH=<install dir> additionally reports its byte size.
+ * Offline and deterministic: imports the exact backend bundle the utility
+ * process loads (with a throwaway data dir), times the cold import and the
+ * first real API request, and reports the shipped payload sizes. `out/` is
+ * lane CB's static export and is measured when present.
  *
  *   node scripts/perf-desktop-startup.mjs
- *       Offline mode: drives the REAL electron/main.cjs in a VM with a stub
- *       Electron process, child server and HTTP endpoint. It measures the
- *       orchestration itself (boot order, readiness signal, paint, warm-up)
- *       without needing a built .next/standalone, a display or an installer —
- *       useful on a dev checkout and in CI.
- *
- * Both modes print the same milestone table. The shell exposes the raw marks
- * as `perfMarks` in its main process; nothing is logged unless LH_PERF is set.
+ *   LH_PERF_SIZE_PATH=<install-dir> node scripts/perf-desktop-startup.mjs
  */
-import { spawn } from "node:child_process";
-import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
-import { createRequire } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
-import { createContext, runInContext } from "node:vm";
+import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const MAIN = process.env.LH_PERF_MAIN ? path.resolve(process.env.LH_PERF_MAIN) : path.join(ROOT, "electron", "main.cjs");
-// Approximate the OLD orchestration in the offline harness: suppress the
-// child's stdout "listening" line so the shell falls back to its bounded 200ms
-// poll. This is NOT a pre-T165 packaged build — it only models the readiness
-// path; real packaged numbers need LH_PERF_APP against an installed app.
-const NO_SIGNAL = process.env.LH_PERF_NO_SIGNAL === "1";
-const ORDER = [
-	"process-start", "app-ready", "window-created", "server-spawned",
-	"server-listening", "first-paint", "did-finish-load", "first-interactive-route",
-];
-
-function table(marks, label) {
-	const byName = new Map(marks.map(m => [m.name, m.ms]));
-	console.log(`\nDesktop startup (${label})`);
-	console.log("milestone".padEnd(26) + "t (ms)".padStart(9) + "delta (ms)".padStart(13));
-	console.log("-".repeat(48));
-	let previous = 0;
-	for (const name of ORDER) {
-		const ms = byName.get(name);
-		console.log(name.padEnd(26) + String(ms ?? "-").padStart(9) + (ms === undefined ? "-".padStart(13) : String(ms - previous).padStart(13)));
-		if (ms !== undefined) previous = ms;
-	}
-	const missing = marks.filter(m => !ORDER.includes(m.name));
-	for (const mark of missing) console.log(mark.name.padEnd(26) + String(mark.ms).padStart(9));
-	console.log("-".repeat(48));
-	console.log(`total to interactive route: ${byName.get("first-interactive-route") ?? "n/a"} ms`);
-	return byName;
-}
+const ROOT = path.resolve(import.meta.dirname, "..");
+const BUNDLE = path.join(ROOT, "electron", "backend", "dist", "dispatch.mjs");
+const require = createRequire(import.meta.url);
+const { HEADER } = require(path.join(ROOT, "electron", "desktop-api.cjs"));
+const protocol = require(path.join(ROOT, "electron", "backend", "app-protocol.cjs"));
+const { bridge } = require(path.join(ROOT, "electron", "backend", "bridge.cjs"));
 
 function directorySize(directory) {
 	let bytes = 0;
-	for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-		const target = path.join(directory, entry.name);
-		bytes += entry.isDirectory() ? directorySize(target) : fs.statSync(target).size;
-	}
+	const walk = (current) => {
+		for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+			const target = path.join(current, entry.name);
+			if (entry.isDirectory()) walk(target);
+			else if (entry.isFile()) bytes += fs.statSync(target).size;
+		}
+	};
+	walk(directory);
 	return bytes;
 }
 
-/** Real Electron: launch the installed app (or `electron .` for a checkout)
- *  and read the same marks the shell prints to stdout. */
-async function runApp(appPath) {
-	const isDirectory = fs.existsSync(appPath) && fs.statSync(appPath).isDirectory();
-	const command = isDirectory ? path.join(ROOT, "node_modules", "electron", "dist", process.platform === "win32" ? "electron.exe" : "electron") : appPath;
-	const args = isDirectory ? [appPath] : [];
-	const child = spawn(command, args, {
-		cwd: isDirectory ? appPath : ROOT,
-		env: { ...process.env, LH_PERF: "1" },
-		stdio: ["ignore", "pipe", "pipe"],
-	});
-	let output = "";
-	child.stdout.on("data", chunk => { output += chunk; process.stdout.write(chunk); });
-	child.stderr.on("data", chunk => { output += chunk; process.stderr.write(chunk); });
-	const timeout = setTimeout(() => child.kill(), 30_000);
-	await new Promise(resolve => child.once("close", resolve));
-	clearTimeout(timeout);
-	const marks = [...output.matchAll(/\[lh perf\] (\S+) (\d+)ms/g)].map(([, name, ms]) => ({ name, ms: Number(ms) }));
-	table(marks, `${appPath}${process.env.LH_DEV_URL ? " · dev" : " · packaged"}`);
+const ms = (start) => Number(process.hrtime.bigint() - start) / 1e6;
+if (!fs.existsSync(BUNDLE)) {
+	console.error("[perf] backend bundle missing — run scripts/build-backend.mjs first.");
+	process.exit(1);
 }
 
-/** Offline harness: main.cjs, the same stub shape the desktop tests use, and
- *  a child that prints its "listening" line after a few milliseconds. */
-async function runStub() {
-	const mainSource = fs.readFileSync(MAIN, "utf8");
-	const mainRequire = createRequire(MAIN);
-	const lines = [];
-	const windows = [];
-	const app = Object.assign(new EventEmitter(), {
-		isPackaged: true,
-		name: "LearnHarness",
-		setName() {},
-		getPath: () => path.join(os.tmpdir(), "lh-perf-userdata"),
-		setPath() {},
-		requestSingleInstanceLock: () => true,
-		quit() {},
-		exit() {},
-		whenReady: async () => {},
-	});
-	const child = Object.assign(new EventEmitter(), {
-		stdout: new EventEmitter(), stderr: new EventEmitter(), connected: true,
-		send(_message, callback) { callback?.(); },
-		kill() { return true; },
-	});
-	class FakeWebContents extends EventEmitter {
-		constructor(win) { super(); this.win = win; this.mainFrame = { url: "http://127.0.0.1/" }; }
-		send() {}
-		getZoomFactor() { return 1; }
-		setZoomFactor() {}
-		setBackgroundThrottling() {}
-		setWindowOpenHandler() {}
-		isDestroyed() { return false; }
-		loadURL(url) {
-			this.win.urls.push(url);
-			this.mainFrame = { url };
-			queueMicrotask(() => { this.emit("did-finish-load"); this.win.emit("ready-to-show"); });
-			// The REAL app reports hydration through preload's IPC. A macrotask
-			// lets main() finish registering its IPC handlers first.
-			setTimeout(() => electron.ipcMain.emit("lh:interactive", { sender: this, senderFrame: this.mainFrame }), 0);
-		}
-	}
-	class FakeWindow extends EventEmitter {
-		constructor(options) {
-			super();
-			this.options = options;
-			this.urls = [];
-			this.webContents = new FakeWebContents(this);
-			windows.push(this);
-		}
-		setBackgroundColor() {}
-		setTitleBarOverlay() {}
-		show() {}
-		isDestroyed() { return false; }
-		loadURL(url) { return this.webContents.loadURL(url); }
-		static getAllWindows() { return windows; }
-		static fromWebContents(contents) { return windows.find(win => win.webContents === contents); }
-	}
-	const requestHandler = () => {};
-	const electron = {
-		app, BrowserWindow: FakeWindow,
-		powerMonitor: { isOnBatteryPower: () => false, on() {} },
-		nativeTheme: { themeSource: "system" },
-		Menu: { buildFromTemplate: value => value, setApplicationMenu() {} },
-		ipcMain: Object.assign(new EventEmitter(), { handle() {} }),
-		session: { defaultSession: {
-			webRequest: { onBeforeSendHeaders: requestHandler, onCompleted: requestHandler, onErrorOccurred: requestHandler },
-			setPermissionRequestHandler: requestHandler, setPermissionCheckHandler: requestHandler,
-		} },
-		dialog: {}, screen: { getPrimaryDisplay: () => ({ size: { width: 1440, height: 900 }, scaleFactor: 1, id: 1 }) }, desktopCapturer: {},
-	};
-	// The stub server only answers once it is "up": immediately after the
-	// child's listening line (new path), or after one 200ms poll retry when
-	// that signal is suppressed (baseline path). This makes the before/after
-	// numbers comparable instead of measuring an always-ready fake server.
-	let serverUp = false;
-	const http = mainRequire("node:http");
-	const httpStub = {
-		...http,
-		get(url, optionsOrCallback, callback) {
-			const reply = typeof optionsOrCallback === "function" ? optionsOrCallback : callback;
-			const request = Object.assign(new EventEmitter(), { destroy() {}, end() {} });
-			queueMicrotask(() => {
-				if (!serverUp) { request.emit("error", new Error("ECONNREFUSED")); return; }
-				const response = Object.assign(new EventEmitter(), { statusCode: 200, resume() {} });
-				reply?.(response);
-				queueMicrotask(() => response.emit("end"));
-			});
-			return request;
-		},
-	};
-	// No promises: log() takes its fixture fallback so the harness never does
-	// real disk I/O while measuring orchestration.
-	const fsStub = { ...fs, promises: undefined, mkdirSync() {}, appendFileSync() {}, writeFileSync() {}, existsSync: () => false, readFileSync: () => "{}" };
-	const stubs = {
-		electron,
-		"node:child_process": { spawn: () => {
-			if (NO_SIGNAL) setTimeout(() => { serverUp = true; }, 200);
-			else setTimeout(() => { serverUp = true; child.stdout.emit("data", Buffer.from("Listening on port 41234\n")); }, 2);
-			return child;
-		} },
-		"node:http": httpStub,
-		"node:fs": fsStub,
-		"./appearance-chrome.cjs": { ...mainRequire("./appearance-chrome.cjs"), readAppearance: () => ({ mode: "dark", background: "#050505" }) },
-		"./dev-server-readiness.cjs": { waitForDevServer: async () => {} },
-		"./chatgpt.cjs": { createChatGPT: () => ({ close() {}, pause() {}, resume() {} }), fileStore: () => ({}) },
-		"./subscriptions.cjs": { createSubscriptions: () => ({ ready: Promise.resolve(), pause() {}, resume() {}, close() {} }), loadSubscriptionSDK: () => ({}) },
-		// The real trusted-sender check must run for the interactive IPC.
-		"./chatgpt-ipc.cjs": { ...mainRequire("./chatgpt-ipc.cjs"), attachChatGPTChild: () => ({ send() {}, dispose() {} }) },
-		"./subscription-ipc.cjs": { attachSubscriptionChild: () => ({ send() {}, dispose() {} }) },
-	};
-	const context = createContext({
-		require: id => stubs[id] ?? mainRequire(id),
-		process: Object.assign(new EventEmitter(), {
-			platform: process.platform, argv: [], env: { ...process.env, LH_PERF: "1" }, on() {},
-			execPath: "/fixture/electron", resourcesPath: "/fixture/resources",
-		}),
-		console: { log: line => lines.push(String(line)), error() {} },
-		__dirname: path.dirname(MAIN), AbortController, URL, Buffer,
-		setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {}, queueMicrotask,
-	});
-	runInContext(mainSource, context, { filename: MAIN });
-	await runInContext("main()", context);
-	for (let i = 0; i < 100; i++) {
-		const marks = runInContext("perfMarks", context);
-		if (marks.some(mark => mark.name === "first-interactive-route")) break;
-		await delay(5);
-	}
-	const marks = runInContext("perfMarks", context);
-	table(marks, `offline VM · ${NO_SIGNAL ? "baseline poll" : "listening signal"} · ${process.env.LH_DEV_URL ? "dev" : "packaged"} layout`);
-	return marks;
+const home = fs.mkdtempSync(path.join(os.tmpdir(), "lh-perf-backend-"));
+process.env.LH_DATA_DIR = path.join(home, "data");
+process.env.LH_AUTH_FILE = path.join(home, "auth.json");
+process.env.LH_DESKTOP_SERVER = "1";
+process.env.LH_DESKTOP_API_SECRET = "c".repeat(64);
+fs.mkdirSync(process.env.LH_DATA_DIR, { recursive: true });
+fs.writeFileSync(process.env.LH_AUTH_FILE, "{}\n", "utf8");
+
+const start = process.hrtime.bigint();
+const { dispatch } = await import(pathToFileURL(BUNDLE).href);
+const importMs = ms(start);
+
+const requestStart = process.hrtime.bigint();
+const response = await dispatch(new Request("app://lh/api/settings", { headers: { [HEADER]: process.env.LH_DESKTOP_API_SECRET } }));
+await response.arrayBuffer();
+const firstRequestMs = ms(requestStart);
+
+// The renderer's first paint comes from CB's export through protocol.handle,
+// not from a server. Measure that path on the same machine as the bundle.
+const outDir = path.join(ROOT, "out");
+if (fs.existsSync(path.join(outDir, "index.html"))) {
+	protocol.configureStaticDir(outDir);
+	const url = new URL("app://lh/");
+	const paintStart = process.hrtime.bigint();
+	const shell = protocol.serveFile(new Request(url), url);
+	await shell.arrayBuffer();
+	console.log(`first shell HTML (app://lh/ → out/index.html): ${ms(paintStart).toFixed(1)} ms (status ${shell.status})`);
+} else {
+	console.log("first shell HTML: out/index.html missing — run npm run build:static first");
 }
 
-const appPath = process.env.LH_PERF_APP;
-if (appPath) await runApp(appPath);
-else await runStub();
-if (process.env.LH_PERF_SIZE_PATH) {
+// First API through the SAME MessagePort bridge the utility process uses,
+// rather than a bare dispatch() call: this is what the UI actually waits on.
+const bridgeStart = process.hrtime.bigint();
+let bridgedStatus = 0;
+await bridge(dispatch, {
+	id: 1, method: "GET", url: "app://lh/api/settings", headers: [[HEADER, process.env.LH_DESKTOP_API_SECRET]],
+}, { postMessage(message) { if (message.type === "meta") bridgedStatus = message.status; } });
+console.log(`first API via MessagePort bridge (/api/settings): ${ms(bridgeStart).toFixed(1)} ms (status ${bridgedStatus})`);
+
+console.log(`cold backend import: ${importMs.toFixed(1)} ms`);
+console.log(`first API response (/api/settings): ${firstRequestMs.toFixed(1)} ms (status ${response.status})`);
+const backendBytes = directorySize(path.dirname(BUNDLE));
+console.log(`backend payload: ${backendBytes} bytes (${(backendBytes / 1024 / 1024).toFixed(1)} MiB)`);
+if (fs.existsSync(path.join(ROOT, "out"))) {
+	const staticBytes = directorySize(path.join(ROOT, "out"));
+	console.log(`static export payload: ${staticBytes} bytes (${(staticBytes / 1024 / 1024).toFixed(1)} MiB)`);
+}
+if (process.env.LH_PERF_SIZE_PATH && fs.existsSync(process.env.LH_PERF_SIZE_PATH)) {
 	const bytes = directorySize(process.env.LH_PERF_SIZE_PATH);
 	console.log(`installed size [${process.env.LH_PERF_SIZE_PATH}]: ${bytes} bytes (${(bytes / 1024 / 1024).toFixed(1)} MiB)`);
 }
+fs.rmSync(home, { recursive: true, force: true });

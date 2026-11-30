@@ -45,6 +45,34 @@ test("desktop capability injects only trusted app mainframe exact-origin API req
 	assert.equal(desktopAPIHeaders(details, origin, null, [win])[HEADER], undefined, "externally launched desktop dev receives no packaged capability");
 });
 
+test("app:// is matched by scheme+host; its opaque Origin: null is trusted only for the owned main frame", () => {
+	const appOrigin = "app://lh";
+	const mainFrame = { url: "app://lh/chat/new" };
+	const contents = { id: 9, mainFrame, isDestroyed: () => false };
+	const win = { webContents: contents, isDestroyed: () => false };
+	const details = {
+		url: "app://lh/api/settings", webContentsId: contents.id, webContents: contents,
+		frame: mainFrame, initiatorOrigin: "null", requestHeaders: { Accept: "application/json" },
+	};
+	// Real app:// URLs: URL.origin is "null", so a literal comparison fails.
+	assert.equal(new URL(details.url).origin, "null");
+	assert.equal(desktopAPIHeaders(details, appOrigin, secret, [win])[HEADER], secret);
+	for (const mutation of [
+		{ url: "app://evil/api/settings" },
+		{ url: "https://thirdparty.invalid/api/settings" },
+		{ url: "app://lh/chat/new" },
+		{ frame: { url: "app://lh/settings" } },
+		{ frame: { url: "about:blank" } },
+		{ initiatorOrigin: "app://evil" },
+		{ initiatorOrigin: "http://localhost:3000" },
+	]) {
+		const result = desktopAPIHeaders({ ...details, ...mutation, requestHeaders: { "X-LearnHarness-Desktop": secret } }, appOrigin, secret, [win]);
+		assert(!Object.keys(result).some((key) => key.toLowerCase() === HEADER), JSON.stringify(mutation));
+	}
+	mainFrame.url = "https://thirdparty.invalid/navigated";
+	assert.equal(desktopAPIHeaders(details, appOrigin, secret, [win])[HEADER], undefined, "navigation revokes app trust");
+});
+
 test("all methods fail closed for desktop missing/wrong secret; API-only matcher covers SSE/settings/spending", () => {
 	assert(desktopAPIAuthorized(new Headers(), {}), "browser-only API-key mode unchanged");
 	assert(!desktopAPIAuthorized(new Headers({ [HEADER]: secret }), { LH_DESKTOP_SERVER: "1" }), "missing server secret must not disable authorization");
@@ -90,5 +118,13 @@ test("renderer controls have no lease or general token bridge, and require the t
 	assert(!trustedSender({ sender: contents, senderFrame: { url: mainFrame.url } }, origin, BrowserWindow));
 	mainFrame.url = "https://thirdparty.invalid/";
 	assert(!trustedSender({ sender: contents, senderFrame: mainFrame }, origin, BrowserWindow));
+	// Packaged app:// has URL.origin === "null": the scheme+host matcher
+	// must still accept the owned main frame (and reject an impersonator).
+	const appFrame = { url: "app://lh/chat/new" };
+	const appContents = { mainFrame: appFrame };
+	const AppWindow = { fromWebContents: (value: unknown) => value === appContents ? { webContents: appContents } : null };
+	assert(trustedSender({ sender: appContents, senderFrame: appFrame }, "app://lh", AppWindow));
+	assert(!trustedSender({ sender: appContents, senderFrame: { url: "app://lh/chat/new" } }, "app://lh", AppWindow));
+	assert(!trustedSender({ sender: appContents, senderFrame: appFrame }, "app://evil", AppWindow));
 	assert.equal(browserServiceSpawnEnv({ LH_DESKTOP_API_SECRET: secret, LH_DESKTOP_SERVER: "1" }).LH_DESKTOP_API_SECRET, undefined);
 });

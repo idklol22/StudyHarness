@@ -289,15 +289,16 @@ describe("desktop packaging policy", () => {
 		await validateConfiguration(config, { isEnabled: false });
 	});
 
-	it("trims Chromium locales to en-US on every target and re-asserts the curated payload", () => {
+	it("trims Chromium locales to en-US on every target and ships the serverless payload", () => {
 		assert.deepEqual(config.electronLanguages, ["en-US"]);
 		assert.equal(config.mac.electronLanguages, undefined, "the top-level trim covers mac too");
-		const server = config.extraResources.find((entry: { from?: string }) => entry.from === ".next");
-		assert.ok(server, "the curated standalone is the only server payload");
-		assert.deepEqual(server.filter[0], "standalone/**/*");
-		for (const blocked of ["data", "auth.json", ".env", "*-credentials.json", "node_modules/electron", "plugins", "dist"]) {
-			assert.ok(server.filter.some((pattern: string) => pattern.includes(blocked)), `payload filter must re-assert ${blocked}`);
-		}
+		const backend = config.extraResources.find((entry: { from?: string }) => entry.from === "electron/backend");
+		assert.ok(backend, "the esbuild backend ships outside the asar");
+		assert.deepEqual(backend.filter.slice(0, 3), ["dist/**/*", "host.cjs", "bridge.cjs"]);
+		const out = config.extraResources.find((entry: { from?: string }) => entry.from === "out");
+		assert.ok(out, "CB's static renderer export ships outside the asar");
+		assert.deepEqual(out.filter, ["**/*"]);
+		assert.ok(!config.extraResources.some((entry: { from?: string }) => entry.from === ".next"), "no standalone server payload");
 	});
 
 	it("ships Mac arm64, Windows NSIS x64, and both Linux x64 channels", () => {
@@ -420,7 +421,10 @@ describe("desktop release workflow", () => {
 			assert.ok(native);
 			assert.ok(native.run?.startsWith("npx electron --import tsx --test "));
 			assert.equal(native.env?.ELECTRON_RUN_AS_NODE, "1");
-			assert.ok(steps.some(step => step.run === "node scripts/smoke-server.mjs --electron"));
+			assert.ok(steps.some(step => step.run === "npm run build:static"), "each workflow builds the renderer export");
+			assert.ok(steps.some(step => step.run === "npm run backend:build"), "each workflow builds and smokes the bundle");
+			assert.ok(steps.some(step => step.run === "node scripts/gate-desktop-payload.mjs"), "packaging is gated on both payloads");
+			assert.ok(!steps.some(step => step.run?.includes("build-server.mjs") || step.run?.includes("--electron")));
 		}
 	});
 

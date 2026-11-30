@@ -185,7 +185,7 @@ describe("desktop standalone payload", () => {
 		});
 	});
 
-	it("still refuses credential variants that the strip list does not cover", () => {
+	it("still refuses leaked developer data or keys outside the strip list", () => {
 		// Exact traced names are REMOVED by the strip list (asserted below).
 		// The guard is the net for anything that survives it — e.g. a
 		// suffixed credential file, which the exact-name list cannot match.

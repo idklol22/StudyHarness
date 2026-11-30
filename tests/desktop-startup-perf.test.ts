@@ -1,8 +1,8 @@
 /** T165 startup orchestration. The REAL electron/main.cjs runs in a VM with
  *  stubbed Electron/HTTP/child processes — node:test only, no jsdom, no
- *  display, no Next build. Covers the fast "listening" readiness signal, the
- *  bounded poll fallback, the first-paint barrier for deferred work, and the
- *  hidden/background-coloured window with a single reusable server. */
+ *  display, no Next build. Covers the retained bounded readiness utility, the
+ *  first-paint barrier for deferred work, and the hidden/background-coloured
+ *  window on the serverless (T168) boot path. */
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
@@ -206,25 +206,17 @@ describe("T165 deferred work and window reveal", () => {
 		assert.ok(f.marks().some(m => m.name === "first-paint"));
 	});
 
-	it("creates one hidden themed window in parallel with boot and loads only the real app URL", async () => {
-		// Hold the readiness signal AND the first probe so the window is
-		// observable before the server can possibly be up.
-		const f = boot({ emitListening: false, reply: (n) => n > 1 });
-		const started = f.start();
-		// The window is constructed while the server is still booting — before
-		// the "listening" signal and the readiness probe have resolved.
-		await delay(0);
-		assert.equal(f.windows.length, 1, "the native surface is built in parallel with the child");
-		assert.equal(f.windows[0]!.urls.length, 0, "no splash and no navigation before listening");
-		await started;
+	it("creates one hidden themed window and loads the app:// URL exactly once", async () => {
+		const f = boot();
+		await f.start();
 		const win = f.windows[0]!;
+		assert.equal(f.windows.length, 1, "the native surface is built once");
 		assert.equal(win.options.show, false, "the native surface is revealed only after its own paint");
 		assert.ok(win.options.backgroundColor, "the themed background is set before first paint");
 		assert.equal(win.options.webPreferences.contextIsolation, true);
 		assert.equal(win.options.webPreferences.sandbox, true);
 		assert.equal(win.options.webPreferences.nodeIntegration, false);
-		assert.deepEqual(win.urls, win.urls.filter(url => url.startsWith("http://127.0.0.1:")));
-		assert.equal(win.urls.length, 1, "exactly one app load — no splash, no swap");
+		assert.deepEqual(win.urls, ["app://lh/"], "one app load — no splash, no swap, no readiness poll");
 		assert.equal(f.windows.length, 1, "no second window surface");
 	});
 
@@ -267,27 +259,21 @@ describe("T165 deferred work and window reveal", () => {
 		assert.deepEqual(f.streamRegistrations, { before: 1, completed: 1, failed: 1 }, "reopen adds no global listeners");
 	});
 
-	it("uses a userData V8 code cache and keeps a single server across reopen", async () => {
+	it("starts no server process and keeps one backend across reopen", async () => {
 		const f = boot();
 		await f.start();
-		assert.equal(f.spawned.length, 1);
-		assert.match(String(f.spawned[0]!.env.NODE_COMPILE_CACHE), /[\\/]v8-code-cache$/);
-		assert.equal(f.spawned[0]!.env.ELECTRON_RUN_AS_NODE, "1");
-		// macOS reopen (activate with zero windows) reuses the same child.
+		assert.equal(f.spawned.length, 0, "the serverless shell spawns no standalone server");
+		// macOS reopen (activate with zero windows) only recreates the window.
 		f.windows.length = 0;
 		f.app.emit("activate");
 		assert.ok(f.windows.length >= 1, "activate reopens a window");
-		assert.equal(f.spawned.length, 1, "reopen never spawns a second server");
+		assert.equal(f.spawned.length, 0, "reopen never spawns a server");
 	});
 
-	it("warms the first route and the Today API with the desktop capability header", async () => {
+	it("does no HTTP readiness polling or route warming on the serverless boot", async () => {
 		const f = boot();
 		await f.start();
 		await delay(10);
-		const paths = f.calls.map(call => new URL(call.url).pathname);
-		assert.ok(paths.includes("/"), "the first route is warmed");
-		assert.ok(paths.includes("/api/today"), "the Today data API is warmed");
-		const today = f.calls.find(call => new URL(call.url).pathname === "/api/today");
-		assert.ok(today?.options?.headers, "the API warm carries the capability header");
+		assert.deepEqual(f.calls, [], "app:// serves the routes; boot needs no HTTP warm-up");
 	});
 });
