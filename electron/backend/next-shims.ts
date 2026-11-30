@@ -7,10 +7,10 @@
 
 class CookieJar {
 	private readonly headers: Headers;
-	private readonly request: boolean;
-	constructor(headers: Headers, request = false) {
+	private readonly response?: Response;
+	constructor(headers: Headers, response?: Response) {
 		this.headers = headers;
-		this.request = request;
+		this.response = response;
 	}
 	private read(): Map<string, string> {
 		const jar = new Map<string, string>();
@@ -30,19 +30,28 @@ class CookieJar {
 		return name === undefined ? all : all.filter((cookie) => cookie.name === name);
 	}
 	has(name: string) { return this.read().has(name); }
+	/** A write is a RESPONSE Set-Cookie, never a mutation of the request's
+	 *  Cookie header (which would forge the next handler's input). A jar with
+	 *  no response — e.g. request.cookies on NextRequest — is read-only. */
 	set(name: string, value: string) {
-		const jar = this.read();
-		jar.set(name, value);
-		this.headers.set("cookie", [...jar].map(([key, item]) => `${key}=${encodeURIComponent(item)}`).join("; "));
+		this.response?.headers.append("set-cookie", `${name}=${encodeURIComponent(value)}; Path=/`);
 		return this;
 	}
 	delete(name: string) {
-		const jar = this.read();
-		const existed = jar.delete(name);
-		this.headers.set("cookie", [...jar].map(([key, item]) => `${key}=${encodeURIComponent(item)}`).join("; "));
-		return existed;
+		this.response?.headers.append("set-cookie", `${name}=; Path=/; Max-Age=0`);
+		return this.read().delete(name);
 	}
-	clear() { this.headers.delete("cookie"); return this; }
+	clear() {
+		for (const { name } of this.getAll()) this.delete(name);
+		return this;
+	}
+}
+
+function withCookies<T extends Response>(response: T): T {
+	Object.defineProperty(response, "cookies", {
+		value: new CookieJar(new Headers(), response), enumerable: false,
+	});
+	return response;
 }
 
 export class NextRequest extends Request {
@@ -51,28 +60,38 @@ export class NextRequest extends Request {
 	constructor(input: RequestInfo | URL, init?: RequestInit) {
 		super(input, init);
 		this.nextUrl = new URL(this.url);
-		this.cookies = new CookieJar(this.headers, true);
+		this.cookies = new CookieJar(this.headers);
 	}
 }
 
 export const NextResponse = {
-	json(body: unknown, init?: ResponseInit) { return Response.json(body, init); },
+	json(body: unknown, init?: ResponseInit) { return withCookies(Response.json(body, init)); },
 	redirect(url: string | URL, init?: ResponseInit) {
-		return new Response(null, { ...init, status: init?.status ?? 307, headers: { ...Object.fromEntries(init?.headers ? new Headers(init.headers) : []), Location: String(url) } });
+		return withCookies(new Response(null, { ...init, status: init?.status ?? 307, headers: { ...Object.fromEntries(init?.headers ? new Headers(init.headers) : []), Location: String(url) } }));
 	},
 	rewrite(url: string | URL, init?: ResponseInit) {
-		return new Response(null, { ...init, headers: { ...Object.fromEntries(init?.headers ? new Headers(init.headers) : []), "x-middleware-rewrite": String(url) } });
+		return withCookies(new Response(null, { ...init, headers: { ...Object.fromEntries(init?.headers ? new Headers(init.headers) : []), "x-middleware-rewrite": String(url) } }));
 	},
 	next(init?: { headers?: HeadersInit }) {
 		const response = new Response(null, { status: 200 });
 		if (init?.headers) for (const [name, value] of new Headers(init.headers)) response.headers.set(name, value);
 		response.headers.set("x-middleware-next", "1");
-		return response;
+		return withCookies(response);
 	},
 };
 
 let currentHeaders = new Headers();
-/** Bind the active request's headers for the duration of one dispatch. */
-export function setShimHeaders(headers: Headers) { currentHeaders = headers; }
-export async function headers() { return new Headers(currentHeaders); }
-export async function cookies() { return new CookieJar(currentHeaders); }
+let currentResponse: Response | null = null;
+/**
+ * Bind the active request (and the response its cookies write to) for one
+ * dispatch. Returns the response object whose Set-Cookie headers the caller
+ * merges into the handler's actual Response; pass null to detach afterwards.
+ */
+export function setShimContext(headers: Headers | null): Response {
+	const response = new Response(null);
+	currentHeaders = headers ? new Headers(headers) : new Headers();
+	currentResponse = headers ? response : null;
+	return response;
+}
+export async function headers(): Promise<Headers> { return new Headers(currentHeaders); }
+export async function cookies(): Promise<CookieJar> { return new CookieJar(currentHeaders, currentResponse ?? undefined); }

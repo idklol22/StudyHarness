@@ -1,27 +1,28 @@
 /**
- * LearnHarness — the Electron shell (wrapper milestone, 2026-09-17).
+ * LearnHarness — the Electron shell (T168, serverless desktop).
  *
  * What this process is and is not:
- *   IS:  a thin launcher + security guard around the app's real server —
- *        `next build`'s standalone server.js (Next 16), spawned as a child
- *        on 127.0.0.1 with the BYOK auth file and the LH_DATA_DIR seam.
- *   NOT: a host for any app logic. Everything — teacher turns, extraction,
- *        the graph — runs in the Next server, unchanged.
+ *   IS:  a thin launcher + security guard around the `app://lh/` protocol,
+ *        CB's prerendered renderer (out/) and the in-process backend — a
+ *        bundled Request→Response dispatcher running in an Electron
+ *        utility process. No standalone server, no port, no readiness poll.
+ *   NOT: a host for any app logic. Teacher turns, extraction, the graph and
+ *        every /api route run in the backend bundle, unchanged.
  *
- * Pattern (fact-checked 2026-09-17 against current Electron 44 / Next 16
- * docs — see .memory release-strategy + electron-wrapper notes):
- *   - spawn via process.execPath + ELECTRON_RUN_AS_NODE=1 (Electron's
- *     bundled Node 24; the runAsNode fuse must stay enabled);
- *   - the server dir ships UNPACKED via extraResources (asar archives are
- *     read-only and native .node/dylib can't dlopen from one);
+ * Pattern:
+ *   - `app` is a privileged, secure, standard scheme registered BEFORE ready;
+ *     `protocol.handle("app", …)` forwards /api/* over a MessagePort and
+ *     serves every other path as a file from the static export;
+ *   - both payloads ship UNPACKED via extraResources (native .node/dylib
+ *     can't dlopen from an asar, and the utility process needs a real cwd);
  *   - all mutable state under userData (never inside the .app bundle —
  *     translocated apps are read-only);
- *   - keys ride the child's ENV, never argv; auth.json (BYOK) is a flat
- *     {VAR: value} JSON map, plaintext, mode 0600 — server-managed since
- *     the auth-keys wave (2026-09-19): the child reads/writes it DIRECTLY
- *     (LH_AUTH_FILE below) and reflects values into its own env. The old
- *     spawn-time env injection retired with that wave — a copy made here
- *     would shadow every settings-page key change until restart.
+ *   - the per-launch capability secret is injected ONLY by main's
+ *     onBeforeSendHeaders hook (desktop-api.cjs) for the owned main frame's
+ *     API requests; Chromium's `Origin: null` for the opaque app:// origin
+ *     is compared by scheme+host, never by URL.origin (see app-origin.cjs);
+ *   - BYOK auth.json (flat {VAR: value}, 0600) is read/written by the
+ *     backend via LH_AUTH_FILE, so settings-page key changes need no restart.
  */
 
 const { app, BrowserWindow, Menu, ipcMain, nativeTheme, session, shell, dialog, desktopCapturer, screen, powerMonitor } = require("electron");
@@ -34,10 +35,10 @@ const { desktopAPIHeaders } = require("./desktop-api.cjs");
 const { openWebSubscriptionBrowser } = require("./web-subscription-browser.cjs");
 const { randomBytes } = require("node:crypto");
 const { URL: URLParser } = require("node:url");
-const { spawn } = require("node:child_process");
 const fs = require("node:fs");
-const http = require("node:http");
 const net = require("node:net");
+// One scheme+host origin matcher for every trust boundary in the shell.
+const { APP_ORIGIN, isSameOrigin, isAppOrigin } = require("./app-origin.cjs");
 const path = require("node:path");
 // T168: the packaged app has no server process. The in-process backend lives
 // in new files; main only registers the scheme (before ready) and installs it.
@@ -77,8 +78,8 @@ function applyChrome(win) {
  *  the window points at the running `next dev` server (full HMR). */
 const backendDir = () => path.join(process.resourcesPath, "backend");
 const staticDir = () => path.join(process.resourcesPath, "out");
-/** WHATWG URL reports origin "null" for non-special schemes: compare the app
- *  scheme by literal string everywhere a trust boundary uses the origin. */
+/** The application origin as a matcher input: `app://lh` packaged, or the
+ *  dev server's origin. See app-origin.cjs — `URL.origin` is "null" for app://. */
 let appUrlOrigin = null;
 
 // ─── Single instance: two instances would fight over the data dir ─────────
@@ -260,48 +261,6 @@ function publishPowerState(state) {
 	if (changed) log(`power state: ${state}`);
 }
 
-/** No "ready" event exists — poll until the server answers (docs-confirmed).
- *  A dead child or an application quit ends the poll immediately; a bare
- *  timeout after 30s of futile retries is neither actionable nor quiet.
- *  The TOTAL deadline also bounds the case the retry counter cannot see:
- *  a server that accepts the TCP connection but never sends headers leaves
- *  http.get pending forever, which would strand the app with no window. */
-function waitUntilUp(url, { tries = 150, signal, serverAlive, timeoutMs = 30000 } = {}) {
-	return new Promise((resolve, reject) => {
-		let settled = false;
-		let activeRequest;
-		let retryTimer;
-		const finish = (error) => {
-			if (settled) return;
-			settled = true;
-			clearTimeout(deadline);
-			clearTimeout(retryTimer);
-			signal?.removeEventListener("abort", abort);
-			activeRequest?.destroy();
-			if (error) reject(error);
-			else resolve(true);
-		};
-		const abort = () => finish(signal.reason instanceof Error ? signal.reason : new Error("Server startup cancelled by application quit"));
-		const deadline = setTimeout(() => finish(new Error(`server never answered on ${url} within ${timeoutMs}ms`)), timeoutMs);
-		const attempt = (n) => {
-			if (settled) return;
-			if (signal?.aborted) return abort();
-			if (serverAlive && !serverAlive()) return finish(new Error(`server exited before answering on ${url}`));
-			activeRequest = http.get(url, (res) => {
-				res.resume();
-				finish();
-			});
-			activeRequest.on("error", () => {
-				if (n <= 0) finish(new Error(`server never answered on ${url}`));
-				else retryTimer = setTimeout(() => attempt(n - 1), 200);
-			});
-		};
-		signal?.addEventListener("abort", abort, { once: true });
-		if (signal?.aborted) abort();
-		else attempt(tries);
-	});
-}
-
 function killServer() {
 	try { stopBackend(); } catch { /* no backend in dev mode */ }
 	chatgpt?.close();
@@ -446,18 +405,28 @@ function createWindow(url) {
 	// and we do not ship that.
 	// "local-fonts": the appearance section's reading-font picker (2026-09-26).
 	const allowedPermissions = new Set(["media", "clipboard-sanitized-write", "local-fonts"]);
-	const fromOwnOrigin = (origin, permission) =>
-		origin === allowedOrigin() && allowedPermissions.has(permission);
-	session.defaultSession.setPermissionRequestHandler((_wc, permission, callback, details) => {
+	/** Chromium reports an opaque `Origin: null` for app:// pages. Trust it
+	 *  ONLY for an owned window whose main frame is at the app origin — an
+	 *  unrelated page with a null origin must never inherit our grants. */
+	const fromOwnOrigin = (candidate, webContents, permission) => {
+		if (!allowedPermissions.has(permission)) return false;
+		if (isSameOrigin(candidate, allowedOrigin())) return true;
+		if (candidate !== "null") return false;
+		try {
+			const owner = webContents && BrowserWindow.fromWebContents(webContents);
+			return !!owner && trustedAppWindows.has(owner) && isAppOrigin(new URL(owner.webContents.mainFrame.url));
+		} catch { return false; }
+	};
+	session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
 		const requestOrigin = details.requestingUrl ? new URL(details.requestingUrl).origin : null;
-		callback(fromOwnOrigin(requestOrigin, permission));
+		callback(fromOwnOrigin(requestOrigin, webContents, permission));
 	});
-	session.defaultSession.setPermissionCheckHandler((_wc, permission, origin) => {
-		return fromOwnOrigin(origin, permission);
+	session.defaultSession.setPermissionCheckHandler((webContents, permission, origin) => {
+		return fromOwnOrigin(origin, webContents, permission);
 	});
 
 	win.webContents.on("will-navigate", (event, target) => {
-		if (new URL(target).origin !== allowedOrigin()) {
+		if (!isSameOrigin(target, allowedOrigin())) {
 			event.preventDefault();
 			openExternalLink(target);
 		}
@@ -772,7 +741,7 @@ async function main() {
 	// (guards, menu, single instance).
 	const devUrl = process.env.LH_DEV_URL;
 	const url = devUrl ?? "app://lh/";
-	appUrlOrigin = devUrl ? new URLParser(devUrl).origin : "app://lh";
+	appUrlOrigin = devUrl ? new URLParser(devUrl).origin : APP_ORIGIN;
 	if (!devUrl) {
 		desktopAPISecret = randomBytes(32).toString("hex");
 		const ownedOrigin = (appUrlOrigin ?? new URL(url).origin);
@@ -790,7 +759,9 @@ async function main() {
 		});
 		subscriptions = createSubscriptions({
 			directory: app.getPath("userData"),
-			loadSDK: () => loadSubscriptionSDK(backendDir()),
+			// The SDK is bundled/copied under backend/dist/node_modules;
+			// createRequire resolves from the directory passed here.
+			loadSDK: () => loadSubscriptionSDK(path.join(backendDir(), "dist")),
 			openExternal: (target) => shell.openExternal(target),
 			onChange: (snapshot) => {
 				subscriptionChild?.send(snapshot);

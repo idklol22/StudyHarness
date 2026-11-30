@@ -102,7 +102,10 @@ for (const asset of [
 	"src/agent/system-prompt.md",
 	"src/agent/study-chat-prompt.md",
 ]) copy(path.join(ROOT, asset), path.join(OUT, asset));
-for (const directory of ["src/agent/prompts", "src/agent/skills"]) {
+for (const directory of ["src/agent/prompts", "src/agent/skills", "src/agent/image-processing"]) {
+	// The image-processing .mjs workers are loaded by `new Worker(path.join(
+	// process.cwd(), "src/agent/image-processing/…"))` — never bundled by
+	// esbuild, and the standalone server traced them as runtime assets.
 	copy(path.join(ROOT, directory), path.join(OUT, directory));
 }
 
@@ -128,6 +131,23 @@ for (const name of NATIVE_EXTERNALS) {
 			copy(path.join(ROOT, "node_modules", scope, sibling), path.join(OUT, "node_modules", scope, sibling));
 		}
 	}
+}
+
+// The same runtime-read assets build-server.mjs sanity-checked, now rooted
+// in dist/ (host.cjs chdir's there and config.ROOT is the bundle's dir).
+for (const asset of [
+	"scripts/plugin-loader.cjs",
+	"public/plugin-loader.js",
+	"src/agent/system-prompt.md",
+	"src/agent/skills/diagram-design/references/type-flowchart.md",
+	"src/agent/prompts/teacher/20-teaching.md",
+	"src/agent/prompts/side-chat/00-base.md",
+	"src/agent/prompts/side-chat/90-style.md",
+	"src/agent/image-processing/resize-worker.mjs",
+	"src/agent/image-processing/learner-image-worker.mjs",
+	"src/agent/image-processing/photon.mjs",
+]) {
+	if (!exists(path.join(OUT, asset))) throw new Error(`[build-backend] runtime asset missing: ${asset}`);
 }
 
 const bytes = size(OUT);

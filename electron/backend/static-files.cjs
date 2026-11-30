@@ -1,18 +1,11 @@
 "use strict";
 
 const path = require("node:path");
-
-const APP_ORIGIN = "app://lh";
-
-/** CB's static export uses `_` as the placeholder segment for a dynamic page.
- *  Most specific first — a material id must not be mistaken for a topic id. */
-const PAGE_REWRITES = [
-	[/^\/subjects\/[^/]+\/read\/[^/]+\/?$/, "/subjects/_/read/_/index.html"],
-	[/^\/subjects\/[^/]+\/[^/]+\/?$/, "/subjects/_/_/index.html"],
-	[/^\/subjects\/[^/]+\/?$/, "/subjects/_/index.html"],
-	[/^\/chat\/[^/]+\/?$/, "/chat/_/index.html"],
-	[/^\/plugins\/[^/]+\/[^/]+\/?$/, "/plugins/_/_/index.html"],
-];
+const { APP_ORIGIN } = require("../app-origin.cjs");
+// Generated from CB's src/static-routes.ts — the single rewrite contract.
+// Do NOT hand-copy its regexes here: /chat/new is a real page and the
+// reader route must win over the topic route, both encoded in that module.
+const { DYNAMIC_ROUTES, rewriteToExportedHtml: contractRewrite } = require("./static-routes.gen.cjs");
 
 const MIME = {
 	".html": "text/html; charset=utf-8",
@@ -66,8 +59,9 @@ function safeStaticPath(pathname, outDir) {
 
 function rewriteStaticPath(pathname) {
 	const clean = String(pathname).split("?")[0].split("#")[0];
-	for (const [pattern, target] of PAGE_REWRITES) if (pattern.test(clean)) return target;
-	return clean.replace(/\/$/, "") + "/index.html";
+	// null means a fixed page (including /chat/new) or an unknown path:
+	// serve its own index.html if it exists, otherwise 404.
+	return contractRewrite(clean) ?? (clean === "/" ? "/index.html" : clean.replace(/\/$/, "") + "/index.html");
 }
 
 function mimeType(file) {
@@ -84,4 +78,4 @@ function cacheControl(file) {
 	return "no-cache";
 }
 
-module.exports = { APP_ORIGIN, PAGE_REWRITES, safeStaticPath, rewriteStaticPath, mimeType, cacheControl };
+module.exports = { APP_ORIGIN, DYNAMIC_ROUTES, safeStaticPath, rewriteStaticPath, mimeType, cacheControl };

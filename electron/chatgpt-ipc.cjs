@@ -1,5 +1,6 @@
 "use strict";
 const { publicError } = require("./chatgpt.cjs");
+const { isSameOrigin } = require("./app-origin.cjs");
 
 /** Inherited Node child IPC, not a listening HTTP/socket token service. */
 function attachChatGPTChild(child, connection) {
@@ -25,7 +26,7 @@ function attachChatGPTChild(child, connection) {
 function trustedSender(event, origin, BrowserWindow) {
 	const win = BrowserWindow.fromWebContents(event.sender);
 	try {
-		return !!win && event.senderFrame === event.sender.mainFrame && new URL(event.senderFrame.url).origin === origin;
+		return !!win && event.senderFrame === event.sender.mainFrame && isSameOrigin(event.senderFrame.url, origin);
 	} catch { return false; }
 }
 async function chatGPTControl(command, connection) {

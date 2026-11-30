@@ -36,6 +36,23 @@ describe("desktop API gate in the dispatcher", () => {
 		assert.equal(response.status, 403);
 	});
 
+	it("accepts Chromium's Origin: null only with the exact capability header", async () => {
+		const allowed = await dispatch(new Request("app://lh/api/probe", {
+			method: "POST", headers: { origin: "null", "x-learnharness-desktop": SECRET },
+		}), { env, routes });
+		assert.equal(allowed.status, 200);
+
+		for (const headers of [
+			new Headers({ origin: "null" }),
+			new Headers({ origin: "null", "x-learnharness-desktop": "wrong" }),
+			new Headers({ origin: "null", "x-learnharness-desktop": SECRET + ", " + SECRET }),
+		]) {
+			const response = await dispatch(new Request("app://lh/api/probe", { method: "POST", headers }), { env, routes });
+			assert.equal(response.status, 403, JSON.stringify(headers));
+			assert.match(await response.text(), /trusted LearnHarness window/);
+		}
+	});
+
 	it("never honours the desktop capability for a request to another origin", async () => {
 		// A non-app origin keeps the browser-only policy: the copied secret is
 		// meaningless, and a cross-site write is still refused.

@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { createRequire } from "node:module";
 import { describe, it } from "node:test";
+import { exportedHtmlFor } from "../src/static-routes.ts";
 
 const require = createRequire(import.meta.url);
 const files = require("../electron/backend/static-files.cjs") as {
@@ -81,6 +82,36 @@ describe("app:// static file serving", () => {
 			assert.equal(await response.text(), "<html>subject</html>");
 			const missing = protocol.serveFile(new Request("app://lh/nope"), new URL("app://lh/nope"));
 			assert.equal(missing.status, 404);
+		} finally {
+			fs.rmSync(out, { recursive: true, force: true });
+		}
+	});
+
+	it("serves all 12 CB-verified page URLs from the contract's exported HTML", async () => {
+		// The same URLs scripts/verify-static.mts checks against a real out/.
+		const pages = [
+			"/", "/subjects", "/subjects/physics", "/workspace", "/settings", "/chat/new",
+			"/subjects/physics/thermo", "/subjects/physics/read/ch-01", "/chat/chat-42",
+			"/plugins/cards/board", "/tiles", "/study-notes/print",
+		];
+		const out = fs.mkdtempSync(path.join(os.tmpdir(), "lh-protocol-contract-"));
+		try {
+			for (const page of pages) {
+				const file = path.join(out, exportedHtmlFor(page).replace(/^\//, ""));
+				fs.mkdirSync(path.dirname(file), { recursive: true });
+				fs.writeFileSync(file, `<html data-page="${page}"><body data-theme="dark"></body></html>`);
+			}
+			protocol.configureStaticDir(out);
+			for (const page of pages) {
+				const url = new URL(`app://lh${page}`);
+				const response = protocol.serveFile(new Request(url), url);
+				assert.equal(response.status, 200, page);
+				assert.match(response.headers.get("content-type")!, /^text\/html/, page);
+				assert.equal(await response.text(), `<html data-page="${page}"><body data-theme="dark"></body></html>`, page);
+			}
+			// /chat/new is a real exported page, never a chat-id placeholder.
+			assert.equal(files.rewriteStaticPath("/chat/new"), "/chat/new/index.html");
+			assert.equal(files.rewriteStaticPath("/chat/chat-42"), "/chat/_/index.html");
 		} finally {
 			fs.rmSync(out, { recursive: true, force: true });
 		}

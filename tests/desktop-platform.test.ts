@@ -390,7 +390,10 @@ describe("desktop release workflow", () => {
 			assert.ok(native);
 			assert.ok(native.run?.startsWith("npx electron --import tsx --test "));
 			assert.equal(native.env?.ELECTRON_RUN_AS_NODE, "1");
-			assert.ok(steps.some(step => step.run === "node scripts/smoke-server.mjs --electron"));
+			assert.ok(steps.some(step => step.run === "npm run build:static"), "each workflow builds the renderer export");
+			assert.ok(steps.some(step => step.run === "npm run backend:build"), "each workflow builds and smokes the bundle");
+			assert.ok(steps.some(step => step.run === "node scripts/gate-desktop-payload.mjs"), "packaging is gated on both payloads");
+			assert.ok(!steps.some(step => step.run?.includes("build-server.mjs") || step.run?.includes("--electron")));
 		}
 	});
 

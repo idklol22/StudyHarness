@@ -18,9 +18,10 @@ try {
 	}
 } catch { /* older Node: the cache is an optimisation, never a boot gate */ }
 
-// Handlers resolve read-only assets (prompts, skills, plugins) from cwd, as
-// the standalone server did. Keep that seam identical.
-try { process.chdir(__dirname); } catch { /* already there */ }
+// Handlers resolve read-only assets (prompts, skills, plugins, image workers)
+// from cwd, as the standalone server did. config.ROOT is import.meta.url of
+// the bundle in dist/, so every cwd-relative read must share that root.
+try { process.chdir(path.join(__dirname, "dist")); } catch { /* already there */ }
 
 const { pathToFileURL } = require("node:url");
 const { bridge } = require("./bridge.cjs");

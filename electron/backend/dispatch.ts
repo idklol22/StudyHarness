@@ -1,22 +1,15 @@
-import { apiRequestRefusal } from "../../src/server/desktop-access.ts";
+import { apiRequestRefusal, desktopAPIAuthorized } from "../../src/server/desktop-access.ts";
+import { APP_ORIGIN, isAppOrigin, isSameOrigin } from "../app-origin.cjs";
+import { setShimContext } from "./next-shims.ts";
 import { matchRoute } from "./router.ts";
 import { routes, type ApiRoute } from "./routes.gen.ts";
 
-export const APP_ORIGIN = "app://lh";
+export { APP_ORIGIN, isAppOrigin };
 export const DESKTOP_HEADER = "x-learnharness-desktop";
 
 export interface DispatchOptions {
 	env?: Record<string, string | undefined>;
 	routes?: readonly ApiRoute[];
-}
-
-/** WHATWG URL reports `origin === "null"` for non-special schemes, so the
- *  app scheme must be compared by protocol + host instead. */
-export function isAppOrigin(url: URL, appOrigin = APP_ORIGIN): boolean {
-	try {
-		const expected = new URL(appOrigin);
-		return url.protocol === expected.protocol && url.host === expected.host && !url.username && !url.password;
-	} catch { return false; }
 }
 
 function refusal(request: Request, env: Record<string, string | undefined>, appOrigin: string): Response | undefined {
@@ -33,7 +26,13 @@ function refusal(request: Request, env: Record<string, string | undefined>, appO
 		return reason ? json({ error: reason }, 403, { "Cache-Control": "no-store" }) : undefined;
 	}
 	const suppliedOrigin = request.headers.get("origin");
-	if (suppliedOrigin && suppliedOrigin !== appOrigin) {
+	if (suppliedOrigin && suppliedOrigin !== "null" && !isSameOrigin(suppliedOrigin, appOrigin)) {
+		return json({ error: "Desktop API access requires the trusted LearnHarness window." }, 403, { "Cache-Control": "no-store" });
+	}
+	// Chromium sends `Origin: null` for requests from the app's opaque origin.
+	// The serialised origin carries no trust there — the capability header is
+	// the gate. desktopAPIAuthorized uses a length-checked timingSafeEqual.
+	if (suppliedOrigin === "null" && !desktopAPIAuthorized(request.headers, env)) {
 		return json({ error: "Desktop API access requires the trusted LearnHarness window." }, 403, { "Cache-Control": "no-store" });
 	}
 	const reason = apiRequestRefusal(request, env);
@@ -64,15 +63,25 @@ export async function dispatch(request: Request, options: DispatchOptions = {}):
 	if (!handler) {
 		return json({ error: "Method Not Allowed" }, 405, { Allow: allowed.join(", ") });
 	}
+	// Handlers that import `next/headers` read (and write Set-Cookie through)
+	// this shim; bind the live request for exactly one handler call, then
+	// detach it so a later request cannot inherit stale headers.
+	const shimResponse = setShimContext(request.headers);
 	try {
 		const result = await handler(request, { params: Promise.resolve(match.params) });
-		if (result instanceof Response) return result;
-		if (result === undefined) return new Response(null, { status: 204 });
-		return Response.json(result);
+		const response = result instanceof Response
+			? result
+			: result === undefined ? new Response(null, { status: 204 }) : Response.json(result);
+		for (const [name, value] of shimResponse.headers) {
+			if (name.toLowerCase() === "set-cookie") response.headers.append(name, value);
+		}
+		return response;
 	} catch (error) {
 		// Log the message only — never a stack (or the error object) in the body.
 		const message = error instanceof Error ? error.message : String(error);
 		console.error(`[backend] ${method} ${pathname}: ${message}`);
 		return json({ error: "Internal Server Error" }, 500);
+	} finally {
+		setShimContext(null);
 	}
 }

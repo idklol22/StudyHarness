@@ -9,12 +9,18 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { Readable } = require("node:stream");
-const { APP_ORIGIN, safeStaticPath, rewriteStaticPath, mimeType, cacheControl } = require("./static-files.cjs");
+const { timingSafeEqual } = require("node:crypto");
+const { APP_ORIGIN, isSameOrigin } = require("../app-origin.cjs");
+const { safeStaticPath, rewriteStaticPath, mimeType, cacheControl } = require("./static-files.cjs");
 const { HEADER } = require("../desktop-api.cjs");
 
 function electron() {
+	if (electronOverride) return electronOverride;
 	try { return require("electron"); } catch { return null; }
 }
+/** Test seam: drive the real protocol handler without booting Electron. */
+let electronOverride = null;
+function configureElectron(api) { electronOverride = api ?? null; }
 
 /** Must be called before app.whenReady(). No-op outside Electron (VM tests). */
 function registerAppScheme() {
@@ -30,9 +36,24 @@ let backend = null;
 let secret = null;
 let outDir = null;
 let nextId = 0;
+let ready = false;
 const pending = new Map();
+const readyWaiters = new Set();
+
+/** The backend posts `ready` only AFTER its bundle import has completed.
+ *  Requests arriving during the cold import wait here (fail-closed as 503
+ *  if the host exits) instead of being posted into a process that isn't
+ *  listening yet. */
+function setReady(value) {
+	ready = value;
+	for (const waiter of [...readyWaiters]) {
+		readyWaiters.delete(waiter);
+		waiter.send ? waiter.send() : waiter.fail();
+	}
+}
 
 function stop() {
+	setReady(false);
 	for (const entry of pending.values()) entry.close?.();
 	pending.clear();
 	if (backend) {
@@ -64,12 +85,14 @@ function startBackend({ backendDir, dataDir, authFile, desktopSecret, log = () =
 	});
 	child.on("message", (message) => {
 		if (!message || typeof message !== "object") return;
-		if (message.type === "fatal") log(`backend fatal: ${message.message}`);
-		else if (message.type !== "request") log(`backend: ${JSON.stringify(message)}`);
+		if (message.type === "ready") setReady(true);
+		else if (message.type === "fatal") log(`backend fatal: ${message.message}`);
+		else log(`backend: ${JSON.stringify(message)}`);
 	});
 	child.on("exit", (code) => {
 		log(`backend exited (code=${code})`);
 		backend = null;
+		setReady(false);
 		for (const entry of pending.values()) entry.fail?.(new Error("backend exited"));
 		pending.clear();
 	});
@@ -77,26 +100,43 @@ function startBackend({ backendDir, dataDir, authFile, desktopSecret, log = () =
 	return child;
 }
 
+/** Constant-time check of the capability supplied by onBeforeSendHeaders.
+ *  This is a SECOND gate: desktopAPIHeaders() is the only injector, and the
+ *  dispatcher re-checks the same secret. No request is ever authorised here
+ *  by the absence of a header or by an Origin alone. */
+function validSecret(supplied) {
+	if (!secret || typeof supplied !== "string") return false;
+	const actual = Buffer.from(supplied);
+	const expected = Buffer.from(secret);
+	return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
+function unavailable() { return new Response("Backend unavailable", { status: 503, headers: { "Cache-Control": "no-store" } }); }
+function forbidden() {
+	return Response.json({ error: "Desktop API access requires the trusted LearnHarness window." }, {
+		status: 403, headers: { "Cache-Control": "no-store" },
+	});
+}
+
 /** One Request → one streaming Response. The renderer's own origin is the
  *  only one allowed to trigger the capability header; a forged Origin header
  *  is refused before anything reaches the dispatcher. */
 function forward(request) {
-	if (!backend) return Promise.resolve(new Response("Backend unavailable", { status: 503 }));
+	if (!backend) return Promise.resolve(unavailable());
 	const origin = request.headers.get("origin");
-	if (origin && origin !== APP_ORIGIN) {
-		return Promise.resolve(Response.json({ error: "Desktop API access requires the trusted LearnHarness window." }, { status: 403 }));
-	}
+	if (origin && origin !== "null" && !isSameOrigin(origin, APP_ORIGIN)) return Promise.resolve(forbidden());
+	if (!validSecret(request.headers.get(HEADER))) return Promise.resolve(forbidden());
+	// NEVER add/overwrite the header here: only main's onBeforeSendHeaders may
+	// inject it, and only for the owned main frame's API requests.
 	const headers = new Headers(request.headers);
-	headers.delete(HEADER);
-	if (secret) headers.set(HEADER, secret);
 	const method = request.method.toUpperCase();
 
-	return (async () => {
-		const payload = method === "GET" || method === "HEAD" ? undefined : new Uint8Array(await request.arrayBuffer());
-		const api = electron();
-		const { port1, port2 } = new api.MessageChannelMain();
-		const id = ++nextId;
-		return new Promise((resolve) => {
+	return new Promise((resolve) => {
+		const send = async () => {
+			const payload = method === "GET" || method === "HEAD" ? undefined : new Uint8Array(await request.arrayBuffer());
+			const api = electron();
+			const { port1, port2 } = new api.MessageChannelMain();
+			const id = ++nextId;
 			let controller;
 			let meta;
 			let settled = false;
@@ -109,7 +149,7 @@ function forward(request) {
 				settled = true;
 				pending.delete(id);
 				try { port1.close(); } catch { /* already closed */ }
-				if (!meta) resolve(new Response("Backend unavailable", { status: 503 }));
+				if (!meta) resolve(unavailable());
 				if (error) controller.error(error);
 				else if (meta) {
 					try { controller.close(); } catch { /* reader already gone */ }
@@ -134,9 +174,15 @@ function forward(request) {
 					finish(new Error(message.message));
 				}
 			});
-			backend.postMessage({ type: "request", id, method, url: request.url, headers: [...headers.entries()], body: payload }, [port2]);
-		});
-	})();
+			try {
+				backend.postMessage({ type: "request", id, method, url: request.url, headers: [...headers.entries()], body: payload }, [port2]);
+			} catch (error) {
+				finish(error);
+			}
+		};
+		if (ready) void send();
+		else readyWaiters.add({ send, fail: () => resolve(unavailable()) });
+	});
 }
 
 function serveFile(request, url) {
@@ -174,7 +220,10 @@ function installAppProtocol({ staticDir, backendDir, dataDir, authFile, desktopS
 	return { stop, child };
 }
 
-/** Test seam: install the file-serving root without booting Electron. */
+/** Test seams: install the file-serving root / fake Electron without booting. */
 function configureStaticDir(directory) { outDir = path.resolve(directory); }
 
-module.exports = { APP_ORIGIN, registerAppScheme, installAppProtocol, stop, serveFile, forward, configureStaticDir };
+module.exports = {
+	APP_ORIGIN, configureElectron, registerAppScheme, installAppProtocol,
+	stop, serveFile, forward, configureStaticDir, setReady,
+};
