@@ -7,7 +7,6 @@
 //! sees a length-only mask.
 
 use crate::{AgendaRow, App, CalendarCell, KeyRow, ModelRow, PromptRow, ProviderRow, SettingsState, TaskRow, ThemeRow, TodayState, WidgetTile};
-use lh_client::SidecarClient;
 use lh_core::settings::{
     decode_keys, decode_models, decode_prompts, decode_themes, AppearanceView, KeyDraft, KeyInfo, KeyStatus,
     ModelInfo, ModelProvider, PromptSegment, ProviderInfo, SettingsDraft, ThemeInfo, UsageReport,
@@ -20,12 +19,36 @@ use std::path::{Path, PathBuf};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::runtime::Handle;
+
+/// One sidecar call from the UI thread. The runtime and client stay on the
+/// background thread; only the method, path, body and a callback cross over.
+pub struct Request {
+    pub method: &'static str,
+    pub path: String,
+    pub body: Value,
+    pub reply: Box<dyn FnOnce(Result<Value, lh_client::Error>) + Send>,
+}
+
+/// Lightweight, cloneable request handle passed to `wire`. It is not a client
+/// and owns no runtime, so parallel native lanes cannot fight over the shell.
+#[derive(Clone)]
+pub struct RequestHandle {
+    sender: tokio::sync::mpsc::UnboundedSender<Request>,
+}
+
+impl RequestHandle {
+    pub fn new(sender: tokio::sync::mpsc::UnboundedSender<Request>) -> Self {
+        Self { sender }
+    }
+
+    pub fn send(&self, method: &'static str, path: impl Into<String>, body: Value, reply: Box<dyn FnOnce(Result<Value, lh_client::Error>) + Send>) {
+        let _ = self.sender.send(Request { method, path: path.into(), body, reply });
+    }
+}
 
 #[derive(Clone)]
 struct Ctx {
-    client: SidecarClient,
-    handle: Handle,
+    requests: RequestHandle,
 }
 
 struct Focus {
@@ -189,11 +212,12 @@ fn apply_appearance(app: &App, appearance: &AppearanceView) {
     app.set_reduced_motion(appearance.reduced_motion);
 }
 
-/// Wire every panel callback once. The client is created on the Tokio runtime
-/// by `main`; its handle lets a click enqueue a request without blocking Slint.
-pub fn wire(app: &App, client: SidecarClient, handle: Handle, data_dir: PathBuf) {
+/// Wire every panel callback once. `main` owns the Tokio runtime and the
+/// sidecar on its background thread; a click only enqueues a request here, so
+/// the UI thread never blocks and the shell wiring stays a few lines.
+pub fn wire(app: &App, requests: RequestHandle, data_dir: PathBuf) {
     let _ = APP_WEAK.set(app.as_weak());
-    let ctx = Ctx { client, handle };
+    let ctx = Ctx { requests };
     let shared = SHARED.get_or_init(|| Arc::new(Mutex::new(ViewState::from_snapshot(&Snapshot::default())))).clone();
     let _ = CTX.set(ctx.clone());
     let _ = FOCUS.set(Arc::new(Mutex::new(Focus { seconds: 1500, running: false })));
@@ -216,23 +240,22 @@ pub fn wire(app: &App, client: SidecarClient, handle: Handle, data_dir: PathBuf)
 
         let ctx = ctx_0.clone();
         let shared = shared_0.clone();
-        ctx.handle.spawn(async move {
-            let result = ctx
-                .client
-                .post_json::<_, TodayWriteResponse>(
-                    "/api/today/tasks",
-                    &json!({"title": draft.trim(), "date": date, "categoryId": null}),
-                )
-                .await;
-            let _ = slint::invoke_from_event_loop(move || {
-                let mut guard = shared.lock().unwrap();
-                match result {
-                    Ok(ack) => guard.tasks.confirm_add(&temp_id, ack.task),
-                    Err(_) => guard.tasks.rollback(&temp_id),
-                }
-                paint_tasks(&guard);
-            });
-        });
+        ctx.requests.send(
+            "POST",
+            "/api/today/tasks",
+            json!({"title": draft.trim(), "date": date, "categoryId": null}),
+            Box::new(move |result| {
+                let ack = result.ok().and_then(|value| serde_json::from_value::<TodayWriteResponse>(value).ok());
+                let _ = slint::invoke_from_event_loop(move || {
+                    let mut guard = shared.lock().unwrap();
+                    match ack {
+                        Some(ack) => guard.tasks.confirm_add(&temp_id, ack.task),
+                        None => guard.tasks.rollback(&temp_id),
+                    }
+                    paint_tasks(&guard);
+                });
+            }),
+        );
     });
 
     let shared2 = shared.clone();
@@ -246,18 +269,23 @@ pub fn wire(app: &App, client: SidecarClient, handle: Handle, data_dir: PathBuf)
 
         let ctx = ctx2.clone();
         let shared = shared2.clone();
-        ctx.handle.spawn(async move {
-            let path = format!("/api/today/tasks/{id}");
-            let result = ctx.client.patch_json::<_, TodayWriteResponse>(&path, &json!({ "done": done })).await;
-            let _ = slint::invoke_from_event_loop(move || {
-                let mut guard = shared.lock().unwrap();
-                match result {
-                    Ok(ack) => guard.tasks.confirm_toggle(&ack.task.id),
-                    Err(_) => guard.tasks.rollback(&id),
-                }
-                paint_tasks(&guard);
-            });
-        });
+        let path = format!("/api/today/tasks/{id}");
+        ctx.requests.send(
+            "PATCH",
+            path,
+            json!({ "done": done }),
+            Box::new(move |result| {
+                let ack = result.ok().and_then(|value| serde_json::from_value::<TodayWriteResponse>(value).ok());
+                let _ = slint::invoke_from_event_loop(move || {
+                    let mut guard = shared.lock().unwrap();
+                    match ack {
+                        Some(ack) => guard.tasks.confirm_toggle(&ack.task.id),
+                        None => guard.tasks.rollback(&id),
+                    }
+                    paint_tasks(&guard);
+                });
+            }),
+        );
     });
 
     let shared3 = shared.clone();
@@ -273,9 +301,8 @@ pub fn wire(app: &App, client: SidecarClient, handle: Handle, data_dir: PathBuf)
 
         let ctx = ctx3.clone();
         let shared = shared3.clone();
-        ctx.handle.spawn(async move {
-            let path = format!("/api/today/tasks/{id}");
-            let result = ctx.client.delete_json::<Value>(&path).await;
+        let path = format!("/api/today/tasks/{id}");
+        ctx.requests.send("DELETE", path, Value::Null, Box::new(move |result| {
             let _ = slint::invoke_from_event_loop(move || {
                 let mut guard = shared.lock().unwrap();
                 match result {
@@ -284,7 +311,7 @@ pub fn wire(app: &App, client: SidecarClient, handle: Handle, data_dir: PathBuf)
                 }
                 paint_tasks(&guard);
             });
-        });
+        }));
     });
 
     let shared4 = shared.clone();
@@ -386,18 +413,17 @@ fn select_date(shared: &Arc<Mutex<ViewState>>, ctx: &Ctx, data_dir: &Path, date:
     let shared = shared.clone();
     let dir = data_dir.to_path_buf();
     let date = date.to_string();
-    ctx.handle.spawn(async move {
-        let path = format!("/api/today?date={date}");
-        let result = ctx.client.get_json::<TodayResponse>(&path).await;
+    ctx.requests.send("GET", format!("/api/today?date={date}"), Value::Null, Box::new(move |result| {
+        let fresh = result.ok().and_then(|value| serde_json::from_value::<TodayResponse>(value).ok());
         let _ = slint::invoke_from_event_loop(move || {
             let mut guard = shared.lock().unwrap();
-            if let Ok(fresh) = result {
+            if let Some(fresh) = fresh {
                 guard.today = fresh.clone();
                 guard.tasks.rebase(fresh.groups);
                 paint_today(&guard, &dir);
             }
         });
-    });
+    }));
 }
 
 fn paint_tasks(state: &ViewState) {
@@ -501,7 +527,9 @@ fn wire_settings(app: &App, ctx: &Ctx, shared: &Arc<Mutex<ViewState>>) {
         if let Some(app) = w.upgrade() {
             app.set_dark(!id.contains("light"));
         }
-        settings_state!().set_theme(id.into());
+        settings_state!().set_theme(id.clone().into());
+        // Repaint the radio list now, not only when the PUT is acknowledged.
+        paint_settings(&s.lock().unwrap());
         save_appearance(&c, &s, previous);
     });
 
@@ -548,7 +576,7 @@ fn wire_settings(app: &App, ctx: &Ctx, shared: &Arc<Mutex<ViewState>>) {
     let c = ctx.clone();
     global.on_save_key(move || {
         let app = app_handle();
-    let global = SettingsState::get(&app);
+        let global = SettingsState::get(&app);
         let id = global.get_key_id().to_string();
         let value = global.get_key_value().to_string();
         if id.is_empty() || value.is_empty() {
@@ -557,34 +585,47 @@ fn wire_settings(app: &App, ctx: &Ctx, shared: &Arc<Mutex<ViewState>>) {
         }
         let draft = KeyDraft::new(&id, &value);
         let masked = draft.masked();
-        let previous = {
-            let guard = s.lock().unwrap();
-            key_rows(&guard)
-        };
+        let (previous, _) = cached_keys();
+        let info = previous.iter().find(|row| row.id == id).and_then(|row| row.info.clone());
         global.set_key_value("".into());
         global.set_status_text(format!("{id}: {masked}").into());
+        // Fold the masked draft into the catalog now and repaint the rows;
+        // the UI must not keep showing "Not set" until a restart.
+        set_cached_key(KeyStatus {
+            id: id.clone(),
+            info,
+            present: true,
+            masked: Some(masked),
+            source: "file".into(),
+            shadowed_by_env: false,
+        });
+        paint_settings(&s.lock().unwrap());
+
         let body = draft.body();
         let ctx = c.clone();
-        ctx.handle.spawn(async move {
-            let path = format!("/api/keys/{id}");
-            let result = ctx.client.put_json::<_, Value>(&path, &body).await;
+        let shared = s.clone();
+        ctx.requests.send("PUT", format!("/api/keys/{id}"), body, Box::new(move |result| {
             let _ = slint::invoke_from_event_loop(move || {
                 match result {
                     Ok(ack) => {
                         if let Some(status) = ack.get("status").cloned() {
                             if let Ok(status) = serde_json::from_value::<KeyStatus>(status) {
                                 let status = status.sanitized();
-                                settings_state!().set_status_text(format!("{}: {}", status.id, status.masked.as_deref().unwrap_or("Not set")).into());
+                                let text = format!("{}: {}", status.id, status.masked.as_deref().unwrap_or("Not set"));
+                                set_cached_key(status);
+                                paint_settings(&shared.lock().unwrap());
+                                settings_state!().set_status_text(text.into());
                             }
                         }
                     }
                     Err(_) => {
-                        settings_state!().set_keys(ModelRc::new(VecModel::from(previous)));
+                        restore_cached_keys(previous);
+                        paint_settings(&shared.lock().unwrap());
                         settings_state!().set_status_text("Key not saved - old value kept".into());
                     }
                 }
             });
-        });
+        }));
     });
 
     let s = shared.clone();
@@ -594,26 +635,44 @@ fn wire_settings(app: &App, ctx: &Ctx, shared: &Arc<Mutex<ViewState>>) {
         if id.is_empty() {
             return;
         }
-        let previous = key_rows(&s.lock().unwrap());
-        let mut optimistic = previous.clone();
-        for row in &mut optimistic {
-            if row.id == id.as_str() {
-                row.present = false;
-                row.masked = "".into();
-            }
-        }
-        settings_state!().set_keys(ModelRc::new(VecModel::from(optimistic)));
+        let (previous, _) = cached_keys();
+        let optimistic: Vec<KeyStatus> = previous
+            .iter()
+            .cloned()
+            .map(|mut row| {
+                if row.id == id {
+                    row.present = false;
+                    row.masked = None;
+                    row.source = "none".into();
+                }
+                row
+            })
+            .collect();
+        catalogs().keys = optimistic;
+        paint_settings(&s.lock().unwrap());
+
         let ctx = c.clone();
-        let path = format!("/api/keys/{id}");
-        ctx.handle.spawn(async move {
-            let result = ctx.client.delete_json::<Value>(&path).await;
+        let shared = s.clone();
+        ctx.requests.send("DELETE", format!("/api/keys/{id}"), Value::Null, Box::new(move |result| {
             let _ = slint::invoke_from_event_loop(move || {
-                if result.is_err() {
-                    settings_state!().set_keys(ModelRc::new(VecModel::from(previous)));
-                    settings_state!().set_status_text("Key not removed - old value kept".into());
+                match result {
+                    Ok(ack) => {
+                        if let Some(status) = ack.get("status").cloned() {
+                            if let Ok(status) = serde_json::from_value::<KeyStatus>(status) {
+                                set_cached_key(status.sanitized());
+                                paint_settings(&shared.lock().unwrap());
+                                settings_state!().set_status_text("Key removed".into());
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        restore_cached_keys(previous);
+                        paint_settings(&shared.lock().unwrap());
+                        settings_state!().set_status_text("Key not removed - old value kept".into());
+                    }
                 }
             });
-        });
+        }));
     });
 
     let s = shared.clone();
@@ -653,8 +712,7 @@ fn put_section(ctx: &Ctx, shared: &Arc<Mutex<ViewState>>, section: &'static str,
     let path = format!("/api/settings/{section}");
     let ctx = ctx.clone();
     let shared = shared.clone();
-    ctx.handle.spawn(async move {
-        let result = ctx.client.put_json::<_, Value>(&path, &body).await;
+    ctx.requests.send("PUT", path, body, Box::new(move |result| {
         let _ = slint::invoke_from_event_loop(move || {
             let mut guard = shared.lock().unwrap();
             match result {
@@ -667,7 +725,7 @@ fn put_section(ctx: &Ctx, shared: &Arc<Mutex<ViewState>>, section: &'static str,
                 Err(_) => "Not saved - previous value kept".into(),
             });
         });
-    });
+    }));
 }
 
 fn paint_settings(state: &ViewState) {
@@ -754,16 +812,19 @@ fn paint_settings(state: &ViewState) {
     global.set_prompts(ModelRc::new(VecModel::from(rows)));
 }
 
-fn key_rows(_state: &ViewState) -> Vec<KeyRow> {
-    let (keys, _) = cached_keys();
-    keys.into_iter()
-        .map(|key| KeyRow {
-            id: key.id.clone().into(),
-            label: key.info.as_ref().map(|info| info.label.clone()).unwrap_or_else(|| key.id.clone()).into(),
-            masked: key.masked.unwrap_or_default().into(),
-            present: key.present,
-        })
-        .collect()
+/// Replace one row in the key catalog (or append it) from a masked status —
+/// never from a plaintext value. `paint_settings` then rebuilds the KeyRows.
+fn set_cached_key(status: KeyStatus) {
+    let mut guard = catalogs();
+    match guard.keys.iter_mut().find(|key| key.id == status.id) {
+        Some(row) => *row = status,
+        None => guard.keys.push(status),
+    }
+}
+
+/// Roll back to the rows captured before an optimistic key write.
+fn restore_cached_keys(keys: Vec<KeyStatus>) {
+    catalogs().keys = keys;
 }
 
 fn safe_picture(name: &str) -> bool {
@@ -782,5 +843,32 @@ fn today_iso() -> String {
     let secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
     let (year, month, day) = lh_core::today::civil_from_days(secs.div_euclid(86_400));
     format!("{year:04}-{month:02}-{day:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_status_folds_into_the_catalog_and_rolls_back() {
+        let (before, _) = cached_keys();
+        let status = KeyStatus {
+            id: "OPENROUTER_API_KEY".into(),
+            info: None,
+            present: true,
+            masked: Some("•••••• (12 chars)".into()),
+            source: "file".into(),
+            shadowed_by_env: false,
+        };
+        set_cached_key(status.clone());
+        let (after, _) = cached_keys();
+        let row = after.iter().find(|key| key.id == status.id).expect("folded key row");
+        assert!(row.present);
+        assert_eq!(row.masked.as_deref(), Some("•••••• (12 chars)"));
+
+        restore_cached_keys(before.clone());
+        let (restored, _) = cached_keys();
+        assert_eq!(restored, before);
+    }
 }
 

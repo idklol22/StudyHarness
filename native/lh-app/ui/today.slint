@@ -2,6 +2,7 @@
 // lh-core snapshot before the first frame, and every write is a callback into
 // the Rust view model (optimistic there, quiet refresh afterwards).
 import { ThemeTokens } from "theme.slint";
+import { FocusButton } from "controls.slint";
 
 export struct TaskRow {
     id: string,
@@ -81,23 +82,15 @@ component Card inherits Rectangle {
     border-radius: 12px;
 }
 
-component GhostButton inherits Rectangle {
-    in property <string> text;
-    callback clicked();
+// The one button style for every arrow, cell, tile and row. It inherits the
+// shared keyboard behaviour so Enter/Space and a visible focus ring are never
+// optional in one of the panels.
+component GhostButton inherits FocusButton {
+    font-size: 15px;
+    text-color: ThemeTokens.muted-foreground;
+    radius: 5px;
     width: 26px;
     height: 24px;
-    border-radius: 5px;
-    Text {
-        text: root.text;
-        font-family: ThemeTokens.font-family;
-        font-size: 15px;
-        color: ThemeTokens.muted-foreground;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-    TouchArea {
-        clicked => { root.clicked(); }
-    }
 }
 
 component Kicker inherits Text {
@@ -123,24 +116,18 @@ component TaskLine inherits Rectangle {
         background: ThemeTokens.border;
     }
 
-    Rectangle {
-        y: 13px;
+    // Checkbox: Tab reaches it, Enter/Space ticks the task.
+    FocusButton {
         x: 2px;
+        y: 13px;
         width: 19px;
         height: 19px;
-        border-radius: 10px;
-        border-width: 1px;
-        border-color: root.task-row.done ? ThemeTokens.foreground : ThemeTokens.border-strong;
-        background: root.task-row.done ? ThemeTokens.foreground : transparent;
-        Text {
-            text: root.task-row.done ? "✓" : "";
-            font-family: ThemeTokens.font-family;
-            font-size: 12px;
-            color: ThemeTokens.background;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
-        TouchArea { clicked => { root.toggle(); } }
+        radius: 10px;
+        fill: root.task-row.done ? ThemeTokens.foreground : transparent;
+        text: root.task-row.done ? "✓" : "";
+        text-color: ThemeTokens.background;
+        font-size: 12px;
+        clicked => { root.toggle(); }
     }
     Text {
         x: 30px;
@@ -161,30 +148,16 @@ component TaskLine inherits Rectangle {
         color: ThemeTokens.muted-foreground;
         horizontal-alignment: right;
     }
-    Text {
-        x: parent.width - 18px;
-        y: 13px;
-        text: "×";
-        font-family: ThemeTokens.font-family;
-        font-size: 15px;
-        color: ThemeTokens.text-faint;
-    }
-    TouchArea {
+    // Delete has its own focus target instead of sharing the row's key handler.
+    FocusButton {
         x: parent.width - 24px;
+        y: 8px;
         width: 24px;
-        height: 100%;
+        height: 30px;
+        text: "×";
+        text-color: ThemeTokens.text-faint;
+        font-size: 15px;
         clicked => { root.delete(); }
-    }
-    FocusScope {
-        width: 100%;
-        height: 100%;
-        key-pressed(event) => {
-            if (event.text == Key.Space || event.text == Key.Return) {
-                root.toggle();
-                return accept;
-            }
-            reject
-        }
     }
 }
 
@@ -235,8 +208,334 @@ component Tile inherits Card {
         color: ThemeTokens.muted-foreground;
         overflow: elide;
     }
-    TouchArea {
+    // Last child: the keyboard/touch target covers the whole tile.
+    FocusButton {
+        width: 100%;
+        height: 100%;
+        radius: 12px;
         clicked => { root.activated(root.tile.id); }
+    }
+}
+
+// ── The three columns, each defined once and reused in every layout ─────────
+
+component CalendarCard inherits Card {
+    Text {
+        x: 16px;
+        y: 14px;
+        text: TodayState.month-label;
+        font-family: ThemeTokens.font-family;
+        font-size: 17px;
+        font-weight: 600;
+        color: ThemeTokens.foreground;
+    }
+    GhostButton {
+        x: parent.width - 96px;
+        y: 12px;
+        text: "‹";
+        clicked => { TodayState.previous-month(); }
+    }
+    GhostButton {
+        x: parent.width - 66px;
+        y: 12px;
+        text: "›";
+        clicked => { TodayState.next-month(); }
+    }
+    GhostButton {
+        x: parent.width - 36px;
+        y: 12px;
+        width: 34px;
+        text: "•";
+        clicked => { TodayState.today(); }
+    }
+    for label in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]: Text {
+        x: 16px + (label == "Mo" ? 0px : label == "Tu" ? 44px : label == "We" ? 88px : label == "Th" ? 132px : label == "Fr" ? 176px : label == "Sa" ? 220px : 264px);
+        y: 50px;
+        width: 42px;
+        text: label;
+        font-family: ThemeTokens.font-family;
+        font-size: 10px;
+        color: ThemeTokens.text-faint;
+        horizontal-alignment: center;
+    }
+    for cell[index] in TodayState.cells: FocusButton {
+        x: 16px + mod(index, 7) * 44px;
+        y: 70px + floor(index / 7) * 42px;
+        width: 42px;
+        height: 40px;
+        radius: 9px;
+        fill: cell.is-today ? ThemeTokens.foreground : cell.selected ? ThemeTokens.selection : transparent;
+        text: cell.day;
+        text-color: cell.is-today ? ThemeTokens.background : cell.in-month ? ThemeTokens.foreground : ThemeTokens.text-faint;
+        font-size: 13px;
+        clicked => { TodayState.select-date(cell.date); }
+        Text {
+            x: 30px;
+            y: 3px;
+            text: cell.marks;
+            font-family: ThemeTokens.font-family;
+            font-size: 9px;
+            color: ThemeTokens.muted-foreground;
+        }
+    }
+    Rectangle {
+        x: 16px;
+        y: 330px;
+        width: parent.width - 32px;
+        height: 1px;
+        background: ThemeTokens.border;
+    }
+    Kicker {
+        x: 16px;
+        y: 344px;
+        label: "COMING UP";
+    }
+    Flickable {
+        x: 16px;
+        y: 368px;
+        width: parent.width - 32px;
+        height: max(parent.height - 380px, 40px);
+        content-height: max(TodayState.agenda.length * 34px, 40px);
+        VerticalLayout {
+            width: parent.width;
+            for row in TodayState.agenda: FocusButton {
+                height: 34px;
+                Text {
+                    x: 0px;
+                    y: 9px;
+                    width: 52px;
+                    text: row.date;
+                    font-family: ThemeTokens.font-family;
+                    font-size: 12px;
+                    color: ThemeTokens.muted-foreground;
+                }
+                Text {
+                    x: 58px;
+                    y: 8px;
+                    width: parent.width - 58px;
+                    text: row.title;
+                    font-family: ThemeTokens.font-family;
+                    font-size: 13px;
+                    color: row.kind == "exam" ? ThemeTokens.foreground : ThemeTokens.card-foreground;
+                    overflow: elide;
+                }
+                clicked => { TodayState.select-date(row.date); }
+            }
+        }
+    }
+}
+
+component TasksCard inherits Card {
+    Kicker { label: TodayState.task-heading; }
+    Text {
+        y: 18px;
+        text: TodayState.task-date;
+        font-family: ThemeTokens.font-family;
+        font-size: 28px;
+        font-weight: 600;
+        color: ThemeTokens.foreground;
+    }
+    Text {
+        x: parent.width - 120px;
+        y: 28px;
+        width: 96px;
+        text: TodayState.task-count;
+        font-family: ThemeTokens.font-family;
+        font-size: 13px;
+        color: ThemeTokens.muted-foreground;
+        horizontal-alignment: right;
+    }
+    if !TodayState.synced: Text {
+        x: parent.width - 120px;
+        y: 50px;
+        text: "Offline";
+        font-family: ThemeTokens.font-family;
+        font-size: 11px;
+        color: ThemeTokens.muted-foreground;
+    }
+    // The add-task input, count and offline badge are part of this card in
+    // every layout — the stacked form used to drop them entirely.
+    Rectangle {
+        y: 72px;
+        width: parent.width - 48px;
+        height: 48px;
+        Rectangle {
+            y: 47px;
+            width: 100%;
+            height: 1px;
+            background: ThemeTokens.border;
+        }
+        Text {
+            y: 14px;
+            text: "+";
+            font-family: ThemeTokens.font-family;
+            font-size: 14px;
+            color: ThemeTokens.muted-foreground;
+        }
+        if TodayState.draft == "": Text {
+            x: 32px;
+            y: 14px;
+            text: "Add a task";
+            font-family: ThemeTokens.font-family;
+            font-size: 15px;
+            color: ThemeTokens.muted-foreground;
+        }
+        TextInput {
+            x: 30px;
+            y: 6px;
+            width: parent.width - 110px;
+            height: 36px;
+            text <=> TodayState.draft;
+            font-family: ThemeTokens.font-family;
+            font-size: 15px;
+            color: ThemeTokens.foreground;
+            accepted => { TodayState.add-task(); }
+        }
+        Text {
+            x: parent.width - 62px;
+            y: 14px;
+            text: "Enter";
+            font-family: ThemeTokens.font-family;
+            font-size: 11px;
+            color: ThemeTokens.muted-foreground;
+        }
+    }
+    Flickable {
+        y: 126px;
+        width: parent.width - 48px;
+        height: parent.height - 138px;
+        content-height: max(TodayState.tasks.length * 46px, 200px);
+        VerticalLayout {
+            width: parent.width;
+            for task in TodayState.tasks: TaskLine {
+                task-row: task;
+                toggle => { TodayState.toggle-task(task.id); }
+                delete => { TodayState.delete-task(task.id); }
+            }
+        }
+    }
+}
+
+component WidgetRail inherits Rectangle {
+    property <int> visible-count: TodayState.widget-page == 0 ? TodayState.study-tiles.length : TodayState.more-tiles.length;
+
+    // One activation rule for both pages and every layout: pictures advance,
+    // focus toggles, everything else honestly offers the web app.
+    function activate(tile: WidgetTile, id: string) {
+        if (tile.kind == 2) { TodayState.next-picture(); }
+        else if (id == "focus") { TodayState.focus-toggle(); }
+        else { TodayState.open-in-web(id); }
+    }
+
+    Rectangle {
+        y: 0px;
+        width: 100%;
+        height: 28px;
+        Text {
+            x: 4px;
+            y: 6px;
+            text: TodayState.widget-page == 0 ? "STUDY" : "MORE";
+            font-family: ThemeTokens.font-family;
+            font-size: 11px;
+            font-weight: 600;
+            letter-spacing: 1px;
+            color: ThemeTokens.muted-foreground;
+        }
+        Rectangle {
+            x: parent.width / 2 - 14px;
+            y: 11px;
+            width: 6px;
+            height: 6px;
+            border-radius: 3px;
+            background: TodayState.widget-page == 0 ? ThemeTokens.foreground : ThemeTokens.border;
+        }
+        Rectangle {
+            x: parent.width / 2 + 6px;
+            y: 11px;
+            width: 6px;
+            height: 6px;
+            border-radius: 3px;
+            background: TodayState.widget-page == 1 ? ThemeTokens.foreground : ThemeTokens.border;
+        }
+        GhostButton {
+            x: parent.width - 92px;
+            y: 1px;
+            text: "‹";
+            clicked => { TodayState.set-widget-page(0); }
+        }
+        GhostButton {
+            x: parent.width - 60px;
+            y: 1px;
+            text: "›";
+            clicked => { TodayState.set-widget-page(1); }
+        }
+    }
+
+    // Six rows on the More page need ~516px; at the 640×600 minimum the tile
+    // area is shorter, so the grid scrolls instead of colliding with the timer.
+    Flickable {
+        y: 32px;
+        width: 100%;
+        height: parent.height - 66px;
+        content-height: max(floor((root.visible-count + 1) / 2) * 86px, 86px);
+        if TodayState.widget-page == 0: Rectangle {
+            width: 100%;
+            for tile[index] in TodayState.study-tiles: Tile {
+                x: mod(index, 2) * 172px;
+                y: floor(index / 2) * 86px;
+                width: 164px;
+                height: 80px;
+                tile: tile;
+                picture: TodayState.picture;
+                activated(id) => { root.activate(tile, id); }
+            }
+        }
+        if TodayState.widget-page == 1: Rectangle {
+            width: 100%;
+            for tile[index] in TodayState.more-tiles: Tile {
+                x: mod(index, 2) * 172px;
+                y: floor(index / 2) * 86px;
+                width: 164px;
+                height: 80px;
+                tile: tile;
+                picture: TodayState.picture;
+                activated(id) => { root.activate(tile, id); }
+            }
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 34px;
+        width: 100%;
+        height: 30px;
+        Text {
+            x: 4px;
+            y: 7px;
+            text: TodayState.focus-text;
+            font-family: ThemeTokens.font-family;
+            font-size: 15px;
+            color: ThemeTokens.foreground;
+        }
+        GhostButton {
+            x: 92px;
+            text: "⏯";
+            clicked => { TodayState.focus-toggle(); }
+        }
+        GhostButton {
+            x: 124px;
+            text: "↺";
+            clicked => { TodayState.focus-reset(); }
+        }
+        Text {
+            x: 164px;
+            y: 8px;
+            width: parent.width - 170px;
+            text: TodayState.picture-label;
+            font-family: ThemeTokens.font-family;
+            font-size: 11px;
+            color: ThemeTokens.muted-foreground;
+            overflow: elide;
+        }
     }
 }
 
@@ -264,14 +563,25 @@ export component TodayPanel inherits Rectangle {
     in-out property <[WidgetTile]> study-tiles <=> TodayState.study-tiles;
     in-out property <[WidgetTile]> more-tiles <=> TodayState.more-tiles;
 
+    // The web's measured ladder (src/core/today/layout.ts), applied to the
+    // content width inside the 20px gutters: 1142 full, 1070 squeezed,
+    // 784 rail-below, then a single stacked column. Tasks never drop below
+    // 420px while there is a second column beside them.
+    property <length> content-width: root.width - 40px;
+    property <bool> three-col: root.content-width >= 1070px;
+    property <bool> two-col: root.content-width >= 784px;
+    property <length> cal-width: root.content-width >= 1142px ? 354px : min(354px, max(330px, root.content-width - 420px - 348px - 20px));
+    property <length> rail-width: root.content-width >= 1142px ? 348px : min(348px, max(300px, root.content-width - 354px - 420px - 20px));
+
     background: ThemeTokens.background;
     visible: root.active;
 
-    // Header: greeting, quiet search field and a real date caption.
+    // Header: greeting, quiet search field and an explicitly sized status
+    // caption. Without a width a right-aligned Text runs off the window edge.
     Rectangle {
         y: 0px;
         width: 100%;
-        height: 58px;
+        height: 64px;
         Text {
             x: 20px;
             y: 18px;
@@ -291,7 +601,7 @@ export component TodayPanel inherits Rectangle {
         }
         Rectangle {
             x: 230px;
-            y: 9px;
+            y: 6px;
             width: parent.width - 250px;
             height: 40px;
             border-radius: 20px;
@@ -320,314 +630,49 @@ export component TodayPanel inherits Rectangle {
             TouchArea { clicked => { TodayState.open-search(); } }
         }
         Text {
-            x: parent.width - 24px;
-            y: parent.height - 14px;
+            x: 230px;
+            y: 48px;
+            width: parent.width - 250px;
             text: root.status-text;
             font-family: ThemeTokens.font-family;
             font-size: 10px;
             color: ThemeTokens.text-faint;
             horizontal-alignment: right;
+            overflow: elide;
         }
     }
 
-    if root.width >= 1120px: HorizontalLayout {
-        x: 0px;
+    if root.three-col: HorizontalLayout {
+        x: 20px;
         y: 64px;
-        width: 100%;
-        height: parent.height - 108px;
-        padding-left: 20px;
-        padding-right: 20px;
-        spacing: 16px;
+        width: parent.width - 40px;
+        height: parent.height - 72px;
+        spacing: 10px;
+        CalendarCard { width: root.cal-width; }
+        TasksCard { min-width: 420px; }
+        WidgetRail { width: root.rail-width; }
+    }
 
-        // Calendar / agenda column.
-        Card {
-            width: 354px;
-            Text {
-                x: 16px;
-                y: 14px;
-                text: root.month-label;
-                font-family: ThemeTokens.font-family;
-                font-size: 17px;
-                font-weight: 600;
-                color: ThemeTokens.foreground;
+    if !root.three-col && root.two-col: Flickable {
+        x: 20px;
+        y: 64px;
+        width: parent.width - 40px;
+        height: parent.height - 72px;
+        content-height: 732px;
+        VerticalLayout {
+            width: parent.width;
+            spacing: 12px;
+            HorizontalLayout {
+                height: 420px;
+                spacing: 10px;
+                CalendarCard { width: 354px; }
+                TasksCard { min-width: 420px; }
             }
-            GhostButton {
-                x: parent.width - 96px;
-                y: 12px;
-                text: "‹";
-                clicked => { TodayState.previous-month(); }
-            }
-            GhostButton {
-                x: parent.width - 66px;
-                y: 12px;
-                text: "›";
-                clicked => { TodayState.next-month(); }
-            }
-            GhostButton {
-                x: parent.width - 36px;
-                y: 12px;
-                width: 34px;
-                text: "•";
-                clicked => { TodayState.today(); }
-            }
-            for label in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]: Text {
-                x: 16px + (label == "Mo" ? 0px : label == "Tu" ? 44px : label == "We" ? 88px : label == "Th" ? 132px : label == "Fr" ? 176px : label == "Sa" ? 220px : 264px);
-                y: 50px;
-                width: 42px;
-                text: label;
-                font-family: ThemeTokens.font-family;
-                font-size: 10px;
-                color: ThemeTokens.text-faint;
-                horizontal-alignment: center;
-            }
-            for cell[index] in root.cells: Rectangle {
-                x: 16px + mod(index, 7) * 44px;
-                y: 70px + floor(index / 7) * 42px;
-                width: 42px;
-                height: 40px;
-                border-radius: 9px;
-                background: cell.is-today ? ThemeTokens.foreground : cell.selected ? ThemeTokens.selection : transparent;
-                Text {
-                    text: cell.day;
-                    font-family: ThemeTokens.font-family;
-                    font-size: 13px;
-                    color: cell.is-today ? ThemeTokens.background : cell.in-month ? ThemeTokens.foreground : ThemeTokens.text-faint;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-                Text {
-                    x: 30px;
-                    y: 3px;
-                    text: cell.marks;
-                    font-family: ThemeTokens.font-family;
-                    font-size: 9px;
-                    color: ThemeTokens.muted-foreground;
-                }
-                TouchArea { clicked => { TodayState.select-date(cell.date); } }
-            }
-            Rectangle {
-                x: 16px;
-                y: 330px;
-                width: 322px;
-                height: 1px;
-                background: ThemeTokens.border;
-            }
-            Kicker {
-                x: 16px;
-                y: 344px;
-                label: "COMING UP";
-            }
-            VerticalLayout {
-                x: 16px;
-                y: 368px;
-                width: 322px;
-                height: parent.height - 380px;
-                spacing: 4px;
-                for row in root.agenda: Rectangle {
-                    height: 34px;
-                    Text {
-                        x: 0px;
-                        width: 52px;
-                        text: row.date;
-                        font-family: ThemeTokens.font-family;
-                        font-size: 12px;
-                        color: ThemeTokens.muted-foreground;
-                    }
-                    Text {
-                        x: 58px;
-                        width: parent.width - 58px;
-                        text: row.title;
-                        font-family: ThemeTokens.font-family;
-                        font-size: 13px;
-                        color: row.kind == "exam" ? ThemeTokens.foreground : ThemeTokens.card-foreground;
-                        overflow: elide;
-                    }
-                    TouchArea { clicked => { TodayState.select-date(row.date); } }
-                }
-            }
-        }
-
-        // Tasks column.
-        Card {
-            Kicker { label: root.task-heading; }
-            Text {
-                y: 18px;
-                text: root.task-date;
-                font-family: ThemeTokens.font-family;
-                font-size: 28px;
-                font-weight: 600;
-                color: ThemeTokens.foreground;
-            }
-            Text {
-                x: parent.width - 120px;
-                y: 28px;
-                width: 96px;
-                text: root.task-count;
-                font-family: ThemeTokens.font-family;
-                font-size: 13px;
-                color: ThemeTokens.muted-foreground;
-                horizontal-alignment: right;
-            }
-            if !root.synced: Text {
-                x: parent.width - 120px;
-                y: 50px;
-                text: "Offline";
-                font-family: ThemeTokens.font-family;
-                font-size: 11px;
-                color: ThemeTokens.muted-foreground;
-            }
-            Rectangle {
-                y: 72px;
-                width: parent.width - 48px;
-                height: 48px;
-                Rectangle {
-                    y: 47px;
-                    width: 100%;
-                    height: 1px;
-                    background: ThemeTokens.border;
-                }
-                Text {
-                    y: 14px;
-                    text: "+";
-                    font-family: ThemeTokens.font-family;
-                    font-size: 14px;
-                    color: ThemeTokens.muted-foreground;
-                }
-                if root.draft == "": Text {
-                    x: 32px;
-                    y: 14px;
-                    text: "Add a task";
-                    font-family: ThemeTokens.font-family;
-                    font-size: 15px;
-                    color: ThemeTokens.muted-foreground;
-                }
-                TextInput {
-                    x: 30px;
-                    y: 6px;
-                    width: parent.width - 110px;
-                    height: 36px;
-                    text <=> root.draft;
-                    font-family: ThemeTokens.font-family;
-                    font-size: 15px;
-                    color: ThemeTokens.foreground;
-                    accepted => { TodayState.add-task(); }
-                }
-                Text {
-                    x: parent.width - 62px;
-                    y: 14px;
-                    text: "Enter";
-                    font-family: ThemeTokens.font-family;
-                    font-size: 11px;
-                    color: ThemeTokens.muted-foreground;
-                }
-            }
-            Flickable {
-                y: 126px;
-                width: parent.width - 48px;
-                height: parent.height - 138px;
-                content-height: max(root.tasks.length * 46px, 200px);
-                VerticalLayout {
-                    width: parent.width;
-                    for task in root.tasks: TaskLine {
-                        task-row: task;
-                        toggle => { TodayState.toggle-task(task.id); }
-                        delete => { TodayState.delete-task(task.id); }
-                    }
-                }
-            }
-        }
-
-        // Widget rail: two pages, same tile set as the web app.
-        Rectangle {
-            width: 348px;
-            Text {
-                x: 4px;
-                y: 2px;
-                text: root.widget-page == 0 ? "STUDY" : "MORE";
-                font-family: ThemeTokens.font-family;
-                font-size: 11px;
-                font-weight: 600;
-                letter-spacing: 1px;
-                color: ThemeTokens.muted-foreground;
-            }
-            GhostButton {
-                x: parent.width - 92px;
-                text: "‹";
-                clicked => { TodayState.set-widget-page(0); }
-            }
-            GhostButton {
-                x: parent.width - 60px;
-                text: "›";
-                clicked => { TodayState.set-widget-page(1); }
-            }
-            Rectangle {
-                y: 34px;
-                width: 100%;
-                height: parent.height - 34px;
-                if root.widget-page == 0: Rectangle {
-                    for tile[index] in root.study-tiles: Tile {
-                        x: mod(index, 2) * 172px;
-                        y: floor(index / 2) * 86px;
-                        width: 164px;
-                        height: 80px;
-                        tile: tile;
-                        picture: root.picture;
-                        activated(id) => { TodayState.open-in-web(id); }
-                    }
-                }
-                if root.widget-page == 1: Rectangle {
-                    for tile[index] in root.more-tiles: Tile {
-                        x: mod(index, 2) * 172px;
-                        y: floor(index / 2) * 86px;
-                        width: 164px;
-                        height: 80px;
-                        tile: tile;
-                        picture: root.picture;
-                        activated(id) => {
-                            if (tile.kind == 2) { TodayState.next-picture(); }
-                            else if (id == "focus") { TodayState.focus-toggle(); }
-                            else { TodayState.open-in-web(id); }
-                        }
-                    }
-                }
-            }
-            Rectangle {
-                y: parent.height - 34px;
-                width: 100%;
-                height: 30px;
-                Text {
-                    x: 4px;
-                    y: 7px;
-                    text: root.focus-text;
-                    font-family: ThemeTokens.font-family;
-                    font-size: 15px;
-                    color: ThemeTokens.foreground;
-                }
-                GhostButton {
-                    x: 92px;
-                    text: "⏯";
-                    clicked => { TodayState.focus-toggle(); }
-                }
-                GhostButton {
-                    x: 124px;
-                    text: "↺";
-                    clicked => { TodayState.focus-reset(); }
-                }
-                Text {
-                    x: 164px;
-                    y: 8px;
-                    text: root.picture-label;
-                    font-family: ThemeTokens.font-family;
-                    font-size: 11px;
-                    color: ThemeTokens.muted-foreground;
-                    overflow: elide;
-                }
-            }
+            WidgetRail { height: 300px; }
         }
     }
 
-    // Narrow windows keep all three columns, stacked in one scrollable column.
-    if root.width < 1120px: Flickable {
+    if !root.two-col: Flickable {
         x: 20px;
         y: 64px;
         width: parent.width - 40px;
@@ -636,75 +681,9 @@ export component TodayPanel inherits Rectangle {
         VerticalLayout {
             width: parent.width;
             spacing: 12px;
-            Rectangle {
-                height: 340px;
-                background: ThemeTokens.card;
-                border-radius: 12px;
-                Text {
-                    x: 16px;
-                    y: 12px;
-                    text: root.month-label;
-                    font-family: ThemeTokens.font-family;
-                    font-size: 16px;
-                    color: ThemeTokens.foreground;
-                }
-                for cell[index] in root.cells: Rectangle {
-                    x: 16px + mod(index, 7) * 44px;
-                    y: 44px + floor(index / 7) * 42px;
-                    width: 42px;
-                    height: 40px;
-                    border-radius: 9px;
-                    background: cell.is-today ? ThemeTokens.foreground : cell.selected ? ThemeTokens.selection : transparent;
-                    Text {
-                        text: cell.day;
-                        font-family: ThemeTokens.font-family;
-                        font-size: 13px;
-                        color: cell.is-today ? ThemeTokens.background : ThemeTokens.foreground;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                    TouchArea { clicked => { TodayState.select-date(cell.date); } }
-                }
-            }
-            Rectangle {
-                height: 460px;
-                background: ThemeTokens.card;
-                border-radius: 12px;
-                Kicker { x: 20px; y: 14px; label: root.task-heading; }
-                Text {
-                    x: 20px;
-                    y: 32px;
-                    text: root.task-date;
-                    font-family: ThemeTokens.font-family;
-                    font-size: 24px;
-                    color: ThemeTokens.foreground;
-                }
-                VerticalLayout {
-                    y: 80px;
-                    x: 20px;
-                    width: parent.width - 40px;
-                    for task in root.tasks: TaskLine {
-                        task-row: task;
-                        toggle => { TodayState.toggle-task(task.id); }
-                        delete => { TodayState.delete-task(task.id); }
-                    }
-                }
-            }
-            Rectangle {
-                height: 430px;
-                background: ThemeTokens.card;
-                border-radius: 12px;
-                Kicker { x: 16px; y: 12px; label: root.widget-page == 0 ? "STUDY" : "MORE"; }
-                for tile[index] in root.widget-page == 0 ? root.study-tiles : root.more-tiles: Tile {
-                    x: 16px + mod(index, 2) * 172px;
-                    y: 40px + floor(index / 2) * 86px;
-                    width: 164px;
-                    height: 80px;
-                    tile: tile;
-                    picture: root.picture;
-                    activated(id) => { TodayState.open-in-web(id); }
-                }
-            }
+            CalendarCard { height: 340px; }
+            TasksCard { height: 460px; }
+            WidgetRail { height: 430px; }
         }
     }
 }

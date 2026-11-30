@@ -2,6 +2,7 @@
 // immediately; the Rust view model owns the optimistic diff and acknowledgement.
 // Key values are masked before they ever reach a label or a log line.
 import { ThemeTokens } from "theme.slint";
+import { FocusButton } from "controls.slint";
 
 export struct ThemeRow {
     id: string,
@@ -63,22 +64,14 @@ export global SettingsState {
     callback toggle-prompt(string, bool);
 }
 
-component SectionButton inherits Rectangle {
-    in property <string> label;
+component SectionButton inherits FocusButton {
     in property <bool> selected;
-    callback clicked();
     height: 40px;
-    border-radius: 7px;
-    background: root.selected ? ThemeTokens.selection : transparent;
-    Text {
-        x: 12px;
-        y: 11px;
-        text: root.label;
-        font-family: ThemeTokens.font-family;
-        font-size: 13px;
-        color: root.selected ? ThemeTokens.foreground : ThemeTokens.muted-foreground;
-    }
-    TouchArea { clicked => { root.clicked(); } }
+    width: 180px;
+    radius: 7px;
+    font-size: 13px;
+    text-color: root.selected ? ThemeTokens.foreground : ThemeTokens.muted-foreground;
+    fill: root.selected ? ThemeTokens.selection : transparent;
 }
 
 component ChoiceRow inherits Rectangle {
@@ -122,7 +115,12 @@ component ChoiceRow inherits Rectangle {
         horizontal-alignment: right;
         overflow: elide;
     }
-    TouchArea { clicked => { root.clicked(); } }
+    FocusButton {
+        width: 100%;
+        height: 100%;
+        radius: 7px;
+        clicked => { root.clicked(); }
+    }
 }
 
 component ToggleRow inherits Rectangle {
@@ -155,7 +153,12 @@ component ToggleRow inherits Rectangle {
             animate x { duration: ThemeTokens.fast; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
         }
     }
-    TouchArea { clicked => { root.clicked(); } }
+    FocusButton {
+        width: 100%;
+        height: 100%;
+        radius: 7px;
+        clicked => { root.clicked(); }
+    }
 }
 
 export component SettingsPanel inherits Rectangle {
@@ -175,6 +178,15 @@ export component SettingsPanel inherits Rectangle {
     in-out property <[ProviderRow]> providers <=> SettingsState.providers;
     in-out property <[KeyRow]> keys <=> SettingsState.keys;
     in-out property <[PromptRow]> prompts <=> SettingsState.prompts;
+
+    // Lists come from catalogs, so their length is data, not a constant. The
+    // viewport grows with every row and the editor/status follow the list in
+    // the same VerticalLayout instead of being pinned to fixed y offsets.
+    property <length> appearance-height: 220px + root.themes.length * 40px;
+    property <length> models-height: 240px + (root.models.length + root.providers.length) * 40px;
+    property <length> keys-height: 210px + root.keys.length * 40px;
+    property <length> prompts-height: 90px + root.prompts.length * 40px;
+    property <length> page-height: root.section == 0 ? root.appearance-height : root.section == 1 ? root.models-height : root.section == 2 ? root.keys-height : root.prompts-height;
 
     background: ThemeTokens.background;
     visible: root.active;
@@ -196,32 +208,28 @@ export component SettingsPanel inherits Rectangle {
         SectionButton {
             y: 56px;
             x: 10px;
-            width: 180px;
-            label: "Appearance";
+            text: "Appearance";
             selected: root.section == 0;
             clicked => { SettingsState.choose-section(0); }
         }
         SectionButton {
             y: 100px;
             x: 10px;
-            width: 180px;
-            label: "Models & providers";
+            text: "Models & providers";
             selected: root.section == 1;
             clicked => { SettingsState.choose-section(1); }
         }
         SectionButton {
             y: 144px;
             x: 10px;
-            width: 180px;
-            label: "Keys";
+            text: "Keys";
             selected: root.section == 2;
             clicked => { SettingsState.choose-section(2); }
         }
         SectionButton {
             y: 188px;
             x: 10px;
-            width: 180px;
-            label: "Prompts";
+            text: "Prompts";
             selected: root.section == 3;
             clicked => { SettingsState.choose-section(3); }
         }
@@ -245,11 +253,13 @@ export component SettingsPanel inherits Rectangle {
         Flickable {
             width: 100%;
             height: 100%;
-            content-height: 780px;
-            if root.section == 0: Rectangle {
-                width: 100%;
-                height: 700px;
+            content-height: root.page-height;
+
+            if root.section == 0: VerticalLayout {
+                width: parent.width;
+                spacing: 4px;
                 Text {
+                    height: 26px;
                     text: "Appearance";
                     font-family: ThemeTokens.font-family;
                     font-size: 20px;
@@ -257,26 +267,21 @@ export component SettingsPanel inherits Rectangle {
                     color: ThemeTokens.foreground;
                 }
                 Text {
-                    y: 32px;
+                    height: 16px;
                     text: "THEME";
                     font-family: ThemeTokens.font-family;
                     font-size: 11px;
                     letter-spacing: 1px;
                     color: ThemeTokens.muted-foreground;
                 }
-                VerticalLayout {
-                    y: 56px;
-                    width: parent.width - 8px;
-                    spacing: 2px;
-                    for item in root.themes: ChoiceRow {
-                        label: item.name;
-                        detail: item.mode;
-                        selected: item.selected;
-                        clicked => { SettingsState.choose-theme(item.id); }
-                    }
+                for item in root.themes: ChoiceRow {
+                    label: item.name;
+                    detail: item.mode;
+                    selected: item.selected;
+                    clicked => { SettingsState.choose-theme(item.id); }
                 }
                 Text {
-                    y: 170px;
+                    height: 16px;
                     text: "LOOK";
                     font-family: ThemeTokens.font-family;
                     font-size: 11px;
@@ -284,30 +289,24 @@ export component SettingsPanel inherits Rectangle {
                     color: ThemeTokens.muted-foreground;
                 }
                 ChoiceRow {
-                    y: 194px;
-                    width: parent.width - 8px;
                     label: "Glass";
                     detail: "Translucent cards";
                     selected: root.style == "glass";
                     clicked => { SettingsState.choose-style("glass"); }
                 }
                 ChoiceRow {
-                    y: 232px;
-                    width: parent.width - 8px;
                     label: "Minimal";
                     detail: "Flat and opaque";
                     selected: root.style == "minimal";
                     clicked => { SettingsState.choose-style("minimal"); }
                 }
                 ToggleRow {
-                    y: 280px;
-                    width: parent.width - 8px;
                     label: "Reduced motion";
                     value: root.reduced-motion;
                     clicked => { SettingsState.toggle-reduced(); }
                 }
                 Text {
-                    y: 330px;
+                    height: 16px;
                     text: root.status-text;
                     font-family: ThemeTokens.font-family;
                     font-size: 11px;
@@ -315,10 +314,11 @@ export component SettingsPanel inherits Rectangle {
                 }
             }
 
-            if root.section == 1: Rectangle {
-                width: 100%;
-                height: 700px;
+            if root.section == 1: VerticalLayout {
+                width: parent.width;
+                spacing: 4px;
                 Text {
+                    height: 26px;
                     text: "Models & providers";
                     font-family: ThemeTokens.font-family;
                     font-size: 20px;
@@ -326,7 +326,7 @@ export component SettingsPanel inherits Rectangle {
                     color: ThemeTokens.foreground;
                 }
                 Text {
-                    y: 34px;
+                    height: 16px;
                     text: "SLOT";
                     font-family: ThemeTokens.font-family;
                     font-size: 11px;
@@ -334,69 +334,53 @@ export component SettingsPanel inherits Rectangle {
                     color: ThemeTokens.muted-foreground;
                 }
                 ChoiceRow {
-                    y: 56px;
-                    width: parent.width - 8px;
                     label: "Strong";
                     detail: "Deep work";
                     selected: root.model-slot == "strong";
                     clicked => { root.model-slot = "strong"; }
                 }
                 ChoiceRow {
-                    y: 94px;
-                    width: parent.width - 8px;
                     label: "Cheap";
                     detail: "Small tasks";
                     selected: root.model-slot == "cheap";
                     clicked => { root.model-slot = "cheap"; }
                 }
                 ChoiceRow {
-                    y: 132px;
-                    width: parent.width - 8px;
                     label: "Vision";
                     detail: "Images";
                     selected: root.model-slot == "vision";
                     clicked => { root.model-slot = "vision"; }
                 }
                 Text {
-                    y: 184px;
+                    height: 16px;
                     text: "MODELS · click to assign to the selected slot";
                     font-family: ThemeTokens.font-family;
                     font-size: 11px;
                     letter-spacing: 1px;
                     color: ThemeTokens.muted-foreground;
                 }
-                VerticalLayout {
-                    y: 208px;
-                    width: parent.width - 8px;
-                    spacing: 2px;
-                    for item in root.models: ChoiceRow {
-                        label: item.name;
-                        detail: item.provider;
-                        selected: item.selected;
-                        clicked => { SettingsState.choose-model(root.model-slot, item.id); }
-                    }
+                for item in root.models: ChoiceRow {
+                    label: item.name;
+                    detail: item.provider;
+                    selected: item.selected;
+                    clicked => { SettingsState.choose-model(root.model-slot, item.id); }
                 }
                 Text {
-                    y: 420px;
+                    height: 16px;
                     text: "PROVIDERS";
                     font-family: ThemeTokens.font-family;
                     font-size: 11px;
                     letter-spacing: 1px;
                     color: ThemeTokens.muted-foreground;
                 }
-                VerticalLayout {
-                    y: 444px;
-                    width: parent.width - 8px;
-                    spacing: 2px;
-                    for item in root.providers: ChoiceRow {
-                        label: item.label;
-                        detail: item.present ? "Key present" : "No key";
-                        selected: false;
-                        clicked => { }
-                    }
+                for item in root.providers: ChoiceRow {
+                    label: item.label;
+                    detail: item.present ? "Key present" : "No key";
+                    selected: false;
+                    clicked => { }
                 }
                 Text {
-                    y: 580px;
+                    height: 16px;
                     text: root.status-text;
                     font-family: ThemeTokens.font-family;
                     font-size: 11px;
@@ -404,10 +388,11 @@ export component SettingsPanel inherits Rectangle {
                 }
             }
 
-            if root.section == 2: Rectangle {
-                width: 100%;
-                height: 700px;
+            if root.section == 2: VerticalLayout {
+                width: parent.width;
+                spacing: 4px;
                 Text {
+                    height: 26px;
                     text: "Keys";
                     font-family: ThemeTokens.font-family;
                     font-size: 20px;
@@ -415,26 +400,21 @@ export component SettingsPanel inherits Rectangle {
                     color: ThemeTokens.foreground;
                 }
                 Text {
-                    y: 30px;
+                    height: 16px;
                     text: "Values are masked. A key is never printed or logged.";
                     font-family: ThemeTokens.font-family;
                     font-size: 11px;
                     color: ThemeTokens.muted-foreground;
                 }
-                VerticalLayout {
-                    y: 58px;
-                    width: parent.width - 8px;
-                    spacing: 2px;
-                    for item in root.keys: ChoiceRow {
-                        label: item.label;
-                        detail: item.present ? item.masked : "Not set";
-                        selected: item.id == root.key-id;
-                        clicked => { root.key-id = item.id; }
-                    }
+                for item in root.keys: ChoiceRow {
+                    label: item.label;
+                    detail: item.present ? item.masked : "Not set";
+                    selected: item.id == root.key-id;
+                    clicked => { root.key-id = item.id; }
                 }
+                // Editor and status come after the list, so 33+ rows cannot
+                // overlap them.
                 Rectangle {
-                    y: 260px;
-                    width: parent.width - 8px;
                     height: 90px;
                     border-radius: 8px;
                     background: ThemeTokens.card;
@@ -449,43 +429,33 @@ export component SettingsPanel inherits Rectangle {
                         color: ThemeTokens.foreground;
                         accepted => { SettingsState.save-key(); }
                     }
-                    Rectangle {
+                    FocusButton {
                         x: parent.width - 132px;
                         y: 52px;
                         width: 52px;
                         height: 26px;
-                        border-radius: 6px;
-                        background: ThemeTokens.accent;
-                        Text {
-                            text: "Save";
-                            font-family: ThemeTokens.font-family;
-                            font-size: 11px;
-                            color: ThemeTokens.accent-foreground;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-                        TouchArea { clicked => { SettingsState.save-key(); } }
+                        text: "Save";
+                        fill: ThemeTokens.accent;
+                        text-color: ThemeTokens.accent-foreground;
+                        font-size: 11px;
+                        radius: 6px;
+                        clicked => { SettingsState.save-key(); }
                     }
-                    Rectangle {
+                    FocusButton {
                         x: parent.width - 72px;
                         y: 52px;
                         width: 52px;
                         height: 26px;
-                        border-radius: 6px;
-                        background: ThemeTokens.accent;
-                        Text {
-                            text: "Delete";
-                            font-family: ThemeTokens.font-family;
-                            font-size: 11px;
-                            color: ThemeTokens.accent-foreground;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-                        TouchArea { clicked => { SettingsState.delete-key(root.key-id); } }
+                        text: "Delete";
+                        fill: ThemeTokens.accent;
+                        text-color: ThemeTokens.accent-foreground;
+                        font-size: 11px;
+                        radius: 6px;
+                        clicked => { SettingsState.delete-key(root.key-id); }
                     }
                 }
                 Text {
-                    y: 366px;
+                    height: 16px;
                     text: root.status-text;
                     font-family: ThemeTokens.font-family;
                     font-size: 11px;
@@ -493,28 +463,24 @@ export component SettingsPanel inherits Rectangle {
                 }
             }
 
-            if root.section == 3: Rectangle {
-                width: 100%;
-                height: 700px;
+            if root.section == 3: VerticalLayout {
+                width: parent.width;
+                spacing: 4px;
                 Text {
+                    height: 26px;
                     text: "Prompts";
                     font-family: ThemeTokens.font-family;
                     font-size: 20px;
                     font-weight: 600;
                     color: ThemeTokens.foreground;
                 }
-                VerticalLayout {
-                    y: 42px;
-                    width: parent.width - 8px;
-                    spacing: 2px;
-                    for item in root.prompts: ToggleRow {
-                        label: item.label;
-                        value: item.enabled;
-                        clicked => { SettingsState.toggle-prompt(item.path, !item.enabled); }
-                    }
+                for item in root.prompts: ToggleRow {
+                    label: item.label;
+                    value: item.enabled;
+                    clicked => { SettingsState.toggle-prompt(item.path, !item.enabled); }
                 }
                 Text {
-                    y: 460px;
+                    height: 16px;
                     text: root.status-text;
                     font-family: ThemeTokens.font-family;
                     font-size: 11px;

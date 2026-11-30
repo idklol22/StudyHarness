@@ -28,33 +28,35 @@ fn main() -> Result<(), slint::PlatformError> {
     apply_snapshot(&app, &initial);
     app.invoke_focus_rail();
 
-    // Build the runtime and client before handing the runtime to its thread, so
-    // Slint callbacks can enqueue writes without ever blocking the UI thread.
-    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            eprintln!("lh-app: cannot start tokio runtime: {error}");
-            return Ok(());
-        }
-    };
-    let mut config = ClientConfig::new(sidecar_command());
-    for arg in sidecar_args() {
-        config = config.arg(arg);
-    }
-    let client = match runtime.block_on(async { SidecarClient::spawn(config) }) {
-        Ok(client) => client,
-        Err(error) => {
-            eprintln!("lh-app: cannot start sidecar: {error}");
-            return Ok(());
-        }
-    };
-    view::wire(&app, client.clone(), runtime.handle().clone(), data_dir.clone());
+    // Only a lightweight request handle goes to the view model. The Tokio
+    // runtime and sidecar client stay on the background thread below, so the
+    // shell wiring remains a few lines and parallel native lanes do not clash.
+    let (requests, receiver) = tokio::sync::mpsc::unbounded_channel();
+    view::wire(&app, view::RequestHandle::new(requests), data_dir.clone());
 
     // Background refresh on a Tokio runtime thread; the UI thread never blocks.
     let weak = app.as_weak();
     let refresh_dir = data_dir.clone();
     std::thread::spawn(move || {
+        let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                eprintln!("lh-app: cannot start tokio runtime: {error}");
+                return;
+            }
+        };
         runtime.block_on(async move {
+            let mut config = ClientConfig::new(sidecar_command());
+            for arg in sidecar_args() {
+                config = config.arg(arg);
+            }
+            let client = match SidecarClient::spawn(config) {
+                Ok(client) => client,
+                Err(error) => {
+                    eprintln!("lh-app: cannot start sidecar: {error}");
+                    return;
+                }
+            };
             let mut snapshot = initial;
             for path in SNAPSHOT_PATHS {
                 match client.get_json::<Value>(path).await {
@@ -76,8 +78,20 @@ fn main() -> Result<(), slint::PlatformError> {
                     apply_snapshot(&app, &snapshot_for_ui);
                 }
             });
-            // Keep the supervisor (and the sidecar) alive for later phases.
-            std::future::pending::<()>().await;
+            // Serve UI writes on the runtime thread. Waiting for the next
+            // request also keeps the supervisor (and the sidecar) alive.
+            let mut receiver = receiver;
+            while let Some(request) = receiver.recv().await {
+                let result = match request.method {
+                    "GET" => client.get_json::<Value>(&request.path).await,
+                    "POST" => client.post_json::<Value, Value>(&request.path, &request.body).await,
+                    "PUT" => client.put_json::<Value, Value>(&request.path, &request.body).await,
+                    "PATCH" => client.patch_json::<Value, Value>(&request.path, &request.body).await,
+                    "DELETE" => client.delete_json::<Value>(&request.path).await,
+                    _ => Err(lh_client::Error::HttpStatus { status: 405, body: "unsupported method".into() }),
+                };
+                (request.reply)(result);
+            }
         });
     });
 
