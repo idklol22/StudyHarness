@@ -6,6 +6,20 @@ use tauri::{AppHandle, Manager};
 
 use crate::commands;
 
+/// Menu navigation needs a visible target: on macOS the app stays resident
+/// with the window minimized, and an `lh:open-settings` push would land on
+/// nothing the user can see. Same posture as Electron's `focusOrReopenWindow`.
+fn activate_main_window(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if window.is_minimized().unwrap_or(false) {
+        let _ = window.unminimize();
+    }
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
 pub fn install(app: &AppHandle) -> tauri::Result<()> {
     let settings = MenuItem::with_id(app, "lh.settings", "Settings…", true, None::<&str>)?;
     let check_updates = MenuItem::with_id(
@@ -73,10 +87,14 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
                 let _ = window.reload();
             }
         }
-        "lh.settings" => commands::emit_open_settings(app, Some("general".into())),
+        "lh.settings" => {
+            activate_main_window(app);
+            commands::emit_open_settings(app, Some("general".into()));
+        }
         "lh.check-updates" => {
             let state = app.state::<crate::state::AppState>();
             let _ = commands::lh_check_for_updates(app.clone(), state);
+            activate_main_window(app);
             commands::emit_open_settings(app, Some("general".into()));
         }
         "lh.zoom.actual" => commands::apply_zoom(app, 1.0),

@@ -20,7 +20,7 @@ The worktree changed during this audit. Final observed state:
 - **T2 renderer bridge landed** — `lib/tauri-bridge.ts` (pure factory/installer),
   `components/tauri-bridge.ts` (module-load bootstrap), `app/layout.tsx`
   mounts `<TauriBridgeBootstrap />`, and `tests/tauri-bridge.test.ts` pins its
-  command/event tables. It exposes all 21 `window.lh` members, maps 13
+  command/event tables. It exposes all 21 `window.lh` members, maps 14
   commands (`lh_*`) plus 6 events (`lh:*`), and guards injection on
   `__TAURI_INTERNALS__.invoke`. Rows below marked **IMPL (T2)** are verified by
   `tests/tauri-bridge-contract.test.ts`.
@@ -62,21 +62,21 @@ shape** for the existing renderer to work unchanged; browser mode must expose
 
 | Member | Electron implementation | Renderer call sites | Tauri status |
 | --- | --- | --- | --- |
-| `platform` | `process.platform` | `components/sidebar.tsx:150` (native gutter), `components/settings/login-item-settings.tsx:22,37` (Linux hides login row) | **IMPL (T2)** navigator-derived + `lh_platform` refine; **GAP (T1)** Rust command |
+| `platform` | `process.platform` | `components/sidebar.tsx:150` (native gutter), `components/settings/login-item-settings.tsx:22,37` (Linux hides login row) | **IMPL (T2)** navigator-derived + `lh_platform` refine; **IMPL (T1)** Rust command |
 | `getPathForFile(file)` | `webUtils.getPathForFile` — path only, no copy/upload | `components/attach-files-button.tsx:50,132,155`; `components/file-path-drop-zone.tsx:71,124`; `scripts/smoke-file-paths.mjs:153,386,392` | **IMPL (T2)** only forwards `file.path` when present (throws otherwise); **GAP** — Tauri webviews generally do not supply an OS path |
-| `chooseAttachmentFolder()` | invoke `lh:attachment:pick` `"folder"` | `components/attach-files-button.tsx:132` | **IMPL (T2)** → `lh_choose_attachment_folder`; **GAP (T1)** native dialog |
-| `captureScreen()` | invoke `lh:capture-screen` → PNG data URL | `components/screen-capture.ts:5,10,11` | **IMPL (T2)** → `lh_capture_screen`; **GAP (T1)** native capture |
+| `chooseAttachmentFolder()` | invoke `lh:attachment:pick` `"folder"` | `components/attach-files-button.tsx:132` | **IMPL (T2)** → `lh_choose_attachment_folder`; **IMPL (T1)** directory-only dialog |
+| `captureScreen()` | invoke `lh:capture-screen` → PNG data URL | `components/screen-capture.ts:5,10,11` | **IMPL (T2)** → `lh_capture_screen`; **IMPL (T1)** primary-display PNG data URL |
 | `subscriptionTransport` (`"web"` dev-only) | `process.argv` flag `--lh-web-subscriptions` | `components/settings/subscription-client.ts:31,72,76` | **IMPL (T2)** always `"web"` (deviates from Electron's desktop default) |
-| `openSubscriptionBrowser(action)` | invoke `lh:subscriptions:web-browser` | `components/settings/subscription-client.ts:31,39` | **IMPL (T2)** same-origin action validation + shell plugin/`window.open`; **GAP** — no trusted-main-frame check in the webview path |
+| `openSubscriptionBrowser(action)` | invoke `lh:subscriptions:web-browser` | `components/settings/subscription-client.ts:31,39` | **IMPL (T2)** same-origin action validation + native `lh_open_subscription_browser` with shell-plugin/`window.open` fallback; **GAP** — no trusted-main-frame check in the fallback path |
 | `chatgpt.status/login/cancel/select/disconnect/logout/consent/onChange` | invoke `lh:chatgpt:control` `{op,…}`; listen `lh:chatgpt:changed` | `components/sidebar.tsx:130`; `components/settings/chatgpt-connection.tsx:48`; ChatGPT connection UI | **IMPL (T2, shape)** web transports + native change event; **GAP (web-only)** — no main-process OAuth/credential store |
 | `subscriptions.status/login/cancel/respond/open/retry/disconnect/consent/onChange` | invoke `lh:subscriptions:control` `{op,…}`; listen `lh:subscriptions:changed` | `components/settings/subscription-client.ts:76`; `components/settings/subscription-connections.tsx:22` | **IMPL (T2, shape)** web transports + native change event; **GAP (web-only)** — no native provider SDK/store |
 | `expandWindow()` | send `lh:expand-window` (main clamps to 928px) | `components/sidebar.tsx:193` | **IMPL (T1)** → `lh_expand_window` widens to 928 CSS px after converting the physical size with the window scale factor |
-| `setAppearance({mode,background})` | send `lh:appearance` → native theme + chrome repaint | `components/settings/appearance.tsx:232` | **IMPL (T2)** → `lh_set_appearance`; **GAP (T1)** native theme/chrome |
-| `onZoom(cb)` / `getZoom()` | `lh:zoom` push / `lh:zoom:get` snapshot | `components/sidebar.tsx:160,161`; `components/top-bar.tsx:74` | **IMPL (T2)** event + command mapping; **GAP (T1)** zoom ladder/native emission |
-| `onPowerState(cb)` / `getPowerState()` | `lh:power-state` push / `lh:power:get` snapshot | `components/power-mode.ts:23–35` | **IMPL (T2)** event + command mapping; **GAP (T1)** native monitor, throttling, `power-state.json` |
+| `setAppearance({mode,background})` | send `lh:appearance` → native theme + chrome repaint | `components/settings/appearance.tsx:232` | **IMPL (T2)** → `lh_set_appearance`; **IMPL (T1)** boot background + live repaint; no OS theme-source sync |
+| `onZoom(cb)` / `getZoom()` | `lh:zoom` push / `lh:zoom:get` snapshot | `components/sidebar.tsx:160,161`; `components/top-bar.tsx:74` | **IMPL (T2)** event + command mapping; **IMPL (T1)** owned ladder, menu accelerators and push/snapshot |
+| `onPowerState(cb)` / `getPowerState()` | `lh:power-state` push / `lh:power:get` snapshot | `components/power-mode.ts:23–35` | **IMPL (T2)** event + command mapping; **IMPL (T1)** 30s poll + `power-state.json`; no throttling integration |
 | `onUpdateStatus(cb)` / `getUpdateState()` / `checkForUpdates()` / `installUpdate()` | `lh:update-status` push, `lh:update:get`, `lh:update:check`, `lh:update-install` | `components/update-banner.tsx:33`; `components/settings/update-settings.tsx:28,38,39,81,98` | **IMPL (T2)** event + command mapping; **GAP (T1)** updater feed/install |
 | `getOpenAtLogin()` / `setOpenAtLogin(on)` | `lh:login-item:get` / `lh:login-item:set` | `components/settings/login-item-settings.tsx:21,24,35,36,42` | **IMPL (T2)** → `lh_get/set_open_at_login`; **GAP (T1)** OS login item |
-| `onOpenSettings(cb)` | buffered `lh:open-settings` push | `components/settings/settings-dialog.tsx:174` | **IMPL (T2)** buffered listener; **GAP (T1)** native menu emission |
+| `onOpenSettings(cb)` | buffered `lh:open-settings` push | `components/settings/settings-dialog.tsx:174` | **IMPL (T2)** buffered listener; **IMPL (T1)** native menu emission |
 
 Nested shapes (also pinned by `tests/tauri-bridge-contract.test.ts`):
 
@@ -97,11 +97,12 @@ Internal child-process channels (`lh:chatgpt`, `lh:subscriptions` in
 channels — they carry leases from the server child and must stay out of the
 renderer.
 
-T2 maps this contract to 13 Rust commands (`lh_platform`, `lh_expand_window`,
+T2 maps this contract to 14 Rust commands (`lh_platform`, `lh_expand_window`,
 `lh_get_zoom`, `lh_choose_attachment_folder`, `lh_capture_screen`,
-`lh_set_appearance`, `lh_get_power_state`, `lh_get_update_state`,
+`lh_set_appearance`, `lh_power_state`, `lh_get_update_state`,
 `lh_check_for_updates`, `lh_install_update`, `lh_get_open_at_login`,
-`lh_set_open_at_login`, `lh_take_open_settings`) and listens to 6 events
+`lh_set_open_at_login`, `lh_take_open_settings`,
+`lh_open_subscription_browser`) and listens to 6 events
 (`lh:zoom`, `lh:power-state`, `lh:update-status`, `lh:open-settings`,
 `lh:chatgpt:changed`, `lh:subscriptions:changed`). T1 additionally registers
 native-only commands (`lh_set_zoom`, `lh_on_open_settings`,
@@ -129,19 +130,19 @@ capability.
 | Window chrome | 1440×900, min 640×600, hidden title bar, macOS traffic lights `{x:16,y:22.5}`, Win/Linux title-bar overlay, background colour before first paint, `ready-to-show`, appearance repaint, platform gutter | Equivalent window options/appearance API; preserve 640/928 layout contract | **GAP** |
 | Security guards | `contextIsolation`/`sandbox` on, `nodeIntegration` off; permission handler allows only `media`, `clipboard-sanitized-write`, `local-fonts` from own origin; `will-navigate` pinned; `window.open` denied; `shell.openExternal` restricted to `http:`/`https:`/`mailto:` | Tauri capability ACLs, navigation guard, external-link allow-list (no `file:`/`smb:`/custom schemes) | **GAP** |
 | Trusted sender | Every mutating IPC requires owned `BrowserWindow` + main-frame URL exactly at the app origin (preload also runs in iframes) | Validate invoking webview/window and origin on the Rust side for every command | **GAP** |
-| Native menu | macOS Edit roles (undo/copy/paste), View (reload/devtools/zoom/fullscreen), About, Check for Updates, Quit | Native menu or accelerator equivalents; Cmd+C/V/A must work | **GAP** |
-| Zoom ladder | `ZOOM_LADDER = [0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2]`; menu and ⌘±/⌘0 push `lh:zoom`; `getZoom` covers first paint; `--lh-zoom` keeps native lights physical-fixed | Same ladder and push/snapshot contract; renderer CSS depends on it | **GAP** |
-| Appearance | `readAppearance` before window creation; `nativeTheme.themeSource`; `setBackgroundColor` + Windows overlay on live `lh:appearance` | Native theme/background sync on boot and on live settings write | **GAP** |
-| Power | `powerMonitor` seed → `data/power-state.json` for the server scheduler; `on-battery`/`on-ac` push; background throttling off on AC so animations run unfocused | Native power monitor + file + push/snapshot; preserve battery throttling | **GAP (fallback)** |
+| Native menu | macOS Edit roles (undo/copy/paste), View (reload/devtools/zoom/fullscreen), About, Check for Updates, Quit | Native menu or accelerator equivalents; Cmd+C/V/A must work | **IMPL (T1, partial)** settings/updates/reload/zoom/fullscreen/quit; no Edit roles, devtools or About |
+| Zoom ladder | `ZOOM_LADDER = [0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2]`; menu and ⌘±/⌘0 push `lh:zoom`; `getZoom` covers first paint; `--lh-zoom` keeps native lights physical-fixed | Same ladder and push/snapshot contract; renderer CSS depends on it | **IMPL (T1, partial)** owned ladder + accelerators + push/snapshot; no `--lh-zoom` light pin |
+| Appearance | `readAppearance` before window creation; `nativeTheme.themeSource`; `setBackgroundColor` + Windows overlay on live `lh:appearance` | Native theme/background sync on boot and on live settings write | **IMPL (T1, partial)** boot read + live background repaint; no OS theme-source sync or overlay |
+| Power | `powerMonitor` seed → `data/power-state.json` for the server scheduler; `on-battery`/`on-ac` push; background throttling off on AC so animations run unfocused | Native power monitor + file + push/snapshot; preserve battery throttling | **IMPL (T1, partial)** best-effort 30s poll + file + push/snapshot; no on-battery/on-ac events or throttling |
 | Updates | `electron-updater`: signed GitHub feed (`LH_UPDATE_FEED` override), startup + 24h checks, Settings toggle, revision-tagged status, kill server before `quitAndInstall` | Tauri updater plugin or equivalent; same status shape/revision semantics | **GAP** |
 | Login item | `getLoginItemSettings().openAtLogin` / `setLoginItemSettings`; `false` on Linux | OS autostart plugin; Linux reported as false | **GAP** |
-| Attachment picker | `dialog.showOpenDialog({properties:["openDirectory"]})`, one original path, cancelled/empty → `null`, trust checks first | Native directory dialog; no enumeration or file contents | **GAP** |
-| Screen capture | `desktopCapturer.getSources({types:["screen"]})` at native pixel size → PNG data URL; renderer crops | Native screenshot command returning PNG data URL | **GAP** |
+| Attachment picker | `dialog.showOpenDialog({properties:["openDirectory"]})`, one original path, cancelled/empty → `null`, trust checks first | Native directory dialog; no enumeration or file contents | **IMPL (T1)** directory-only dialog (no renderer trust check yet) |
+| Screen capture | `desktopCapturer.getSources({types:["screen"]})` at native pixel size → PNG data URL; renderer crops | Native screenshot command returning PNG data URL | **IMPL (T1)** primary-display PNG data URL |
 | ChatGPT connection | Main-only public-client OAuth, `chatgpt-credentials.json`, child IPC leases; renderer gets status/control only, never tokens | Native OAuth + secure credential store + child/server IPC | **GAP** |
 | Subscriptions | Main-only Copilot/xai SDK loaded from server bundle, credential validation, child IPC leases; web sign-in action opens externally | Native provider support; preserve opaque one-use action URLs | **GAP** |
 | Browser-service helper | Second binary instance with `--browser-service`, CDP port handshake, parent-IPC lifetime; used by Next server to execute DEMOS (system Chrome fallback) | Equivalent helper process (or documented fallback) for the server's browser jobs | **GAP** |
 | Dev shell | `LH_DEV_URL` short-circuits spawn, separate userData, dev-server readiness, `--lh-web-subscriptions` transport, one-use browser action opener | Equivalent dev launch path with web subscription transport | **GAP** |
-| Open-settings navigation | Menu "Check for Updates…" opens Settings → General, buffered in preload until React subscribes | Native menu action → buffered bridge push | **GAP** |
+| Open-settings navigation | Menu "Check for Updates…" opens Settings → General, buffered in preload until React subscribes | Native menu action → buffered bridge push | **IMPL (T1 + T2)** menu emit → buffered bridge push |
 | Crash policy | `uncaughtException` logs and continues; updater/permission failures are log lines, never boot-breaking | Match log-and-continue posture | **GAP** |
 
 ### 2a. Desktop API header injection — IMPLEMENTED
@@ -245,10 +246,10 @@ unsubscribe).
   mocked `invoke`: relative-URL resolution, header merge/override, no-op when
   no header is granted, IPC failure tolerance, no wrapping outside Tauri, XHR
   `open`/`setRequestHeader`/`send` injection, and the SSE `EventSource` wrapper.
-  It also pins the `lh_take_open_settings` flush (including dedupe against a
-  live push).
+  It also pins the `lh_take_open_settings` flush (including dedupe against live
+  pushes).
 
-Result after the integration pass (targeted Tauri suites): **41 passed, 0
+Result after the integration pass (targeted Tauri suites): **45 passed, 0
 skipped, 0 failed**. After `npm install` refreshed `node_modules`,
 `npm run typecheck` exits 0 with no diagnostics (the earlier `plugins/*`
 errors came from the stale junction). `rustup run stable-x86_64-pc-windows-gnu
@@ -257,14 +258,15 @@ cargo check --target x86_64-pc-windows-gnu` passes.
 ## 5. Gaps handed to the parent
 
 1. **T1 native shell has landed, but native parity is incomplete.** The
-   command/event registration tests now pass; the behaviours still marked GAP
-   in section 2 are: data dirs, single instance, full window chrome, security
-   guards/trusted sender, native menu, zoom ladder fidelity, appearance sync,
-   complete power/persistence semantics, updater, login item, screenshot
+   command/event registration tests now pass. Still missing or partial: data
+   dirs, single instance, full window chrome, security guards/trusted sender,
+   Edit-role/devtools/About menu items, `--lh-zoom` light pin, OS theme-source
+   sync, power events/throttling, updater, login item, multi-display screenshot
    fidelity and native ChatGPT/subscription credentials. Server launch,
-   desktop-API header injection, attachment picker, menu→settings navigation
-   and the navigation guard have Rust implementations; the rows below still
-   mark the remaining Electron-parity details as GAP.
+   desktop-API header injection, attachment picker, menu→settings navigation,
+   the minimal native menu/zoom ladder, appearance background sync, the
+   best-effort power monitor and the navigation guard have Rust
+   implementations; section 2 marks the remaining Electron-parity details.
 2. **T2 web-only deviation.** `subscriptionTransport` is always `"web"` and
    `chatgpt`/`subscriptions` delegate to HTTP transports, unlike Electron's
    main-process OAuth/SDK and credential stores. The bridge *shape* matches,

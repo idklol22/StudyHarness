@@ -306,6 +306,28 @@ describe("pure bridge mapping", () => {
 		assert.deepEqual(seen, ["general"]);
 	});
 
+	it("does not let a stale Rust snapshot override a newer live push", async () => {
+		const f = fixture();
+		const invoke = f.internals.invoke!;
+		f.internals.invoke = async (cmd, args) => {
+			if (cmd === "lh_take_open_settings") await flush(); // land the live push first
+			return invoke(cmd, args);
+		};
+		f.replies.set("lh_take_open_settings", "general");
+		const bridge = createLhBridge({
+			invoke: f.internals.invoke!,
+			listen: createTauriListen(f.internals),
+			platform: "darwin",
+			...webDeps(),
+		});
+		// The menu fires a second, newer navigation while the snapshot is in flight.
+		f.emit("lh:open-settings", "keys");
+		await flush();
+		const seen: string[] = [];
+		bridge.onOpenSettings!((section) => seen.push(section));
+		assert.deepEqual(seen, ["keys"], "a newer live push wins over the stale snapshot");
+	});
+
 	it("delegates chatgpt/subscriptions to the injected web transports", async () => {
 		const deps = webDeps();
 		const f = fixture();

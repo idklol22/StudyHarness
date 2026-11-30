@@ -558,24 +558,25 @@ export function createLhBridge(deps: TauriBridgeDeps): LhBridge {
 	// Like the preload: buffer menu requests that arrive before React mounts.
 	let pendingSection: string | null = null;
 	let settingsListener: ((section: string) => void) | null = null;
-	let pushedSection: string | null = null;
+	let receivedLivePush = false;
 	const deliverSettings = (section: string) => {
 		if (settingsListener) settingsListener(section);
 		else pendingSection = section;
 	};
 	for (const name of eventAliases(LH_EVENTS.openSettings)) {
 		void listen<string>(name, (section) => {
-			pushedSection = section;
+			receivedLivePush = true;
 			deliverSettings(section);
 		}).catch(() => {});
 	}
 	// Rust buffers a menu/deep-link request that arrived before the webview
 	// installed its listeners (a real race while the bundled server boots).
-	// Flush that snapshot once; a push already delivered here wins over the
-	// stale copy so one request never opens Settings twice.
+	// Flush that snapshot once, but only if no live push has landed: comparing
+	// section strings is not enough — a newer push to a *different* section
+	// would otherwise be overwritten by the stale snapshot.
 	void invoke<string | null>(LH_COMMANDS.takeOpenSettings).then((section) => {
 		if (typeof section !== "string" || section.length === 0) return;
-		if (section === pushedSection) return;
+		if (receivedLivePush) return;
 		deliverSettings(section);
 	}).catch(() => {});
 

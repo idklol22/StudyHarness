@@ -63,7 +63,7 @@ Never commit certificates, keys, or passwords. The experimental workflow passes 
 - No in-app updater is wired up: there is no Tauri updater feed, no signature artifacts, and no update settings UI for this shell. Electron's Squirrel.Mac/NSIS/AppImage update path is unchanged.
 - The packaged-runtime gates used for Electron (`smoke-provider-runtime.mjs`, `smoke-server.mjs`, `smoke-demo-runtime.mjs`) are not yet part of the Tauri build or CI. Passing a Tauri build proves compilation and bundling, not provider initialization, native renderers, or the demo helper.
 - macOS signing/notarization and Windows code signing are not configured for the experimental port; only the environment-hook described above exists.
-- The shell/updater IPC surface and the custom window-controls/native-menu behaviour from Electron have not been ported. Do not assume Electron-only IPC channels or preload behaviour exist here.
+- The full Electron shell/updater IPC surface and custom window-controls surface have not been ported; the experimental shell has a minimal native menu (settings, updates, reload, zoom, fullscreen, quit) instead of Electron's Edit/View/About menu. Do not assume Electron-only IPC channels or preload behaviour exist here.
 - The Electron icon pipeline (`build/icon.icon` + `actool`) is not reused; Tauri uses its own icon set from `src-tauri/icons`.
 - No migration tooling exists for moving a user's Electron-local data into the Tauri app.
 
