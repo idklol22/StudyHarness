@@ -83,6 +83,8 @@ export function studyInstructions({ library, placement, kind, mode = "teach", re
 	const where = topicNames.length === 1 ? `, topic "${topicNames[0]}"` : topicNames.length ? `, topics ${topicNames.map((name) => `"${name}"`).join(", ")}` : " (subject-wide)";
 	const header = `# Study context\nThis chat belongs to the subject "${subject.name}"${where}.`;
 	const out: string[] = [header];
+	// T184: the manually entered instructor name is part of the agent's context so it can refer to them.
+	if (subject.instructor?.trim()) out.push(`Instructor: ${subject.instructor.trim()}`);
 	// Token diet (2026-11-20): the variable part of the block (contexts + related + materials) is capped at
 	// STUDY_BLOCK_CHARS so a long-lived subject cannot swell every turn.
 	const materials = visibleMaterials(library, placement);

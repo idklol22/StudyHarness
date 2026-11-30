@@ -12,9 +12,10 @@
 
 import { fuzzyScore } from "./fuzzy.ts";
 import { parseRange } from "./study/material-memory.ts";
-import type { Idea, Library } from "./study/model.ts";
+import { foldWords } from "./study/subject-search.ts";
+import type { Idea, Library, Subject } from "./study/model.ts";
 
-export type PaletteHitKind = "file" | "idea" | "chat";
+export type PaletteHitKind = "file" | "idea" | "chat" | "subject";
 
 export interface PaletteHit {
 	kind: PaletteHitKind;
@@ -45,6 +46,8 @@ export interface PaletteCorpus {
 	files: PaletteHit[];
 	ideas: PaletteHit[];
 	chats: PaletteHit[];
+	/** 01-T184: subject hits (name, instructor, topic names). */
+	subjects: PaletteHit[];
 }
 
 /** The wire shape of GET /api/search?q=...'s `sections`, in display order. */
@@ -52,6 +55,8 @@ export interface PaletteSections {
 	files: PaletteHit[];
 	ideas: PaletteHit[];
 	chats: PaletteHit[];
+	/** 01-T184: subjects live between Chats and Do. */
+	subjects: PaletteHit[];
 	do: PaletteAction[];
 }
 
@@ -61,7 +66,7 @@ export const PALETTE_MAX_PER_SECTION = 6;
 /** Queries longer than this are truncated before the request is made. */
 export const PALETTE_QUERY_MAX = 200;
 
-export const EMPTY_PALETTE_SECTIONS: PaletteSections = { files: [], ideas: [], chats: [], do: [] };
+export const EMPTY_PALETTE_SECTIONS: PaletteSections = { files: [], ideas: [], chats: [], subjects: [], do: [] };
 
 /** First page of an idea's `pages` spec; unknown ranges and empty specs read as page 1. */
 function firstPage(spec: string | undefined, pageCount: number): number {
@@ -167,7 +172,25 @@ export function buildPaletteCorpus(
 		chatHits.push({ kind: "chat", id, title, subtitle: "Chat", href: `/chat/${id}`, page: 1 });
 	}
 
-	return { files, ideas, chats: chatHits };
+	// T184 — subjects are a first-class palette section. Instructor folds into
+	// the haystack so accent-insensitive word prefixes match it; the subtitle
+	// shows the instructor when the subject has one.
+	const subjects: PaletteHit[] = [];
+	for (const subject of library.subjects ?? []) {
+		if (!subject?.id || !subject.name) continue;
+		const subtitle = subject.instructor?.trim() ? `Instructor: ${subject.instructor.trim()}` : "Subject";
+		subjects.push({
+			kind: "subject",
+			id: subject.id,
+			title: subject.name,
+			subtitle,
+			href: `/subjects/${subject.id}${query ? `?q=${encodeURIComponent(query)}` : ""}`,
+			page: 1,
+			haystack: [subject.name, subject.instructor ?? "", ...(library.topics ?? []).filter((t) => t.subjectId === subject.id).map((t) => t.name)].join(" "),
+		});
+	}
+
+	return { files, ideas, chats: chatHits, subjects };
 }
 
 /** The three Do rows, in exact label order. `ideaId` (the first ranked idea
@@ -203,19 +226,44 @@ function rankHits<T extends PaletteHit>(hits: readonly T[], query: string): T[] 
 		.map((row) => row.hit);
 }
 
+/** Rank the Subjects section with the T184 accent/prefix canon (fuzzyScore is
+ *  case-insensitive only, so "elise" would miss "Élise"). Stable by corpus order. */
+function rankSubjectHits(hits: readonly PaletteHit[], query: string): PaletteHit[] {
+	const tokens = foldWords(query);
+	if (!tokens.length) return hits.slice(0, PALETTE_MAX_PER_SECTION);
+	const scored: Array<{ hit: PaletteHit; order: number; score: number }> = [];
+	for (const [order, hit] of hits.entries()) {
+		const words = foldWords([hit.title, hit.subtitle, hit.haystack ?? ""].join(" "));
+		let score = 0;
+		let matched = true;
+		for (const token of tokens) {
+			const exact = words.indexOf(token);
+			const prefix = words.findIndex((w) => w.startsWith(token));
+			if (prefix < 0) { matched = false; break; }
+			score += exact >= 0 ? 100 : 60;
+		}
+		if (matched) scored.push({ hit, order, score });
+	}
+	return scored
+		.sort((a, b) => b.score - a.score || a.order - b.order)
+		.slice(0, PALETTE_MAX_PER_SECTION)
+		.map((row) => row.hit);
+}
+
 /** Group + rank a corpus for the palette. Empty/whitespace q → no rows at all. */
 export function groupPaletteResults(q: string, corpus: PaletteCorpus): PaletteSections {
 	const query = q.trim();
-	if (!query) return { files: [], ideas: [], chats: [], do: [] };
+	if (!query) return { files: [], ideas: [], chats: [], subjects: [], do: [] };
 	const files = rankHits(corpus.files ?? [], query);
 	const ideas = rankHits(corpus.ideas ?? [], query);
 	const chats = rankHits(corpus.chats ?? [], query);
-	return { files, ideas, chats, do: paletteActions(query, ideas[0]?.id) };
+	const subjects = rankSubjectHits(corpus.subjects ?? [], query);
+	return { files, ideas, chats, subjects, do: paletteActions(query, ideas[0]?.id) };
 }
 
-/** One linear cursor order: Files, Ideas, Chats, then Do (last). */
+/** One linear cursor order: Files, Ideas, Chats, Subjects, then Do (last). */
 export function flattenPalette(results: PaletteSections): PaletteRow[] {
-	return [...(results.files ?? []), ...(results.ideas ?? []), ...(results.chats ?? []), ...(results.do ?? [])];
+	return [...(results.files ?? []), ...(results.ideas ?? []), ...(results.chats ?? []), ...(results.subjects ?? []), ...(results.do ?? [])];
 }
 
 /** Wrap in both directions. -1 means "no rows" (or no cursor yet). */

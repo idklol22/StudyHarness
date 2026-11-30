@@ -14,7 +14,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
 	addMaterial, createSubject, createTopic, setColor, setField, deleteSubject, deleteTopic, moveMaterial, removeMaterial, renameSubject,
-	renameTopic, setContext, setMaterialMeta, type Library, type Material, type MaterialDigest, type StudyScope, type Removal,
+	renameTopic, setContext, setMaterialMeta, setInstructor, setHiddenInMap, type Library, type Material, type MaterialDigest, type StudyScope, type Removal,
 } from "../core/study/model.ts";
 import { descendantTopicIds, validateMove, type DeleteMode } from "../core/study/topic-tree.ts";
 import { type MediaExtension } from "../core/study/media.ts";
@@ -285,6 +285,10 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 			return { library: r.library, result: r.topic };
 		})),
 		renameSubject: (id: string, name: unknown) => guard(() => change((lib) => ({ library: renameSubject(lib, id, name), result: undefined }))),
+		/** T184: an optional instructor name, saved like other subject fields (persist + sources-changed). */
+		setInstructor: (id: string, instructor: unknown) => guard(() => change((lib) => ({ library: setInstructor(lib, id, instructor), result: undefined }))),
+		/** T184: hide/unhide a subject on the 3D map; never persisted as a truthy string. */
+		setHiddenInMap: (id: string, hidden: unknown) => guard(() => change((lib) => ({ library: setHiddenInMap(lib, id, hidden === true), result: undefined }))),
 		renameTopic: (id: string, name: unknown) => guard(() => change((lib) => ({ library: renameTopic(lib, id, name), result: undefined }))),
 		deleteSubject: (id: string) => guard(() => {
 			const lib = store.readLibrary();

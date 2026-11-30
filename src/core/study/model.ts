@@ -38,6 +38,10 @@ export interface Subject {
 	field?: string;
 	/** The learner's colour for this subject (a hue in degrees); absent = picked automatically. */
 	color?: number;
+	/** Optional instructor name, entered by hand and shown in lists, search and chat context. */
+	instructor?: string;
+	/** T184: hidden subjects (and their topic nodes) stay out of the 3D map; absent/legacy = visible. */
+	hiddenInMap?: boolean;
 }
 
 export interface Topic {
@@ -529,6 +533,25 @@ export function contextScopes(lib: Library, placement: Pick<ChatPlacement, "subj
 export function setField(lib: Library, subjectId: string, field: string): Library {
 	if (!subjectOf(lib, subjectId)) fail("That subject no longer exists.");
 	return { ...lib, subjects: lib.subjects.map((s) => (s.id === subjectId ? { ...s, field } : s)) };
+}
+
+/** A subject is hidden from the 3D map only when the stored flag is exactly `true` (never a truthy string). */
+export const isHiddenInMap = (subject: Pick<Subject, "hiddenInMap">): boolean => subject.hiddenInMap === true;
+
+/** Set (or clear, with null/"") the optional instructor name on a subject. */
+export function setInstructor(lib: Library, subjectId: string, instructor: unknown): Library {
+	if (!subjectOf(lib, subjectId)) fail("That subject no longer exists.");
+	const clean = typeof instructor === "string" ? instructor.replace(/\s+/g, " ").trim().slice(0, NAME_MAX) : "";
+	return { ...lib, subjects: lib.subjects.map((s) => {
+		if (s.id !== subjectId) return s;
+		return clean ? { ...s, instructor: clean } : (({ instructor: _drop, ...rest }) => rest)(s);
+	}) };
+}
+
+/** Hide/show a subject on the 3D map. The flag is always a real boolean once written. */
+export function setHiddenInMap(lib: Library, subjectId: string, hidden: boolean): Library {
+	if (!subjectOf(lib, subjectId)) fail("That subject no longer exists.");
+	return { ...lib, subjects: lib.subjects.map((s) => (s.id === subjectId ? { ...s, hiddenInMap: hidden === true } : s)) };
 }
 
 /** Set (or clear, with null) a subject's colour as a hue in degrees. */

@@ -14,7 +14,8 @@ import { useAppearance } from "@/components/settings/appearance";
 import { CLUSTER_LIGHTNESS } from "@/components/graph-canvas";
 import type { Graph3DRenderer } from "@/components/graph-3d";
 import { tokenHex } from "@/components/graph-view";
-import { DEFAULT_RENDER_SETTINGS, findMapIdea, knowledgeGraph, subjectColor, type Library, type StudyMap } from "@/src/core";
+import { DEFAULT_RENDER_SETTINGS, findMapIdea, knowledgeGraph, subjectColor, visibleStudyMap, type Library, type StudyMap } from "@/src/core";
+import { searchHighlight } from "@/src/core/graph-3d-focus.ts";
 import { MOTION_MS } from "@/src/core/graph-3d-motion.ts";
 import { IdeaCard, TopicChats } from "./idea-card";
 import { knowledgeCardPlacement } from "./knowledge-card-placement";
@@ -43,9 +44,13 @@ export interface Knowledge3DProps {
 	onFocusChange?: (subjectId: string | null) => void;
 	/** 02-T161: lets the idea card resolve a promoted idea id to its new topic page. */
 	library?: Library;
+	/** T184: reveal subjects hidden from the map (view-only, never persisted). */
+	showHidden?: boolean;
+	/** T184: subject ids matching the search; null = no search. Matches stay bright, the rest dim. */
+	highlightSubjectIds?: readonly string[] | null;
 }
 
-export function Knowledge3D({ placement, embedded = false, focusRequest = null, focusedSubjectId = null, onFocusChange, library }: Knowledge3DProps) {
+export function Knowledge3D({ placement, embedded = false, focusRequest = null, focusedSubjectId = null, onFocusChange, library, showHidden = false, highlightSubjectIds = null }: Knowledge3DProps) {
 	const router = useRouter();
 	const hostRef = useRef<HTMLDivElement>(null);
 	const routerRef = useRef(router);
@@ -166,7 +171,7 @@ export function Knowledge3D({ placement, embedded = false, focusRequest = null, 
 	}, []);
 
 	const { links } = useStudyLinks();
-	const graph = useMemo(() => (map ? knowledgeGraph(map, links) : null), [map, links]);
+	const graph = useMemo(() => (map ? knowledgeGraph(visibleStudyMap(map, showHidden), links) : null), [map, links, showHidden]);
 	// A distinct colour per subject: hues spaced by the golden angle in name order (stable as subjects are added).
 	const subjectHues = useMemo(() => Object.fromEntries((map?.subjects ?? []).map((s) => [s.id, subjectColor(map!.subjects, s.id)])), [map]);
 	// A single click on a subject/topic node also steers the composer's placement; idea clicks only show their card.
@@ -309,6 +314,15 @@ export function Knowledge3D({ placement, embedded = false, focusRequest = null, 
 			: graph.nodes.filter((n) => n.kind === "topic" && n.subjectId === subjectId).map((n) => n.id);
 		r.setPicked([...ids, ...pickedTopics]);
 	}, [placement?.choice.subjectId, placement?.choice.topicIds, graph, rendererReady]);
+
+	// T184: search highlight reuses setPicked: matched subjects' hubs and nodes stay bright, the rest dim.
+	useEffect(() => {
+		const r = rendererRef.current;
+		if (!r || !graph || !highlightSubjectIds) return;
+		const ids = new Set(highlightSubjectIds);
+		const bright = [...ids].map(hubId).concat(graph.nodes.filter((n) => n.subjectId && ids.has(n.subjectId)).map((n) => n.id));
+		r.setPicked(searchHighlight("q", bright).highlightIds);
+	}, [highlightSubjectIds, graph, rendererReady]);
 
 	/** Remove what is selected (an idea, a topic with its files and notes, or a whole subject), after asking. */
 	const removeSelected = async () => {

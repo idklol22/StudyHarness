@@ -21,6 +21,21 @@ export const FOCUS_MIN_RATIO: Record<FocusKind, number> = {
 	idea: FOCUS_MIN_FIT.idea,
 };
 
+/**
+ * T184 — pure highlight/dim decision for the 3D subjects map. When `query` is
+ * empty nothing is highlighted (the renderer keeps its normal appearance);
+ * otherwise only matched subjects stay bright and every other node is dimmed.
+ * The caller passes the result ids from `searchSubjects` and feeds the bright
+ * ids to the renderer's existing `setPicked` mechanism — no library change.
+ */
+export function searchHighlight(
+	query: string,
+	resultIds: readonly string[],
+): { active: boolean; highlightIds: string[] } {
+	if (!query.trim()) return { active: false, highlightIds: [] };
+	return { active: true, highlightIds: [...new Set(resultIds.filter(Boolean))] };
+}
+
 /** `"open"` iff this is a double-click or the very same node is already focused. */
 export function focusAction(previous: string | null, clicked: string, doubleClick: boolean): "focus" | "open" {
 	return doubleClick || previous === clicked ? "open" : "focus";

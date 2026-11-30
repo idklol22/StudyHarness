@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
-	ArrowDown, ArrowUp, CornerDownLeft, FileText, Lightbulb, MessageSquare, Search, Sparkles,
+	ArrowDown, ArrowUp, CornerDownLeft, FileText, GraduationCap, Lightbulb, MessageSquare, Search, Sparkles,
 } from "lucide-react";
 import { HostDialog } from "@/components/host-dialog";
 import {
@@ -58,6 +58,7 @@ export function paletteRequestQuery(query: string, max: number): string {
 function rowIcon(row: PaletteRow) {
 	if (row.kind === "file") return <FileText aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />;
 	if (row.kind === "idea") return <Lightbulb aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />;
+	if (row.kind === "subject") return <GraduationCap aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />;
 	if (row.kind === "chat") return <MessageSquare aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />;
 	return <Sparkles aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />;
 }
@@ -96,7 +97,7 @@ export function SearchPalette() {
 	}, [cachedChats, cachedLibrary, query]);
 	const rows = useMemo(() => flattenPalette(sections), [sections]);
 	const activeRow: PaletteRow | undefined = rows[selected];
-	const hasHits = sections.files.length + sections.ideas.length + sections.chats.length > 0;
+	const hasHits = sections.files.length + sections.ideas.length + sections.chats.length + sections.subjects.length > 0;
 
 	// The one open seam (registry keyboard event or Today's search box).
 	useEffect(() => {
@@ -299,6 +300,12 @@ export function SearchPalette() {
 							<section>
 								<SectionLabel>Chats</SectionLabel>
 								{sections.chats.map(nextRow)}
+							</section>
+						)}
+						{sections.subjects.length > 0 && (
+							<section>
+								<SectionLabel>Subjects</SectionLabel>
+								{sections.subjects.map(nextRow)}
 							</section>
 						)}
 						{failed && !hasHits && query && (

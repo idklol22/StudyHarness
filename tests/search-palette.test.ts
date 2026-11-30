@@ -80,7 +80,7 @@ describe("groupPaletteResults — ranking", () => {
 		const corpus = buildPaletteCorpus(library({ materials: [material("m1", "Semaphores.pdf")] }), [], "semaphores");
 		for (const q of ["", "   ", "\t\n"]) {
 			const results = groupPaletteResults(q, corpus);
-			assert.deepEqual(results, { files: [], ideas: [], chats: [], do: [] });
+			assert.deepEqual(results, { files: [], ideas: [], chats: [], subjects: [], do: [] });
 			assert.deepEqual(flattenPalette(results), []);
 		}
 		assert.deepEqual(paletteActions("  \t "), []);
@@ -117,6 +117,7 @@ describe("cursor", () => {
 			files: [{ kind: "file", id: "f", title: "file hit", subtitle: "", href: "", page: 1 }],
 			ideas: [{ kind: "idea", id: "i", title: "idea hit", subtitle: "", href: "", page: 1 }],
 			chats: [{ kind: "chat", id: "c", title: "chat hit", subtitle: "", href: "", page: 1 }],
+			subjects: [],
 		};
 		const flat = flattenPalette(groupPaletteResults("hit", corpus));
 		assert.deepEqual(flat.map((row) => row.kind), ["file", "idea", "chat", "action", "action", "action"]);
@@ -203,8 +204,34 @@ describe("buildPaletteCorpus — pages, skips and immutability", () => {
 		Object.freeze(corpus.files);
 		Object.freeze(corpus.ideas);
 		Object.freeze(corpus.chats);
+		Object.freeze(corpus.subjects);
 		groupPaletteResults("notes", corpus);
 		flattenPalette(groupPaletteResults("notes", corpus));
 		assert.equal(JSON.stringify(corpus), before);
+	});
+});
+
+describe("01-T184 — Subjects palette section", () => {
+	const subjectsLib = () => library({
+		subjects: [
+			{ id: "sub1", name: "Physics", createdAt: "", context: "", instructor: "Prof. Élise" },
+			{ id: "sub2", name: "Mathematics", createdAt: "", context: "" },
+		],
+		topics: [{ id: "t1", subjectId: "sub2", name: "Calculus", parentId: null, order: 0, createdAt: "", context: "" }],
+	});
+
+	it("subjects are a ranked section with an instructor subtitle", () => {
+		const corpus = buildPaletteCorpus(subjectsLib(), [], "elise");
+		const sections = groupPaletteResults("elise", corpus);
+		assert.deepEqual(sections.subjects.map((h) => [h.kind, h.id, h.subtitle]), [["subject", "sub1", "Instructor: Prof. Élise"]]);
+		assert.equal(sections.subjects[0]?.href, "/subjects/sub1?q=elise");
+		const flat = flattenPalette(sections);
+		assert.equal(flat[flat.length - 1]?.kind, "action", "Subjects come before Do");
+		assert.ok(flat.findIndex((r) => r.kind === "subject") < flat.findIndex((r) => r.kind === "action"));
+	});
+
+	it("accent-insensitive word-prefix match on name, instructor and topics", () => {
+		assert.deepEqual(groupPaletteResults("mat", buildPaletteCorpus(subjectsLib(), [], "mat")).subjects.map((h) => h.id), ["sub2"]);
+		assert.deepEqual(groupPaletteResults("calc", buildPaletteCorpus(subjectsLib(), [], "calc")).subjects.map((h) => h.id), ["sub2"]);
 	});
 });
