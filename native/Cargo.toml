@@ -7,6 +7,7 @@ members = [
     "lh-study",
     "lh-mock-sidecar",
     "lh-app",
+    "lh-workspace",
 ]
 
 # Tuned for size and speed. Applied to every crate in the workspace.

@@ -1,0 +1,9 @@
+[package]
+name = "lh-workspace"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+indexmap = { version = "=2.14.2", features = ["serde"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = { version = "=1.0.154", features = ["preserve_order"] }
