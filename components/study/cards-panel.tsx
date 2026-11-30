@@ -14,7 +14,7 @@ import { Link2Icon, Trash2Icon } from "lucide-react";
 import { groupSummaries, sameGroup, weakness, type Card, type GroupSummary, type StudyLink, type StudyMode } from "@/src/core";
 import { useLibrary } from "./subject-panel";
 import { useStudyLinks } from "./use-study-links";
-import { writeSnapshot } from "@/src/lib/snapshot-cache";
+import { keyedSnapshot, writeSnapshot, type KeyedValue } from "@/src/lib/snapshot-cache";
 import { useSnapshot } from "@/src/lib/use-snapshot";
 
 type Data = { cards: Card[]; groups: GroupSummary[] };
@@ -56,10 +56,12 @@ export function CardsPanel({ subjectId, topicId }: { subjectId: string; topicId?
 	const query = new URLSearchParams(scope).toString();
 	const cacheKey = `cards:${query}`;
 	const cached = useSnapshot<Data>(cacheKey);
-	const [fetched, setFetched] = useState<Data | null>(null);
-	const data = fetched ?? cached;
+	// 01-T176 review: a stale scope's card set must not win the first paint
+	// after a subject/topic switch — the fetch remembers its own key.
+	const [fetched, setFetched] = useState<KeyedValue<Data> | null>(null);
+	const data = keyedSnapshot(fetched, cacheKey, cached);
 	const commit = useCallback((next: Data) => {
-		setFetched(next);
+		setFetched({ key: cacheKey, value: next });
 		writeSnapshot(cacheKey, next);
 	}, [cacheKey]);
 	const [error, setError] = useState("");

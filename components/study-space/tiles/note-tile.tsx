@@ -553,8 +553,11 @@ function NoteTileSurface({ tile, setState, openTile, subject, library }: TileCom
 						{dialog.error && <div className={styles.saveError} role="alert">{dialog.error}</div>}
 						<div className={styles.saveActions}>
 							<button type="button" data-testid="note-save-cancel" className={styles.retry} onClick={cancelSave} disabled={dialog.saving}>Cancel</button>
-							<button type="button" data-testid="note-save-confirm" className={styles.saveConfirm} onClick={() => { void confirmSave(); }} disabled={dialog.saving}>
-								{dialog.saving ? "Saving…" : "Save note"}
+							{/* T176 review: the label stays steady; the button is inert
+							    via disabled + aria-busy. The outcome lands in the
+							    error row above (or the editor's status row on success). */}
+							<button type="button" data-testid="note-save-confirm" className={styles.saveConfirm} onClick={() => { void confirmSave(); }} disabled={dialog.saving} aria-busy={dialog.saving}>
+								Save note
 							</button>
 						</div>
 					</div>

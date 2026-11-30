@@ -14,7 +14,7 @@ import { NoteContent } from "./note-content";
 import { AudioPlayer } from "./audio-player";
 import { ImageViewer } from "./image-viewer";
 import { materialTitle, mediaType, noteMediaUrl, noteSaveDecision, resolveWikiLink, type Library, type Material, type NoteMediaInfo, type NoteMediaLookup, type NoteMediaValue, type WikiCandidate } from "@/src/core";
-import { writeSnapshot } from "@/src/lib/snapshot-cache";
+import { keyedSnapshot, writeSnapshot, type KeyedValue } from "@/src/lib/snapshot-cache";
 import { useSnapshot } from "@/src/lib/use-snapshot";
 import { loadNoteText } from "@/lib/note-text";
 import { MarkdownEditor, type SaveStatus } from "@/components/study-space/tiles/note-editor";
@@ -267,8 +267,12 @@ export function MaterialReader({ subjectId, materialId, startPage }: { subjectId
 	const library = fetchedLibrary ?? cachedLibrary;
 	const noteKey = `note:${materialId}`;
 	const cachedNote = useSnapshot<string>(noteKey);
+	// 01-T176 review: fetched text and local edits both carry the material id
+	// they belong to. On a material switch neither can flash the old note body.
+	const [fetchedNote, setFetchedNote] = useState<KeyedValue<string> | null>(null);
+	const [editedNote, setEditedNote] = useState<KeyedValue<string> | null>(null);
+	const noteText = keyedSnapshot(editedNote, noteKey, null) ?? keyedSnapshot(fetchedNote, noteKey, cachedNote) ?? "";
 	const [error, setError] = useState<string | null>(null);
-	const [noteText, setNoteText] = useState<string | null>(null);
 	const [viewer, setViewer] = useState<string | null>(null);
 	const [viewerDismissed, setViewerDismissed] = useState(false);
 	const load = useCallback(() => {
@@ -297,12 +301,11 @@ export function MaterialReader({ subjectId, materialId, startPage }: { subjectId
 	useEffect(() => {
 		if (!material || material.kind !== "text" || !material.fileName.toLowerCase().endsWith(".md")) return;
 		let cancelled = false;
-		if (cachedNote !== null) { setNoteText(cachedNote); return; }
-		setNoteText(null);
+		if (cachedNote !== null) return; // the current key's snapshot already paints
 		void loadNoteText(material)
 			.then((text) => {
 				if (cancelled) return;
-				setNoteText(text);
+				setFetchedNote({ key: noteKey, value: text });
 				writeSnapshot(noteKey, text);
 			})
 			.catch((reason: unknown) => { if (!cancelled) setError(reason instanceof Error ? reason.message : "Could not load this note."); });
@@ -378,7 +381,7 @@ export function MaterialReader({ subjectId, materialId, startPage }: { subjectId
 	// its pages arrive. Media with no text still renders (as an empty note body).
 	if (material.kind === "text" && material.fileName.toLowerCase().endsWith(".md")) {
 		// A cold note paints as an empty, editable page — real content, no wait.
-		return <NoteView subjectId={subjectId} material={material} text={noteText ?? cachedNote ?? ""} library={library} lookup={lookup} onText={setNoteText} />;
+		return <NoteView subjectId={subjectId} material={material} text={noteText} library={library} lookup={lookup} onText={(text) => setEditedNote({ key: noteKey, value: text })} />;
 	}
 
 	return <PdfReader subjectId={subjectId} materialId={materialId} startPage={startPage} />;

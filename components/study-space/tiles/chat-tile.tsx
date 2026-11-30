@@ -26,7 +26,7 @@ import { useServerEvent } from "@/components/server-events";
 import { subjectColorCss } from "@/components/study/subject-color";
 import { useLibrary } from "@/components/study/subject-panel";
 import { buildContextHeader, contextListOf, contextSetOf, subjectColor, type ChatPlacement, type TileComponentProps, type TileRef } from "@/src/core";
-import { writeSnapshot } from "@/src/lib/snapshot-cache";
+import { keyedSnapshot, writeSnapshot, type KeyedValue } from "@/src/lib/snapshot-cache";
 import { useSnapshot } from "@/src/lib/use-snapshot";
 import { useStudySpace } from "../tile-registry.tsx";
 import { registerTileKind } from "../tile-registry.tsx";
@@ -480,8 +480,10 @@ export function ChatTile({ tile, focused, subject }: TileComponentProps) {
 	// engine from that snapshot instead of showing a loading line.
 	const chatKey = `chat:${chatId}`;
 	const cachedChat = useSnapshot<LoadedChat>(chatKey);
-	const [fetchedChat, setFetchedChat] = useState<LoadedChat | null>(null);
-	const loaded = fetchedChat ?? (cachedChat && isLoadedChat(cachedChat) ? cachedChat : null);
+	// 01-T176 review: keep the key beside the fetch so a chat switch cannot
+	// paint the previous chat's messages under the new chat's id.
+	const [fetchedChat, setFetchedChat] = useState<KeyedValue<LoadedChat> | null>(null);
+	const loaded = keyedSnapshot(fetchedChat, chatKey, cachedChat && isLoadedChat(cachedChat) ? cachedChat : null);
 	const [failed, setFailed] = useState(false);
 	const [attempt, setAttempt] = useState(0);
 
@@ -501,7 +503,7 @@ export function ChatTile({ tile, focused, subject }: TileComponentProps) {
 			.then((raw: unknown) => {
 				if (!current) return;
 				if (!isLoadedChat(raw)) throw new Error("Chat record is invalid");
-				setFetchedChat(raw);
+				setFetchedChat({ key: chatKey, value: raw });
 				writeSnapshot(chatKey, raw);
 			})
 			.catch(() => { if (current) setFailed(true); });

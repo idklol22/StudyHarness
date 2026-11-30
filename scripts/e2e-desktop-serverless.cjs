@@ -67,6 +67,25 @@ const screenshots = [];
 /** A soft navigation fetches an RSC payload but NEVER a new document. */
 const documentRequests = [];
 const rscRequests = [];
+/**
+ * 01-T176 review: this branch has no packaged Electron build (build/ holds
+ * only icons; dist/win-unpacked is absent), so the soft-nav/100ms assertions
+ * below and the spec's packaged Today re-measure were NOT executed here.
+ * Report them as pending/owner-confirmed instead of presenting them as
+ * verified. The figures are recorded only when a packaged run produces them.
+ */
+const PENDING_VERIFICATION = [
+	{
+		check: "soft navigation under app://: RSC payload fetched, no new document, route switch < 100ms",
+		status: "pending",
+		reason: "no packaged Electron build in this branch; run npm run desktop:dist:win then node scripts/e2e-desktop-serverless.cjs and record the timings",
+	},
+	{
+		check: "Today first meaningful paint re-measure in the packaged app (T166 241 -> 444ms)",
+		status: "owner-confirmed",
+		reason: "retracted in 67413bec after the probe was corrected (production 101.6 -> 90.7ms, zero long tasks); a packaged-app measurement is still outstanding",
+	},
+];
 const instrumented = new WeakSet();
 let child = null;
 let browser = null;
@@ -249,17 +268,21 @@ async function observeLoad(name, navigate, selector, { expectedPath, inApp = fal
 }
 
 /** Study rows use T110: the first click focuses, the second opens the page.
- *  The focus guard happens BEFORE observeLoad starts its clock — it is not
- *  part of the route switch we assert under 100 ms. */
+ *  01-T176 review: report BOTH interactions. `firstClickToVisibleMs` includes
+ *  the 450ms wait for the 350ms focus guard — that is the ~600ms "opening a
+ *  subject row" interaction the spec calls out. `secondClickToVisibleMs` is
+ *  the route switch itself, which is what the <100ms soft-nav gate measures. */
 async function clickSubjectRow(name, rowSelector, waitSelector, expectedPath) {
 	await waitForVisible(rowSelector);
+	const firstClickAt = Date.now();
 	await page.evaluate((selector) => {
 		const row = document.querySelector(selector);
 		if (!row) throw new Error(`missing row ${selector}`);
 		row.click();
 	}, rowSelector);
 	await sleep(450); // the 350ms focus guard
-	return observeLoad(name, async () => {
+	const secondClickAt = Date.now();
+	const secondClickToVisibleMs = await observeLoad(name, async () => {
 		try {
 			await page.evaluate((selector) => {
 				const row = document.querySelector(selector);
@@ -271,6 +294,10 @@ async function clickSubjectRow(name, rowSelector, waitSelector, expectedPath) {
 			if (!/Execution context was destroyed|navigation|Target closed/i.test(error.message)) throw error;
 		}
 	}, waitSelector, { expectedPath, inApp: true });
+	return {
+		firstClickToVisibleMs: secondClickAt - firstClickAt + secondClickToVisibleMs,
+		secondClickToVisibleMs,
+	};
 }
 
 /** Click a real next/link — T176 requires an RSC fetch, no document request. */
@@ -525,8 +552,13 @@ try {
 		'a[aria-label="Today"]', '[data-testid="today-header"]', "/");
 	metrics.inAppNavigationsMs.railSubjects = await clickLink("07-click-subjects",
 		'a[aria-label="Subjects"]', '[data-testid="subjects-overview"]', "/subjects");
-	metrics.inAppNavigationsMs.subjectRow = await clickSubjectRow("08-click-subject-row",
+	const subjectRow = await clickSubjectRow("08-click-subject-row",
 		`[data-testid="subject-row-${subject.id}"]`, '[data-testid="subject-left-column"]', `/subjects/${subject.id}`);
+	// Two labelled figures: the first click includes the 350ms focus guard,
+	// the second is the gated soft route switch. Never conflate the two.
+	metrics.inAppNavigationsMs.subjectRow = subjectRow.secondClickToVisibleMs;
+	metrics.inAppNavigationsMs.subjectRowFirstClickToVisible = subjectRow.firstClickToVisibleMs;
+	checks.push(`subject row: first click -> visible (focus guard included) ${subjectRow.firstClickToVisibleMs}ms; second click -> visible (soft nav) ${subjectRow.secondClickToVisibleMs}ms`);
 	metrics.inAppNavigationsMs.railWorkspace = await clickLink("09-click-workspace",
 		'a[aria-label="Workspace"]', '[data-testid="workflow-name"]', "/workspace");
 	// Settings is a rail BUTTON that opens the dialog in place (not a link).
@@ -608,13 +640,13 @@ try {
 	checks.push("package contains no Next standalone server");
 
 	console.log(JSON.stringify({
-		ok: true, checks, metrics, screenshots, expectedHttpErrors, scratch: SCRATCH, home: HOME,
+		ok: true, checks, metrics, pending: PENDING_VERIFICATION, screenshots, expectedHttpErrors, scratch: SCRATCH, home: HOME,
 		perf: output.split("\n").filter((line) => line.includes("[lh perf]")).slice(0, 30),
 	}, null, 2));
 } catch (error) {
 	console.error(error);
 	console.error(JSON.stringify({
-		ok: false, checks, metrics, screenshots, consoleErrors, pageErrors, failedRequests,
+		ok: false, checks, metrics, pending: PENDING_VERIFICATION, screenshots, consoleErrors, pageErrors, failedRequests,
 		httpErrors, expectedHttpErrors, offOriginRequests, documentRequests, rscRequests,
 		url: page?.url(), output, home: HOME, scratch: SCRATCH,
 	}, null, 2));

@@ -232,8 +232,10 @@ export function FilesTable({
 	const metaOf = (m: Material): MaterialMeta => m.meta ?? guessLectureMeta(m.fileName);
 	const topicLabel = (m: Material) => (m.scope.topicId ? topicOf(library, m.scope.topicId)?.name ?? "" : "");
 	const readerHref = (m: Material) => `/subjects/${encodeURIComponent(subjectId)}/read/${encodeURIComponent(m.id)}?page=${m.pages?.from ?? 1}`;
-	/** T159: a failed digest offers a retry; a running one stays visible as "Retrying…". */
-	const digestLabel = (m: Material) => m.digest?.status === "failed" ? "Topics pending: retry" : m.digest?.status === "pending" ? "Retrying…" : "";
+	/** T159: a failed digest offers a retry. T176 review: a pending digest
+	 *  shows its last-known state ("Topics pending"), never a wait label;
+	 *  the retry action is disabled with aria-busy while it runs. */
+	const digestLabel = (m: Material) => m.digest?.status === "failed" ? "Topics pending: retry" : m.digest?.status === "pending" ? "Topics pending" : "";
 	const metaLine = (m: Material) => {
 		const meta = metaOf(m);
 		return [
@@ -291,6 +293,7 @@ export function FilesTable({
 						aria-label={`Retry finding topics for ${m.fileName}`}
 						title={m.digest?.error}
 						disabled={m.digest?.status === "pending"}
+						aria-busy={m.digest?.status === "pending"}
 						onClick={() => actAndClose(m.id, { action: "understand-material", id: m.id }, "Looking for topics again — watch the activity panel.")}
 						className="flex items-center gap-1.5 rounded px-2 py-1.5 text-left text-warning hover:bg-accent disabled:cursor-default disabled:text-muted-foreground disabled:hover:bg-transparent"
 					><SparklesIcon className="size-3" />{digestLabel(m)}</button>
@@ -341,13 +344,17 @@ export function FilesTable({
 						</button>
 					))}
 				</div>
+				{/* T176 review: the label never changes; `disabled` + `aria-busy`
+				    make the picker inert while an upload runs. The page reports
+				    the upload result through its existing message area. */}
 				<button
 					type="button"
 					disabled={busy}
+					aria-busy={busy}
 					onClick={() => onAddFiles?.()}
 					data-testid="add-file"
 					className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border px-3 text-xs transition-colors hover:bg-accent disabled:opacity-50"
-				><UploadIcon className="size-3.5" />{busy ? "Uploading…" : "Add files"}</button>
+				><UploadIcon className="size-3.5" />Add files</button>
 			</div>
 
 			{view === "library" ? (

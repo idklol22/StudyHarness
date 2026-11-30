@@ -144,6 +144,18 @@ describe("packaged e2e: report/gate agreement", () => {
 		assert.ok(script.includes("clickLink("), "link clicks are driven through the e2e");
 	});
 
+	it("01-T176 review: reports both subject-row timings and the unverified packaged checks", () => {
+		assert.ok(script.includes("firstClickToVisibleMs"), "first click -> visible (focus guard included)");
+		assert.ok(script.includes("secondClickToVisibleMs"), "second click -> visible (the <100ms soft nav)");
+		assert.ok(script.includes("subject row: first click"), "the two figures are labelled in the checks list");
+		assert.ok(script.includes("PENDING_VERIFICATION"), "a pending list exists");
+		assert.ok(script.includes('status: "pending"'), "the packaged soft-nav e2e is marked pending");
+		assert.ok(script.includes('status: "owner-confirmed"'), "the Today re-measure is marked owner-confirmed");
+		assert.ok(script.includes("pending: PENDING_VERIFICATION"), "the report exposes the pending items");
+		// The guard must not silently vanish: firstClick must include its wait.
+		assert.ok(script.includes("await sleep(450)"), "the 350ms focus guard is still exercised");
+	});
+
 	it("deep-links to Appearance and proves the section was selected", () => {
 		assert.ok(script.includes("learnharness://settings/appearance"), "non-default section");
 		assert.ok(script.includes('[data-testid="section-appearance"]'), "appearance section is visible");

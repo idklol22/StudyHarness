@@ -23,9 +23,11 @@ import { readSnapshot, writeSnapshot } from "@/src/lib/snapshot-cache";
  * The ring fills with uncoveredTokens / extractionChunkTokens — the chunk
  * budget the threshold setting (Graph ▸ extractionChunkTokens) pins: the
  * meter is "how close this session is to firing its next extraction run".
- * It DRAINS as a run folds (coverage re-derives per request), pulses while
- * a run is in flight, and vanishes entirely when the graph is off (the
- * master kill-switch means no extraction, so no meter).
+ * It DRAINS as a run folds (coverage re-derives per request) and vanishes
+ * entirely when the graph is off (the master kill-switch means no
+ * extraction, so no meter). T176 review: the last real numbers and the
+ * ring's real fill stay on screen while a run is in flight — no pulse and
+ * no "extracting…" wait label (only streamed AI output may show motion).
  *
  * The manual affordance stays POST /api/graph/coverage/extract {chatId}
  * (409 = already running, BENIGN — the trigger raced us; the dock's
@@ -176,8 +178,9 @@ export function CoverageMenuBlock({ chatId }: { chatId: string }) {
 }
 
 /** The block's presentational core (exported for static-render tests):
- *  the numbers, the running pulse, and the Extract affordance with its
- *  optimistic "Running" state. */
+ *  the last real numbers and the Extract affordance. While a run is in
+ *  flight the affordance is inert (`disabled` + `aria-busy`) but its label
+ *  never changes — a busy state is not a loading state. */
 export function CoverageMenuBody({
 	coverage,
 	extracting,
@@ -192,12 +195,7 @@ export function CoverageMenuBody({
 	const complete = coverage.uncoveredTokens === 0 && coverage.uncoveredCount === 0;
 	return (
 		<div data-testid="ctx-coverage" className="flex flex-col gap-1 px-2.5 pt-1 pb-2">
-			{busy ? (
-				<span className="flex items-center gap-1.5 text-muted-foreground" data-testid="ctx-coverage-running">
-					<span className="size-1.5 animate-pulse rounded-full bg-foreground/70" aria-hidden />
-					extracting…
-				</span>
-			) : complete ? (
+			{complete ? (
 				<span className="text-muted-foreground">fully extracted</span>
 			) : (
 				<span className="flex flex-col">
@@ -214,9 +212,10 @@ export function CoverageMenuBody({
 				data-testid="ctx-extract"
 				onClick={onExtract}
 				disabled={busy || complete}
+				aria-busy={busy}
 				className="flex items-center justify-center rounded-lg border px-2 py-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40 disabled:hover:bg-transparent"
 			>
-				{busy ? "Running" : "Extract"}
+				Extract
 			</button>
 		</div>
 	);
@@ -236,9 +235,8 @@ export function ringFill(uncoveredTokens: number, chunkTokens: number): number {
  * close this session is to its next extraction run. Click → the exact
  * numbers (covered/uncovered tokens, messages, the threshold, the last
  * fold). Vanishes entirely while the graph is disabled or before the
- * first successful read. While a run is in flight the ring PULSES (the
- * implementer's visual call per the dispatch — motion is the honest
- * state signal in this app's quiet register; no new chrome).
+ * first successful read. T176 review: while a run is in flight the ring
+ * keeps its real fill — no pulse, no wait label.
  *
  * Refresh chains: mount + `refreshKey` (the chat view bumps it at turn
  * settle, riding the existing refetch chains) + a 2s poll while running
@@ -324,9 +322,8 @@ export function CoverageRing({ chatId, refreshKey = 0 }: { chatId: string; refre
 					aria-expanded={open}
 					className="relative flex size-5 cursor-pointer items-center justify-center transition-opacity hover:opacity-80"
 				>
-					{/* The donut: track + fill. The whole ring pulses while a run
-					    is in flight (motion = the working-state signal). */}
-					<CoverageRingGlyph fill={fill} running={coverage.running} />
+					{/* The donut: track + real fill, steady while a run is in flight. */}
+					<CoverageRingGlyph fill={fill} />
 				</button>
 			</Hint>
 			{open && (
@@ -345,13 +342,13 @@ export function CoverageRing({ chatId, refreshKey = 0 }: { chatId: string; refre
 
 /** The donut itself (exported for static-render tests): a hairline track
  *  plus the fill arc — uncovered/chunk of the circumference, starting at
- *  12 o'clock. The whole ring pulses while a run is in flight. */
-export function CoverageRingGlyph({ fill, running }: { fill: number; running: boolean }) {
+ *  12 o'clock. T176 review: the fill is always the last real read; no pulse. */
+export function CoverageRingGlyph({ fill }: { fill: number }) {
 	const C = 2 * Math.PI * 6; // r=6 in the 16px viewBox
 	return (
 		<svg
 			viewBox="0 0 16 16"
-			className={running ? "size-full animate-pulse" : "size-full"}
+			className="size-full"
 			aria-hidden="true"
 		>
 			<circle cx="8" cy="8" r="6" fill="none" strokeWidth="2.5" className="stroke-border" />
@@ -410,12 +407,6 @@ export function CoverageRingDetail({ coverage, chunkTokens }: { coverage: Sessio
 						{coverage.lastFoldedAt ? timeAgo(coverage.lastFoldedAt) : "—"}
 					</span>
 				</div>
-				{coverage.running && (
-					<div className="flex justify-between gap-2" data-testid="coverage-ring-running">
-						<span>Status</span>
-						<span className="text-card-foreground">extracting…</span>
-					</div>
-				)}
 			</div>
 			{/* G1: the manual, whole-graph pass — no per-reply extraction any
 			    more, so this is the popover's update affordance. */}

@@ -94,7 +94,13 @@ const SWEPT_PATHS = [
 	"components/theme-scene/",
 	"components/theme-scenes/",
 ];
-const SWEPT_LOADING = /\bLoading(?:\s+(?:chat|subjects|files|notes|cards|settings|keys|plugins|models|fonts|figure|image)|\.\.\.|…)|animate-spin|\bSkeleton\b|BrailleSpinner|search-palette-loading|note-loading/;
+/**
+ * 01-T176 review: pulse/bounce motion and the wait labels the sweep missed
+ * (extracting…, Uploading…, Retrying…, Saving…) are loading states too.
+ * Targeted labels only — a blanket "any ellipsis" rule would wrongly flag
+ * legitimate dialog actions like note-tile's "Save note…".
+ */
+const SWEPT_LOADING = /\bLoading(?:\s+(?:chat|subjects|files|notes|cards|settings|keys|plugins|models|fonts|figure|image)|\.\.\.|…)|animate-(?:spin|pulse|bounce)|\bSkeleton\b|BrailleSpinner|search-palette-loading|note-loading|\b(?:extracting|uploading|retrying|saving)\s*(?:…|\.\.\.)|ctx-coverage-running|coverage-ring-running/i;
 /** Comments that SAY "no Loading…" are not a loading surface. */
 function stripComments(source: string): string {
 	return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
@@ -133,6 +139,31 @@ describe("no loading states in the BZ lane", () => {
 			if (swept && SWEPT_LOADING.test(stripComments(readFileSync(file, "utf8")))) found.push(relative);
 		}
 		assert.deepEqual(found.sort(), [], `reading states remain: ${found.join(", ")}`);
+	});
+
+	it("01-T176 review: the four missed wait surfaces are swept, not allow-listed", () => {
+		// Extraction coverage: last real numbers + real fill, no pulse or
+		// "extracting…"; the Extract button is merely inert while running.
+		const coverage = stripComments(source("components/extraction-coverage.tsx"));
+		assert.doesNotMatch(coverage, /animate-(?:pulse|bounce)|extracting…|ctx-coverage-running|coverage-ring-running/i);
+		assert.match(coverage, /aria-busy=\{busy\}/);
+		assert.match(coverage, /<CoverageRingGlyph fill=\{fill\} \/>/);
+		// Files table: a stable button label and a last-known digest state.
+		const files = stripComments(source("components/study/files-table.tsx"));
+		assert.match(files, /<UploadIcon className="size-3\.5" \/>Add files<\/button>/);
+		assert.match(files, /aria-busy=\{busy\}/);
+		assert.doesNotMatch(files, /Uploading…|Retrying…/i);
+		// The sibling card view had the same pending-digest wait label.
+		assert.doesNotMatch(stripComments(source("components/study/subject-files.tsx")), /Retrying…/i);
+		// Note tile: a steady "Save note" label; outcome in the status/error row.
+		const note = stripComments(source("components/study-space/tiles/note-tile.tsx"));
+		assert.match(note, /aria-busy=\{dialog\.saving\}/);
+		assert.match(note, />\s*Save note\s*<\/button>/);
+		assert.doesNotMatch(note, /dialog\.saving \? "Saving…"/i);
+		// The shared editor's autosave status row carries no wait text either.
+		assert.doesNotMatch(stripComments(source("components/study-space/tiles/note-editor.tsx")), /status === "saving" && <span>Saving…<\/span>/i);
+		// "Save note…" (the dialog-opening action) is legitimate and stays.
+		assert.match(note, />Save note…<\/button>/);
 	});
 
 	it("the settings dialog paints a cached record on its first frame", () => {

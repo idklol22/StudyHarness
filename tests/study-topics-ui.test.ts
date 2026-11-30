@@ -99,10 +99,14 @@ describe("SubjectFiles topic retry (T159)", () => {
 			onRetryTopics: () => {},
 		}));
 		const doc = parseHTML(`<html><body>${html}</body></html>`);
-		assert.match(doc.document.querySelector('[data-testid="topics-pending"]')?.textContent ?? "", /Retrying…/);
+		// 01-T176 review: the last-known digest state stays visible; no wait label.
+		assert.match(doc.document.querySelector('[data-testid="topics-pending"]')?.textContent ?? "", /Topics pending/);
+		assert.doesNotMatch(doc.document.querySelector('[data-testid="topics-pending"]')?.textContent ?? "", /Retrying…/);
 		const button = doc.document.querySelector('[data-testid="topic-retry"]')!;
 		assert.ok(button, "the pending file still has a retry control");
 		assert.ok(button.hasAttribute("disabled"), "the retry cannot be clicked twice while it runs");
+		assert.equal(button.getAttribute("aria-busy"), "true", "the inert state is announced without a wait label");
+		assert.equal(button.textContent, "Retry", "the action label is stable");
 	});
 
 	it("Retry calls back with the file id so the digest can be re-run", async () => {
