@@ -4,13 +4,19 @@
  * sit near each other. This turns the Study map into what the 3D renderer draws. Pure.
  */
 import { FIELDS, guessField, isField, type Field } from "./fields.ts";
+import type { LinkRelation, StudyLink } from "./links.ts";
 import type { StudyMap } from "./map.ts";
 
 export interface KnowledgeGraphData {
 	/** Topics and ideas (subjects are the groups' hubs). */
 	nodes: Array<{ id: string; label: string; kind: "topic" | "idea"; subjectId: string; href?: string }>;
-	/** Tree branches (topic → idea) and interconnections (the same idea in two subjects). */
-	edges: Array<{ from: string; to: string }>;
+	/** Tree branches (topic → idea), auto interconnections (the same idea in two subjects) and explicit links. */
+	edges: Array<{
+		from: string;
+		to: string;
+		kind?: "tree" | "auto" | "link";
+		relation?: LinkRelation;
+	}>;
 	/** Explicit tree parent: an idea's topic (topics and subject-wide ideas hang off their subject's hub). */
 	parents: Record<string, string>;
 	/** One group per subject: its hub is the subject node. */
@@ -67,21 +73,41 @@ export function subjectDirections(subjects: ReadonlyArray<{ id: string; name: st
 	return out;
 }
 
-export function knowledgeGraph(map: StudyMap): KnowledgeGraphData {
+export function knowledgeGraph(map: StudyMap, links: StudyLink[] = []): KnowledgeGraphData {
 	const out: KnowledgeGraphData = { nodes: [], edges: [], parents: {}, clusters: [], anchors: {} };
 	const byIdea = new Map<string, Array<{ id: string; subjectId: string }>>();
 	for (const s of map.subjects) {
 		const members: string[] = [];
+		const parentOf = new Map(s.topics.map((t) => [t.id, t.parentId]));
+		const topicIds = new Set(s.topics.map((t) => t.id));
 		for (const t of s.topics) {
 			out.nodes.push({ id: t.id, label: t.name, kind: "topic", subjectId: s.id, href: t.href });
 			members.push(t.id);
 			for (const i of t.ideas) {
 				out.nodes.push({ id: i.id, label: i.name, kind: "idea", subjectId: s.id });
-				out.edges.push({ from: t.id, to: i.id });
+				out.edges.push({ from: t.id, to: i.id, kind: "tree" });
 				out.parents[i.id] = t.id;
 				members.push(i.id);
 				byIdea.set(key(i.name), [...(byIdea.get(key(i.name)) ?? []), { id: i.id, subjectId: s.id }]);
 			}
+		}
+		// 02-T161: a subtopic hangs off its parent topic. Only same-subject, acyclic links are trusted.
+		for (const t of s.topics) {
+			const pid = t.parentId;
+			if (!pid || !topicIds.has(pid) || pid === t.id) continue;
+			// Seed the seen set empty: starting it with t.id made `!seen.has(cur)` false
+			// exactly when cur === t.id, so a two-node cycle wrote parents both ways.
+			const seen = new Set<string>();
+			let cur: string | undefined = pid;
+			let cyclic = false;
+			while (cur) {
+				if (cur === t.id || seen.has(cur)) { cyclic = true; break; }
+				seen.add(cur);
+				cur = parentOf.get(cur);
+			}
+			if (cyclic) continue;
+			out.parents[t.id] = pid;
+			out.edges.push({ from: pid, to: t.id });
 		}
 		for (const i of s.ideas) {
 			out.nodes.push({ id: i.id, label: i.name, kind: "idea", subjectId: s.id });
@@ -93,8 +119,26 @@ export function knowledgeGraph(map: StudyMap): KnowledgeGraphData {
 	// The same idea in two subjects: an interconnection (it also pulls the two subjects together).
 	for (const list of byIdea.values()) {
 		for (let a = 0; a < list.length; a++) for (let b = a + 1; b < list.length; b++) {
-			if (list[a]!.subjectId !== list[b]!.subjectId) out.edges.push({ from: list[a]!.id, to: list[b]!.id });
+			if (list[a]!.subjectId !== list[b]!.subjectId) out.edges.push({ from: list[a]!.id, to: list[b]!.id, kind: "auto" });
 		}
+	}
+	// Explicit links are resolved through the graph's own nodes: a deleted topic/idea (or a
+	// kind mismatch) can never create an edge. An explicit pair that already exists as an auto
+	// interconnection is annotated instead of drawn twice.
+	const pair = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+	const kinds = new Map(out.nodes.map((n) => [n.id, n.kind] as const));
+	const byPair = new Map(out.edges.map((e) => [pair(e.from, e.to), e]));
+	for (const l of links) {
+		if (kinds.get(l.a.id) !== l.a.kind || kinds.get(l.b.id) !== l.b.kind) continue;
+		const existing = byPair.get(pair(l.a.id, l.b.id));
+		if (existing) {
+			existing.kind = "link";
+			existing.relation = l.relation;
+			continue;
+		}
+		const edge: KnowledgeGraphData["edges"][number] = { from: l.a.id, to: l.b.id, kind: "link", relation: l.relation };
+		out.edges.push(edge);
+		byPair.set(pair(edge.from, edge.to), edge);
 	}
 	out.anchors = subjectDirections(map.subjects);
 	return out;

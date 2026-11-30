@@ -54,11 +54,32 @@ export function browserHostAllowed(host: string | null, env: Record<string, stri
 	return allowed.includes(hostname);
 }
 
+/** The only desktop-mode API request an OS browser can make: a top-level
+ *  navigation to the one-use sign-in action, which cannot carry the capability
+ *  header. Shape-check only — the route itself owns id validity (one-use,
+ *  expiring, origin-bound) and refuses a forged or consumed id. Nothing here
+ *  grants access to any other /api route. */
+export function oneUseBrowserNavigationAllowed(request: Request): boolean {
+	if (request.method.toUpperCase() !== "GET") return false;
+	let path: string;
+	let id: string | null;
+	try {
+		const url = new URL(request.url);
+		path = url.pathname;
+		id = url.searchParams.get("id");
+	} catch { return false; }
+	if (path !== "/api/subscriptions/browser" || !id || !/^[0-9a-f-]{36}$/.test(id)) return false;
+	if (request.headers.get("sec-fetch-mode") !== "navigate" || request.headers.get("sec-fetch-dest") !== "document") return false;
+	const site = request.headers.get("sec-fetch-site");
+	return site === null || site === "none" || site === "same-origin";
+}
+
 /** Shared by Proxy and the streamed document route that deliberately bypasses
  * Proxy's truncated body clone. Check before any route-specific work. */
 export function apiRequestRefusal(request: Request, env: Record<string, string | undefined> = process.env): string | undefined {
 	if (plannerRequestAllowed(request)) return;
 	if (browserOnlyMode(env)) return browserAPIRefusal(request, env);
+	if (oneUseBrowserNavigationAllowed(request)) return;
 	if (!desktopAPIAuthorized(request.headers, env)) return "Desktop API access requires the trusted LearnHarness window.";
 }
 

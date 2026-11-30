@@ -7,7 +7,10 @@
  *    each with its page range.
  * Pure: the service persists the Library.
  */
-import { addMaterial, checkScope, createTopic, moveMaterial, subjectOf, topicOf, type Idea, type Library, type Material, type SuggestedTopic, type Suggestion } from "./model.ts";
+import { addMaterial, checkScope, createTopic, moveMaterial, subjectOf, topicOf, topicsOf, type Idea, type Library, type Material, type SuggestedTopic, type Suggestion, type Topic } from "./model.ts";
+import { addLink, linkResolves, type LinkTarget } from "./links.ts";
+// The hierarchy rules are owned by topic-tree.ts (1-based depth); ideas.ts reuses them for suggestions.
+import { MAX_TOPIC_DEPTH, topicDepth } from "./topic-tree.ts";
 
 export const MAX_IDEAS = 12;
 export const MAX_SUGGESTED_TOPICS = 2;
@@ -15,6 +18,16 @@ export const MAX_SUGGESTED_TOPICS = 2;
 const key = (name: string) => name.toLowerCase().normalize("NFKD").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 const newId = (prefix: string) => `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 const clip = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, max) : "");
+
+/**
+ * 02-T161: a proposed subtopic parent is kept only when it is a topic of this subject with room for one
+ * more level. A stale, foreign or depth-3 id simply falls back to top level — never a silent reparent.
+ */
+const parentFor = (lib: Library, raw: unknown, subjectId: string): string | undefined => {
+	if (typeof raw !== "string" || !raw) return undefined;
+	const topic = topicOf(lib, raw);
+	return topic && topic.subjectId === subjectId && topicDepth(lib, raw) < MAX_TOPIC_DEPTH ? raw : undefined;
+};
 
 export interface IncomingIdea { name: string; summary?: string; file?: { materialId: string; pages?: string }; chat?: string }
 
@@ -60,9 +73,10 @@ export function addSuggestion(lib: Library, materialId: string, topics: readonly
 		const name = clip(t.name, 80);
 		if (!name) return [];
 		const existing = t.topicId && topicOf(lib, t.topicId)?.subjectId === material.scope.subjectId ? t.topicId : undefined;
+		const parentTopicId = parentFor(lib, t.parentTopicId, material.scope.subjectId);
 		const from = Math.max(1, Math.min(material.pageCount, Math.round(t.pages?.from ?? 1)));
 		const to = Math.max(from, Math.min(material.pageCount, Math.round(t.pages?.to ?? material.pageCount)));
-		return [{ name, ...(existing ? { topicId: existing } : {}), pages: { from, to }, summary: clip(t.summary, 600), ideas: (t.ideas ?? []).slice(0, 8).map((i) => ({ name: clip(i.name, 60), summary: clip(i.summary, 240), ...(i.pages ? { pages: clip(i.pages, 40) } : {}) })).filter((i) => i.name) }];
+		return [{ name, ...(existing ? { topicId: existing } : {}), ...(parentTopicId ? { parentTopicId } : {}), pages: { from, to }, summary: clip(t.summary, 600), ideas: (t.ideas ?? []).slice(0, 8).map((i) => ({ name: clip(i.name, 60), summary: clip(i.summary, 240), ...(i.pages ? { pages: clip(i.pages, 40) } : {}) })).filter((i) => i.name), ...(t.linkTo ? { linkTo: t.linkTo } : {}) }];
 	});
 	const rest = (lib.suggestions ?? []).filter((s) => s.materialId !== materialId);
 	if (!clean.length) return { library: { ...lib, suggestions: rest }, suggestion: null };
@@ -83,7 +97,7 @@ export interface Accepted { library: Library; topics: Array<{ topicId: string; m
  * its page range. The topics get the suggested ideas linked to the file. `edits` (by index) are the learner's changes:
  * a new name (or just a string), an existing topic to use instead, and the edited idea list.
  */
-export interface SuggestionEdit { name?: string; topicId?: string; ideas?: Array<{ name: string; summary?: string; pages?: string }> }
+export interface SuggestionEdit { name?: string; topicId?: string; ideas?: Array<{ name: string; summary?: string; pages?: string }>; parentTopicId?: string }
 export function acceptSuggestion(lib: Library, id: string, edits: Readonly<Record<number, string | SuggestionEdit>> = {}): Accepted {
 	const suggestion = (lib.suggestions ?? []).find((s) => s.id === id);
 	if (!suggestion) throw new Error("That suggestion is gone.");
@@ -98,8 +112,19 @@ export function acceptSuggestion(lib: Library, id: string, edits: Readonly<Recor
 		const wanted = clip(edit.name, 80) || suggested.name;
 		const chosen = edit.topicId && topicOf(next, edit.topicId)?.subjectId === subjectId ? edit.topicId : undefined;
 		let topicId = chosen ?? (clip(edit.name, 80) ? undefined : suggested.topicId && topicOf(next, suggested.topicId) ? suggested.topicId : undefined);
+		// 02-T161: a new topic lands under the learner's chosen parent (or the proposed one); stale ids fall back to top level.
+		const parentId = parentFor(next, edit.parentTopicId ?? suggested.parentTopicId, subjectId);
 		let created = false;
-		if (!topicId) { const r = createTopic(next, subjectId, wanted); next = r.library; topicId = r.topic.id; created = r.created; }
+		if (!topicId) { const r = createTopic(next, subjectId, wanted, parentId); next = r.library; topicId = r.topic.id; created = r.created; }
+		// A suggested subtopic sits under its parent when that parent is still usable; a stale,
+		// foreign, self-referential, deeper or descendant parent leaves it at top level. createTopic
+		// already applies this for a new topic; this also covers an existing topic chosen by an edit.
+		if (suggested.parentTopicId && canSubtopicOf(next, topicId, suggested.parentTopicId)) {
+			const parentTopicId = suggested.parentTopicId;
+			next = { ...next, topics: next.topics.map((t) => (t.id === topicId ? { ...t, parentId: parentTopicId } : t)) };
+		}
+		// The "same" concept link is stored even when an edit chose an existing topic; dedupe lives in addLink.
+		if (suggested.linkTo && linkResolves(next, suggested.linkTo)) next = addLink(next, { kind: "topic", id: topicId }, suggested.linkTo, "same");
 		const scope = checkScope(next, { subjectId, topicId });
 		const whole = suggestion.topics.length === 1;
 		const pages = whole ? undefined : suggested.pages;
@@ -121,6 +146,109 @@ export function acceptSuggestion(lib: Library, id: string, edits: Readonly<Recor
 		out.push({ topicId, material, suggested, created });
 	});
 	return { library: next, topics: out };
+}
+
+/** A topic can be a subtopic of `parentTopicId` only if the parent is a valid, shallow, non-descendant topic of the same subject. */
+export function canSubtopicOf(lib: Library, topicId: string, parentTopicId: string): boolean {
+	const parent = topicOf(lib, parentTopicId);
+	const topic = topicOf(lib, topicId);
+	if (!parent || !topic || parent.subjectId !== topic.subjectId) return false;
+	if (parentTopicId === topicId) return false;
+	// Reject a parent that is one of the topic's own descendants (would make a cycle).
+	let ancestor: Topic | undefined = parent;
+	const seen = new Set<string>();
+	while (ancestor?.parentId && !seen.has(ancestor.parentId)) {
+		if (ancestor.parentId === topicId) return false;
+		seen.add(ancestor.parentId);
+		ancestor = topicOf(lib, ancestor.parentId);
+	}
+	return topicDepth(lib, parentTopicId) < MAX_TOPIC_DEPTH;
+}
+
+/** One flat row of the subject/topic tree as the sidebar shows it: a real topic or an inline suggestion. */
+export interface TopicTreeRow {
+	kind: "topic" | "ghost";
+	id: string;
+	name: string;
+	depth: number;
+	parentId: string | null;
+	chatCount: number;
+	reason: string;
+	linkTo?: LinkTarget;
+	topicId?: string;
+	suggestionId?: string;
+}
+
+/**
+ * Ordered flat rows: real topics by `order` (depth-first), then that parent's ghosts by `createdAt`/id.
+ * A ghost whose parent cannot be resolved in this subject sits at top level; depth is capped at 3.
+ */
+export function topicTreeRows(
+	lib: Library,
+	subjectId: string,
+	suggestions: readonly Suggestion[] = lib.suggestions ?? [],
+	chatCounts: ReadonlyMap<string, number> = new Map(),
+): TopicTreeRow[] {
+	const topics = topicsOf(lib, subjectId);
+	const ghosts = [...suggestions]
+		.filter((s) => lib.materials.find((m) => m.id === s.materialId)?.scope.subjectId === subjectId)
+		.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+		.flatMap((s) => s.topics.map((t, index) => ({ suggestion: s, topic: t, index })));
+	const rows: TopicTreeRow[] = [];
+	const walk = (parentId: string | null, depth: number) => {
+		const here = Math.min(depth, 3);
+		const children = topics.filter((t) => (t.parentId ?? null) === parentId);
+		for (const topic of children) {
+			rows.push({ kind: "topic", id: topic.id, name: topic.name, depth: here, parentId, chatCount: chatCounts.get(topic.id) ?? 0, reason: "", topicId: topic.id });
+		}
+		for (const { suggestion, topic, index } of ghosts) {
+			const wanted = topic.parentTopicId;
+			const parent = wanted && topicOf(lib, wanted)?.subjectId === subjectId ? wanted : null;
+			if (parent !== parentId) continue;
+			const file = lib.materials.find((m) => m.id === suggestion.materialId);
+			rows.push({
+				kind: "ghost",
+				id: `${suggestion.id}:${index}`,
+				name: topic.name,
+				depth: here,
+				parentId,
+				chatCount: 0,
+				reason: topic.summary?.trim() || `${file?.fileName ?? "file"} · pp. ${topic.pages.from}–${topic.pages.to}`,
+				...(topic.linkTo ? { linkTo: topic.linkTo } : {}),
+				suggestionId: suggestion.id,
+			});
+		}
+		for (const topic of children) walk(topic.id, depth + 1);
+	};
+	walk(null, 0);
+	return rows;
+}
+
+/** Sequentially accept every waiting suggestion (optionally of one subject); later accepts see the updated library. */
+export function acceptAllSuggestions(lib: Library, subjectId?: string): { library: Library; topics: string[] } {
+	let next = lib;
+	const ids = (next.suggestions ?? []).filter((s) => !subjectId || suggestionsIn(next, subjectId).some((x) => x.id === s.id)).map((s) => s.id);
+	const topics: string[] = [];
+	for (const id of ids) {
+		if (!(next.suggestions ?? []).some((s) => s.id === id)) continue;
+		const r = acceptSuggestion(next, id);
+		next = r.library;
+		topics.push(...r.topics.map((t) => t.topicId));
+	}
+	return { library: next, topics };
+}
+
+/** Sequentially dismiss every waiting suggestion (optionally of one subject). */
+export function dismissAllSuggestions(lib: Library, subjectId?: string): { library: Library; count: number } {
+	let next = lib;
+	const ids = (next.suggestions ?? []).filter((s) => !subjectId || suggestionsIn(next, subjectId).some((x) => x.id === s.id)).map((s) => s.id);
+	let count = 0;
+	for (const id of ids) {
+		if (!(next.suggestions ?? []).some((s) => s.id === id)) continue;
+		next = dismissSuggestion(next, id);
+		count++;
+	}
+	return { library: next, count };
 }
 
 /** Drop links to files that no longer exist and suggestions for them (run after any library change). */

@@ -23,5 +23,12 @@ export async function register() {
 			rebuildLibraryIndex();
 		}
 		catch (error) { console.error("[study] Library index rebuild failed on startup:", error); }
+		// T159: files uploaded before topic-digest failures were tracked never got topics.
+		// Re-run those once in the background; uploads and startup are never blocked.
+		try {
+			const { redigestPendingMaterials, resolveEngine } = await import("./src/server/index.ts");
+			redigestPendingMaterials({ engineFor: resolveEngine });
+		}
+		catch (error) { console.error("[study] Startup topic re-digest could not start:", error); }
 	}
 }

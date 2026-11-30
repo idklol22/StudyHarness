@@ -420,7 +420,10 @@ export function DinoWidget() {
 		const onMotion = (): void => {
 			state.reduced = !!media?.matches;
 			setReduced(state.reduced);
-			if (state.reduced) setMode("idle");
+			// Keep the game state in step with the label: resetting only React's
+			// mode leaves game.current.mode "running", so turning motion back on
+			// would re-arm the loop behind a stale "SPACE OR TAP TO START" prompt.
+			if (state.reduced) { state.mode = "idle"; setMode("idle"); }
 			sync();
 		};
 		const onVisibility = (): void => { state.tabHidden = document.hidden; sync(); };

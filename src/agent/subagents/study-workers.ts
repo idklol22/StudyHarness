@@ -9,7 +9,7 @@ import type { Usage } from "@earendil-works/pi-ai";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { PiEngine } from "../models.ts";
 import { capOutput } from "../models.ts";
-import { runSubmitAgent } from "./submit-agent.ts";
+import { jsonTextFallback, runSubmitAgent } from "./submit-agent.ts";
 
 export const CONTEXT_CHAR_CAP = 6000;
 
@@ -18,6 +18,9 @@ export interface WorkerEnv {
 	signal?: AbortSignal;
 	onUsage?: (usage: Usage, model: string) => void;
 	chatId?: string;
+	/** T159: the topic finder had to use the pure outline/heading fallback.
+	 *  Carries the model's error so the digest job can record the failure. */
+	onTopicFallback?: (error: unknown) => void;
 }
 
 export interface PageImage { page: number; data: string; mimeType: string }
@@ -141,6 +144,7 @@ export async function keepContext(input: { name: string; level: "topic" | "subje
 import type { Block } from "../../core/study/notes.ts";
 import type { MarkPick } from "../../core/study/text-boxes.ts";
 import { DIAGRAM_GUIDE, diagramFromFlat } from "../../core/study/diagram.ts";
+import { topicsFromOutline, type OutlineTopic } from "../../core/study/topic-fallback.ts";
 
 const MARKER_PROMPT = `You mark up ONE page of course material the way a student does with a pen, but sparingly: only what the learner needs to look at for the point given. You see the page's text.
 Submit at most 2 picks (usually 1). Each pick is a QUOTE copied exactly from the page text (3–10 consecutive words, or a whole formula/term), a kind, and an optional short label (at most 5 words):
@@ -371,12 +375,14 @@ A TOPIC is a unit a course would teach as a whole and a learner would name a fol
 Rules:
 - Submit 1 topic, or 2 only when the file clearly has two major, separate parts (e.g. a deck that covers paging AND concurrency). Never more than 2. Prefer fewer, broader topics.
 - When an existing topic fits, use it (give its id) instead of inventing a near-duplicate.
+- When the material is clearly a narrower part of an existing topic (a subtopic, at most two levels below it), propose it with that topic's id as parentTopicId; otherwise leave parentTopicId out. A subtopic is still a unit a learner would name a folder under its parent, not a single definition or slide title.
 - Each topic: name (2–4 words), the PDF page range it spans (from/to), a 2–3 sentence summary of what it teaches, and 3–8 ideas: the key concepts, techniques, results or algorithms it covers, each with a one-line meaning and the pages where it appears (e.g. "12-15").
 - Name things the way the material does. Never invent content that is not in the outline.`;
 const topicsSchema = Type.Object({
 	topics: Type.Array(Type.Object({
 		name: Type.String(),
 		existingTopicId: Type.Optional(Type.String()),
+		parentTopicId: Type.Optional(Type.String()),
 		from: Type.Integer({ minimum: 1 }),
 		to: Type.Integer({ minimum: 1 }),
 		summary: Type.String(),
@@ -384,22 +390,59 @@ const topicsSchema = Type.Object({
 	})),
 });
 
-export interface TopicProposal { name: string; existingTopicId?: string; from: number; to: number; summary: string; ideas: Array<{ name: string; summary: string; pages?: string }> }
+export type TopicProposal = OutlineTopic;
 
-/** Propose the 1–2 broad topics a file covers, with their key ideas. `intoTopic` = the file already belongs to that topic: just its ideas. */
+/** The pipeline law at the submit seam, shared by the tool call and the text fallback. */
+const topicsProblem = (v: { topics: TopicProposal[] }): string | null =>
+	!v.topics.length ? "Submit at least one topic."
+		: v.topics.length > 2 ? "At most 2 topics: merge them into broader ones."
+			: v.topics.some((t) => !t.ideas.length) ? "Give every topic its ideas." : null;
+
+/** T159: a well-formed JSON answer in plain text is the same deliverable, just on the wrong channel. */
+const parseTopicsText = jsonTextFallback<{ topics: TopicProposal[] }>(
+	topicsSchema, (i) => ({ topics: i.topics ?? [] }), topicsProblem,
+);
+
+/**
+ * Propose the 1–2 broad topics a file covers, with their key ideas. `intoTopic`
+ * = the file already belongs to that topic: just its ideas.
+ *
+ * T159: this runs on the cheap `extractor` role — in practice Claude Code
+ * haiku, or the OpenRouter/CrowLLM small-task pick when that route is on. None
+ * is forced to call a tool: a small model can answer in TEXT, and the Claude
+ * Code bridge drops a bare `submit_topics` call whose name lacks its MCP
+ * prefix. Either way runSubmitAgent's retry-only budget ends in
+ * "did not submit". So: call the tool → accept a well-formed JSON text answer →
+ * retry once with a stricter instruction → as a last resort derive topics from
+ * the outline's bookmarks/headings (pure). A valid submit is always preferred;
+ * the fallback never leaves a file topic-less, and reports its cause via env.
+ */
 export async function suggestTopics(input: { fileName: string; pageCount: number; outline: string; existing: ReadonlyArray<{ id: string; name: string; context: string }>; intoTopic?: string }, env: WorkerEnv): Promise<TopicProposal[]> {
 	const existing = input.existing.length ? input.existing.map((t) => `- ${t.name} [id ${t.id}]${t.context ? `: ${t.context.slice(0, 200).replace(/\s+/g, " ")}` : ""}`).join("\n") : "(none yet)";
 	const task = input.intoTopic
 		? `This file was added to the topic "${input.intoTopic}". Submit exactly ONE topic with that name, its page range and the ideas this file contributes to it.`
 		: "Submit the 1–2 topics this file covers.";
-	const out = await runSubmitAgent<{ topics: TopicProposal[] }>({
+	const prompt = `File: ${input.fileName} (${input.pageCount} pages)\n\nExisting topics in this subject:\n${existing}\n\n${task}\n\nOutline:\n${input.outline}`;
+	const attempt = (strict: boolean) => runSubmitAgent<{ topics: TopicProposal[] }>({
 		role: "extractor", toolName: "submit_topics", toolDescription: "Submit the topics and their ideas.", parameters: topicsSchema,
-		fill: (i) => ({ topics: i.topics ?? [] }), systemPrompt: TOPICS_PROMPT,
-		prompt: `File: ${input.fileName} (${input.pageCount} pages)\n\nExisting topics in this subject:\n${existing}\n\n${task}\n\nOutline:\n${input.outline}`,
+		fill: (i) => ({ topics: i.topics ?? [] }),
+		systemPrompt: strict ? `${TOPICS_PROMPT}\n\nYOU MUST call the submit_topics tool with a JSON object containing 1 or 2 topics. Do NOT write the answer as ordinary text or prose. If you answered in text before, call the tool now.` : TOPICS_PROMPT,
+		prompt: strict ? `${prompt}\n\nCall submit_topics now. Text-only answers are not accepted.` : prompt,
 		engine: env.engine, signal: env.signal, chatId: env.chatId, onStep: (usage, model) => env.onUsage?.(usage, model), neverSubmitted: "The topic finder did not submit.",
-		validate: (v) => (!v.topics.length ? "Submit at least one topic." : v.topics.length > 2 ? "At most 2 topics: merge them into broader ones." : v.topics.some((t) => !t.ideas.length) ? "Give every topic its ideas." : null),
+		validate: topicsProblem,
+		textFallback: parseTopicsText,
 	});
-	return out.topics.slice(0, input.intoTopic ? 1 : 2);
+	const cap = (topics: TopicProposal[]) => topics.slice(0, input.intoTopic ? 1 : 2);
+	try {
+		return cap((await attempt(false)).topics);
+	} catch (first) {
+		try {
+			return cap((await attempt(true)).topics);
+		} catch (second) {
+			env.onTopicFallback?.(second);
+			return cap(topicsFromOutline(input));
+		}
+	}
 }
 
 const IDEAS_PROMPT = `You keep the list of key IDEAS of a study topic. Given the ideas already listed and a recent exchange from a tutoring chat, submit the ideas this exchange actually worked on (at most 4): reuse an existing idea's exact name when it is the same idea; add a new one only for a genuinely new concept, technique or result (not a sub-detail, not a question). Each with a one-line meaning. Submit none if the exchange was small talk or logistics.`;

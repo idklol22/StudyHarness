@@ -118,6 +118,49 @@ describe("proxy", () => {
 	});
 });
 
+describe("desktop one-use sign-in navigation", () => {
+	const desktopEnv = { LH_DESKTOP_SERVER: "1", LH_DESKTOP_API_SECRET: secret, LH_ALLOWED_HOSTS: undefined };
+	const id = "00000000-0000-4000-8000-000000000001";
+	const action = `/api/subscriptions/browser?id=${id}`;
+	const navigation = { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
+	const requestFor = (path: string, method = "GET", headers: Record<string, string> = {}) =>
+		new NextRequest(`http://localhost:4747${path}`, { method, headers: { ...navigation, ...headers } });
+
+	it("passes the one-use browser action without the desktop capability header", () => {
+		withEnv(desktopEnv, () => {
+			for (const site of [undefined, "none", "same-origin"]) {
+				const response = proxy(requestFor(action, "GET", site ? { "sec-fetch-site": site } : {}));
+				assert.equal(response.headers.get("x-middleware-next"), "1", String(site));
+			}
+		});
+	});
+
+	it("does not exempt another route, method, non-navigation fetch or malformed id", () => {
+		withEnv(desktopEnv, () => {
+			const cases: Array<[string, string, Record<string, string>]> = [
+				[action, "POST", {}],
+				["/api/subscriptions", "GET", {}],
+				["/api/subscriptions/browser/", "GET", {}],
+				["/api/subscriptions/browser?id=nope", "GET", {}],
+				[`/api/subscriptions/browser?id=${id}z`, "GET", {}],
+				[action, "GET", { "sec-fetch-mode": "cors" }],
+				[action, "GET", { "sec-fetch-dest": "empty" }],
+				[action, "GET", { "sec-fetch-site": "cross-site" }],
+			];
+			for (const [path, method, headers] of cases) {
+				assert.equal(proxy(requestFor(path, method, headers)).status, 403, JSON.stringify({ path, method, headers }));
+			}
+		});
+	});
+
+	it("still applies the browser host check when there is no desktop secret", () => {
+		withEnv(browserEnv, () => {
+			const rebound = new NextRequest(`http://rebind.attacker.example:4747${action}`, { headers: navigation });
+			assert.equal(proxy(rebound).status, 403);
+		});
+	});
+});
+
 describe("package scripts", () => {
 	it("serve on loopback unless the developer passes a later -H", () => {
 		const { scripts } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { scripts: { dev: string; start: string; "desktop:dev": string } };

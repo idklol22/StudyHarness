@@ -20,6 +20,7 @@ import type { ChatsBySubject } from "../core/today/metrics.ts";
 import { buildWidgets } from "../core/today/metrics.ts";
 import type { CategoryRow, HubPullResult, TaskRow, TodayResponse, TodayWriteResponse } from "../core/today/model.ts";
 import { buildMonthMarks, comingUp, groupTasks, taskView } from "../core/today/view.ts";
+import type { StudyLink } from "../core/study/links.ts";
 import type { Library } from "../core/study/model.ts";
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
 import { HubClient } from "./cloud-agent/client.ts";
@@ -58,6 +59,8 @@ export interface TodayDeps {
 	library?: () => Library;
 	cards?: (subjectId: string) => readonly import("../core/study/cards.ts").Card[];
 	chats?: (subjectId: string) => ChatsBySubject[string];
+	/** 02-T163 seam: the cross-subject links used by the board inside `readiness`. */
+	links?: () => StudyLink[];
 }
 
 type Resolved = {
@@ -70,6 +73,7 @@ type Resolved = {
 	library: () => Library;
 	cards: (subjectId: string) => readonly import("../core/study/cards.ts").Card[];
 	chats: (subjectId: string) => ChatsBySubject[string];
+	links: () => StudyLink[];
 };
 
 function resolve(deps: TodayDeps): Resolved {
@@ -83,6 +87,7 @@ function resolve(deps: TodayDeps): Resolved {
 		library: deps.library ?? (() => study.library()),
 		cards: deps.cards ?? ((subjectId) => readCards({ subjectId }).cards),
 		chats: deps.chats ?? ((subjectId) => chatsInScope({ subjectId })),
+		links: deps.links ?? (() => study.links().links),
 	};
 }
 
@@ -126,7 +131,7 @@ function studyPayload(resolved: Resolved, now: Date) {
 			mtimes[material.sha256] = fs.statSync(file).mtimeMs;
 		} catch { /* no page memory yet: no read pages, no mtime */ }
 	}
-	return { library, cards, chats, deadlines: library.deadlines ?? [], memories, mtimes, now };
+	return { library, cards, chats, deadlines: library.deadlines ?? [], memories, mtimes, now, links: resolved.links() };
 }
 
 /** POST /ops — a hub push failure never becomes an HTTP error, but it is sync state. */

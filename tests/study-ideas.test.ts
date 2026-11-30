@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { acceptSuggestion, addSuggestion, dismissSuggestion, ideasOf, mergeIdeas, suggestionsIn, tidyLibrary } from "../src/core/study/ideas.ts";
-import { addMaterial, createSubject, createTopic, emptyLibrary, materialsIn, removeMaterial, type Library } from "../src/core/study/model.ts";
+import { addMaterial, createSubject, createTopic, emptyLibrary, materialsIn, removeMaterial, topicOf, type Library } from "../src/core/study/model.ts";
 import { documentOutline, headingsOf, skimPageCount } from "../src/core/study/outline.ts";
 import { locateQuote, marksFromQuotes, type TextRun } from "../src/core/study/text-boxes.ts";
 import { appendBlocks, emptyNotebook, MAX_NOTE_PAGES, notebookOutline } from "../src/core/study/notes.ts";
@@ -81,6 +81,22 @@ describe("topic suggestions", () => {
 		const sortingFile = materialsIn(r.library, { subjectId: f.subjectId, topicId: sorting.id })[0]!;
 		assert.deepEqual(sortingFile.pages, { from: 41, to: 100 });
 		assert.equal(sortingFile.sha256, graphsFile.sha256, "one stored copy");
+	});
+
+	it("a proposed subtopic parent is kept only when it is a same-subject topic with room below it", () => {
+		const f = subjectWithFile();
+		const nested = createTopic(f.lib, f.subjectId, "Advanced graphs", f.graphs.id);
+		const deep = createTopic(nested.library, f.subjectId, "Flow networks", nested.topic.id);
+		const m = addMaterial(f.lib, { sha256: "c".repeat(64), fileName: "nested.pdf", pageCount: 10, bytes: 1, scope: { subjectId: f.subjectId } });
+		const added = addSuggestion(m.library, m.material.id, [
+			{ name: "Search", parentTopicId: f.graphs.id, pages: { from: 1, to: 10 }, summary: "", ideas: [] },
+			{ name: "Flows", parentTopicId: deep.topic.id, pages: { from: 1, to: 10 }, summary: "", ideas: [] },
+		]);
+		assert.equal(added.suggestion!.topics[0]!.parentTopicId, f.graphs.id);
+		assert.equal(added.suggestion!.topics[1]!.parentTopicId, undefined, "a depth-3 parent falls back to top level");
+		const accepted = acceptSuggestion(added.library, added.suggestion!.id);
+		assert.equal(topicOf(accepted.library, accepted.topics[0]!.topicId)!.parentId, f.graphs.id);
+		assert.equal(topicOf(accepted.library, accepted.topics[1]!.topicId)!.parentId, null);
 	});
 
 	it("removing a file drops its suggestion and the idea links to it", () => {

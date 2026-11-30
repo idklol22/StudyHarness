@@ -52,9 +52,17 @@ export async function subscriptionControlsResponse(request: Request): Promise<Re
 export async function subscriptionBrowserResponse(request: Request): Promise<Response> {
 	if (!webSubscriptionsEnabled()) return error("Unavailable.", 404);
 	const origin = subscriptionRequestOrigin(request);
-	if (!origin || (request.method === "POST" ? !authorized(request) : request.headers.get("sec-fetch-site") !== "same-origin")) return error("Open sign-in from LearnHarness.", 403);
 	const id = new URL(request.url).searchParams.get("id");
-	if (!id || !/^[0-9a-f-]{36}$/.test(id)) return error("This sign-in action is no longer available.", 410);
+	const validId = Boolean(id && /^[0-9a-f-]{36}$/.test(id));
+	// A packaged Tauri shell opens this one-use URL in the OS browser, which
+	// sends Sec-Fetch-Site: none (no browsing-context initiator). Allow that
+	// ONLY for a UUID-shaped one-use id; the route still consumes a single-use,
+	// origin-bound action, so no capability header or secret goes into the URL.
+	const browserNavigation = request.method === "GET"
+		&& (request.headers.get("sec-fetch-site") === "same-origin"
+			|| (request.headers.get("sec-fetch-site") === "none" && validId));
+	if (!origin || (request.method === "POST" ? !authorized(request) : !browserNavigation)) return error("Open sign-in from LearnHarness.", 403);
+	if (!id || !validId) return error("This sign-in action is no longer available.", 410);
 	const target = await webSubscriptionOwner().takeBrowserAction(id, origin);
 	if (!target) return error("This sign-in action is no longer available.", 410);
 	return new Response(null, { status: 303, headers: { ...HEADERS, Location: target } });

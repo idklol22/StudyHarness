@@ -111,6 +111,9 @@ export class Graph3DRenderer {
 	private edgeIdx: Array<[number, number]> = [];
 	/** Per edge: true = a tree branch (always drawn), false = an interconnection (hover only). */
 	private edgeTree: boolean[] = [];
+	/** 02-T163: explicit links (sorted `from|to`), faint at rest and bright on hover. */
+	private linkEdgeKeys: Set<string> = new Set();
+	private linkEdgeRelations: Map<string, "same" | "related"> = new Map();
 	private children: number[][] = [];
 	private nodeMesh: THREE.InstancedMesh | null = null;
 	private edgeLines: THREE.LineSegments | null = null;
@@ -273,7 +276,8 @@ export class Graph3DRenderer {
 		// A node belongs to the FIRST group that lists it — the same rule as the 2D view and the legend.
 		const firstGroup: (string | null)[] = nodeIds.map(() => null);
 		for (const c of data.clusters) for (const m of c.members) { const i = nodeIndex.get(m); if (i !== undefined && firstGroup[i] === null) firstGroup[i] = c.id; }
-		this.layout.setGraph(data.nodes.map((n, i) => ({ id: n.id, x: n.x, y: n.y, cluster: firstGroup[i] ?? null, ...(data.parents?.[n.id] ? { parent: data.parents[n.id] } : {}) })), data.edges, new Map(Object.entries(data.anchors ?? {})));
+		// 02-T161 review: pass topic ids so the layout can tell a subtopic from an idea twig.
+		this.layout.setGraph(data.nodes.map((n, i) => ({ id: n.id, x: n.x, y: n.y, cluster: firstGroup[i] ?? null, ...(data.parents?.[n.id] ? { parent: data.parents[n.id] } : {}) })), data.edges, new Map(Object.entries(data.anchors ?? {})), this.topicIds);
 		// Layout index space: the input nodes first (same order), then the topic hubs, then the centre.
 		const L = this.layout, n = L.count, ids = L.ids, index = new Map(ids.map((id, i) => [id, i]));
 		this.clusterOf = L.group.slice();
@@ -291,6 +295,15 @@ export class Graph3DRenderer {
 		this.children = ids.map(() => []);
 		this.degree = ids.map(() => 0);
 		this.edgeIdx = []; this.edgeTree = [];
+		this.linkEdgeKeys = new Set(); this.linkEdgeRelations = new Map();
+		const edgeKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+		for (const raw of data.edges) {
+			const e = raw as { from: string; to: string; kind?: string; relation?: "same" | "related" };
+			if (e.kind !== "link") continue;
+			const key = edgeKey(e.from, e.to);
+			this.linkEdgeKeys.add(key);
+			if (e.relation) this.linkEdgeRelations.set(key, e.relation);
+		}
 		for (let i = 0; i < n; i++) {
 			const p = L.parent[i]!;
 			if (p < 0) continue;
@@ -624,7 +637,14 @@ export class Graph3DRenderer {
 				colAttr.setXYZW(e * 2, c.r, c.g, c.b, branch); colAttr.setXYZW(e * 2 + 1, c.r, c.g, c.b, branch);
 				return;
 			}
-			const alpha = vis && lit ? 0.85 * shown : 0;
+			// Explicit links keep the common edge colour, but stay faint at rest and light
+			// up when either endpoint is hovered. Tree/auto edges keep their existing paint.
+			const ids = this.layout.ids;
+			const idA = ids[from] ?? "", idB = ids[to] ?? "";
+			const isLink = this.linkEdgeKeys.has(idA < idB ? `${idA}|${idB}` : `${idB}|${idA}`);
+			const alpha = !vis ? 0
+				: isLink ? (this.hoverIdx >= 0 && (from === this.hoverIdx || to === this.hoverIdx) ? 0.9 : 0.18)
+				: lit ? 0.85 * shown : 0;
 			colAttr.setXYZW(e * 2, edgeColor.r, edgeColor.g, edgeColor.b, alpha); colAttr.setXYZW(e * 2 + 1, edgeColor.r, edgeColor.g, edgeColor.b, alpha);
 		});
 		posAttr.needsUpdate = true; colAttr.needsUpdate = true;

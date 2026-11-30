@@ -39,7 +39,7 @@ describe("groupPaletteResults — ranking", () => {
 		const corpus = buildPaletteCorpus(
 			library({
 				materials: [material("m1", "Semaphores.pdf")],
-				topics: [{ id: "t1", subjectId: "sub1", name: "Concurrency", order: 0, createdAt: "", context: "",
+				topics: [{ id: "t1", subjectId: "sub1", name: "Concurrency", parentId: null, order: 0, createdAt: "", context: "",
 					ideas: [{ id: "idea1", name: "Notes on the use of semaphores in concurrent systems", summary: "locks", files: [{ materialId: "m1" }], chats: [] }] }],
 			}),
 			[],
@@ -100,7 +100,7 @@ describe("paletteActions — exact Do rows", () => {
 		assert.equal(paletteActions("a b & c")[2]?.href, "/subjects?q=a%20b%20%26%20c");
 		const corpus = buildPaletteCorpus(
 			library({
-				topics: [{ id: "t1", subjectId: "sub1", name: "Concurrency", order: 0, createdAt: "", context: "",
+				topics: [{ id: "t1", subjectId: "sub1", name: "Concurrency", parentId: null, order: 0, createdAt: "", context: "",
 					ideas: [{ id: "idea1", name: "Semaphores", summary: "", files: [{ materialId: "m1" }], chats: [] }] }],
 				materials: [material("m1", "notes.pdf")],
 			}),
@@ -138,7 +138,7 @@ describe("buildPaletteCorpus — pages, skips and immutability", () => {
 		const corpus = buildPaletteCorpus(
 			library({
 				materials: [material("m1", "notes.pdf")],
-				topics: [{ id: "t1", subjectId: "sub1", name: "Concurrency", order: 0, createdAt: "", context: "", ideas: [
+				topics: [{ id: "t1", subjectId: "sub1", name: "Concurrency", parentId: null, order: 0, createdAt: "", context: "", ideas: [
 					{ id: "i1", name: "Semaphores", summary: "", files: [{ materialId: "m1", pages: "5-11" }], chats: [] },
 					{ id: "i2", name: "Monitors", summary: "", files: [{ materialId: "m1", pages: "not-a-range" }], chats: [] },
 				] }],
@@ -159,7 +159,7 @@ describe("buildPaletteCorpus — pages, skips and immutability", () => {
 		const corpus = buildPaletteCorpus(
 			library({
 				materials: [material("m1", "notes.pdf")],
-				topics: [{ id: "t1", subjectId: "sub1", name: "Concurrency", order: 0, createdAt: "", context: "", ideas: [
+				topics: [{ id: "t1", subjectId: "sub1", name: "Concurrency", parentId: null, order: 0, createdAt: "", context: "", ideas: [
 					{ id: "i1", name: "Semaphores", summary: "the dining philosophers", files: [{ materialId: "m1", pages: "7-9" }], chats: [] },
 				] }],
 			}),
@@ -172,7 +172,7 @@ describe("buildPaletteCorpus — pages, skips and immutability", () => {
 		assert.equal(buildPaletteCorpus(
 			library({
 				materials: [material("m1", "notes.pdf")],
-				topics: [{ id: "t1", subjectId: "sub1", name: "Concurrency", order: 0, createdAt: "", context: "", ideas: [
+				topics: [{ id: "t1", subjectId: "sub1", name: "Concurrency", parentId: null, order: 0, createdAt: "", context: "", ideas: [
 					{ id: "i1", name: "Semaphores", summary: "", files: [{ materialId: "m1", pages: "7-9" }], chats: [] },
 				] }],
 			}),
@@ -185,7 +185,7 @@ describe("buildPaletteCorpus — pages, skips and immutability", () => {
 		const corpus = buildPaletteCorpus(
 			library({
 				materials: [material("m1", "notes.pdf"), material("m1", "notes.pdf")],
-				topics: [{ id: "t1", subjectId: "sub1", name: "Concurrency", order: 0, createdAt: "", context: "", ideas: [
+				topics: [{ id: "t1", subjectId: "sub1", name: "Concurrency", parentId: null, order: 0, createdAt: "", context: "", ideas: [
 					{ id: "i1", name: "Ghost", summary: "", files: [{ materialId: "deleted" }], chats: [] },
 				] }],
 			}),

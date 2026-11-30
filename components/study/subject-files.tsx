@@ -30,38 +30,57 @@ const SORTS: ReadonlyArray<{ id: SubjectFilesSort; label: string }> = [
 const segment = (selected: boolean): string =>
 	`rounded px-2 py-1 text-[11px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring ${selected ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground"}`;
 
-function FileCard({ card, highlighted }: { card: ReturnType<typeof subjectFileCards>[number]; highlighted: boolean }) {
+function FileCard({ card, highlighted, onRetryTopics }: { card: ReturnType<typeof subjectFileCards>[number]; highlighted: boolean; onRetryTopics?: (id: string) => void }) {
 	const stateTone = card.tone === "warn" ? "text-warning" : card.tone === "ok" ? "text-success" : "text-muted-foreground";
 	const MediaIcon = card.mediaKind === "image" ? ImageIcon : card.mediaKind === "audio" ? MicIcon : null;
 	return (
-		<Link
-			href={card.href}
-			data-testid={card.mediaKind ? "media-card" : "file-card"}
-			data-material-id={card.id}
-			data-hl={highlighted}
-			data-media-kind={card.mediaKind ?? ""}
-			data-media-src={card.mediaSrc ?? ""}
-			data-duration-sec={card.durationSec ?? ""}
-			data-date-label={card.dateLabel}
-			className={`flex min-w-0 flex-col rounded-[10px] border bg-card p-3 outline-none transition-colors hover:border-border-strong hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring ${highlighted ? "border-primary" : "border-border"}`}
-		>
-			<div className="flex min-w-0 items-baseline gap-2">
-				{card.mediaKind === "image" && card.mediaSrc && (
-					// eslint-disable-next-line @next/next/no-img-element
-					<img src={card.mediaSrc} alt="" loading="lazy" className="size-10 shrink-0 rounded-md border border-border object-cover" />
-				)}
-				<span className="min-w-0 flex-1 truncate text-[15px] font-semibold">{card.name}</span>
-				{MediaIcon && <MediaIcon className="size-3.5 shrink-0 self-center text-muted-foreground" aria-hidden="true" />}
-				<span className={`shrink-0 text-xs ${stateTone}`}>{card.state}</span>
-			</div>
-			<p className="mt-1.5 min-h-[37px] line-clamp-2 text-[12.5px] leading-[1.5] text-muted-foreground">{card.description}</p>
-			<div className="mt-2 flex items-center gap-2">
-				<div className="h-[3px] min-w-0 flex-1 overflow-hidden rounded-full bg-muted">
-					<div className={`h-full rounded-full ${card.isNote ? "bg-border-strong" : "bg-primary"}`} style={{ width: `${Math.round(card.ratio * 100)}%` }} />
+		<div className={`flex min-w-0 flex-col rounded-[10px] border bg-card transition-colors hover:border-border-strong hover:bg-accent/40 ${highlighted ? "border-primary" : "border-border"}`} data-testid="file-card-shell">
+			<Link
+				href={card.href}
+				data-testid={card.mediaKind ? "media-card" : "file-card"}
+				data-material-id={card.id}
+				data-hl={highlighted}
+				data-media-kind={card.mediaKind ?? ""}
+				data-media-src={card.mediaSrc ?? ""}
+				data-duration-sec={card.durationSec ?? ""}
+				data-date-label={card.dateLabel}
+				className="flex min-w-0 flex-col p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+			>
+				<div className="flex min-w-0 items-baseline gap-2">
+					{card.mediaKind === "image" && card.mediaSrc && (
+						// eslint-disable-next-line @next/next/no-img-element
+						<img src={card.mediaSrc} alt="" loading="lazy" className="size-10 shrink-0 rounded-md border border-border object-cover" />
+					)}
+					<span className="min-w-0 flex-1 truncate text-[15px] font-semibold">{card.name}</span>
+					{MediaIcon && <MediaIcon className="size-3.5 shrink-0 self-center text-muted-foreground" aria-hidden="true" />}
+					<span className={`shrink-0 text-xs ${stateTone}`}>{card.state}</span>
 				</div>
-				<span className="shrink-0 font-mono text-[11px] text-muted-foreground">{card.pp}</span>
-			</div>
-		</Link>
+				<p className="mt-1.5 min-h-[37px] line-clamp-2 text-[12.5px] leading-[1.5] text-muted-foreground">{card.description}</p>
+				<div className="mt-2 flex items-center gap-2">
+					<div className="h-[3px] min-w-0 flex-1 overflow-hidden rounded-full bg-muted">
+						<div className={`h-full rounded-full ${card.isNote ? "bg-border-strong" : "bg-primary"}`} style={{ width: `${Math.round(card.ratio * 100)}%` }} />
+					</div>
+					<span className="shrink-0 font-mono text-[11px] text-muted-foreground">{card.pp}</span>
+				</div>
+			</Link>
+			{/* T159: a failed or interrupted digest stays visible, including while a retry runs. */}
+			{card.retryTopics && (
+				<div className="flex items-center justify-between gap-2 border-t px-3 py-1.5" data-testid="topics-pending" title={card.digestError}>
+					<span className="text-[11px] text-warning">{card.retrying ? "Retrying…" : "Topics pending: retry"}</span>
+					{onRetryTopics && (
+						<button
+							type="button"
+							data-testid="topic-retry"
+							aria-label={`Retry finding topics for ${card.name}`}
+							title={card.digestError}
+							disabled={card.retrying}
+							onClick={(e) => { e.preventDefault(); e.stopPropagation(); onRetryTopics(card.id); }}
+							className="shrink-0 rounded border px-2 py-0.5 text-[11px] text-primary hover:bg-accent disabled:cursor-default disabled:text-muted-foreground disabled:hover:bg-transparent"
+						>{card.retrying ? "Retrying…" : "Retry"}</button>
+					)}
+				</div>
+			)}
+		</div>
 	);
 }
 
@@ -74,9 +93,11 @@ export function SubjectFiles(props: {
 	highlightMaterialId?: string
 	/** Accepted for parity with FilesTable; the page's header owns the picker. */
 	onAddFiles?: () => void
+	/** T159: re-run the background topic digest of a file whose digest failed. */
+	onRetryTopics?: (id: string) => void
 	busy?: boolean
 }) {
-	const { library, subjectId, files, progress, highlightMaterialId } = props;
+	const { library, subjectId, files, progress, highlightMaterialId, onRetryTopics } = props;
 	const [query, setQuery] = useState("");
 	const [group, setGroup] = useState<SubjectFilesGroup>("all");
 	const [sort, setSort] = useState<SubjectFilesSort>("unread");
@@ -164,7 +185,7 @@ export function SubjectFiles(props: {
 									{section.name} <span className="font-normal text-muted-foreground">{section.cards.length}</span>
 								</h3>
 							)}
-							{section.cards.map((card) => <FileCard key={card.id} card={card} highlighted={highlightMaterialId === card.id} />)}
+							{section.cards.map((card) => <FileCard key={card.id} card={card} highlighted={highlightMaterialId === card.id} onRetryTopics={onRetryTopics} />)}
 						</Fragment>
 					))}
 					{noMatch && <p className="col-span-full py-3 text-[12.5px] text-muted-foreground">No files match that search.</p>}

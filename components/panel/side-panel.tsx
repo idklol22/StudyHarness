@@ -12,7 +12,7 @@ import { useImageSnapshot } from "@/components/artifacts/use-image-snapshot";
 import type { ReaderSnip } from "@/lib/reader-snip";
 import type { Library, Material } from "@/src/core";
 import type { CitationMaterial } from "./citations";
-import { clampPanelFraction, emptyPanel, initialPanelItems, itemKey, loadPanel, PANEL_WIDTH_KEY, panelInitializedKey, panelReducer, savePanel, type PanelItem } from "./panel-store";
+import { clampPanelFraction, emptyPanel, initialPanelItems, itemKey, loadPanel, PANEL_WIDTH_KEY, panelInitializedKey, panelReducer, resizePanelByPixels, savePanel, type PanelItem } from "./panel-store";
 
 export interface PanelMaterial extends CitationMaterial { subjectId: string; text: boolean }
 export interface SidePanelApi {
@@ -170,6 +170,19 @@ export function SidePanel() {
 		window.addEventListener("pointerup", up);
 	}, [fraction]);
 
+	// The separator is a WAI-ARIA separator, so it must be keyboard-operable
+	// too (same convention as the files/session/workspace splitters): arrows
+	// move the edge by 40px, with the same clamp and persistence as a drag.
+	const onDividerKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+		const dx = event.key === "ArrowLeft" ? 40 : event.key === "ArrowRight" ? -40 : 0;
+		if (!dx) return;
+		event.preventDefault();
+		event.stopPropagation();
+		const next = resizePanelByPixels(fraction, dx, total);
+		setFraction(next);
+		try { window.localStorage.setItem(PANEL_WIDTH_KEY, String(next)); } catch { /* best effort */ }
+	};
+
 	if (!panel || !hasItems) return null;
 	const narrow = total < NARROW;
 	const active = panel.items.find((i) => itemKey(i) === panel.activeKey) ?? panel.items[panel.items.length - 1]!;
@@ -195,8 +208,11 @@ export function SidePanel() {
 				: "relative flex h-full min-h-0 min-w-[320px] shrink-0 flex-col overflow-hidden border-l border-border bg-background"}
 		>
 			{!narrow && (
-				<div role="separator" aria-orientation="vertical" aria-label="Resize side panel" data-testid="side-panel-divider" onPointerDown={startDrag}
-					className={`absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize transition-colors hover:bg-border ${dragging ? "bg-border" : ""}`} />
+				<div role="separator" aria-orientation="vertical" aria-label="Resize side panel"
+					aria-valuemin={0} aria-valuemax={100}
+					aria-valuenow={Math.round(clampPanelFraction(fraction, total) * 100)}
+					tabIndex={0} data-testid="side-panel-divider" onPointerDown={startDrag} onKeyDown={onDividerKeyDown}
+					className={`absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize transition-colors hover:bg-border focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lh-focus)] ${dragging ? "bg-border" : ""}`} />
 			)}
 			{dragging && <div className="fixed inset-0 z-50 cursor-col-resize" />}
 			<div className="flex h-11 shrink-0 items-center gap-1 border-b border-border px-2">

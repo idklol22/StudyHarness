@@ -169,9 +169,15 @@ export * from "./study/map.ts";
 export * from "./study/map-layout.ts";
 export * from "./study/diagram.ts";
 export * from "./study/ideas.ts";
+// 02-T161: pure idea → subtopic promotion and redirected-idea resolution.
+export * from "./study/promotion.ts";
+// 01-T160: the pure topic hierarchy (children, depth, cycle-safe moves, migration, branch files).
+export * from "./study/topic-tree.ts";
 export * from "./study/coverage.ts";
 export * from "./study/fields.ts";
 export * from "./study/knowledge-graph.ts";
+// 01-T162: cross-subject topic/idea links (own store, pure rules; suggestions only).
+export * from "./study/links.ts";
 // 02-T135: the pure global library index (hash-cached summaries + outlines).
 // The four index DATA types are intentionally NOT re-exported here: T136 owns
 // the public retrieval shapes of those names (see ./library-index.ts below).

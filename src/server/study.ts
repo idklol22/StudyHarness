@@ -14,8 +14,9 @@ import fs from "node:fs";
 import path from "node:path";
 import {
 	addMaterial, createSubject, createTopic, setColor, setField, deleteSubject, deleteTopic, moveMaterial, removeMaterial, renameSubject,
-	renameTopic, setContext, setMaterialMeta, type Library, type Material, type StudyScope, type Removal,
+	renameTopic, setContext, setMaterialMeta, type Library, type Material, type MaterialDigest, type StudyScope, type Removal,
 } from "../core/study/model.ts";
+import { descendantTopicIds, validateMove, type DeleteMode } from "../core/study/topic-tree.ts";
 import { type MediaExtension } from "../core/study/media.ts";
 import { readMaterialMeta } from "../core/study/lecture-meta.ts";
 import { replaceMaterialText } from "../core/study/note-file.ts";
@@ -26,11 +27,16 @@ import type { NoteTemplate } from "../core/study-space/note-templates.ts";
 import { addDeadline, editDeadline, removeDeadline, toggleDeadline, type NewDeadline } from "../core/study/deadlines.ts";
 import { lookup, recordBatch, recordPages, type MaterialMemory } from "../core/study/material-memory.ts";
 import { isTextName, textOutline, textPages } from "../core/study/text-material.ts";
-import { acceptSuggestion, addIdea, addSuggestion, assignMaterial, linkMaterial, dismissSuggestion, editIdea, ideasOf, mergeIdeas, removeIdea, setIdeas, tidyLibrary, type IncomingIdea, type SuggestionEdit } from "../core/study/ideas.ts";
+import { acceptSuggestion, acceptAllSuggestions, addIdea, addSuggestion, assignMaterial, linkMaterial, dismissSuggestion, dismissAllSuggestions, editIdea, ideasOf, mergeIdeas, removeIdea, setIdeas, tidyLibrary, type IncomingIdea, type SuggestionEdit } from "../core/study/ideas.ts";
 import type { SuggestedTopic } from "../core/study/model.ts";
+import { promoteIdea } from "../core/study/promotion.ts";
 import type { TextRun } from "../core/study/text-boxes.ts";
 import type { FigureRegion } from "../core/study/figures.ts";
 import { guessField } from "../core/study/fields.ts";
+import {
+	addLink as addLinkRule, pruneLinks, removeLink as removeLinkRule, setRelation as setRelationRule,
+	suggestSameLinks, validateLink, type LinkRelation, type LinksFile, type StudyLink,
+} from "../core/study/links.ts";
 import { sha256Of, type PageImage, type StudyStore } from "../store/study.ts";
 
 export const MAX_MATERIAL_BYTES = 150 * 1024 * 1024;
@@ -94,6 +100,68 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 		}
 	};
 	const withRemoval = (r: Removal) => ({ library: r.library, result: undefined, orphaned: r.orphaned });
+	/**
+	 * 02-T161: copy a topic's opaque notes/cards documents into a subtopic's scope. Unlike `rekeyScopeDocs`
+	 * this keeps the source: the parent's notes/cards stay reachable, and copied cards get the child's name.
+	 */
+	const copyScopeDocs = (from: string, to: string, name: string) => {
+		if (from === to) return;
+		type IndexEntry = { id: string };
+		const fromIndex = store.readDoc<IndexEntry[]>("notes", `index_${from}`, []);
+		if (fromIndex.length) {
+			const toIndex = store.readDoc<IndexEntry[]>("notes", `index_${to}`, []);
+			const known = new Set(toIndex.map((e) => e.id));
+			store.writeDoc("notes", `index_${to}`, [...toIndex, ...fromIndex.filter((e) => !known.has(e.id))]);
+		}
+		const legacy = store.readDoc<unknown>("notes", from, null);
+		if (legacy !== null && store.readDoc<unknown>("notes", to, null) === null) store.writeDoc("notes", to, legacy);
+		type Cards = { cards: Array<{ id: string; group?: string }> };
+		const fromCards = store.readDoc<Cards | null>("cards", from, null);
+		if (fromCards) {
+			const toCards = store.readDoc<Cards | null>("cards", to, null);
+			const ids = new Set((toCards?.cards ?? []).map((c) => c.id));
+			store.writeDoc("cards", to, { ...(toCards ?? {}), cards: [...(toCards?.cards ?? []), ...fromCards.cards.map((c) => ({ ...c, group: name })).filter((c) => !ids.has(c.id))] });
+		}
+	};
+	/**
+	 * Promote mode rekeys a deleted topic's opaque notes/cards documents onto its parent scope (the subject
+	 * when it had no parent). Notebooks keep their own ids; only the scope index moves. Merging by id means
+	 * a parent that already has notes/cards loses nothing.
+	 */
+	const rekeyScopeDocs = (from: string, to: string) => {
+		if (from === to) return;
+		type IndexEntry = { id: string };
+		const fromIndex = store.readDoc<IndexEntry[]>("notes", `index_${from}`, []);
+		const toIndex = store.readDoc<IndexEntry[]>("notes", `index_${to}`, []);
+		if (fromIndex.length) {
+			const known = new Set(toIndex.map((e) => e.id));
+			store.writeDoc("notes", `index_${to}`, [...toIndex, ...fromIndex.filter((e) => !known.has(e.id))]);
+		}
+		store.deleteDoc("notes", `index_${from}`);
+		const legacy = store.readDoc<unknown>("notes", from, null);
+		if (legacy !== null) {
+			if (store.readDoc<unknown>("notes", to, null) === null) store.writeDoc("notes", to, legacy);
+			store.deleteDoc("notes", from);
+		}
+		type Cards = { cards: Array<{ id: string }> };
+		const fromCards = store.readDoc<Cards | null>("cards", from, null);
+		if (fromCards) {
+			const toCards = store.readDoc<Cards | null>("cards", to, null);
+			const ids = new Set((toCards?.cards ?? []).map((c) => c.id));
+			store.writeDoc("cards", to, { ...(toCards ?? {}), cards: [...(toCards?.cards ?? []), ...fromCards.cards.filter((c) => !ids.has(c.id))] });
+			store.deleteDoc("cards", from);
+		}
+	};
+
+	// Links live in their own file. A link whose endpoint is deleted is pruned on read
+	// (and persisted, so stored JSON never keeps dangling ids) and on every delete action.
+	const readLinks = (): LinksFile => {
+		const file = store.readLinks();
+		const pruned = pruneLinks(file, store.readLibrary());
+		if (pruned.links.length !== file.links.length) store.writeLinks(pruned);
+		return pruned;
+	};
+	const pruneStoredLinks = () => store.writeLinks(pruneLinks(store.readLinks(), store.readLibrary()));
 
 	/** A markdown / plain-text file: cut into virtual pages and remembered straight away (the text is the content, no model read). */
 	async function addText(bytes: Buffer, input: { fileName: string; scope: StudyScope }): Promise<{ material: Material; created: boolean; alreadyStored: boolean }> {
@@ -179,7 +247,20 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 		editDeadline: (id: string, patch: { title?: unknown; due?: unknown; kind?: unknown }) => guard(() => change((lib) => ({ library: editDeadline(lib, id, patch), result: undefined }))),
 		removeDeadline: (id: string) => guard(() => change((lib) => ({ library: removeDeadline(lib, id), result: undefined }))),
 		toggleDeadline: (id: string) => guard(() => change((lib) => ({ library: toggleDeadline(lib, id), result: undefined }))),
-		createTopic: (subjectId: string, name: unknown) => guard(() => change((lib) => { const r = createTopic(lib, subjectId, name); return { library: r.library, result: r.topic }; })),
+		createTopic: (subjectId: string, name: unknown, parentId?: string | null) => guard(() => change((lib) => { const r = createTopic(lib, subjectId, name, parentId); return { library: r.library, result: r.topic }; })),
+		/** Reparent a topic, keeping its order; every tree rule is validated in the pure core. */
+		moveTopic: (id: string, parentId: string | null) => guard(() => change((lib) => {
+			const error = validateMove(lib, id, parentId);
+			if (error) throw new StudyInputError(error);
+			return { library: { ...lib, topics: lib.topics.map((t) => (t.id === id ? { ...t, parentId } : t)) }, result: undefined };
+		})),
+		/** 02-T161: promote a topic's idea into a child topic; notes/cards are copied, the parent keeps its own. */
+		promoteIdeaToSubtopic: (target: { subjectId: string; topicId: string }, ideaId: string) => guard(() => change((lib) => {
+			const redirected = lib.ideaRedirects?.[ideaId];
+			const r = promoteIdea(lib, target, ideaId);
+			if (!redirected) copyScopeDocs(target.topicId, r.topic.id, r.topic.name);
+			return { library: r.library, result: r.topic };
+		})),
 		renameSubject: (id: string, name: unknown) => guard(() => change((lib) => ({ library: renameSubject(lib, id, name), result: undefined }))),
 		renameTopic: (id: string, name: unknown) => guard(() => change((lib) => ({ library: renameTopic(lib, id, name), result: undefined }))),
 		deleteSubject: (id: string) => guard(() => {
@@ -187,9 +268,50 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 			const topicIds = lib.topics.filter((t) => t.subjectId === id).map((t) => t.id);
 			change((l) => withRemoval(deleteSubject(l, id)));
 			dropScopeDocs([id, ...topicIds]);
+			pruneStoredLinks();
 		}),
-		deleteTopic: (id: string) => guard(() => { change((lib) => withRemoval(deleteTopic(lib, id))); dropScopeDocs([id]); }),
+		deleteTopic: (id: string, mode: DeleteMode = "promote") => guard(() => {
+			const lib = store.readLibrary();
+			const topic = lib.topics.find((t) => t.id === id);
+			if (!topic) throw new StudyInputError("That topic no longer exists.");
+			const promotedTo = topic.parentId ?? topic.subjectId;
+			change((l) => {
+				const r = deleteTopic(l, id, mode);
+				if (mode === "promote") rekeyScopeDocs(id, promotedTo);
+				return withRemoval(r);
+			});
+			if (mode === "cascade") dropScopeDocs([id, ...descendantTopicIds(lib, id)]);
+			pruneStoredLinks();
+		}),
 		setContext: (target: { subjectId: string; topicId?: string }, context: string) => guard(() => change((lib) => ({ library: setContext(lib, target, context), result: undefined }))),
+
+		// ── Cross-subject links (T162) ───────────────────────────────────────────
+		/** All links plus likely-same SUGGESTIONS (never persisted); dangling endpoints are pruned on read. */
+		links: (): { links: StudyLink[]; suggestions: ReturnType<typeof suggestSameLinks> } => {
+			const file = readLinks();
+			return { links: file.links, suggestions: suggestSameLinks(store.readLibrary(), file.links) };
+		},
+		/** Add a validated link. A duplicate pair is a no-op returning the existing link (stable id). */
+		addLink: (input: { a: unknown; b: unknown; relation: unknown }): { link: StudyLink; links: StudyLink[] } => guard(() => {
+			const link = validateLink(store.readLibrary(), input);
+			const file = readLinks();
+			const r = addLinkRule(file, link);
+			if (r.links !== file) store.writeLinks(r.links);
+			return { link: r.link, links: r.links.links };
+		}),
+		removeLink: (id: string): { links: StudyLink[] } => guard(() => {
+			if (typeof id !== "string" || !id) throw new StudyInputError("id is required.");
+			const file = readLinks();
+			if (!file.links.some((l) => l.id === id)) throw new StudyInputError("That link no longer exists.");
+			const next = removeLinkRule(file, id);
+			store.writeLinks(next);
+			return { links: next.links };
+		}),
+		setRelation: (id: string, relation: LinkRelation): { link: StudyLink; links: StudyLink[] } => guard(() => {
+			const r = setRelationRule(readLinks(), id, relation);
+			store.writeLinks(r.links);
+			return { link: r.link, links: r.links.links };
+		}),
 
 		/** Add a PDF from its bytes to a scope. Idempotent per (file, scope); the stored copy is shared across scopes. */
 		async addMaterial(input: { bytes: Uint8Array; fileName: string; scope: StudyScope }): Promise<{ material: Material; created: boolean; alreadyStored: boolean }> {
@@ -225,14 +347,26 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 		acceptSuggestion: (id: string, edits?: Record<number, string | SuggestionEdit>) => guard(() => change((lib) => { const r = acceptSuggestion(lib, id, edits); return { library: r.library, result: r.topics }; })),
 		addIdea: (target: { subjectId: string; topicId?: string }, idea: { name: string; summary?: string }) => guard(() => change((lib) => ({ library: addIdea(lib, target, idea), result: undefined }))),
 		editIdea: (target: { subjectId: string; topicId?: string }, id: string, patch: { name?: string; summary?: string }) => guard(() => change((lib) => ({ library: editIdea(lib, target, id, patch), result: undefined }))),
-		removeIdea: (target: { subjectId: string; topicId?: string }, id: string) => guard(() => change((lib) => ({ library: removeIdea(lib, target, id), result: undefined }))),
+		removeIdea: (target: { subjectId: string; topicId?: string }, id: string) => guard(() => {
+			change((lib) => ({ library: removeIdea(lib, target, id), result: undefined }));
+			pruneStoredLinks();
+		}),
 		linkMaterial: (materialId: string, to: { topicId?: string; newTopicName?: string }) => guard(() => change((lib) => { const r = linkMaterial(lib, materialId, to); return { library: r.library, result: { topicId: r.topicId, material: r.material } }; })),
 		assignMaterial: (materialId: string, to: { topicId?: string; newTopicName?: string }) => guard(() => change((lib) => { const r = assignMaterial(lib, materialId, to); return { library: r.library, result: { topicId: r.topicId, material: r.material } }; })),
 		dismissSuggestion: (id: string) => guard(() => change((lib) => ({ library: dismissSuggestion(lib, id), result: undefined }))),
+		/** Bulk actions filter by subject when given and run sequentially so later accepts see the updated library. */
+		acceptAllSuggestions: (subjectId?: string) => guard(() => change((lib) => { const r = acceptAllSuggestions(lib, subjectId); return { library: r.library, result: r.topics }; })),
+		dismissAllSuggestions: (subjectId?: string) => guard(() => change((lib) => { const r = dismissAllSuggestions(lib, subjectId); return { library: r.library, result: r.count }; })),
 		removeMaterial: (id: string) => guard(() => change((lib) => withRemoval(removeMaterial(lib, id)))),
 		moveMaterial: (id: string, scope: StudyScope) => guard(() => change((lib) => ({ library: moveMaterial(lib, id, scope), result: undefined }))),
 		/** Save a material's editable lecture details (validated in the pure core). */
 		setMaterialMeta: (id: string, meta: unknown) => guard(() => change((lib) => ({ library: setMaterialMeta(lib, id, readMaterialMeta(meta)), result: undefined }))),
+		/** T159: record a background topic digest's outcome; a missing file is a no-op. */
+		setDigestStatus: (id: string, status: MaterialDigest["status"], error?: string) => guard(() => change((lib) => {
+			if (!lib.materials.some((x) => x.id === id)) return { library: lib, result: undefined };
+			const digest: MaterialDigest = { status, at: new Date().toISOString(), ...(error ? { error: String(error).slice(0, 500) } : {}) };
+			return { library: { ...lib, materials: lib.materials.map((x) => x.id === id ? { ...x, digest } : x) }, result: undefined };
+		})),
 
 		/**
 		 * FIX B1 — create a note in ONE call: name + subject + text together, no

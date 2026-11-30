@@ -17,6 +17,9 @@ export { findStudyMediaFile, SERVED_MEDIA_HEADERS } from "./study-served-file.ts
 export type { ServedStudyMediaFileDeps } from "./study-served-file.ts";
 export { study } from "./study-runtime.ts";
 export { StudyInputError, MAX_MATERIAL_BYTES, MAX_TEXT_BYTES } from "./study.ts";
+// 01-T162: /api/study/links reaches the new service methods through `study` (already exported above);
+// the wire types are re-exported here so routes need only this barrel.
+export type { StudyLink, LinksFile, SameSuggestion, LinkRelation, LinkEndpoint, ProgressStat } from "../core/study/links.ts";
 export { changeCards, readCards } from "./study-cards.ts";
 export { addBlocks, createNotebook, editNote, generateNotes, learnerInk, notebooksOf, readNotebook, subjectNotebooks, checkedScope as checkedNotesScope, type NotebookEntry } from "./study-notes.ts";
 export * from "./source-deletion.ts";
@@ -83,7 +86,7 @@ export * from "./custom-provider.ts";
 export { customProviderGet, customProviderMutation } from "./custom-provider-http.ts";
 export { studyMapView } from "./study-map.ts";
 export { createCapture, listCaptures, retryCapture, MAX_CAPTURE_FILE_BYTES, MAX_CAPTURE_FILES, MAX_CAPTURE_TEXT } from "./study-inbox.ts";
-export { classifySubject, digestMaterial, seedAcceptedTopics } from "./study-digest-job.ts";
+export { classifySubject, digestMaterial, redigestPendingMaterials, seedAcceptedTopics } from "./study-digest-job.ts";
 export { absorbResult, absorbWithApp } from "./planner-absorb.ts";
 export {
 	PlannerNoteInputError,

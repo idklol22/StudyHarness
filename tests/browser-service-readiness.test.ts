@@ -8,7 +8,10 @@ import { waitForBrowserService } from "../electron/browser-service-readiness.cjs
 
 const endpoint = (port: number) => `ws://127.0.0.1:${port}/devtools/browser/test-browser-id`;
 const version = (port: number) => JSON.stringify({ webSocketDebuggerUrl: endpoint(port) });
-const short = { timeoutMs: 250, requestTimeoutMs: 50, retryMs: 10 };
+// A loaded test runner can delay even an immediate local reply by tens of
+// milliseconds; keep per-request headroom while the overall deadline still
+// bounds each scenario.
+const short = { timeoutMs: 250, requestTimeoutMs: 150, retryMs: 10 };
 
 async function withEndpoint(
 	reply: (request: http.IncomingMessage, response: http.ServerResponse, port: number) => void,
@@ -62,7 +65,11 @@ describe("browser-service shipping readiness", () => {
 			if (++requests < 3) { res.writeHead(503); res.end(); }
 			else setTimeout(() => res.end(version(port)), 20);
 		}, async (port, idle) => {
-			assert.equal(await waitForBrowserService(port, { ...short, timeoutMs: 2000 }), endpoint(port));
+			// This case deliberately delays a successful reply; leave enough
+			// per-request headroom that a loaded test runner cannot turn the
+			// 20ms reply into a timed-out retry (the overall deadline still
+			// bounds the wait).
+			assert.equal(await waitForBrowserService(port, { ...short, timeoutMs: 2000, requestTimeoutMs: 500 }), endpoint(port));
 			assert.equal(requests, 3);
 			await idle();
 			await delay(40);

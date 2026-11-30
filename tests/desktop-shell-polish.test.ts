@@ -5,7 +5,9 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
+import * as http from "node:http";
 import { createRequire } from "node:module";
+import type { AddressInfo } from "node:net";
 import { dirname } from "node:path";
 import { describe, it } from "node:test";
 import { setImmediate as turn } from "node:timers/promises";
@@ -172,5 +174,32 @@ describe("packaged server startup races", () => {
 		assert.deepEqual(f.exits, []);
 		assert.ok(!f.logs.some(line => line.includes("server startup failed")));
 		assert.equal(f.app.listenerCount("before-quit"), 1);
+	});
+
+	it("a server that accepts the connection but never answers cannot hang startup", async () => {
+		// No response headers: the retry counter never ticks, so without a
+		// total deadline http.get stays pending forever. The abort signal is
+		// only a watchdog for this test — it must NOT be the rejection reason.
+		const server = http.createServer(() => {});
+		await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+		const port = (server.address() as AddressInfo).port;
+		const context = createContext({
+			require: (id: string) => id === "electron" ? {
+				app: { setName() {}, getPath: () => "/fixture/user-data", setPath() {}, requestSingleInstanceLock: () => false, quit() {} },
+				BrowserWindow: class {}, nativeTheme: {},
+				session: { defaultSession: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} } },
+			} : mainRequire(id),
+			process: { platform: "linux", argv: [], env: {}, on() {} },
+			__dirname: dirname(mainFile), URL, AbortController, AbortSignal,
+			setTimeout, clearTimeout,
+		});
+		runInContext(mainSource, context, { filename: mainFile });
+		const waiting = runInContext(`waitUntilUp("http://127.0.0.1:${port}", { tries: 3, timeoutMs: 150, signal: AbortSignal.timeout(1000) })`, context) as Promise<boolean>;
+		try {
+			await assert.rejects(waiting, /never answered on .* within 150ms/);
+		} finally {
+			server.closeAllConnections();
+			await new Promise<void>(resolve => server.close(() => resolve()));
+		}
 	});
 });

@@ -79,7 +79,7 @@ describe("study service", () => {
 		await svc.addMaterial({ bytes: only, fileName: "only.pdf", scope: { subjectId: sub.id, topicId: dp.id } });
 		store.writeDoc("notes", dp.id, { pages: [] });
 		store.writeMemory(sha256Of(only), emptyMemory());
-		svc.deleteTopic(dp.id);
+		svc.deleteTopic(dp.id, "cascade");
 		assert.equal(store.hasMaterial(sha256Of(shared)), true);
 		assert.equal(store.hasMaterial(sha256Of(only)), false, "unreferenced file removed with the topic");
 		assert.equal(fs.existsSync(path.join(store.root, "memory", `${sha256Of(only)}.json`)), false);
@@ -113,5 +113,38 @@ describe("study service", () => {
 		assert.equal(a.bytes.toString(), "img4");
 		assert.equal(b.width, 100);
 		assert.equal(calls.render, 1);
+	});
+});
+
+describe("study service topic hierarchy", () => {
+	it("create-topic with a parent, move-topic to top level, and guarded moves", () => {
+		const { svc } = setup();
+		const sub = svc.createSubject("ML");
+		const parent = svc.createTopic(sub.id, "DP");
+		const child = svc.createTopic(sub.id, "Memoization", parent.id);
+		assert.equal(svc.library().topics.find((t) => t.id === child.id)!.parentId, parent.id);
+		assert.throws(() => svc.createTopic(sub.id, "memoization", parent.id), StudyInputError, "sibling collision refused");
+		svc.moveTopic(child.id, null);
+		assert.equal(svc.library().topics.find((t) => t.id === child.id)!.parentId, null);
+		assert.throws(() => svc.moveTopic(child.id, child.id), StudyInputError, "self-parent refused");
+		svc.moveTopic(child.id, parent.id);
+		assert.throws(() => svc.moveTopic(parent.id, child.id), StudyInputError, "cycle refused");
+		assert.throws(() => svc.moveTopic(child.id, "missing"), StudyInputError);
+	});
+
+	it("delete-topic promotes by default and cascades on request", async () => {
+		const { svc, store } = setup();
+		const sub = svc.createSubject("ML");
+		const parent = svc.createTopic(sub.id, "DP");
+		const child = svc.createTopic(sub.id, "Memoization", parent.id);
+		await svc.addMaterial({ bytes: pdfBytes("memo"), fileName: "memo.pdf", scope: { subjectId: sub.id, topicId: child.id } });
+		svc.deleteTopic(child.id);
+		assert.equal(svc.library().topics.some((t) => t.id === child.id), false);
+		assert.deepEqual(svc.library().materials.map((m) => m.scope.topicId), [parent.id], "files move up");
+		svc.deleteTopic(parent.id, "cascade");
+		assert.deepEqual(svc.library().topics, []);
+		assert.equal(svc.library().materials.length, 0);
+		assert.deepEqual(svc.sweep(), []);
+		assert.equal(store.readDoc("cards", parent.id, null), null);
 	});
 });

@@ -15,8 +15,9 @@ import { tokenHex } from "@/components/graph-view";
 import { ZOOM_MAX } from "@/components/pan-zoom";
 import { useServerEvent } from "@/components/server-events";
 import { useAppearance } from "@/components/settings/appearance";
-import { findMapIdea, findMapTopic, ideaAction, layoutStudyMap, subjectColor, type MapIdea, type MapLayout, type MapSubject, type MapTopic, type StudyMap } from "@/src/core";
+import { findMapIdea, findMapTopic, graphLinkEdges, ideaAction, layoutStudyMap, subjectColor, type Library, type LinkRelation, type MapIdea, type MapLayout, type MapSubject, type MapTopic, type StudyLink, type StudyMap } from "@/src/core";
 import { IdeaCard, TopicCard } from "./idea-card";
+import { libraryFromStudyMap, useStudyLinks } from "./use-study-links";
 import {
 	collideRadius,
 	edgeOpacity,
@@ -70,9 +71,11 @@ interface GraphLink {
 	id: string;
 	source: string | GraphNode;
 	target: string | GraphNode;
-	kind: "hub" | "leaf" | "cross";
+	kind: "hub" | "leaf" | "cross" | "link";
 	weight: number;
 	ideas: string[];
+	/** Explicit study link: `same` draws solid, `related` dashed. */
+	relation?: LinkRelation;
 }
 
 interface Focus {
@@ -99,7 +102,7 @@ function endpointNode(end: string | GraphNode): GraphNode | null {
 	return typeof end === "string" ? null : end;
 }
 
-function buildGraphData(layout: MapLayout, map: StudyMap): { nodes: GraphNode[]; links: GraphLink[] } {
+function buildGraphData(layout: MapLayout, map: StudyMap, studyLinks: StudyLink[] = []): { nodes: GraphNode[]; links: GraphLink[] } {
 	const hues = new Map(map.subjects.map((s) => [s.id, subjectColor(map.subjects, s.id)]));
 	const nodes: GraphNode[] = layout.nodes.map((n) => ({
 		id: n.id,
@@ -125,9 +128,17 @@ function buildGraphData(layout: MapLayout, map: StudyMap): { nodes: GraphNode[];
 			weight: 1,
 			ideas: [],
 		}));
+	// Explicit links win over an auto idea-shared cross link on the same pair: one edge, drawn once.
+	const pair = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+	const explicit = graphLinkEdges(studyLinks, libraryFromStudyMap(map));
+	const explicitPairs = new Set(explicit.map((e) => pair(e.from, e.to)));
 	for (const l of layout.links) {
-		if (!present.has(l.a) || !present.has(l.b)) continue;
+		if (!present.has(l.a) || !present.has(l.b) || explicitPairs.has(pair(l.a, l.b))) continue;
 		links.push({ id: `${l.a}<>${l.b}`, source: l.a, target: l.b, kind: "cross", weight: l.weight, ideas: l.ideas });
+	}
+	for (const e of explicit) {
+		if (!present.has(e.from) || !present.has(e.to)) continue;
+		links.push({ id: `${e.from}->${e.to}`, source: e.from, target: e.to, kind: "link", weight: 1, ideas: [], relation: e.relation });
 	}
 	return { nodes, links };
 }
@@ -162,7 +173,7 @@ function applyForces(graph: GraphInstance, d3: D3Force, reduced: boolean): void 
 		link
 			.id((n) => n.id)
 			.distance((l) => (l.kind === "hub" ? 60 : l.kind === "leaf" ? 40 : 140))
-			.strength((l) => (l.kind === "cross" ? 0.02 : 0.5));
+			.strength((l) => (l.kind === "cross" || l.kind === "link" ? 0.02 : 0.5));
 	}
 	// -120 for an idea, scaled up for the bigger hubs; gentle cooling so it settles instead of snapping.
 	graph.d3Force("charge", d3.forceManyBody<GraphNode>().strength((n) => -120 * (n.r / LEAF_R)));
@@ -178,17 +189,20 @@ function applyForces(graph: GraphInstance, d3: D3Force, reduced: boolean): void 
 /** `subjectId`: show only that subject (the subject page); otherwise every subject.
  *  `compact`: the subject page's top map — a smaller fit control, same graph.
  *  `onIdeaPick`/`hideIdeaCard`: let a host own the picked idea instead of the card. */
-export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCard = false }: {
+export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCard = false, library }: {
 	subjectId?: string;
 	compact?: boolean;
 	onIdeaPick?: (picked: { idea: MapIdea; subject: MapSubject; topic?: MapTopic } | null) => void;
 	hideIdeaCard?: boolean;
+	/** 02-T161: lets the idea card resolve a promoted idea id to its new topic page. */
+	library?: Library;
 } = {}) {
 	const router = useRouter();
 	const routerRef = useRef(router);
 	routerRef.current = router;
 	const { resolvedMode } = useAppearance();
 	const [map, setMap] = useState<StudyMap | null>(null);
+	const { links } = useStudyLinks();
 	const [failed, setFailed] = useState(false);
 	const [hoverId, setHoverId] = useState<string | null>(null);
 	const [selected, setSelected] = useState<string | null>(null);
@@ -306,7 +320,7 @@ export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCar
 	}, [subjectId, compact, clearTopicClicks]);
 
 	const layout = useMemo(() => (map ? layoutStudyMap(map) : null), [map]);
-	const graphData = useMemo(() => (map && layout ? buildGraphData(layout, map) : null), [map, layout]);
+	const graphData = useMemo(() => (map && layout ? buildGraphData(layout, map, links) : null), [map, layout, links]);
 
 	/**
 	 * Semantic visibility. The memo is keyed by `loadedKey` so a stale `graphData`
@@ -337,7 +351,7 @@ export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCar
 				id: n.id, kind: n.kind, ...(n.parentId ? { parentId: n.parentId } : {}),
 				x: n.x ?? 0, y: n.y ?? 0, r: n.r,
 			})),
-			graphData.links.map((l) => ({ id: l.id, from: endpointId(l.source), to: endpointId(l.target), kind: l.kind })),
+			graphData.links.map((l) => ({ id: l.id, from: endpointId(l.source), to: endpointId(l.target), kind: l.kind === "link" ? "cross" : l.kind })),
 			{
 				expanded: expandedRef.current,
 				expandedAll: expandedAllRef.current,
@@ -698,20 +712,25 @@ export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCar
 					const effect = focusEffectRef.current ?? EMPTY_FOCUS_EFFECT;
 					const alpha = focusAlphaRef.current;
 					const lit = focused.id !== null && (a.id === focused.id || b.id === focused.id);
+					const explicit = l.kind === "link";
+					const hoveredExplicit = explicit && lit;
 					// Subject-page click focus: only branch hub/leaf links brighten; cross
 					// links never do. Everything else fades with the same ramp as nodes.
 					const bright = effect.glowId !== null && effect.brightLinks.has(l.id);
 					const opacity = effect.glowId
 						? (bright ? 1 : 0.25 * alpha)
-						: (focused.id ? (lit ? 1 : 0.15) : edgeOpacity(l.kind, scale));
+						: hoveredExplicit ? 0.9
+						: (focused.id ? (lit ? 1 : 0.15) : l.kind === "link" ? (l.relation === "same" ? 0.35 : 0.22) : edgeOpacity(l.kind, scale));
 					const tone = effect.glowId
 						? (bright ? theme.current.bright : theme.current.edge)
-						: (lit ? theme.current.bright : l.kind === "cross" ? theme.current.edge : theme.current.label);
+						: (lit ? theme.current.bright : l.kind === "cross" || explicit ? theme.current.edge : theme.current.label);
 					ctx.save();
 					ctx.globalAlpha = opacity;
 					ctx.strokeStyle = tone;
-					ctx.lineWidth = (bright || lit ? 2 : 1) / scale;
-					if (l.kind === "cross") ctx.setLineDash([6 / scale, 5 / scale]);
+					ctx.lineWidth = explicit
+						? (hoveredExplicit ? 2.5 / scale : l.relation === "same" ? 1.5 / scale : 1 / scale)
+						: (bright || lit ? 2 : 1) / scale;
+					if (l.kind === "cross" || (explicit && l.relation === "related")) ctx.setLineDash([6 / scale, 5 / scale]);
 					ctx.beginPath();
 					ctx.moveTo(a.x ?? 0, a.y ?? 0);
 					ctx.lineTo(b.x ?? 0, b.y ?? 0);
@@ -830,7 +849,7 @@ export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCar
 						if (!focusCameraRef.current) focusCameraRef.current = { ...cameraRef.current };
 						focusEffectRef.current = mapFocusEffect(
 							(graphData?.nodes ?? []).map((x) => ({ id: x.id, kind: x.kind, ...(x.parentId ? { parentId: x.parentId } : {}) })),
-							(graphData?.links ?? []).map((x) => ({ id: x.id, from: endpointId(x.source), to: endpointId(x.target), kind: x.kind })),
+							(graphData?.links ?? []).map((x) => ({ id: x.id, from: endpointId(x.source), to: endpointId(x.target), kind: x.kind === "link" ? "cross" : x.kind })),
 							n.id,
 						);
 						const target = focusCameraForNode(
@@ -1199,7 +1218,7 @@ export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCar
 					)}
 					{picked && !hideIdeaCard && (
 						<div className="lh-no-drag overscroll-contain absolute bottom-3 left-3 z-10 flex max-h-[min(26rem,calc(100%-5rem))] w-[380px] max-w-[calc(100%-1.5rem)] flex-col">
-							<IdeaCard picked={picked} onClose={closeCard} />
+							<IdeaCard picked={picked} {...(library ? { library } : {})} onClose={closeCard} />
 						</div>
 					)}
 					{pickedTopic && (

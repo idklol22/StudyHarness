@@ -14,7 +14,7 @@ import { useAppearance } from "@/components/settings/appearance";
 import { CLUSTER_LIGHTNESS } from "@/components/graph-canvas";
 import { Graph3DRenderer } from "@/components/graph-3d";
 import { tokenHex } from "@/components/graph-view";
-import { DEFAULT_RENDER_SETTINGS, findMapIdea, knowledgeGraph, subjectColor, type StudyMap } from "@/src/core";
+import { DEFAULT_RENDER_SETTINGS, findMapIdea, knowledgeGraph, subjectColor, type Library, type StudyMap } from "@/src/core";
 import { MOTION_MS } from "@/src/core/graph-3d-motion.ts";
 import { IdeaCard, TopicChats } from "./idea-card";
 import { knowledgeCardPlacement } from "./knowledge-card-placement";
@@ -23,6 +23,7 @@ import { SubjectColor } from "./subject-color";
 import { hubId, type GraphTuning } from "@/components/graph-3d-layout";
 import type { PlacementState } from "./placement-picker";
 import { SubjectMap } from "./subject-map";
+import { useStudyLinks } from "./use-study-links";
 
 const CENTRE_KEY = "lh.knowledge.centre.v1";
 const CAMERA_KEY = "lh.knowledge.camera3d.v4";
@@ -39,9 +40,11 @@ export interface Knowledge3DProps {
 	/** The subject the overview currently has focused (mirrored back from hub/stage clicks). */
 	focusedSubjectId?: string | null;
 	onFocusChange?: (subjectId: string | null) => void;
+	/** 02-T161: lets the idea card resolve a promoted idea id to its new topic page. */
+	library?: Library;
 }
 
-export function Knowledge3D({ placement, embedded = false, focusRequest = null, focusedSubjectId = null, onFocusChange }: Knowledge3DProps) {
+export function Knowledge3D({ placement, embedded = false, focusRequest = null, focusedSubjectId = null, onFocusChange, library }: Knowledge3DProps) {
 	const router = useRouter();
 	const hostRef = useRef<HTMLDivElement>(null);
 	const routerRef = useRef(router);
@@ -149,7 +152,8 @@ export function Knowledge3D({ placement, embedded = false, focusRequest = null, 
 		return () => window.removeEventListener("keydown", onKey);
 	}, []);
 
-	const graph = useMemo(() => (map ? knowledgeGraph(map) : null), [map]);
+	const { links } = useStudyLinks();
+	const graph = useMemo(() => (map ? knowledgeGraph(map, links) : null), [map, links]);
 	// A distinct colour per subject: hues spaced by the golden angle in name order (stable as subjects are added).
 	const subjectHues = useMemo(() => Object.fromEntries((map?.subjects ?? []).map((s) => [s.id, subjectColor(map!.subjects, s.id)])), [map]);
 	// A single click on a subject/topic node also steers the composer's placement; idea clicks only show their card.
@@ -362,7 +366,7 @@ export function Knowledge3D({ placement, embedded = false, focusRequest = null, 
 				</div>
 				</>
 			)}
-			{picked && <div style={cardStyle} className={`lh-no-drag absolute z-30 flex flex-col gap-2${embeddedCard}`}><IdeaCard picked={picked} onClose={() => setSelected(null)} /><button type="button" onClick={() => void removeSelected()} data-testid="knowledge-remove" className="inline-flex h-8 w-fit shrink-0 items-center gap-1 rounded-md border bg-card/95 px-3 text-xs text-muted-foreground shadow hover:text-destructive"><Trash2Icon className="size-3.5" />Remove idea</button></div>}
+			{picked && <div style={cardStyle} className={`lh-no-drag absolute z-30 flex flex-col gap-2${embeddedCard}`}><IdeaCard picked={picked} {...(library ? { library } : {})} onClose={() => setSelected(null)} /><button type="button" onClick={() => void removeSelected()} data-testid="knowledge-remove" className="inline-flex h-8 w-fit shrink-0 items-center gap-1 rounded-md border bg-card/95 px-3 text-xs text-muted-foreground shadow hover:text-destructive"><Trash2Icon className="size-3.5" />Remove idea</button></div>}
 			{notice && <p role="alert" className="lh-no-drag absolute left-1/2 top-3 z-20 -translate-x-1/2 rounded-md border bg-card px-3 py-1.5 text-xs text-destructive shadow">{notice}</p>}
 			{scopeCard && (
 				<div style={cardStyle} className={`lh-no-drag absolute z-30 flex flex-col rounded-xl border bg-card/95 p-4 text-sm shadow-xl backdrop-blur${embeddedCard}`} data-testid="knowledge-scope-card">

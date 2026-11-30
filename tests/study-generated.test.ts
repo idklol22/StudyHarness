@@ -13,8 +13,8 @@ function shelf(): { lib: Library; subjectId: string; otherSubjectId: string; top
 	const a = createSubject(lib, "Algebra"); lib = a.library;
 	const b = createSubject(lib, "Biology"); lib = b.library;
 	lib = { ...lib, topics: [
-		{ id: "t1", subjectId: a.subject.id, name: "Groups", order: 0, createdAt: "2026-01-01T00:00:00Z", context: "" },
-		{ id: "t2", subjectId: b.subject.id, name: "Cells", order: 0, createdAt: "2026-01-01T00:00:00Z", context: "" },
+		{ id: "t1", subjectId: a.subject.id, name: "Groups", parentId: null, order: 0, createdAt: "2026-01-01T00:00:00Z", context: "" },
+		{ id: "t2", subjectId: b.subject.id, name: "Cells", parentId: null, order: 0, createdAt: "2026-01-01T00:00:00Z", context: "" },
 	] };
 	const added = addMaterial(lib, { sha256: "a".repeat(64), fileName: "lecture.pdf", pageCount: 12, bytes: 10, scope: { subjectId: a.subject.id, topicId: "t1" } });
 	lib = added.library;
