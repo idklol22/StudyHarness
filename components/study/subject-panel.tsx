@@ -462,10 +462,10 @@ export function SubjectsPanel({
 			onChanged={onChanged}
 			ghostsVisible={ghostsVisible}
 			onToggleGhosts={toggleGhosts}
-			onAcceptSuggestion={(id) => void act({ action: "accept-suggestion", id }).then(done)}
-			onDismissSuggestion={(id) => void act({ action: "dismiss-suggestion", id }).then(done)}
-			onAcceptAll={() => void act({ action: "accept-all-suggestions" }).then(done)}
-			onDismissAll={() => void act({ action: "dismiss-all-suggestions" }).then(done)}
+			onAcceptSuggestion={(id) => act({ action: "accept-suggestion", id }).then(done)}
+			onDismissSuggestion={(id) => act({ action: "dismiss-suggestion", id }).then(done)}
+			onAcceptAll={() => act({ action: "accept-all-suggestions" }).then(done)}
+			onDismissAll={() => act({ action: "dismiss-all-suggestions" }).then(done)}
 		/>
 	);
 }
