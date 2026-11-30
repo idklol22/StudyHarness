@@ -884,6 +884,8 @@ function setupAutoUpdater() {
 	// Never download unless the feed passes the allow-list, and never install
 	// silently on quit: only an explicit user click installs.
 	autoUpdater.autoInstallOnAppQuit = false;
+	// Prerelease installs must see later prereleases (mirrors lib/version.ts isPrerelease).
+	autoUpdater.allowPrerelease = String(app.getVersion?.() ?? "").includes("-");
 	autoUpdater.autoDownload = verifyUpdateFeed();
 	// Route every updater log line through the shell's own log (userData/
 	// logs/main.log) — feed failures must be diagnosable after the fact.

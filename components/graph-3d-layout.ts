@@ -523,7 +523,6 @@ export class Layout3D {
 		this.linkPairs = pairs;
 	}
 
-	private linkPairs: Array<readonly [number, number]> = [];
 	private linkSignature = "";
 
 	/** The topic an index is anchored to (ungrouped ideas share the LOOSE region). */
@@ -802,7 +801,7 @@ export class Layout3D {
 		// T183: explicit cross-subject topic links attract their endpoints (and, through the tree,
 		// their subject clusters). Capped and alpha-scaled so unrelated subjects keep their distance.
 		if (this.linkPairs.length) {
-			const f = linkForce(this.ids, pos, this.linkPairs, T183_LINK_STRENGTH, T183_LINK_CAP);
+			const f = linkForce(this.ids, pos, this.linkPairs);
 			for (let c = 0; c < fx.length; c++) fx[c]! += f[c]! * alpha;
 		}
 		for (let i = 0; i < n; i++) {
