@@ -3,6 +3,10 @@
  * Pure: builds the instruction block from the placement, the layered context and the material list.
  * It is added AFTER the built-in teacher/prober/practice prompt, never replacing it.
  */
+import { focusAllows, focusInstruction } from "./chat-filter.ts";
+import { batchNotesInstruction } from "./batch.ts";
+import { roleLabel, tagsOf } from "./material-role.ts";
+import { topicsForFocus } from "./topic-provenance.ts";
 import { contextScopes, materialsIn, materialsUnder, materialTopicName, relatedContexts, selectedTopicIds, subjectOf, topicOf, type ChatPlacement, type Library } from "./model.ts";
 
 /** Tool names this module adds (reserved so plugins cannot shadow them). */
@@ -87,8 +91,9 @@ export function studyInstructions({ library, placement, kind, mode = "teach", re
 	if (subject.instructor?.trim()) out.push(`Instructor: ${subject.instructor.trim()}`);
 	// Token diet (2026-11-20): the variable part of the block (contexts + related + materials) is capped at
 	// STUDY_BLOCK_CHARS so a long-lived subject cannot swell every turn.
-	const materials = visibleMaterials(library, placement);
-	const matLine = (m: (typeof materials)[number]) => `- ${m.fileName} — ${m.pageCount} ${m.kind === "text" ? "text pages" : "pages"}${materialTopicName(library, m) ? `, in topic "${materialTopicName(library, m)}"` : ""}${readState ? `, ${readState(m.id)}` : ""} [id ${m.id}]`;
+	const focus = placement.focus;
+	const materials = visibleMaterials(library, placement).filter((m) => focusAllows(focus, tagsOf(m)));
+	const matLine = (m: (typeof materials)[number]) => `- ${m.fileName} — ${m.pageCount} ${m.kind === "text" ? "text pages" : "pages"}${materialTopicName(library, m) ? `, in topic "${materialTopicName(library, m)}"` : ""}${readState ? `, ${readState(m.id)}` : ""}${m.role === "reference" ? ` [${roleLabel(tagsOf(m))}]` : ""} [id ${m.id}]`;
 	let matText: string;
 	if (materials.length) {
 		const kept: string[] = [];
@@ -111,7 +116,8 @@ export function studyInstructions({ library, placement, kind, mode = "teach", re
 		out.push(`${title}\n${body}`);
 		room -= title.length + body.length;
 	}
-	const related = relatedContexts(library, placement);
+	const allowedTopics = new Set(topicsForFocus(library, placement.subjectId, focus?.mode === "syllabus").map((t) => t.id));
+	const related = relatedContexts(library, placement).filter((r) => allowedTopics.has(r.id));
 	if (related.length) {
 		const parts: string[] = [];
 		for (const r of related) {
@@ -127,6 +133,7 @@ export function studyInstructions({ library, placement, kind, mode = "teach", re
 	// Plain study chats are ordinary Claude-style conversations: the library
 	// listing above is useful context, but none of the teaching/assessment
 	// doctrine applies (startMode is ignored for these chats).
+	out.push(...[focusInstruction(placement.focus), batchNotesInstruction(library, placement.focus) ?? ""].filter(Boolean));
 	if (mode === "plain") return out.join("\n\n");
 	out.push(LAYERS);
 	out.push(kind === "practice" ? PRACTICE : placement.startMode === "scratch" ? SCRATCH : CHECK);

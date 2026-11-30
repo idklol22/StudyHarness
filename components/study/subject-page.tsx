@@ -6,6 +6,7 @@
  * colour, "New chat here", "Add files", delete) but has no topics, notes or idea section of its own.
  * Topic pages keep using ScopePage unchanged.
  */
+import { ProvenanceLegend } from "./provenance";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -233,6 +234,7 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 							value={subject.instructor ?? ""}
 							onCommit={(instructor) => { void run({ action: "set-instructor", id: subject.id, instructor: instructor || null }); }}
 						/>
+						<ProvenanceLegend lib={library} subjectId={subjectId} />
 					</div>
 					<SubjectColor subjectId={subjectId} color={subject.color} name={subject.name} onChanged={() => { void load(); }} />
 				</div>

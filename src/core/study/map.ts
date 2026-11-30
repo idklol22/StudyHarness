@@ -15,6 +15,8 @@
  */
 import type { ChatTopicTags, Idea, Library } from "./model.ts";
 import { isHiddenInMap, placementTopicIds, taggedTopicIds, topicsOf } from "./model.ts";
+import { coverageOf } from "./topic-provenance.ts";
+import { coverageOf } from "./topic-provenance.ts";
 
 export interface MapIdea {
 	id: string;
@@ -25,7 +27,7 @@ export interface MapIdea {
 }
 /** A chat link shown for a topic: ideas that mention it, its placement topics, and its tag topics all count. */
 export interface MapChatLink { id: string; title: string; href: string }
-export interface MapTopic { id: string; name: string; href: string; ideas: MapIdea[]; chats: MapChatLink[]; /** 02-T161: the parent topic of a subtopic. */ parentId?: string }
+export interface MapTopic { id: string; name: string; href: string; ideas: MapIdea[]; chats: MapChatLink[]; /** 02-T161: the parent topic of a subtopic. */ parentId?: string; /** T185: only set for a topic that is not plain core material. */ coverage?: "reference-only" | "mixed" }
 export interface MapSubject {
 	id: string;
 	name: string;
@@ -98,7 +100,7 @@ export function buildStudyMap({ library, chats, graph }: MapInput): StudyMap {
 		id: s.id,
 		name: s.name,
 		href: `/subjects/${s.id}`,
-		topics: topicsOf(library, s.id).map((t) => ({ id: t.id, name: t.name, href: `/subjects/${s.id}/${t.id}`, ideas: toMap(s.id, t.ideas), chats: topicChats(t.id, t.ideas ?? []), ...(t.parentId ? { parentId: t.parentId } : {}) })),
+		topics: topicsOf(library, s.id).map((t) => ({ id: t.id, name: t.name, href: `/subjects/${s.id}/${t.id}`, ideas: toMap(s.id, t.ideas), chats: topicChats(t.id, t.ideas ?? []), ...(t.parentId ? { parentId: t.parentId } : {}), ...(coverageOf(library, t.id) !== "core" ? { coverage: coverageOf(library, t.id) as "reference-only" | "mixed" } : {}) })),
 		ideas: toMap(s.id, s.ideas),
 		...(s.field ? { field: s.field } : {}),
 		...(s.color !== undefined ? { color: s.color } : {}),

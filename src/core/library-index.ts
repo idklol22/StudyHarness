@@ -14,6 +14,7 @@
  */
 import type { VisibleContextEntry } from "./study-space/kinds.ts";
 import type { LibraryIndex as T135Index } from "./study/library-index.ts";
+import { roleLabel, type MaterialTags } from "./study/material-role.ts";
 
 /** ~1200 tokens = 4800 chars (4 chars/token, repo convention). */
 export const INDEX_HEADER_MAX_CHARS = 4800;
@@ -32,6 +33,12 @@ export interface IndexFile {
 	outline: IndexSection[];
 	/** Planner-generated / agent-generated material: indexed for the header's open files but never ranked. */
 	generated?: boolean;
+	/** T185 tags (absent = core): role, source label, year, kind and the learner's note. */
+	role?: MaterialTags["role"];
+	sourceLabel?: string;
+	year?: number;
+	kind?: MaterialTags["kind"];
+	note?: string;
 }
 export interface LibraryIndexView { subjects: Array<{ id: string; name: string; files: IndexFile[] }> }
 export interface RankedSection {
@@ -71,7 +78,7 @@ const range = (from: number, to: number) => ({ from: Math.max(1, Math.floor(from
  * but the header may still show an open one — the server seam supplies the set
  * from `Material.meta.source === "planner"` via `fileKindOf`.
  */
-export function viewFromT135Index(index: T135Index, generatedIds?: ReadonlySet<string>): LibraryIndexView {
+export function viewFromT135Index(index: T135Index, generatedIds?: ReadonlySet<string>, tagsById?: ReadonlyMap<string, MaterialTags>): LibraryIndexView {
 	const seen = new Set<string>();
 	return {
 		subjects: index.subjects.map((subject) => ({
@@ -88,6 +95,7 @@ export function viewFromT135Index(index: T135Index, generatedIds?: ReadonlySet<s
 				pages: file.pages,
 				summary: file.summary,
 				...(generatedIds?.has(file.id) ? { generated: true } : {}),
+				...(tagsById?.get(file.id) ? (({ role, sourceLabel, year, kind, note }) => ({ role, ...(sourceLabel ? { sourceLabel } : {}), ...(year !== undefined ? { year } : {}), ...(kind ? { kind } : {}), ...(note ? { note } : {}) }))(tagsById.get(file.id)!) : {}),
 				outline: file.outline.map((section) => ({ heading: section.heading, pages: range(section.from, section.to) })),
 			})),
 		})),
@@ -226,7 +234,9 @@ export function rankSections(index: LibraryIndexView, query: string, limit = 5):
 
 function fileLine(file: IndexFile): string {
 	const summary = file.summary ? ` — ${file.summary.replace(/\s+/g, " ").trim().slice(0, 160)}` : "";
-	return `  ${file.id} ${file.title}${summary}`;
+	const role = file.role === "reference" ? ` [${roleLabel({ role: "reference", sourceLabel: file.sourceLabel, year: file.year })}]` : "";
+	const note = file.note ? ` (note: ${file.note.replace(/\s+/g, " ").trim().slice(0, 80)})` : "";
+	return `  ${file.id} ${file.title}${role}${summary}${note}`;
 }
 
 /** Trim at the last whole word before the cap and add an ellipsis. */

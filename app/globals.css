@@ -1106,3 +1106,14 @@ html[data-theme-glass="1"][data-scene="none"] body {
 	--lh-np-t6: #0e7490;
 	--lh-np-t7: #be123c;
 }
+
+/* T185 provenance: reference-only topics are dimmer with a soft gradient accent, mixed get a half accent.
+   Tokens: Glass uses a translucent accent, Minimal (data-glass="off") a flat, quieter one. */
+:root { --prov-accent: color-mix(in srgb, var(--color-primary, #6366f1) 16%, transparent); --prov-dim: 0.62; }
+html[data-glass="off"] { --prov-accent: color-mix(in srgb, currentColor 7%, transparent); --prov-dim: 0.7; }
+[data-coverage="reference-only"] { opacity: var(--prov-dim); background-image: linear-gradient(90deg, var(--prov-accent), transparent 70%); }
+[data-coverage="mixed"] { background-image: linear-gradient(90deg, var(--prov-accent) 0 3px, transparent 3px); }
+[data-became-current="1"] { animation: lh-prov-now 2.4s ease-out 1; }
+@keyframes lh-prov-now { from { box-shadow: 0 0 0 2px var(--prov-accent); } to { box-shadow: 0 0 0 2px transparent; } }
+@media (prefers-reduced-motion: reduce) { [data-became-current="1"] { animation: none; box-shadow: 0 0 0 2px var(--prov-accent); } }
+:root[data-lh-motion="reduced"] [data-became-current="1"] { animation: none; }

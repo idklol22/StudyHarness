@@ -14,6 +14,7 @@ import {
 	type Library, type Topic,
 } from "@/src/core";
 import { TreeDisclosure, TreeGuide, TreeRow, treeBranchLayout } from "@/components/tree-presentation";
+import { ProvenanceLegend, provenanceProps } from "./provenance";
 import { TopicDeleteDialog } from "./topic-delete-dialog";
 import type { DeleteMode } from "@/src/core";
 
@@ -190,6 +191,7 @@ export function TopicTree({ library, subjectId, activeTopicId, act, onLibrary, s
 		<div className={className}>
 			<div ref={root} role="tree" aria-label="Topics" data-testid="topic-tree"
 				className="flex min-w-0 flex-col font-ui text-sm outline-none" onKeyDown={onKeyDown}>
+				<ProvenanceLegend lib={library} subjectId={subjectId} />
 				{!topics.length && <p data-testid="topic-tree-empty" className="px-1 text-xs text-muted-foreground">No topics yet.</p>}
 				{visible.map(({ topic, depth }) => {
 					const kids = children(topic.id);
@@ -197,7 +199,7 @@ export function TopicTree({ library, subjectId, activeTopicId, act, onLibrary, s
 					const fileCount = library ? materialsIn(library, { subjectId, topicId: topic.id }).length : 0;
 					return (
 						<div key={topic.id} {...treeBranchLayout()}>
-							<TreeRow depth={depth} role="treeitem" aria-label={topic.name} aria-expanded={kids.length ? expanded : undefined}
+							<TreeRow depth={depth} role="treeitem" aria-label={topic.name} {...provenanceProps(library, topic.id)} aria-expanded={kids.length ? expanded : undefined}
 								data-topic-id={topic.id} data-depth={depth}
 								tabIndex={focusedId ? (focusedId === topic.id ? 0 : -1) : (firstVisibleId === topic.id ? 0 : -1)}
 								className={`group min-h-7 cursor-pointer rounded outline-none text-[14px] focus-visible:ring-2 focus-visible:ring-[var(--color-ring)] max-[859px]:min-h-10 ${compact ? "py-1" : ""} ${activeTopicId === topic.id ? "bg-accent/40" : ""}`}
