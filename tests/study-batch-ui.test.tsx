@@ -2,6 +2,7 @@
 import React from "react";
 (globalThis as Record<string, unknown>).React = React;
 
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -42,5 +43,13 @@ describe("files tab chips", () => {
 		const d = doc(renderToStaticMarkup(<SubjectFiles library={lib} subjectId={s.subject.id} files={lib.materials} progress={[]} onSetTags={() => {}} />));
 		assert.deepEqual([...d.querySelectorAll("[data-testid=role-chip]")].map((c) => c.textContent).sort(), ["Core", "Reference · Past year 2024"]);
 		assert.equal(d.querySelectorAll("[data-testid=file-select]").length, 2);
+	});
+});
+
+describe("bulk bar", () => {
+	it("has no window.prompt", () => {
+		const src = readFileSync("components/study/subject-files.tsx", "utf8") as string;
+		assert.equal(src.includes("window.prompt"), false);
+		assert.ok(src.includes("bulk-input"));
 	});
 });

@@ -138,6 +138,8 @@ export function SubjectFiles(props: {
 }) {
 	const { library, subjectId, files, progress, highlightMaterialId, onRetryTopics, onSetTags } = props;
 	const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
+	const [bulkMode, setBulkMode] = useState<"reference" | "note" | null>(null);
+	const [bulkText, setBulkText] = useState("");
 	const [tagGroup, setTagGroup] = useState<"none" | "role" | "source">("none");
 	const byId = useMemo(() => new Map(files.map((m) => [m.id, m] as const)), [files]);
 	const toggle = (id: string) => setPicked((p) => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n; });
@@ -226,9 +228,22 @@ export function SubjectFiles(props: {
 			{onSetTags && picked.size > 0 && (
 				<div className="flex flex-wrap items-center gap-2 px-[18px] pb-2 text-xs" data-testid="bulk-bar">
 					<span>{picked.size} selected</span>
-					<button type="button" data-testid="bulk-reference" className="rounded-md border px-2 py-0.5" onClick={() => { const label = window.prompt("Mark as reference: source (e.g. Past year 2024)"); if (label === null) return; const y = /(19|20)d{2}/.exec(label); onSetTags([...picked], { role: "reference", sourceLabel: label.trim() || undefined, ...(y ? { year: Number(y[0]) } : {}) }); setPicked(new Set()); }}>Mark as reference: …</button>
-					<button type="button" data-testid="bulk-core" className="rounded-md border px-2 py-0.5" onClick={() => { onSetTags([...picked], { role: "core" }); setPicked(new Set()); }}>Mark as core</button>
-					<button type="button" data-testid="bulk-note" className="rounded-md border px-2 py-0.5" onClick={() => { const n = window.prompt("Set note…"); if (n === null) return; onSetTags([...picked], { note: n.trim() || undefined }); setPicked(new Set()); }}>Set note…</button>
+					{bulkMode === null ? (<>
+						<button type="button" data-testid="bulk-reference" className="rounded-md border px-2 py-0.5" onClick={() => setBulkMode("reference")}>Mark as reference: …</button>
+						<button type="button" data-testid="bulk-core" className="rounded-md border px-2 py-0.5" onClick={() => { onSetTags([...picked], { role: "core" }); setPicked(new Set()); }}>Mark as core</button>
+						<button type="button" data-testid="bulk-note" className="rounded-md border px-2 py-0.5" onClick={() => setBulkMode("note")}>Set note…</button>
+					</>) : (
+						<input autoFocus data-testid="bulk-input" aria-label={bulkMode === "reference" ? "Source, e.g. Past year 2024" : "Note"} placeholder={bulkMode === "reference" ? "Source, e.g. Past year 2024 (Enter)" : "Note (Enter)"} value={bulkText} onChange={(e) => setBulkText(e.target.value)}
+							onKeyDown={(e) => {
+								if (e.key === "Escape") { setBulkMode(null); setBulkText(""); }
+								if (e.key !== "Enter") return;
+								const t = bulkText.trim();
+								if (bulkMode === "reference") { const y = /(19|20)d{2}/.exec(t); onSetTags([...picked], { role: "reference", sourceLabel: t, ...(y ? { year: Number(y[0]) } : {}) }); }
+								else onSetTags([...picked], { note: t });
+								setBulkMode(null); setBulkText(""); setPicked(new Set());
+							}}
+							className="h-7 w-64 rounded-md border border-border bg-transparent px-2 text-xs outline-none focus:border-ring" />
+					)}
 					<button type="button" className="text-muted-foreground" onClick={() => setPicked(new Set())}>Clear</button>
 				</div>
 			)}
