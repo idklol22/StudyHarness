@@ -10,6 +10,7 @@ import { Hint } from "@/components/ui/hint";
 import { timeAgo } from "@/components/sidebar";
 import { resolveSettings } from "@/src/core";
 import { RefreshGraphButton } from "@/components/refresh-graph-button.tsx";
+import { readSnapshot, writeSnapshot } from "@/src/lib/snapshot-cache";
 
 /**
  * The extraction-coverage surfaces (extraction-UX redesign, owner-locked
@@ -112,7 +113,8 @@ async function requestExtract(chatId: string): Promise<boolean> {
  */
 export function CoverageMenuBlock({ chatId }: { chatId: string }) {
 	const refreshActivity = useActivity().refresh;
-	const [coverage, setCoverage] = useState<SessionCoverage | null>(null);
+	// T176: the last honest read paints on frame one; the GET revalidates it.
+	const [coverage, setCoverage] = useState<SessionCoverage | null>(() => readSnapshot<SessionCoverage>(`coverage:${chatId}`));
 	const [extracting, setExtracting] = useState(false); // optimistic until the server says running
 	const lastUncoveredRef = useRef<number | null>(null);
 
@@ -128,6 +130,7 @@ export function CoverageMenuBlock({ chatId }: { chatId: string }) {
 			setExtracting(false);
 		}
 		lastUncoveredRef.current = next.uncoveredTokens;
+		writeSnapshot(`coverage:${chatId}`, next);
 		setCoverage(next);
 	}, [chatId]);
 
@@ -244,7 +247,7 @@ export function ringFill(uncoveredTokens: number, chunkTokens: number): number {
  */
 export function CoverageRing({ chatId, refreshKey = 0 }: { chatId: string; refreshKey?: number }) {
 	const [graph, setGraph] = useState<GraphRead | null>(null);
-	const [coverage, setCoverage] = useState<SessionCoverage | null>(null);
+	const [coverage, setCoverage] = useState<SessionCoverage | null>(() => readSnapshot<SessionCoverage>(`coverage:${chatId}`));
 	const [open, setOpen] = useState(false);
 	const [nonce, setNonce] = useState(0);
 	const rootRef = useRef<HTMLDivElement>(null);
@@ -273,7 +276,11 @@ export function CoverageRing({ chatId, refreshKey = 0 }: { chatId: string; refre
 
 	useEffect(() => {
 		let alive = true;
-		void fetchCoverage(chatId).then((c) => alive && setCoverage(c));
+		void fetchCoverage(chatId).then((c) => {
+			if (!alive || c === null) return;
+			writeSnapshot(`coverage:${chatId}`, c);
+			setCoverage(c);
+		});
 		return () => {
 			alive = false;
 		};
@@ -289,7 +296,9 @@ export function CoverageRing({ chatId, refreshKey = 0 }: { chatId: string; refre
 		if (coverage?.running !== true) return;
 		const timer = setInterval(() => {
 			void fetchCoverage(chatId).then((c) => {
-				if (c !== null) setCoverage(c);
+				if (c === null) return;
+				writeSnapshot(`coverage:${chatId}`, c);
+				setCoverage(c);
 			});
 		}, 2000);
 		return () => clearInterval(timer);

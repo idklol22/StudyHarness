@@ -8,6 +8,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronLeftIcon, ChevronRightIcon, XIcon } from "lucide-react";
 import type { Material } from "@/src/core";
+import { writeSnapshot } from "@/src/lib/snapshot-cache";
+import { useSnapshot } from "@/src/lib/use-snapshot";
 
 const clampPage = (n: number, first: number, last: number) => Math.min(last, Math.max(first, Math.floor(n)));
 
@@ -19,6 +21,10 @@ const clampPage = (n: number, first: number, last: number) => Math.min(last, Mat
 export function SlideView({ material, page, onPage }: { material: Material; page: number; onPage?: (page: number) => void }) {
 	const first = material.pages?.from ?? 1, last = material.pages?.to ?? material.pageCount;
 	const shown = clampPage(Number.isFinite(page) ? page : first, first, last);
+	// T176: a visited page paints its text on the first frame from the shared
+	// snapshot; the GET only revalidates it quietly.
+	const cacheKey = `reader:text:${material.id}:${shown}`;
+	const cached = useSnapshot<string>(cacheKey);
 	const [text, setText] = useState<string | null>(null);
 	const root = useRef<HTMLDivElement>(null);
 	const go = useCallback((d: number) => {
@@ -28,9 +34,17 @@ export function SlideView({ material, page, onPage }: { material: Material; page
 
 	useEffect(() => {
 		if (material.kind !== "text") return;
+		if (cached !== null) { setText(cached); return; }
 		setText(null);
-		void fetch(`/api/study/pages/${encodeURIComponent(material.id)}/${shown}?format=text`).then((r) => r.json()).then((d: { text?: string }) => setText(d.text ?? "")).catch(() => setText("Could not load this page."));
-	}, [material, shown]);
+		void fetch(`/api/study/pages/${encodeURIComponent(material.id)}/${shown}?format=text`)
+			.then((r) => r.json())
+			.then((d: { text?: string }) => {
+				const value = d.text ?? "";
+				setText(value);
+				writeSnapshot(cacheKey, value);
+			})
+			.catch(() => setText("Could not load this page."));
+	}, [cacheKey, cached, material.kind, material.id, shown]);
 
 	useEffect(() => {
 		const el = root.current;
@@ -48,7 +62,7 @@ export function SlideView({ material, page, onPage }: { material: Material; page
 		<div ref={root} tabIndex={0} data-testid="slide-view" className="relative flex h-full min-h-0 w-full items-center justify-center outline-none">
 			<button type="button" aria-label="Previous page" disabled={shown <= first} onClick={() => go(-1)} className="absolute left-0 flex size-7 items-center justify-center rounded-full bg-white/10 hover:bg-white/20 disabled:opacity-30"><ChevronLeftIcon className="size-4" /></button>
 			{material.kind === "text"
-				? <pre className="max-h-full w-full max-w-3xl overflow-auto whitespace-pre-wrap rounded-lg bg-neutral-900 p-6 font-sans text-sm leading-relaxed">{text ?? "Loading…"}</pre>
+				? <pre className="max-h-full w-full max-w-3xl overflow-auto whitespace-pre-wrap rounded-lg bg-neutral-900 p-6 font-sans text-sm leading-relaxed">{text ?? ""}</pre>
 				// eslint-disable-next-line @next/next/no-img-element
 				: <img key={shown} src={`/api/study/pages/${encodeURIComponent(material.id)}/${shown}`} alt={`Page ${shown} of ${material.fileName}`} className="max-h-full max-w-full rounded bg-white object-contain shadow-2xl" />}
 			<button type="button" aria-label="Next page" disabled={shown >= last} onClick={() => go(1)} className="absolute right-0 flex size-7 items-center justify-center rounded-full bg-white/10 hover:bg-white/20 disabled:opacity-30"><ChevronRightIcon className="size-4" /></button>

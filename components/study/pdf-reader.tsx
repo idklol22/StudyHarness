@@ -29,6 +29,8 @@ import {
 	ZOOM_STEPS,
 } from "@/lib/reader-zoom";
 import type { Library } from "@/src/core";
+import { writeSnapshot } from "@/src/lib/snapshot-cache";
+import { useSnapshot } from "@/src/lib/use-snapshot";
 import type { PDFDocumentProxy, PDFPageProxy, RenderTask, TextLayer } from "pdfjs-dist";
 import { NoteContent } from "./note-content";
 
@@ -212,11 +214,14 @@ const PLANNER_PHOTO_LINK = /\]\(\/api\/study\/subjects\/[^)\s]+\/photos\/[a-fA-F
 /** A virtual page of a text material: Markdown through the app's renderer,
  *  with a plain <pre> only for a .txt file that contains no Markdown syntax. */
 function TextPage({ materialId, subjectId, fileName, page, cache, onText }: { materialId: string; subjectId: string; fileName: string; page: number; cache: Map<number, string>; onText: (page: number, text: string) => void }) {
-	const [text, setText] = useState<string | null>(() => cache.get(page) ?? null);
+	const cacheKey = `reader:text:${materialId}:${page}`;
+	const cached = useSnapshot<string>(cacheKey);
+	const [text, setText] = useState<string | null>(() => cache.get(page) ?? cached);
 	useEffect(() => {
 		let cancelled = false;
-		const cached = cache.get(page);
-		if (cached !== undefined) { setText(cached); return; }
+		const local = cache.get(page);
+		if (local !== undefined) { setText(local); return; }
+		if (cached !== null) { setText(cached); return; }
 		setText(null);
 		void fetch(`/api/study/pages/${encodeURIComponent(materialId)}/${page}?format=text`)
 			.then((r) => r.ok ? r.json() as Promise<{ text?: string }> : Promise.reject(new Error("Could not load this page.")))
@@ -225,14 +230,17 @@ function TextPage({ materialId, subjectId, fileName, page, cache, onText }: { ma
 				if (cancelled) return;
 				cache.set(page, value);
 				onText(page, value);
+				writeSnapshot(cacheKey, value);
 				setText(value);
 			})
 			.catch(() => { if (!cancelled) setText("Could not load this page."); });
 		return () => { cancelled = true; };
-	}, [cache, materialId, onText, page]);
+	}, [cache, cacheKey, cached, materialId, onText, page]);
 	return (
 		<div className="font-sans text-sm leading-relaxed" data-testid="reader-text-page">
-			{text === null ? "Loading…" : PLANNER_PHOTO_LINK.test(text)
+			{/* T176: an empty page on a cold miss is an instant render, not a
+			    loading state. Cached text paints on the first frame. */}
+			{text === null ? null : PLANNER_PHOTO_LINK.test(text)
 				// The Markdown pipeline blocks images; Planner note photos need the note renderer.
 				? <NoteContent text={text} subjectId={subjectId} mediaOf={() => undefined} />
 				: shouldRenderMarkdown(fileName, text)
@@ -252,7 +260,10 @@ export function PdfReader({ subjectId, materialId, startPage }: { subjectId: str
  * scoped to the view instead of the window. `jumpKey` re-scrolls to `page` when the host re-opens the same file.
  */
 export function PdfReaderView({ materialId, page: startPage, compact = false, backHref, jumpKey, onSnip, onPageChange, onAskAbout }: { materialId: string; page?: number; compact?: boolean; backHref?: string; jumpKey?: number; onSnip?: (snip: ReaderSnip) => void; onPageChange?: (page: number) => void; onAskAbout?: (text: string, page: number) => void }) {
-	const [library, setLibrary] = useState<Library | null>(null);
+	// T176: paint from the library snapshot on frame one; the GET revalidates.
+	const cachedLibrary = useSnapshot<Library>("library");
+	const [fetchedLibrary, setFetchedLibrary] = useState<Library | null>(null);
+	const library = fetchedLibrary ?? cachedLibrary;
 	const [error, setError] = useState<string | null>(null);
 	const [lib, setLib] = useState<PdfLib | null>(null);
 	const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
@@ -330,7 +341,11 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 		let cancelled = false;
 		void fetch("/api/study/library", { cache: "no-store" })
 			.then((r) => r.ok ? r.json() as Promise<{ library: Library }> : Promise.reject(new Error("Could not load the library.")))
-			.then((d) => { if (!cancelled) setLibrary(d.library); })
+			.then((d) => {
+				if (cancelled) return;
+				setFetchedLibrary(d.library);
+				writeSnapshot("library", d.library);
+			})
 			.catch((reason: unknown) => { if (!cancelled) setError(reason instanceof Error ? reason.message : "Could not load this page."); });
 		return () => { cancelled = true; };
 	}, []);
@@ -870,7 +885,9 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 							/>
 						</label>
 						{searchError && <span role="alert" className="text-xs text-destructive" data-testid="reader-search-error">{searchError}</span>}
-						{searched && <span className="tabular-nums text-muted-foreground" data-testid="reader-search-results">{searching ? "Searching…" : `${searchMatches.length ? searchIndex + 1 : 0} of ${searchMatches.length} pages`}</span>}
+						{/* T176: keep the last real result count on screen; no
+						    "Searching…" while a new query runs. */}
+						{searched && (searching && searchMatches.length === 0 ? null : <span className="tabular-nums text-muted-foreground" data-testid="reader-search-results">{`${searchMatches.length ? searchIndex + 1 : 0} of ${searchMatches.length} pages`}</span>)}
 						<button type="button" aria-label={railOpen ? "Hide thumbnails" : "Show thumbnails"} data-testid="reader-toggle-thumbnails" onClick={() => setRailOpen((open) => !open)} className="rounded border border-border p-1 text-muted-foreground hover:bg-accent hover:text-foreground"><PanelLeftIcon className="size-3.5" /></button>
 					</div>
 				)}
@@ -889,7 +906,9 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 			) : noPages ? (
 				<div className="flex min-h-0 flex-1 items-center justify-center text-sm text-muted-foreground">This file has no pages.</div>
 			) : !ready ? (
-				<div className="flex min-h-0 flex-1 items-center justify-center text-sm text-muted-foreground">Loading…</div>
+				// T176: an instant page shell, never a loading line. The PDF is
+				// decoded locally; the page canvas appears as soon as it exists.
+				<div className="flex min-h-0 flex-1" data-testid="reader-page-shell" />
 			) : (
 				<div className="flex min-h-0 flex-1">
 					{railOpen && (

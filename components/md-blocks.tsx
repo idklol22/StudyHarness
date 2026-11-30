@@ -46,6 +46,8 @@ import { blurAfterPointerClick } from "@/components/focus-hygiene";
 import { chartSize, useSessionMermaid } from "@/components/session-overlay";
 import { Hint } from "@/components/ui/hint";
 import { BUILTIN_MERMAID_LANGUAGE, PluginCodeBlock } from "@/components/plugin-renderers";
+import { writeSnapshot } from "@/src/lib/snapshot-cache";
+import { useSnapshot } from "@/src/lib/use-snapshot";
 
 /** Local rendering profile for host-mounted, display-only Markdown. Ordinary
  * transcript rendering (including SSR/static Streamdown) stays interactive. */
@@ -160,8 +162,9 @@ export function codeSource(children: ReactNode): string {
  *  the app's own plugin — components/mermaid-render.ts), the hover corner
  *  with copy + expand, the house error fallback. No container chrome, no
  *  zoom pill — the zoom/pan home is the session overlay. While the fence is
- *  still streaming (the trailing open fence), a quiet skeleton instead of a
- *  doomed parse. */
+ *  still streaming (the trailing open fence), T176 shows the chart source as
+ *  honest inline text instead of a spinner or a doomed parse; a rendered SVG
+ *  is cached by chart + theme mode so revisits paint it on the first frame. */
 function MermaidInline({ chart }: { chart: string }) {
 	const displayOnly = useContext(MarkdownDisplayOnlyContext);
 	const [svg, setSvg] = useState<string | null>(null);
@@ -170,6 +173,10 @@ function MermaidInline({ chart }: { chart: string }) {
 	const overlay = useSessionMermaid();
 	const incomplete = useIsCodeFenceIncomplete();
 	const { resolvedMode } = useAppearance();
+	// Cache key: stable for a given chart + theme mode, short enough to keep
+	// localStorage tidy even for long streamed fences.
+	const cacheKey = `mermaid:${chart.length}:${resolvedMode}:${[...chart].reduce((hash, char) => (Math.imul(hash, 31) + char.charCodeAt(0)) | 0, 7)}`;
+	const cachedSvg = useSnapshot<string>(cacheKey);
 	// The font-parity cap (owner rule, 2026-09-19): the house CSS
 	// (`max-width: 100% !important`) overrides mermaid's own natural-size cap,
 	// so a chart would otherwise stretch to the full column and render its
@@ -189,12 +196,13 @@ function MermaidInline({ chart }: { chart: string }) {
 
 	useEffect(() => {
 		if (incomplete) return;
+		if (cachedSvg) { setSvg(cachedSvg); return; }
 		let cancelled = false;
 		setSvg(null);
 		setError(null);
 		renderMermaid(chart, resolvedMode)
 			.then((s) => {
-				if (!cancelled) setSvg(s);
+				if (!cancelled) { setSvg(s); writeSnapshot(cacheKey, s); }
 			})
 			.catch((e) => {
 				if (!cancelled) setError(e instanceof Error ? e.message : String(e));
@@ -202,12 +210,14 @@ function MermaidInline({ chart }: { chart: string }) {
 		return () => {
 			cancelled = true;
 		};
-	}, [chart, attempt, incomplete, resolvedMode]);
+	}, [cacheKey, cachedSvg, chart, attempt, incomplete, resolvedMode]);
 
 	if (incomplete || (svg === null && error === null)) {
+		// The fence's own source is already real streamed text — paint it,
+		// never a spinner. A cached SVG (above) removes even this frame.
 		return (
-			<div data-testid="md-mermaid" className="my-4 flex justify-center p-4" aria-busy="true">
-				<span className="inline-block size-4 animate-spin rounded-full border border-current border-b-2 text-muted-foreground" />
+			<div data-testid="md-mermaid" className="my-4 flex justify-center p-2" aria-busy="true">
+				<pre className="max-w-full overflow-auto whitespace-pre-wrap rounded-md bg-muted/30 p-3 font-mono text-xs text-muted-foreground">{chart}</pre>
 			</div>
 		);
 	}

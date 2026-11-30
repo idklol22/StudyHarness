@@ -372,7 +372,9 @@ describe("T157 load guard and pointer safety", () => {
 			return json({ text: "" });
 		};
 		mount({ id: "g1", kind: "note", subjectId: "s1", title: "Notes", fileId: "mat_lib", state: {} });
-		assert.ok(host.querySelector('[data-testid="note-loading"]'), "the load handshake starts in loading");
+		// T176: the pending load is silent — the editor stays mounted with no
+		// loading line, and the guard still holds writes until text arrives.
+		assert.equal(host.querySelector('[data-testid="note-loading"]'), null, "no loading line while pending");
 		assert.ok(host.querySelector('[data-testid="note-editor"]'), "the editor surface stays mounted while loading");
 		assert.equal(saves().length, 0, "nothing is saved before the text arrives");
 		for (let attempt = 0; attempt < 10 && typeof release !== "function"; attempt++) {
@@ -381,7 +383,7 @@ describe("T157 load guard and pointer safety", () => {
 		assert.equal(typeof release, "function", "the page fetch is in flight");
 		await act(async () => { release(json({ text: "# Loaded heading" })); });
 		await flush();
-		assert.equal(host.querySelector('[data-testid="note-loading"]'), null, "a resolved load reaches ready");
+		assert.equal(host.querySelector('[data-testid="note-loading"]'), null, "no loading line after resolve either");
 		assert.match(host.textContent ?? "", /Loaded heading/);
 	});
 

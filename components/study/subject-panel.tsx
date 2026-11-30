@@ -28,20 +28,26 @@ import { SubjectColor, subjectColorCss } from "./subject-color";
 const EXPANDED_KEY = "lh.sidebar.expanded.v1";
 const GHOSTS_KEY = "lh.suggestions.visible.v1";
 
-/** The library for the sidebar; the caller refetches on `sources-changed`. */
+/** The library for the sidebar; the caller refetches on `sources-changed`.
+ *  T176: the fetched record goes into React state as well as the snapshot.
+ *  Writing the snapshot alone only notified mounted screens after the debounce
+ *  (and never on a device with no storage), so a fresh tile stayed on its
+ *  empty first frame — the root cause of the missing slides view. */
 export function useLibrary(): { library: Library; refresh: () => void } {
-	const library = useSnapshot<Library>("library") ?? emptyLibrary();
+	const snapshot = useSnapshot<Library>("library");
+	const [fetched, setFetched] = useState<Library | null>(null);
 	const refresh = useCallback(() => {
 		void fetch("/api/study/library", { cache: "no-store" })
 			.then((r) => r.json() as Promise<{ library?: Library }>)
 			.then((d) => {
 				if (!d.library) return;
+				setFetched(d.library);
 				writeSnapshot("library", d.library);
 			})
 			.catch(() => {});
 	}, []);
 	useEffect(() => { refresh(); }, [refresh]);
-	return { library, refresh };
+	return { library: fetched ?? snapshot ?? emptyLibrary(), refresh };
 }
 
 function useExpanded(): [ReadonlySet<string>, (id: string) => void] {

@@ -483,9 +483,9 @@ function NoteTileSurface({ tile, setState, openTile, subject, library }: TileCom
 	const retryLoad = useCallback(() => { setLoadAttempt((attempt) => attempt + 1); }, []);
 
 	// A failed load stays visible with a retry instead of looking like an empty
-	// note. A *pending* load no longer unmounts the editor: the data-safety
-	// guard (noteSaveDecision + no autosave timer) keeps every keystroke away
-	// from disk until the text arrives.
+	// note. A *pending* load keeps the editor mounted with no visible wait: the
+	// data-safety guard (noteSaveDecision + no autosave timer) keeps every
+	// keystroke away from disk until the text arrives. T176: no "Loading…" line.
 	if (loadError) return (
 		<div className={styles.editor} role="alert" data-testid="note-load-error" onPointerDown={(event) => event.stopPropagation()}>
 			<div className={styles.status}>{loadError}</div>
@@ -495,7 +495,6 @@ function NoteTileSurface({ tile, setState, openTile, subject, library }: TileCom
 
 	return (
 		<div className={styles.editor} onPointerDown={(event) => event.stopPropagation()}>
-			{loadState === "loading" && <div className={styles.status} data-testid="note-loading">Loading…</div>}
 			{!sourceMaterialId && !dialog && (
 				<button
 					type="button"

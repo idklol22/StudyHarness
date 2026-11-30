@@ -14,6 +14,8 @@ import { Link2Icon, Trash2Icon } from "lucide-react";
 import { groupSummaries, sameGroup, weakness, type Card, type GroupSummary, type StudyLink, type StudyMode } from "@/src/core";
 import { useLibrary } from "./subject-panel";
 import { useStudyLinks } from "./use-study-links";
+import { writeSnapshot } from "@/src/lib/snapshot-cache";
+import { useSnapshot } from "@/src/lib/use-snapshot";
 
 type Data = { cards: Card[]; groups: GroupSummary[] };
 const MODES: Array<[StudyMode, string, string]> = [
@@ -52,7 +54,14 @@ export function CardsPanel({ subjectId, topicId }: { subjectId: string; topicId?
 	const router = useRouter();
 	const scope = { subjectId, ...(topicId ? { topicId } : {}) };
 	const query = new URLSearchParams(scope).toString();
-	const [data, setData] = useState<Data | null>(null);
+	const cacheKey = `cards:${query}`;
+	const cached = useSnapshot<Data>(cacheKey);
+	const [fetched, setFetched] = useState<Data | null>(null);
+	const data = fetched ?? cached;
+	const commit = useCallback((next: Data) => {
+		setFetched(next);
+		writeSnapshot(cacheKey, next);
+	}, [cacheKey]);
 	const [error, setError] = useState("");
 	const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
 	const [q, setQ] = useState("");
@@ -68,9 +77,9 @@ export function CardsPanel({ subjectId, topicId }: { subjectId: string; topicId?
 		try {
 			const res = await fetch(`/api/study/cards?${query}`, { cache: "no-store" });
 			const d = await res.json() as Data & { error?: string };
-			if (d.cards) setData(d); else setError(d.error ?? "Could not load the cards.");
+			if (d.cards) commit(d); else setError(d.error ?? "Could not load the cards.");
 		} catch { setError("Could not reach the app."); }
-	}, [query]);
+	}, [cacheKey, commit, query]);
 	useEffect(() => { void load(); }, [load]);
 	useServerEvent("sources-changed", () => { void load(); void refreshLibrary(); setCardRev((n) => n + 1); });
 
@@ -119,7 +128,7 @@ export function CardsPanel({ subjectId, topicId }: { subjectId: string; topicId?
 	const act = async (body: Record<string, unknown>) => {
 		const r = await call({ ...scope, ...body });
 		if (r.error) { setError(r.error); return false; }
-		setData(r); setError("");
+		commit(r); setError("");
 		return true;
 	};
 	const study = async (mode: StudyMode) => {
@@ -148,8 +157,9 @@ export function CardsPanel({ subjectId, topicId }: { subjectId: string; topicId?
 				</form>
 			)}
 			{shared && data && <p className="mb-2 flex items-center gap-1.5 text-[11px] leading-4 text-muted-foreground" data-testid="shared-cards-header"><Link2Icon size={12} className="size-3 shrink-0" aria-hidden="true" />Shared with {shared.label} (same)</p>}
-			{!data ? <p className="text-sm text-muted-foreground">Loading…</p>
-				: total === 0 ? <p className="text-sm text-muted-foreground">No cards yet. The tutor adds them as you learn, or add your own.</p>
+			{/* T176: a cold miss shows the same honest empty copy as an empty
+			    response — never a loading line. */}
+			{total === 0 ? <p className="text-sm text-muted-foreground">No cards yet. The tutor adds them as you learn, or add your own.</p>
 				: groups.map((g) => (
 					<div key={g.group} className="mb-2 rounded-lg border">
 						<label className="flex items-center gap-2 px-3 py-2 text-sm">

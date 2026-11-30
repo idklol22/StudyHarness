@@ -69,7 +69,7 @@ import { RefreshGraphButton } from "@/components/refresh-graph-button.tsx";
 import { PluginGraphActions } from "@/components/plugin-chrome";
 import { SettingsSlider as SettingSlider } from "@/components/settings/controls";
 import Link from "next/link";
-import { CircleDotIcon, FileTextIcon, ListTreeIcon, Loader2Icon, LocateFixedIcon, LockIcon, MaximizeIcon, Rotate3dIcon, SearchIcon, SettingsIcon, WaypointsIcon } from "lucide-react";
+import { CircleDotIcon, FileTextIcon, ListTreeIcon, LocateFixedIcon, LockIcon, MaximizeIcon, Rotate3dIcon, SearchIcon, SettingsIcon, WaypointsIcon } from "lucide-react";
 import { incrementalLayout, propositionSessionHref, type GraphCostSummary, type GraphNode, type GraphSnapshot } from "@/src/core";
 import { planCostLabel } from "@/components/usage-format";
 import { CLUSTER_LIGHTNESS, GraphCanvasRenderer, type GraphRenderSettings, type RendererCallbacks } from "./graph-canvas.ts";
@@ -1859,8 +1859,11 @@ export function GraphView({
 				<div
 					key={run.id}
 					className="flex items-center gap-2 rounded-full border bg-card/85 px-3 py-1.5 text-xs text-muted-foreground shadow-lg backdrop-blur"
+					aria-busy={true}
 				>
-					<Loader2Icon className="size-3.5 shrink-0 animate-spin" />
+					{/* T176: the run's real phase/elapsed text is the feedback —
+					    no spinner (owner rule). */}
+					<CircleDotIcon className="size-3.5 shrink-0" aria-hidden />
 					<span className="capitalize">{run.phase}</span>
 					<span className="max-w-48 truncate text-foreground">{run.title}</span>
 					<span className="tabular-nums">{Math.max(0, Math.round((Date.now() - run.startedAt) / 1000))}s</span>

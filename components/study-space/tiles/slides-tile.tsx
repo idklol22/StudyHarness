@@ -18,9 +18,6 @@ export function SlidesTile({ tile, setState }: TileComponentProps) {
 	const material: Material | undefined = tile.fileId
 		? library.materials.find((m) => m.id === tile.fileId)
 		: undefined;
-	// `useLibrary` starts from an empty library; only treat a missing material as
-	// gone once a library response has actually arrived.
-	const loaded = library.materials.length > 0 || library.subjects.length > 0 || library.topics.length > 0;
 	const first = material?.pages?.from ?? 1;
 	const last = material?.pages?.to ?? material?.pageCount ?? Number.MAX_SAFE_INTEGER;
 	// The page is derived from this tile's state on every render — there is no
@@ -38,7 +35,7 @@ export function SlidesTile({ tile, setState }: TileComponentProps) {
 			{material
 				? <SlideView material={material} page={page} onPage={onPage} />
 				: <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-					{loaded ? "That file no longer exists." : "Loading…"}
+					No slides here yet.
 				</div>}
 		</div>
 	);

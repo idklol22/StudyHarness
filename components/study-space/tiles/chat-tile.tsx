@@ -26,6 +26,8 @@ import { useServerEvent } from "@/components/server-events";
 import { subjectColorCss } from "@/components/study/subject-color";
 import { useLibrary } from "@/components/study/subject-panel";
 import { buildContextHeader, contextListOf, contextSetOf, subjectColor, type ChatPlacement, type TileComponentProps, type TileRef } from "@/src/core";
+import { writeSnapshot } from "@/src/lib/snapshot-cache";
+import { useSnapshot } from "@/src/lib/use-snapshot";
 import { useStudySpace } from "../tile-registry.tsx";
 import { registerTileKind } from "../tile-registry.tsx";
 import styles from "../study-space.module.css";
@@ -474,14 +476,19 @@ export function ChatTile({ tile, focused, subject }: TileComponentProps) {
 	const viewContext = buildContextHeader(studySpace.visibleContext());
 	const viewSubjects = useMemo(() => viewSubjectsOf(studySpace.tiles), [studySpace.tiles]);
 	const chatId = tile.chatId ?? "";
-	const [loaded, setLoaded] = useState<LoadedChat | null>(null);
+	// T176: the static route screens already cache `chat:<id>`; mount the real
+	// engine from that snapshot instead of showing a loading line.
+	const chatKey = `chat:${chatId}`;
+	const cachedChat = useSnapshot<LoadedChat>(chatKey);
+	const [fetchedChat, setFetchedChat] = useState<LoadedChat | null>(null);
+	const loaded = fetchedChat ?? (cachedChat && isLoadedChat(cachedChat) ? cachedChat : null);
 	const [failed, setFailed] = useState(false);
 	const [attempt, setAttempt] = useState(0);
 
 	useEffect(() => {
 		let current = true;
 		setFailed(false);
-		setLoaded(null);
+		setFetchedChat(null);
 		if (!chatId) {
 			setFailed(true);
 			return () => { current = false; };
@@ -494,11 +501,12 @@ export function ChatTile({ tile, focused, subject }: TileComponentProps) {
 			.then((raw: unknown) => {
 				if (!current) return;
 				if (!isLoadedChat(raw)) throw new Error("Chat record is invalid");
-				setLoaded(raw);
+				setFetchedChat(raw);
+				writeSnapshot(chatKey, raw);
 			})
 			.catch(() => { if (current) setFailed(true); });
 		return () => { current = false; };
-	}, [chatId, attempt]);
+	}, [chatId, attempt, chatKey]);
 
 	const retry = useCallback(() => setAttempt((n) => n + 1), []);
 	const Engine = ChatView;
@@ -550,7 +558,8 @@ export function ChatTile({ tile, focused, subject }: TileComponentProps) {
 								</button>
 							</>
 						) : (
-							<p className="text-[12px] text-muted-foreground">Loading chat…</p>
+							// T176: a cold chat paints an honest empty transcript.
+							<p className="text-[12px] text-muted-foreground">This chat has no messages yet.</p>
 						)}
 					</div>
 				</>

@@ -3,12 +3,12 @@
 /**
  * G1: the visible manual trigger. Shared by the Graph view toolbar and the
  * extraction-coverage popover so both run the same POST /api/graph/update
- * pass, show a spinner while it is in flight, and report "Updated 3 chats".
+ * pass, stay inert while it is in flight, and report "Updated 3 chats".
+ * T176: no spinner — `disabled` + `aria-busy` say the same thing honestly.
  * Disabled while running — the server's single-flight lock is the second
  * line of defence.
  */
 import { useState } from "react";
-import { Loader2Icon } from "lucide-react";
 
 export function RefreshGraphButton({
 	onUpdated,
@@ -53,9 +53,9 @@ export function RefreshGraphButton({
 				data-testid="refresh-graph"
 				onClick={() => void refresh()}
 				disabled={running}
+				aria-busy={running}
 				className="flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs text-muted-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
 			>
-				{running && <Loader2Icon className="size-3 animate-spin" aria-hidden />}
 				Refresh graph
 			</button>
 			{message !== null && (

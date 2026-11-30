@@ -118,44 +118,62 @@ describe("app:// static file serving", () => {
 		}
 	});
 
-	it("serves RSC prefetch requests the page HTML instead of a 404", async () => {
+	it("serves exported RSC payloads (not HTML) so navigation stays soft", async () => {
 		const out = fs.mkdtempSync(path.join(os.tmpdir(), "lh-protocol-rsc-"));
 		try {
 			fs.writeFileSync(path.join(out, "index.html"), "<html>home</html>");
+			fs.writeFileSync(path.join(out, "index.txt"), "FLIGHT home");
+			fs.mkdirSync(path.join(out, "fonts"), { recursive: true });
+			fs.writeFileSync(path.join(out, "fonts", "OFL.txt"), "font licence");
 			fs.mkdirSync(path.join(out, "workspace"), { recursive: true });
 			fs.writeFileSync(path.join(out, "workspace", "index.html"), "<html>workspace</html>");
+			fs.writeFileSync(path.join(out, "workspace", "index.txt"), "FLIGHT workspace");
+			fs.writeFileSync(path.join(out, "workspace", "__next.workspace.__PAGE__.txt"), "FLIGHT workspace page");
 			fs.mkdirSync(path.join(out, "subjects"), { recursive: true });
 			fs.writeFileSync(path.join(out, "subjects", "index.html"), "<html>subjects</html>");
+			fs.writeFileSync(path.join(out, "subjects", "index.txt"), "FLIGHT subjects");
+			const subjectPayload = `1d:{"s":{"n":"subjectId","t":"d","k":"_","s":[]}}\n0:{"c":["","subjects","_",""]}`;
 			fs.mkdirSync(path.join(out, "subjects", "_"), { recursive: true });
-			fs.writeFileSync(path.join(out, "subjects", "_", "index.html"), "<html>subject</html>");
+			fs.writeFileSync(path.join(out, "subjects", "_", "index.txt"), subjectPayload);
 			fs.mkdirSync(path.join(out, "subjects", "_", "read", "_"), { recursive: true });
-			fs.writeFileSync(path.join(out, "subjects", "_", "read", "_", "index.html"), "<html>reader</html>");
+			fs.writeFileSync(path.join(out, "subjects", "_", "read", "_", "index.txt"),
+				`1e:{"s":{"n":"materialId","t":"d","k":"_"}}\n0:{"c":["","subjects","_","read","_",""]}`);
 			protocol.configureStaticDir(out);
 			// Next 16 appends index.txt / .txt to the ROUTER URL — these are the
 			// exact URLs the packaged app requests on real link clicks.
 			for (const [request, expected] of [
-				[new Request("app://lh/workspace/__next.workspace.__PAGE__.txt?_rsc=0G8KOUA82-VMLnLf"), "<html>workspace</html>"],
-				[new Request("app://lh/workspace/__next.workspace.__PAGE__.txt", { headers: { rsc: "1" } }), "<html>workspace</html>"],
-				[new Request("app://lh/workspace?_rsc=0G8KOUA82-VMLnLf"), "<html>workspace</html>"],
-				[new Request("app://lh/subjects/s1/read/m2/__next._tree.txt?_rsc=p9ySY8xwDudK8zIz"), "<html>reader</html>"],
-				[new Request("app://lh/subjects/index.txt?_rsc=abc123"), "<html>subjects</html>"],
-				[new Request("app://lh/subjects/s1/index.txt?_rsc=abc123"), "<html>subject</html>"],
-				[new Request("app://lh/workspace.txt?_rsc=abc123"), "<html>workspace</html>"],
-				[new Request("app://lh/index.txt?_rsc=abc123"), "<html>home</html>"],
-				[new Request("app://lh/subjects/s1/read/m2/index.txt", { headers: { RSC: "1" } }), "<html>reader</html>"],
+				[new Request("app://lh/index.txt?_rsc=abc123"), "FLIGHT home"],
+				[new Request("app://lh/workspace.txt?_rsc=abc123"), "FLIGHT workspace"],
+				[new Request("app://lh/workspace/index.txt?_rsc=abc123"), "FLIGHT workspace"],
+				[new Request("app://lh/workspace/__next.workspace.__PAGE__.txt?_rsc=0G8KOUA82"), "FLIGHT workspace page"],
+				[new Request("app://lh/workspace?_rsc=0G8KOUA82"), "FLIGHT workspace"],
+				[new Request("app://lh/subjects/index.txt?_rsc=abc123"), "FLIGHT subjects"],
 			] as Array<[Request, string]>) {
 				const response = protocol.serveFile(request, new URL(request.url));
 				assert.equal(response.status, 200, request.url);
-				assert.match(response.headers.get("content-type")!, /^text\/html/);
+				assert.match(response.headers.get("content-type")!, /^text\/plain/, request.url);
 				assert.equal(await response.text(), expected, request.url);
 			}
-			assert.equal(files.rscPathname("/subjects/a/__next.subjects.__PAGE__.txt", true), "/subjects/a");
-			assert.equal(files.rscPathname("/subjects/a/read/b/__next._tree.txt", true), "/subjects/a/read/b");
-			assert.equal(files.rscPathname("/subjects/index.txt", true), "/subjects");
+			const subject = protocol.serveFile(
+				new Request("app://lh/subjects/s1/index.txt?_rsc=abc123"),
+				new URL("app://lh/subjects/s1/index.txt?_rsc=abc123"),
+			);
+			assert.match(subject.headers.get("content-type")!, /^text\/plain/);
+			const subjectText = await subject.text();
+			assert.match(subjectText, /"k":"s1"/);
+			assert.match(subjectText, /"c":\["","subjects","s1",""\]/);
+			const reader = protocol.serveFile(
+				new Request("app://lh/subjects/s1/read/m2/index.txt", { headers: { RSC: "1" } }),
+				new URL("app://lh/subjects/s1/read/m2/index.txt"),
+			);
+			const readerText = await reader.text();
+			assert.match(readerText, /"k":"m2"/);
+			assert.match(readerText, /"c":\["","subjects","s1","read","m2",""\]/);
+			// A real .txt asset without an RSC marker is still served as an asset.
+			const font = protocol.serveFile(new Request("app://lh/fonts/OFL.txt"), new URL("app://lh/fonts/OFL.txt"));
+			assert.equal(await font.text(), "font licence");
 			assert.equal(files.rscPathname("/subjects/a/index.txt", true), "/subjects/a");
-			assert.equal(files.rscPathname("/subjects/a/read/b/index.txt", true), "/subjects/a/read/b");
-			assert.equal(files.rscPathname("/workspace.txt", true), "/workspace");
-			assert.equal(files.rscPathname("/index.txt", true), "/");
+			assert.equal(files.rscPathname("/subjects/a/read/b/__next._tree.txt", true), "/subjects/a/read/b");
 			assert.equal(files.rscPathname("/workspace", false), "/workspace");
 		} finally {
 			fs.rmSync(out, { recursive: true, force: true });

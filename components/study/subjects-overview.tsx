@@ -18,10 +18,22 @@ import { formatSubjectFileMeta, subjectFileTotals } from "@/src/core";
 import { subjectActivation } from "@/src/core/graph-3d-focus.ts";
 /** T166: only the selected graph view is downloaded; the 3D and 2D map
  *  stacks are mutually exclusive and both are heavy. */
-const Knowledge3D = dynamic(() => import("./knowledge-3d").then((mod) => mod.Knowledge3D), { ssr: false, loading: () => null });
+import { useSnapshot } from "@/src/lib/use-snapshot";
+/** T176: a chunk-loading graph slot paints cached content (or an honest empty
+ *  slot), never a blank spinner/skeleton frame. */
+function MapSlotFallback() {
+	const cached = useSnapshot<Library>("library");
+	const count = cached?.subjects.length ?? 0;
+	return (
+		<div className="flex h-full w-full items-center justify-center" data-testid="subjects-map-fallback">
+			{count > 0 && <span className="text-xs text-muted-foreground">{count} subject{count === 1 ? "" : "s"} in your map</span>}
+		</div>
+	);
+}
+const Knowledge3D = dynamic(() => import("./knowledge-3d").then((mod) => mod.Knowledge3D), { ssr: false, loading: MapSlotFallback });
 import { InlineAdd, useLibrary } from "./subject-panel";
 import { subjectColorCss } from "./subject-color";
-const SubjectMap = dynamic(() => import("./subject-map").then((mod) => mod.SubjectMap), { ssr: false, loading: () => null });
+const SubjectMap = dynamic(() => import("./subject-map").then((mod) => mod.SubjectMap), { ssr: false, loading: MapSlotFallback });
 
 const PANEL_KEY = "lh:subjects.panel-collapsed.v1";
 const VIEW_KEY = "lh.subjects.graph-view.v1";

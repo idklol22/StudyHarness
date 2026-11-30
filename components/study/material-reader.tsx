@@ -14,6 +14,8 @@ import { NoteContent } from "./note-content";
 import { AudioPlayer } from "./audio-player";
 import { ImageViewer } from "./image-viewer";
 import { materialTitle, mediaType, noteMediaUrl, noteSaveDecision, resolveWikiLink, type Library, type Material, type NoteMediaInfo, type NoteMediaLookup, type NoteMediaValue, type WikiCandidate } from "@/src/core";
+import { writeSnapshot } from "@/src/lib/snapshot-cache";
+import { useSnapshot } from "@/src/lib/use-snapshot";
 import { loadNoteText } from "@/lib/note-text";
 import { MarkdownEditor, type SaveStatus } from "@/components/study-space/tiles/note-editor";
 
@@ -258,7 +260,13 @@ function NoteView({ subjectId, material, text, library, lookup, onText }: {
  * deliberately muted; Retry re-fetches the library.
  */
 export function MaterialReader({ subjectId, materialId, startPage }: { subjectId: string; materialId: string; startPage?: number }) {
-	const [library, setLibrary] = useState<Library | null>(null);
+	// T176: snapshot-first — a returning reader paints the real library and
+	// note body on frame one; the GETs only revalidate them quietly.
+	const cachedLibrary = useSnapshot<Library>("library");
+	const [fetchedLibrary, setFetchedLibrary] = useState<Library | null>(null);
+	const library = fetchedLibrary ?? cachedLibrary;
+	const noteKey = `note:${materialId}`;
+	const cachedNote = useSnapshot<string>(noteKey);
 	const [error, setError] = useState<string | null>(null);
 	const [noteText, setNoteText] = useState<string | null>(null);
 	const [viewer, setViewer] = useState<string | null>(null);
@@ -267,7 +275,10 @@ export function MaterialReader({ subjectId, materialId, startPage }: { subjectId
 		setError(null);
 		void fetch("/api/study/library", { cache: "no-store" })
 			.then((r) => r.ok ? r.json() as Promise<{ library: Library }> : Promise.reject(new Error("Could not load the library.")))
-			.then((d) => setLibrary(d.library))
+			.then((d) => {
+				setFetchedLibrary(d.library);
+				writeSnapshot("library", d.library);
+			})
 			.catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not load this page."));
 	}, []);
 	useEffect(() => { load(); }, [load]);
@@ -286,12 +297,17 @@ export function MaterialReader({ subjectId, materialId, startPage }: { subjectId
 	useEffect(() => {
 		if (!material || material.kind !== "text" || !material.fileName.toLowerCase().endsWith(".md")) return;
 		let cancelled = false;
+		if (cachedNote !== null) { setNoteText(cachedNote); return; }
 		setNoteText(null);
 		void loadNoteText(material)
-			.then((text) => { if (!cancelled) setNoteText(text); })
+			.then((text) => {
+				if (cancelled) return;
+				setNoteText(text);
+				writeSnapshot(noteKey, text);
+			})
 			.catch((reason: unknown) => { if (!cancelled) setError(reason instanceof Error ? reason.message : "Could not load this note."); });
 		return () => { cancelled = true; };
-	}, [material?.id, material?.kind, material?.pageCount, material?.fileName]);
+	}, [cachedNote, material?.id, material?.kind, material?.pageCount, material?.fileName, noteKey]);
 
 	if (error) return (
 		<div className="flex h-dvh flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
@@ -299,9 +315,14 @@ export function MaterialReader({ subjectId, materialId, startPage }: { subjectId
 			<button type="button" onClick={load} data-testid="reader-retry" className="rounded-md border border-border px-3 py-1.5 hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">Retry</button>
 		</div>
 	);
-	if (!library) return <div className="flex h-dvh items-center justify-center text-sm text-muted-foreground">Loading…</div>;
-	// A stale reader URL (deleted file, wrong subject) must end in a real state,
-	// not an endless "Loading…" with no way out.
+	if (!library) return (
+		// T176: a cold reader paints an honest empty state, never a loading line.
+		<div className="flex h-dvh flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
+			<p>No files here yet.</p>
+			<Link href={backHref(subjectId)} className="rounded-md border border-border px-3 py-1.5 hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">Back to subject</Link>
+		</div>
+	);
+	// A stale reader URL (deleted file, wrong subject) must end in a real state.
 	if (!material) return (
 		<div className="flex h-dvh flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
 			<p>That file no longer exists.</p>
@@ -356,8 +377,8 @@ export function MaterialReader({ subjectId, materialId, startPage }: { subjectId
 	// Note: the library must be loaded for the media lookup; render prose once
 	// its pages arrive. Media with no text still renders (as an empty note body).
 	if (material.kind === "text" && material.fileName.toLowerCase().endsWith(".md")) {
-		if (noteText === null) return <div className="flex h-dvh items-center justify-center text-sm text-muted-foreground">Loading…</div>;
-		return <NoteView subjectId={subjectId} material={material} text={noteText} library={library} lookup={lookup} onText={setNoteText} />;
+		// A cold note paints as an empty, editable page — real content, no wait.
+		return <NoteView subjectId={subjectId} material={material} text={noteText ?? cachedNote ?? ""} library={library} lookup={lookup} onText={setNoteText} />;
 	}
 
 	return <PdfReader subjectId={subjectId} materialId={materialId} startPage={startPage} />;
