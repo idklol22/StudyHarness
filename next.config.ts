@@ -54,6 +54,11 @@ const nextConfig: NextConfig = {
 	// stay intact, and the script guards against leaked data/keys.
 	outputFileTracingExcludes: {
 		"*": [
+			// Tauri's Rust build output can contain a copy of the standalone
+			// server from an earlier build; tracing it back in causes recursive
+			// bundling and WiX errors for files that are not in the final tree.
+			"src-tauri/target/**/*",
+			"src-tauri/gen/**/*",
 			"**/data/**/*",
 			"auth.json",
 			"chatgpt-credentials.json*",

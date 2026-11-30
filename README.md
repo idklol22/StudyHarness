@@ -88,6 +88,10 @@ npm test           # fixtures and fake providers
 
 See the [documentation index](docs/README.md) for all guides, [development](docs/development.md) for setup and checks, [architecture](docs/architecture.md) for the runtime, [workspace tiling, tabs and notes](docs/workspace.md), [keyboard shortcuts](docs/keyboard.md) (including the Hyprland-style tiling map), [themes](docs/themes.md) for the theme file format, and [desktop builds and releases](docs/desktop-release.md).
 
+### Tauri desktop shell (experimental)
+
+An experimental [Tauri](https://tauri.app/) shell lives alongside the Electron app. It is not the published download yet; setup, scripts, platform prerequisites, and known gaps are in [Tauri desktop (experimental)](docs/desktop-tauri.md).
+
 For trusted local plugins, start with the [authoring guide and capability map](docs/plugin-authoring.md). It links the question, practice-problem, submission, view-context and UI contracts. Use [`examples/plugins/`](examples/plugins/) for small runnable templates, [`plugins/`](plugins/) for feature source projects, and the [host architecture](docs/plugin-architecture.md) for internals.
 
 Questions, bug reports, and feature requests: [GitHub Issues](https://github.com/amosblomqvist/learnharness/issues).

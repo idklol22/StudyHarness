@@ -1,0 +1,94 @@
+# Experimental Tauri shell. This workflow is deliberately separate from ci.yml
+# and release.yml: the Electron app remains the supported, published desktop
+# build, and none of these jobs create or publish a release.
+name: Tauri desktop (experimental)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [tauri-port]
+  pull_request:
+    branches: [tauri-port]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tauri-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NEXT_TELEMETRY_DISABLED: "1"
+
+jobs:
+  build:
+    name: Tauri build (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # macos-15 runners are Apple Silicon (see ci.yml).
+          - os: macos-15
+            platform: mac-arm64
+          - os: windows-2025
+            platform: windows-x64
+          - os: ubuntu-24.04
+            platform: linux-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+          cache: npm
+      # Tauri 2 needs a stable Rust toolchain for the src-tauri crate.
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      # WebKitGTK 4.1 is the WebView used by Tauri on Linux. Windows runners
+      # already ship WebView2 and MSVC; macOS ships WKWebView and the SDK.
+      - name: Install Linux WebView prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev \
+            librsvg2-dev patchelf
+      - run: npm ci
+      - run: npm run plugins:setup
+      - name: Check Rust shell
+        run: npm run desktop:tauri:check
+      - name: Build Tauri app
+        # Signing credentials are absent on forks and manual rehearsals, so
+        # Tauri produces unsigned bundles there. macOS signs/notarizes only
+        # when all four Apple variables are actually set.
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npm run desktop:tauri:build
+      - name: Save experimental bundles
+        uses: actions/upload-artifact@v7
+        with:
+          name: learnharness-tauri-${{ matrix.platform }}
+          retention-days: 7
+          # Bundle names depend on tauri.conf.json targets; warn rather than
+          # fail the experimental build if a target is not configured yet.
+          if-no-files-found: warn
+          path: |
+            src-tauri/target/release/bundle/**/*.dmg
+            src-tauri/target/release/bundle/**/*.app
+            src-tauri/target/release/bundle/**/*.msi
+            src-tauri/target/release/bundle/**/*.exe
+            src-tauri/target/release/bundle/**/*.AppImage
+            src-tauri/target/release/bundle/**/*.deb
+            src-tauri/target/release/bundle/**/*.rpm

@@ -44,6 +44,8 @@
   "exclude": [
     "node_modules",
     "dist",
-    ".next"
+    ".next",
+    "src-tauri/target",
+    "src-tauri/gen"
   ]
 }
