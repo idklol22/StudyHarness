@@ -33,9 +33,11 @@ import { promoteIdea } from "../core/study/promotion.ts";
 import type { TextRun } from "../core/study/text-boxes.ts";
 import type { FigureRegion } from "../core/study/figures.ts";
 import { guessField } from "../core/study/fields.ts";
+import type { LinkEndpoint } from "../core/study/links.ts";
 import {
-	addLink as addLinkRule, pruneLinks, removeLink as removeLinkRule, setRelation as setRelationRule,
-	suggestSameLinks, validateLink, type LinkRelation, type LinksFile, type StudyLink,
+	addLink as addLinkRule, dismissLinkPair, linkToForTopic, matchTopicsToLinks, pairKey, pruneLinks, reconcileAutoLinks,
+	removeLink as removeLinkRule, setRelation as setRelationRule, suggestSameLinks, validateLink,
+	type LinkRelation, type LinkSuggestion, type LinksFile, type StudyLink,
 } from "../core/study/links.ts";
 import { sha256Of, type PageImage, type StudyStore } from "../store/study.ts";
 
@@ -167,6 +169,13 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 		return pruned;
 	};
 	const pruneStoredLinks = () => store.writeLinks(pruneLinks(store.readLinks(), store.readLibrary()));
+	/** T183: keep automatic  links in sync with the library after every topic create/rename/accept. */
+	const reconcileLinks = () => {
+		const file = readLinks();
+		const r = reconcileAutoLinks(store.readLibrary(), file);
+		if (r.links !== file) store.writeLinks(r.links);
+		return r;
+	};
 
 	/** A markdown / plain-text file: cut into virtual pages and remembered straight away (the text is the content, no model read). */
 	async function addText(bytes: Buffer, input: { fileName: string; scope: StudyScope }): Promise<{ material: Material; created: boolean; alreadyStored: boolean }> {
@@ -261,7 +270,7 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 		editDeadline: (id: string, patch: { title?: unknown; due?: unknown; kind?: unknown }) => guard(() => change((lib) => ({ library: editDeadline(lib, id, patch), result: undefined }))),
 		removeDeadline: (id: string) => guard(() => change((lib) => ({ library: removeDeadline(lib, id), result: undefined }))),
 		toggleDeadline: (id: string) => guard(() => change((lib) => ({ library: toggleDeadline(lib, id), result: undefined }))),
-		createTopic: (subjectId: string, name: unknown, parentId?: string | null) => guard(() => change((lib) => { const r = createTopic(lib, subjectId, name, parentId); return { library: r.library, result: r.topic }; })),
+		createTopic: (subjectId: string, name: unknown, parentId?: string | null) => guard(() => { const topic = change((lib) => { const r = createTopic(lib, subjectId, name, parentId); return { library: r.library, result: r.topic }; }); reconcileLinks(); return topic; }),
 		/** Reparent a topic, keeping its order; every tree rule is validated in the pure core. */
 		moveTopic: (id: string, parentId: string | null) => guard(() => change((lib) => {
 			const error = validateMove(lib, id, parentId);
@@ -299,11 +308,36 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 		}),
 		setContext: (target: { subjectId: string; topicId?: string }, context: string) => guard(() => change((lib) => ({ library: setContext(lib, target, context), result: undefined }))),
 
-		// ── Cross-subject links (T162) ───────────────────────────────────────────
-		/** All links plus likely-same SUGGESTIONS (never persisted); dangling endpoints are pruned on read. */
-		links: (): { links: StudyLink[]; suggestions: ReturnType<typeof suggestSameLinks> } => {
+		// ── Cross-subject links (T162 / T183) ─────────────────────────────────────
+		/** All links plus likely-same SUGGESTIONS (never persisted); dangling endpoints are pruned on read.
+		 *  T183: related matches from the name matcher are included as calm link chips. */
+		links: (): { links: StudyLink[]; suggestions: LinkSuggestion[] } => {
 			const file = readLinks();
-			return { links: file.links, suggestions: suggestSameLinks(store.readLibrary(), file.links) };
+			const lib = store.readLibrary();
+			const seen = new Set<string>();
+			const suggestions: LinkSuggestion[] = [];
+			for (const s of [...matchTopicsToLinks(lib, file).related, ...suggestSameLinks(lib, file.links)]) {
+				const key = pairKey(s.a, s.b);
+				if (seen.has(key)) continue;
+				seen.add(key);
+				suggestions.push(s);
+			}
+			return { links: file.links, suggestions };
+		},
+		/** T183: reconcile automatic links after a topic is created/renamed (and on demand at startup). */
+		syncAutoLinks: (): { links: StudyLink[]; created: number; removed: number } => {
+			const r = reconcileLinks();
+			return { links: r.links.links, created: r.created, removed: r.removed };
+		},
+		/** T183: a dismissed suggestion never comes back (pair keys persist in links.json). */
+		dismissLinkSuggestion: (a: unknown, b: unknown): { dismissed: string[] } => {
+			const endpoint = (raw: unknown) => {
+				if (!raw || typeof raw !== "object") throw new StudyInputError("Both endpoints are required.");
+				return raw as LinkEndpoint;
+			};
+			const next = dismissLinkPair(readLinks(), endpoint(a), endpoint(b));
+			store.writeLinks(next);
+			return { dismissed: next.dismissed ?? [] };
 		},
 		/** Add a validated link. A duplicate pair is a no-op returning the existing link (stable id). */
 		addLink: (input: { a: unknown; b: unknown; relation: unknown }): { link: StudyLink; links: StudyLink[] } => guard(() => {

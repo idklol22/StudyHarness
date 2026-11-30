@@ -29,6 +29,9 @@ import { SubjectOverview } from "./subject-overview";
 import { SubjectBoard } from "./subject-board";
 import { TopicTree } from "./topic-tree";
 import { RenameField } from "./rename-field";
+import { useStudyLinks } from "./use-study-links";
+import { AlsoInLines } from "./idea-card";
+import { TopicAlsoIn } from "./topic-also-in";
 
 const SUBJECT_TABS = [
 	{ id: "board", label: "Board" },
@@ -221,6 +224,8 @@ export function ScopePage({ subjectId, topicId }: { subjectId: string; topicId?:
 							<TopicTree compact library={library} subjectId={subjectId} activeTopicId={topic.id} act={(body) => run(body)} onLibrary={commitLibrary} />
 						</section>
 					)}
+
+					{topic && <TopicAlsoIn library={library} topicId={topic.id} />}
 
 					<ScopeTabs tabs={tabs} active={active} onChange={setActiveTab} />
 
