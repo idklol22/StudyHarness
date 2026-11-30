@@ -310,20 +310,27 @@ function startServer(port) {
 
 /** No "ready" event exists — poll until the server answers (docs-confirmed).
  *  A dead child or an application quit ends the poll immediately; a bare
- *  timeout after 30s of futile retries is neither actionable nor quiet. */
-function waitUntilUp(url, { tries = 150, signal, serverAlive } = {}) {
+ *  timeout after 30s of futile retries is neither actionable nor quiet.
+ *  The TOTAL deadline also bounds the case the retry counter cannot see:
+ *  a server that accepts the TCP connection but never sends headers leaves
+ *  http.get pending forever, which would strand the app with no window. */
+function waitUntilUp(url, { tries = 150, signal, serverAlive, timeoutMs = 30000 } = {}) {
 	return new Promise((resolve, reject) => {
 		let settled = false;
 		let activeRequest;
+		let retryTimer;
 		const finish = (error) => {
 			if (settled) return;
 			settled = true;
+			clearTimeout(deadline);
+			clearTimeout(retryTimer);
 			signal?.removeEventListener("abort", abort);
 			activeRequest?.destroy();
 			if (error) reject(error);
 			else resolve(true);
 		};
 		const abort = () => finish(signal.reason instanceof Error ? signal.reason : new Error("Server startup cancelled by application quit"));
+		const deadline = setTimeout(() => finish(new Error(`server never answered on ${url} within ${timeoutMs}ms`)), timeoutMs);
 		const attempt = (n) => {
 			if (settled) return;
 			if (signal?.aborted) return abort();
@@ -334,7 +341,7 @@ function waitUntilUp(url, { tries = 150, signal, serverAlive } = {}) {
 			});
 			activeRequest.on("error", () => {
 				if (n <= 0) finish(new Error(`server never answered on ${url}`));
-				else setTimeout(() => attempt(n - 1), 200);
+				else retryTimer = setTimeout(() => attempt(n - 1), 200);
 			});
 		};
 		signal?.addEventListener("abort", abort, { once: true });

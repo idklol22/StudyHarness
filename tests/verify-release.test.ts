@@ -24,6 +24,9 @@ import {
 const require = createRequire(import.meta.url);
 const repoRoot = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const script = path.join(repoRoot, "scripts", "verify-release.ts");
+// Use tsx's CLI with native paths: node's ESM loader rejects a bare Windows
+// path with a "c:" scheme, while tsx 4's loader mangles a file:// script URL.
+const tsxCli = require.resolve("tsx/cli");
 const VERSION = "0.2.0";
 const TAG = `v${VERSION}`;
 
@@ -367,9 +370,8 @@ describe("release gate — CLI (offline, repo config)", () => {
 	// intentionally stay at 0.2.0. A release version bump must not break tests.
 	const VERSION = (JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8")) as { version: string }).version;
 	const TAG = `v${VERSION}`;
-	const tsxImport = fileURLToPath(import.meta.resolve("tsx"));
 	function run(args: string[], cwd = repoRoot) {
-		return spawnSync(process.execPath, ["--import", tsxImport, script, ...args], {
+		return spawnSync(process.execPath, [tsxCli, script, ...args], {
 			cwd, encoding: "utf8", timeout: 60_000,
 		});
 	}
