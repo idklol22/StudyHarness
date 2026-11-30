@@ -7,7 +7,7 @@ import { CornerDownLeftIcon, DumbbellIcon } from "lucide-react";
 import dynamic from "next/dynamic";
 /** Review / owner rule: never a blank panel. Until the warmed 3D chunk is
  *  ready, first paint shows the same quiet local-data summary as the no-graph
- *  home — synchronously from this device, with no spinner or "Loading…".
+ *  home — synchronously from this device, with no spinner or a loading label.
  *  The composer and header stay prerendered around it. */
 import { KnowledgeSummary, MinimalHome } from "@/components/minimal-home";
 import { CHATS_SNAPSHOT_KEY, GRAPH_SNAPSHOT_KEY, readLocalSnapshot } from "@/lib/local-snapshot";

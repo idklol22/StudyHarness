@@ -9,7 +9,7 @@ import { useSnapshot } from "@/src/lib/use-snapshot";
 import { NotePageView, pageImageUrl } from "@/components/study/notes-view";
 
 function Print() {
-	// No useSearchParams: it would client-render this subtree and put an empty
+	// No search-params hook: it would client-render this subtree and put an empty
 	// Suspense fallback into the export. Hydration starts with an empty query.
 	const query = useQueryString();
 	const snapshotKey = `notes:print:${query}`;

@@ -23,6 +23,18 @@ Object.assign(globalThis, {
 });
 after(installModalDom(dom));
 dom.window.HTMLElement.prototype.scrollIntoView = () => {};
+// The device snapshot the setup dialog paints on frame one. Node has no
+// localStorage by default; a tiny in-memory one exercises that path.
+const deviceStore = new Map<string, string>();
+Object.defineProperty(globalThis, "localStorage", {
+	configurable: true,
+	value: {
+		getItem: (key: string) => deviceStore.get(key) ?? null,
+		setItem: (key: string, value: string) => { deviceStore.set(key, String(value)); },
+		removeItem: (key: string) => { deviceStore.delete(key); },
+		clear: () => deviceStore.clear(),
+	},
+});
 const originalFetch = globalThis.fetch;
 let root: Root | undefined;
 let host: HTMLDivElement | undefined;
@@ -67,17 +79,18 @@ async function warm(body = catalog()) { await render(<Reader />); await answer(0
 
 afterEach(async () => {
 	await act(async () => root?.unmount()); host?.remove(); root = undefined; host = undefined;
+	deviceStore.clear();
 	globalThis.fetch = originalFetch;
 });
 
-test("cold setup is loading, not keyless; failure/Retry does not invent a key stage", async () => {
+test("cold setup paints the key screen optimistically; failure/Retry keeps it real", async () => {
 	installFetch(); await render(setup());
-	assert.ok(element("setup-stage-loading"));
-	assert.equal(document.querySelector('[data-testid="setup-stage-keys"]'), null);
+	assert.ok(element("setup-stage-keys"));
+	assert.equal(document.querySelector('[data-testid="setup-stage-loading"]'), null);
 	await answer(0, null);
 	assert.ok(element("setup-catalog-error"));
-	assert.equal(document.querySelector('[data-testid="setup-stage-keys"]'), null);
-	await click("setup-retry"); assert.ok(element("setup-stage-loading"));
+	assert.ok(element("setup-stage-keys"));
+	await click("setup-retry"); assert.ok(element("setup-stage-keys"));
 	const empty = catalog(false); empty.slots = { strong: null, cheap: null, vision: null };
 	await answer(1, empty); assert.ok(element("setup-stage-keys"));
 });
@@ -115,8 +128,9 @@ test("zero providers always means exclusive connection stage; reconnect with all
 	await render(<><Reader />{setup(() => { closed++; }, () => { completed++; })}</>); await answer(1, catalog());
 	await click("setup-trigger-strong");
 	await act(async () => notifySettingsSaved("keys"));
-	assert.ok(element("setup-stage-loading"));
-	assert.equal(document.querySelector('[data-testid="model-option-claude-opus-5-5"]'), null);
+	// The device snapshot keeps the pickers painted while the catalog
+	// revalidates — no loading panel, no blank frame.
+	assert.ok(element("setup-stage-pickers"));
 	await answer(2, catalog(false));
 	assert.ok(element("setup-stage-keys"));
 	assert.equal(document.querySelector('[data-testid="setup-stage-pickers"]'), null);
@@ -150,7 +164,7 @@ test("cold saved disconnected pins still enter the provider stage, without any m
 	}
 	await render(<><Reader />{setup()}<Probe /></>);
 	await answer(1, catalog(false));
-	assert.deepEqual(stages, ["setup-stage-loading", "setup-stage-keys"]);
+	assert.deepEqual(stages, ["setup-stage-keys"]);
 });
 
 for (const count of [0, 1, 2]) test(`connecting with ${count} saved slots only requires the missing slots; stale identities/thinking survive`, async () => {

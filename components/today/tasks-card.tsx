@@ -22,10 +22,11 @@ import {
 	visibleTaskGroups,
 } from "@/src/core";
 import type { RetainedTask } from "@/src/core";
+import { applyOptimistic } from "@/lib/optimistic";
 import type { TodayGroup, TodayTaskView, TodayWriteResponse } from "./types";
 import styles from "./today.module.css";
 
-const ERROR_MS = 4000;
+const WRITE_TOAST = "Could not save task. Your change was reverted.";
 
 type Pending =
 	| { kind: "add"; tempId: string; task: TodayTaskView }
@@ -50,10 +51,8 @@ export function TasksCard({
 }) {
 	const [rows, setRows] = useState<TodayGroup[]>(groups);
 	const [draft, setDraft] = useState("");
-	const [showError, setShowError] = useState(false);
 	const pending = useRef<Pending[]>([]);
 	const sequence = useRef(0);
-	const errorTimer = useRef<number | null>(null);
 	/** Locally touched views are kept by id and folded back into every fresh
 	 *  response before rebasing, so an optimistic write is never dropped. */
 	const retained = useRef<Map<string, RetainedTask>>(new Map());
@@ -83,22 +82,9 @@ export function TasksCard({
 		}
 		setRows(rebase(mergeRetainedTasks(groups, [...retained.current.values()])));
 	}, [date, groups, rebase]);
-	useEffect(() => () => {
-		if (errorTimer.current !== null) window.clearTimeout(errorTimer.current);
-	}, []);
-
 	const finish = (operation: Pending): void => {
 		pending.current = pending.current.filter((item) => item !== operation);
 	};
-
-	const flashError = useCallback(() => {
-		setShowError(true);
-		if (errorTimer.current !== null) window.clearTimeout(errorTimer.current);
-		errorTimer.current = window.setTimeout(() => {
-			setShowError(false);
-			errorTimer.current = null;
-		}, ERROR_MS);
-	}, []);
 
 	const add = (event: KeyboardEvent<HTMLInputElement>) => {
 		if (event.key !== "Enter" || event.shiftKey) return;
@@ -110,28 +96,37 @@ export function TasksCard({
 		const task: TodayTaskView = { id: tempId, title, done: false, time: null, meta: "" };
 		const operation: Pending = { kind: "add", tempId, task };
 		pending.current = [...pending.current, operation];
-		setRows((previous) => insertTaskView(previous, task));
+		let saved: TodayWriteResponse | null = null;
 
-		void (async () => {
-			try {
+		void applyOptimistic<TodayGroup[]>({
+			current: rows,
+			optimistic: (current) => insertTaskView(current, task),
+			action: async () => {
 				const response = await fetch("/api/today/tasks", {
 					method: "POST",
 					headers: { "Content-Type": "application/json" },
 					body: JSON.stringify({ title, date, categoryId: null }),
 				});
 				if (!response.ok) throw new Error(`Add failed (${response.status}).`);
-				const result = (await response.json()) as TodayWriteResponse;
+				saved = (await response.json()) as TodayWriteResponse;
 				finish(operation);
-				retain(result.task, null);
-				setRows((previous) => replaceTaskView(previous, tempId, result.task));
+				retain(saved.task, null);
+				return rows; // reconciled in onCommit against the latest rows
+			},
+			onApply: (next) => setRows(next),
+			onCommit: () => {
+				// Replace by temp id against the LATEST rows so a sibling
+				// write that landed while this one was in flight survives.
+				setRows((previous) => saved ? replaceTaskView(previous, tempId, saved.task) : previous);
 				setDraft("");
-				onAdded(result.task);
-			} catch {
+				if (saved) onAdded(saved.task);
+			},
+			onRollback: () => {
 				finish(operation);
 				setRows((previous) => removeTaskView(previous, tempId));
-				flashError();
-			}
-		})();
+			},
+			toastMessage: WRITE_TOAST,
+		});
 	};
 
 	const toggle = (task: TodayTaskView, categoryId: string | null) => {
@@ -139,33 +134,40 @@ export function TasksCard({
 		const operation: Pending = { kind: "tick", id: task.id, done };
 		pending.current = [...pending.current, operation];
 		retain({ ...task, done }, categoryId);
-		setRows((previous) => applyTaskPatch(previous, task.id, { done }));
+		let saved: TodayWriteResponse | null = null;
 
-		void (async () => {
-			try {
+		void applyOptimistic<TodayGroup[]>({
+			current: rows,
+			optimistic: (current) => applyTaskPatch(current, task.id, { done }),
+			action: async () => {
 				const response = await fetch(`/api/today/tasks/${encodeURIComponent(task.id)}`, {
 					method: "PATCH",
 					headers: { "Content-Type": "application/json" },
 					body: JSON.stringify({ done }),
 				});
 				if (!response.ok) throw new Error(`Tick failed (${response.status}).`);
-				const result = (await response.json()) as TodayWriteResponse;
+				saved = (await response.json()) as TodayWriteResponse;
 				finish(operation);
-				retain(result.task, categoryId);
+				retain(saved.task, categoryId);
 				// Once the hub has confirmed the write, its row is authoritative:
 				// drop the retained view so a later refetch can reflect a change
 				// made on another device. A synced:false write keeps its local
 				// view through the quiet refetch, since the hub does not have it.
-				if (result.synced !== false) retained.current.delete(task.id);
-				onPatched(result.task);
-			} catch {
+				if (saved.synced !== false) retained.current.delete(task.id);
+				return rows; // the optimistic row is already painted; refetch reconciles
+			},
+			onApply: (next) => setRows(next),
+			onCommit: () => {
+				if (saved) onPatched(saved.task);
+			},
+			onRollback: () => {
 				finish(operation);
 				// Restore by id, never by index, so a concurrent add survives.
 				retain({ ...task, done: task.done }, categoryId);
 				setRows((previous) => applyTaskPatch(previous, task.id, { done: task.done }));
-				flashError();
-			}
-		})();
+			},
+			toastMessage: WRITE_TOAST,
+		});
 	};
 
 	/** The header and the list read the same rows, so an optimistic write or a
@@ -228,12 +230,6 @@ export function TasksCard({
 					Enter
 				</kbd>
 			</div>
-
-			{showError && (
-				<p data-testid="tasks-write-error" role="alert" className="pt-2 text-[13px] text-muted-foreground">
-					Could not save task.
-				</p>
-			)}
 
 			<div className={`${styles.taskList} min-h-0 flex-1`}>
 				{total === 0 ? (
