@@ -27,6 +27,8 @@ import type { NoteTemplate } from "../core/study-space/note-templates.ts";
 import { addDeadline, editDeadline, removeDeadline, toggleDeadline, type NewDeadline } from "../core/study/deadlines.ts";
 import { lookup, recordBatch, recordPages, type MaterialMemory } from "../core/study/material-memory.ts";
 import { isTextName, textOutline, textPages } from "../core/study/text-material.ts";
+import { bulkApplyTags, tagsOf, type MaterialTags } from "../core/study/material-role.ts";
+import { mergeBatchSuggestions } from "../core/study/batch.ts";
 import { acceptSuggestion, acceptAllSuggestions, addIdea, addSuggestion, assignMaterial, linkMaterial, dismissSuggestion, dismissAllSuggestions, editIdea, ideasOf, mergeIdeas, removeIdea, setIdeas, tidyLibrary, type IncomingIdea, type SuggestionEdit } from "../core/study/ideas.ts";
 import type { SuggestedTopic } from "../core/study/model.ts";
 import { promoteIdea } from "../core/study/promotion.ts";
@@ -314,7 +316,7 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 		}),
 
 		/** Add a PDF from its bytes to a scope. Idempotent per (file, scope); the stored copy is shared across scopes. */
-		async addMaterial(input: { bytes: Uint8Array; fileName: string; scope: StudyScope }): Promise<{ material: Material; created: boolean; alreadyStored: boolean }> {
+		async addMaterial(input: { bytes: Uint8Array; fileName: string; scope: StudyScope; tags?: Partial<MaterialTags> }): Promise<{ material: Material; created: boolean; alreadyStored: boolean }> {
 			const bytes = Buffer.from(input.bytes);
 			if (bytes.length > MAX_MATERIAL_BYTES) throw new StudyInputError(`That file is larger than ${MAX_MATERIAL_BYTES / 1024 / 1024} MB.`);
 			if (!bytes.subarray(0, 1024).includes(PDF_MAGIC)) return addText(bytes, input);
@@ -330,7 +332,7 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 			}
 			try {
 				return guard(() => change((lib) => {
-					const r = addMaterial(lib, { sha256: hash, fileName: path.basename(input.fileName.replace(/\\/g, "/")), pageCount, bytes: bytes.length, scope: input.scope });
+					const r = addMaterial(lib, { sha256: hash, fileName: path.basename(input.fileName.replace(/\\/g, "/")), pageCount, bytes: bytes.length, scope: input.scope, ...(input.tags ? { tags: input.tags } : {}) });
 					return { library: r.library, result: { material: r.material, created: r.created, alreadyStored: wasStored || r.shared } };
 				}));
 			} catch (error) {
@@ -359,6 +361,16 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 		dismissAllSuggestions: (subjectId?: string) => guard(() => change((lib) => { const r = dismissAllSuggestions(lib, subjectId); return { library: r.library, result: r.count }; })),
 		removeMaterial: (id: string) => guard(() => change((lib) => withRemoval(removeMaterial(lib, id)))),
 		moveMaterial: (id: string, scope: StudyScope) => guard(() => change((lib) => ({ library: moveMaterial(lib, id, scope), result: undefined }))),
+		/** T185: set role/source/year/kind/note on one or many files (bulk edit); only those files change. */
+		setMaterialTags: (ids: readonly string[], patch: unknown) => guard(() => change((lib) => ({ library: bulkApplyTags(lib, ids, patch as Partial<MaterialTags>), result: undefined }))),
+		/** T185: merge the per-file topic proposals of one upload batch into a single deduplicated suggestion. */
+		suggestBatch: (batchId: string, proposals: ReadonlyArray<{ materialId: string; topics: readonly SuggestedTopic[] }>) => guard(() => change((lib) => {
+			const files = proposals.flatMap((p) => { const m = lib.materials.find((x) => x.id === p.materialId); return m ? [{ materialId: m.id, role: tagsOf(m).role, topics: p.topics }] : []; });
+			if (!files.length) return { library: lib, result: null };
+			const merged = mergeBatchSuggestions(files, batchId, lib.topics.filter((t) => t.subjectId === lib.materials.find((m) => m.id === files[0]!.materialId)!.scope.subjectId));
+			const r = addSuggestion(lib, merged.materialIds[0]!, merged.topics, undefined, undefined, { batchId, materialIds: merged.materialIds });
+			return { library: r.library, result: r.suggestion };
+		})),
 		/** Save a material's editable lecture details (validated in the pure core). */
 		setMaterialMeta: (id: string, meta: unknown) => guard(() => change((lib) => ({ library: setMaterialMeta(lib, id, readMaterialMeta(meta)), result: undefined }))),
 		/** T159: record a background topic digest's outcome; a missing file is a no-op. */

@@ -15,6 +15,7 @@
  * Each subject and topic carries a `context` document: a compact running summary kept by the context
  * keeper (see context.ts), injected into chats instead of raw material.
  */
+import { applyMaterialTags, type MaterialKind, type MaterialRole, type MaterialTags } from "./material-role.ts";
 import type { LinkTarget, StudyLink } from "./links.ts";
 import { uniqueMaterialsByHash } from "./reading-totals.ts";
 import { MAX_TOPIC_DEPTH, descendantTopicIds, topicDepth, type DeleteMode } from "./topic-tree.ts";
@@ -78,8 +79,10 @@ export interface SuggestedTopic {
 	ideas: Array<{ name: string; summary: string; pages?: string }>;
 	/** "Same" concept elsewhere in the library, resolved against ANY subject. */
 	linkTo?: LinkTarget;
+	/** T185: only reference material proposed this topic (it is still created on accept, as reference-only). */
+	referenceOnly?: boolean;
 }
-export interface Suggestion { id: string; materialId: string; createdAt: string; topics: SuggestedTopic[] }
+export interface Suggestion { id: string; materialId: string; createdAt: string; topics: SuggestedTopic[]; /** T185: one merged suggestion for a whole upload batch. */ batchId?: string; materialIds?: string[] }
 
 /** T159: outcome of a file's background topic digest, so failures can be retried in the UI. */
 export interface MaterialDigest {
@@ -99,7 +102,13 @@ export interface Material {
 	scope: StudyScope;
 	addedAt: string;
 	/** "text" = a markdown/plain-text file split into virtual pages (no page images); absent = PDF. */
-	kind?: "text";
+	kind?: "text" | MaterialKind;
+	/** T185 tags; absent on older files, which read as core (see material-role.ts). */
+	role?: MaterialRole;
+	sourceLabel?: string;
+	year?: number;
+	batchId?: string;
+	note?: string;
 	/** Lecture metadata, guessed on upload and editable by the learner; absent on older files. */
 	meta?: { lecture?: number; date?: string /* YYYY-MM-DD */; kind?: "slides" | "handwritten" | "assignment" | "other"; title?: string; /** Set on notes handed over by the Planner or migrated from a rich notebook (read-only here). */ source?: "planner" | "notes"; /** Planner notes: was the task finished when the note was sent? */ finished?: boolean; /** Rich notebook this note was migrated from (source: "notes"). */ notebookId?: string };
 	/** The part of the file this scope uses (a file shared by two topics covers different pages in each). */
@@ -362,7 +371,7 @@ export function deleteTopic(lib: Library, id: string, mode: DeleteMode = "promot
 	return reclaim(lib, next);
 }
 
-export interface NewMaterial { sha256: string; fileName: string; pageCount: number; bytes: number; scope: StudyScope; kind?: "text" }
+export interface NewMaterial { sha256: string; fileName: string; pageCount: number; bytes: number; scope: StudyScope; kind?: "text"; tags?: Partial<MaterialTags> }
 
 /**
  * Attach a file to a scope. The same file (same hash) in the same scope is returned as is; in a different
@@ -383,7 +392,8 @@ export function addMaterial(lib: Library, input: NewMaterial, make?: () => Fresh
 	if (existing) return { library: lib, material: existing, created: false, shared: true };
 	const shared = lib.materials.some((m) => m.sha256 === input.sha256);
 	const f = fresh("mat", make);
-	const material: Material = { id: f.id, sha256: input.sha256, fileName, pageCount: input.pageCount, bytes: input.bytes, scope, addedAt: f.at, ...(input.kind ? { kind: input.kind } : {}) };
+	const base: Material = { id: f.id, sha256: input.sha256, fileName, pageCount: input.pageCount, bytes: input.bytes, scope, addedAt: f.at, ...(input.kind ? { kind: input.kind } : {}) };
+	const material = input.tags ? applyMaterialTags(base, input.tags) : base;
 	return { library: { ...lib, materials: [...lib.materials, material] }, material, created: true, shared };
 }
 

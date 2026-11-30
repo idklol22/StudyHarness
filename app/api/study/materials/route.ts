@@ -4,12 +4,13 @@
  * formats must be exported to PDF first. Returns {materials:[{material, created, alreadyStored}], errors:[...]}.
  */
 import { guessLectureMeta } from "@/src/core";
+import { readMaterialTags } from "@/src/core/study/material-role.ts";
 import { MAX_MATERIAL_BYTES, StudyInputError, digestMaterial, resolveEngine, study } from "@/src/server";
 import { FormBodyLimitError, readBoundedFormData } from "@/lib/bounded-form-data.ts";
 
 export const dynamic = "force-dynamic";
 
-const MAX_FILES = 12;
+const MAX_FILES = 40;
 
 export async function POST(request: Request) {
 	let form: FormData;
@@ -24,12 +25,20 @@ export async function POST(request: Request) {
 	const files = form.getAll("files").filter((v): v is File => typeof v === "object" && v !== null && "arrayBuffer" in v);
 	if (!files.length) return Response.json({ error: "No files were uploaded." }, { status: 400 });
 	if (files.length > MAX_FILES) return Response.json({ error: `Upload at most ${MAX_FILES} files at once.` }, { status: 400 });
+	// T185: one shared form for the whole batch (role, sourceLabel, year, kind, note); a multi-file pick gets a batchId.
+	const field = (k: string) => { const v = form.get(k); return typeof v === "string" ? v : undefined; };
+	let tags;
+	try {
+		const batchId = field("batchId") || (files.length > 1 ? `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}` : undefined);
+		const read = readMaterialTags({ role: field("role"), sourceLabel: field("sourceLabel"), year: field("year"), kind: field("kind"), note: field("note"), batchId });
+		tags = field("role") || field("sourceLabel") || field("year") || field("kind") || field("note") || batchId ? read : undefined;
+	} catch (error) { return Response.json({ error: error instanceof Error ? error.message : "Invalid upload details." }, { status: 400 }); }
 	const scope = { subjectId, ...(typeof topicId === "string" && topicId ? { topicId } : {}) };
 	const materials = [];
 	const errors: Array<{ fileName: string; error: string }> = [];
 	for (const file of files) {
 		try {
-			const added = await study.addMaterial({ bytes: new Uint8Array(await file.arrayBuffer()), fileName: file.name, scope });
+			const added = await study.addMaterial({ bytes: new Uint8Array(await file.arrayBuffer()), fileName: file.name, scope, ...(tags ? { tags } : {}) });
 			materials.push(added);
 			if (added.created) {
 				// Page 1 from memory when it is there, otherwise one cheap fetch; never fail an upload over metadata.
