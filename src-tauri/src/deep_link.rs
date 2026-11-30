@@ -40,7 +40,19 @@ fn handle_url(app: &AppHandle, url: &Url) {
         .unwrap_or_else(|| "general".to_string());
 
     commands::emit_open_settings(app, Some(section));
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.set_focus();
+    activate_main_window(app);
+}
+
+/// Mirror Electron's `focusOrReopenWindow()`: a minimized or hidden window
+/// must be made usable before focus, or the navigation lands on nothing the
+/// user can see. Errors are ignored — the window may close mid-activation.
+fn activate_main_window(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if window.is_minimized().unwrap_or(false) {
+        let _ = window.unminimize();
     }
+    let _ = window.show();
+    let _ = window.set_focus();
 }

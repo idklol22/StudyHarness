@@ -10,7 +10,7 @@ snake_case `lh_*` names below.
 | Command | JS args | Returns | Electron `window.lh` equivalent |
 | --- | --- | --- | --- |
 | `lh_platform` | – | `"win32" \| "darwin" \| "linux"` | `platform` |
-| `lh_expand_window` | – | `null` | `expandWindow()` (widens to 928 px) |
+| `lh_expand_window` | – | `null` | `expandWindow()` (widens to 928 CSS px; physical size is converted with the window scale factor) |
 | `lh_get_zoom` | – | `number` (0.75–2) | `getZoom()` |
 | `lh_set_zoom` | `{ factor: number }` | `number` (clamped) | native zoom ladder setter |
 | `lh_on_open_settings` | `{ section?: string }` | `null` | menu/deep-link navigation trigger |

@@ -45,6 +45,12 @@ Electron-side assertions always run; Tauri-side assertions are skipped only if
 source is absent, and the Rust assertions now enforce the registered commands
 and canonical `lh:*` emit names.
 
+A second follow-up fixed two activation defects: `lh_expand_window` now
+compares logical (CSS) pixels using the window scale factor before widening to
+928, and deep-link activation unminimizes/shows the main window before focusing
+it (Electron's `focusOrReopenWindow()` posture). The single-instance plugin
+itself is still a gap (§2).
+
 ## 1. The `window.lh` bridge contract (21 members)
 
 `electron/preload.cjs` is the renderer's only access to Electron
@@ -64,7 +70,7 @@ shape** for the existing renderer to work unchanged; browser mode must expose
 | `openSubscriptionBrowser(action)` | invoke `lh:subscriptions:web-browser` | `components/settings/subscription-client.ts:31,39` | **IMPL (T2)** same-origin action validation + shell plugin/`window.open`; **GAP** — no trusted-main-frame check in the webview path |
 | `chatgpt.status/login/cancel/select/disconnect/logout/consent/onChange` | invoke `lh:chatgpt:control` `{op,…}`; listen `lh:chatgpt:changed` | `components/sidebar.tsx:130`; `components/settings/chatgpt-connection.tsx:48`; ChatGPT connection UI | **IMPL (T2, shape)** web transports + native change event; **GAP (web-only)** — no main-process OAuth/credential store |
 | `subscriptions.status/login/cancel/respond/open/retry/disconnect/consent/onChange` | invoke `lh:subscriptions:control` `{op,…}`; listen `lh:subscriptions:changed` | `components/settings/subscription-client.ts:76`; `components/settings/subscription-connections.tsx:22` | **IMPL (T2, shape)** web transports + native change event; **GAP (web-only)** — no native provider SDK/store |
-| `expandWindow()` | send `lh:expand-window` (main clamps to 928px) | `components/sidebar.tsx:193` | **IMPL (T2)** → `lh_expand_window`; **GAP (T1)** native resize + 928 clamp |
+| `expandWindow()` | send `lh:expand-window` (main clamps to 928px) | `components/sidebar.tsx:193` | **IMPL (T1)** → `lh_expand_window` widens to 928 CSS px after converting the physical size with the window scale factor |
 | `setAppearance({mode,background})` | send `lh:appearance` → native theme + chrome repaint | `components/settings/appearance.tsx:232` | **IMPL (T2)** → `lh_set_appearance`; **GAP (T1)** native theme/chrome |
 | `onZoom(cb)` / `getZoom()` | `lh:zoom` push / `lh:zoom:get` snapshot | `components/sidebar.tsx:160,161`; `components/top-bar.tsx:74` | **IMPL (T2)** event + command mapping; **GAP (T1)** zoom ladder/native emission |
 | `onPowerState(cb)` / `getPowerState()` | `lh:power-state` push / `lh:power:get` snapshot | `components/power-mode.ts:23–35` | **IMPL (T2)** event + command mapping; **GAP (T1)** native monitor, throttling, `power-state.json` |

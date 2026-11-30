@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalSize, State, WebviewWindow};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use tauri_plugin_shell::ShellExt;
 
@@ -37,17 +37,39 @@ pub fn lh_platform() -> String {
     }
 }
 
+/// Pure geometry for `lh_expand_window`. `SIDEBAR_AUTOCLOSE` is a CSS-px
+/// value (the renderer compares it to `window.innerWidth`), so a physical
+/// size must be divided by the window's scale factor before comparing.
+/// Returns the logical size to apply, or `None` when already wide enough.
+fn expanded_logical_size(
+    physical: PhysicalSize<u32>,
+    scale_factor: f64,
+    min_width: f64,
+) -> Option<LogicalSize<f64>> {
+    // `PhysicalSize::to_logical` asserts a normal, positive factor — guard
+    // here so a bad value fails closed instead of panicking the command.
+    if !scale_factor.is_sign_positive() || !scale_factor.is_normal() {
+        return None;
+    }
+    let logical = physical.to_logical::<f64>(scale_factor);
+    (logical.width < min_width).then_some(LogicalSize {
+        width: min_width,
+        height: logical.height,
+    })
+}
+
 #[tauri::command]
 pub fn lh_expand_window(window: WebviewWindow) -> Result<(), String> {
-    let size = window
+    let physical = window
         .inner_size()
         .map_err(|e| format!("cannot read window size: {e}"))?;
-    if size.width < SIDEBAR_AUTOCLOSE {
+    let scale_factor = window
+        .scale_factor()
+        .map_err(|e| format!("cannot read window scale factor: {e}"))?;
+    let target = expanded_logical_size(physical, scale_factor, SIDEBAR_AUTOCLOSE as f64);
+    if let Some(logical) = target {
         window
-            .set_size(tauri::Size::Physical(tauri::PhysicalSize {
-                width: SIDEBAR_AUTOCLOSE,
-                height: size.height,
-            }))
+            .set_size(tauri::Size::Logical(logical))
             .map_err(|e| format!("cannot resize window: {e}"))?;
     }
     Ok(())
@@ -317,4 +339,41 @@ pub fn lh_get_open_at_login() -> bool {
 pub fn lh_set_open_at_login(enabled: bool) -> bool {
     let _ = enabled;
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn widen_hidpi_window_using_css_pixels() {
+        // 1600 physical px at 2x is only 800 CSS px — below 928, so it must
+        // widen even though the raw physical width already exceeds 928.
+        let target = expanded_logical_size(PhysicalSize::new(1600_u32, 1200_u32), 2.0, 928.0)
+            .expect("HiDPI window below the CSS breakpoint must resize");
+        assert_eq!(target.width, 928.0);
+        assert_eq!(target.height, 600.0);
+    }
+
+    #[test]
+    fn leave_wide_window_untouched() {
+        assert_eq!(
+            expanded_logical_size(PhysicalSize::new(2000_u32, 1200_u32), 2.0, 928.0),
+            None
+        );
+        assert_eq!(
+            expanded_logical_size(PhysicalSize::new(928_u32, 600_u32), 1.0, 928.0),
+            None
+        );
+    }
+
+    #[test]
+    fn ignore_invalid_scale_factor() {
+        for factor in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                expanded_logical_size(PhysicalSize::new(800_u32, 600_u32), factor, 928.0),
+                None
+            );
+        }
+    }
 }
