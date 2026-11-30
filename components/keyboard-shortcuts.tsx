@@ -41,6 +41,7 @@ import { pluginQuestionKeySuppressed, composingQuestionKey } from "./plugin-ques
 import { isDictationActive } from "@/components/dictation";
 import { dispatchFocusedPluginShortcut, hasLegacyInteractionForeground, isInteractionScopeEligible } from "@/components/plugin-input-focus";
 import { useSettingsDialog } from "@/components/settings/settings-dialog.tsx";
+import { dinoOwnsKeyEvent } from "@/components/today/widgets/key-ownership.ts";
 import { usePlugins } from "./plugins";
 import { dispatchPluginActionShortcut, pluginShortcutScopeLabel, usePluginShortcutRows } from "./plugin-shortcuts";
 
@@ -74,6 +75,9 @@ export function KeyboardShortcuts() {
 
 	useEffect(() => {
 		const onKeyDown = (e: KeyboardEvent) => {
+			// T181: plain game keys belong to the focused Dino tile; never let
+			// the registry scroll the page or navigate while it is playing.
+			if (dinoOwnsKeyEvent(e)) return;
 			if (pluginQuestionKeySuppressed(e) || composingQuestionKey(e)) return;
 			// Provider capture already suppressed native Tab without stopping
 			// target propagation. Keep the legacy unprovided fixture fallback.

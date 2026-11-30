@@ -9,7 +9,10 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import styles from "../widget-rail.module.css";
+import { dinoOwnsKeyEvent, setDinoKeyOwner } from "./key-ownership.ts";
 import { cssVar, isLowPower, parseCssColor, shouldAnimate, type Rgb } from "./shared";
+
+export { dinoGameKey } from "./key-ownership.ts";
 
 /** A row of '#' ink pixels; rows may be short and are padded to the sprite width. */
 type Bitmap = readonly string[];
@@ -141,6 +144,9 @@ const GRAVITY_HELD = 640;
 const GRAVITY_RELEASED = 1350;
 const RUN_SPEED = 130;
 const STEP = 12;
+/** Explicitly started games the motion policy refuses to animate (reduced
+ *  motion or low power) advance on this slow, discrete timer instead of rAF. */
+const TIMER_MS = 120;
 
 type Mode = "idle" | "running" | "over";
 type Cactus = { x: number; y: number; bitmap: Bitmap; width: number; height: number; passed: boolean };
@@ -160,8 +166,9 @@ type Game = {
 	frame: number;
 };
 
-/** One gate for both the rAF loop and input: never start a game that cannot
- *  move (low power, reduced motion, hidden tab or an offscreen tile). */
+/** The gate for the fast rAF loop: a low-power, reduced-motion, hidden or
+ *  offscreen tile never animates. An explicit start on a visible tile still
+ *  gets a slow timer path (see dinoTimerMode) instead of a frozen game. */
 export function dinoCanAnimate(state: Game): boolean {
 	const nav = typeof navigator === "undefined" ? null : navigator as Navigator & { deviceMemory?: number };
 	return shouldAnimate({
@@ -172,10 +179,12 @@ export function dinoCanAnimate(state: Game): boolean {
 	});
 }
 
-/** T181 — the one set of keys the game claims. Modified chords still belong
- *  to the global shortcut registry, even while the tile has focus. */
-export function dinoGameKey(key: string): boolean {
-	return key === " " || key === "Spacebar" || key === "ArrowUp" || key === "ArrowDown" || key === "Enter";
+/** A game the motion policy refuses to animate can still be played, but only
+ *  after an explicit start and on a slow discrete timer — never rAF. Hidden or
+ *  offscreen tiles get neither loop: there is no point stepping a game nobody
+ *  can see. */
+export function dinoTimerMode(state: Game): boolean {
+	return state.mode === "running" && !state.paused && state.visible && !state.tabHidden && !dinoCanAnimate(state);
 }
 
 function readBest(): number {
@@ -244,10 +253,13 @@ export function DinoWidget() {
 		frame: 0,
 	});
 	const syncRef = useRef<() => void>(() => {});
+	const timer = useRef<ReturnType<typeof setInterval> | null>(null);
+	const timerTick = useRef<() => void>(() => {});
 	// Focus and hover are tracked with refs so the native capture listener and
 	// the React handlers read the same, always-current ownership state.
 	const focused = useRef(false);
 	const hovered = useRef(false);
+	const ownerSet = useRef(false);
 	const [mode, setMode] = useState<Mode>("idle");
 	const [score, setScore] = useState(0);
 	const [best, setBest] = useState(0);
@@ -341,25 +353,41 @@ export function DinoWidget() {
 		if (!g.current) g.current = buffer.getContext("2d");
 	}, []);
 
-	/** Every state change funnels through here: at most one loop, one still frame. */
+	const stopTimer = useCallback((): void => {
+		if (timer.current !== null) {
+			clearInterval(timer.current);
+			timer.current = null;
+		}
+	}, []);
+
+	/** Every state change funnels through here: at most one loop, one still frame.
+	 *  rAF for a fully animated tile, a slow timer for an explicitly started
+	 *  low-power/reduced-motion game, no loop at all otherwise. */
 	const sync = useCallback((): void => {
 		const state = game.current;
 		const alive = state.mode === "running" && !state.paused;
 		const animate = alive && dinoCanAnimate(state);
 		if (animate) {
+			stopTimer();
 			if (!raf.current) {
 				last.current = 0;
 				raf.current = requestAnimationFrame(loopRef.current);
 			}
+		} else if (alive && dinoTimerMode(state)) {
+			if (raf.current) cancelAnimationFrame(raf.current);
+			raf.current = 0;
+			if (timer.current === null) timer.current = setInterval(() => timerTick.current(), TIMER_MS);
+			paint();
 		} else {
+			stopTimer();
 			if (raf.current) cancelAnimationFrame(raf.current);
 			raf.current = 0;
 			paint();
 		}
-	}, [paint]);
+	}, [paint, stopTimer]);
 
-	/** One physics frame, shared by the rAF loop and by reduced-motion key
-	 *  stepping. No animation gate here: the loop owns that decision. */
+	/** One physics frame, shared by the rAF loop and the slow-timer path. No
+	 *  animation gate here: sync() owns which loop, if any, drives it. */
 	const advance = useCallback((dt: number): void => {
 		const state = game.current;
 		if (state.mode !== "running" || state.paused) return;
@@ -427,6 +455,14 @@ export function DinoWidget() {
 		paint();
 	}, [paint]);
 
+	// One physics frame per slow-timer tick; the ref keeps the callback current
+	// without re-subscribing the interval while the game is running. advance()
+	// does not re-arm a loop, so stop the timer here when the game ends.
+	timerTick.current = (): void => {
+		advance(TIMER_MS / 1000);
+		if (game.current.mode !== "running") sync();
+	};
+
 	const loopRef = useRef<(now: number) => void>(() => {});
 	loopRef.current = (now: number): void => {
 		raf.current = 0;
@@ -438,13 +474,6 @@ export function DinoWidget() {
 		advance(dt);
 		if (state.mode === "running") raf.current = requestAnimationFrame(loopRef.current);
 	};
-
-	/** Reduced motion (and any other gated tile) has no rAF loop, but an
-	 *  explicitly started game must still respond: each key advances one frame. */
-	const manualStep = useCallback((): void => {
-		const state = game.current;
-		if (state.mode === "running" && !dinoCanAnimate(state)) advance(1 / 30);
-	}, [advance]);
 
 	const jump = useCallback((): void => {
 		const state = game.current;
@@ -473,8 +502,7 @@ export function DinoWidget() {
 			setJumped(true);
 		}
 		sync();
-		manualStep();
-	}, [manualStep, sync]);
+	}, [sync]);
 
 	const duck = useCallback((): void => {
 		const state = game.current;
@@ -483,8 +511,7 @@ export function DinoWidget() {
 		state.held = false;
 		setDucking(true);
 		paint();
-		manualStep();
-	}, [manualStep, paint]);
+	}, [paint]);
 
 	const unduck = useCallback((): void => {
 		const state = game.current;
@@ -517,26 +544,33 @@ export function DinoWidget() {
 			sync();
 		};
 		const onVisibility = (): void => { state.tabHidden = document.hidden; sync(); };
+		// The shared flag is the only way an earlier window capture listener
+		// (StudySpace, shortcut registry, plugin dispatchers) can learn that
+		// the game owns plain arrows while it is focused or hovered.
+		const syncOwner = (): void => {
+			const owned = focused.current || hovered.current;
+			setDinoKeyOwner(owned);
+			ownerSet.current = owned;
+		};
 		// A game only pauses when nothing owns it. Moving focus away while the
 		// pointer is still over the tile (or vice versa) must not freeze it.
 		const refreshPause = (): void => {
 			state.paused = !(focused.current || hovered.current);
+			syncOwner();
 			sync();
 		};
 		const onFocus = (): void => { focused.current = true; refreshPause(); };
 		const onBlur = (): void => { focused.current = false; state.held = false; refreshPause(); };
 		const onEnter = (): void => { hovered.current = true; refreshPause(); };
 		const onLeave = (): void => { hovered.current = false; state.held = false; refreshPause(); };
-		// Capture phase runs ahead of the global shortcut listeners (cheat sheet,
-		// search palette, workspace, Electron bridges). Claim the keys there by
-		// marking the native event consumed; the React handler below still gets
-		// the event and performs the actual jump/duck.
+		// Capture phase marks the native event consumed before the page scrolls.
+		// Whether the key reaches the game at all is decided by the ownership
+		// signal the global handlers read (a window listener registered later
+		// cannot beat an earlier capture listener on its own).
 		const onCapture = (event: Event): void => {
 			const keyEvent = event as KeyboardEvent;
-			if (!dinoGameKey(keyEvent.key)) return;
-			if (keyEvent.ctrlKey || keyEvent.metaKey || keyEvent.altKey || keyEvent.shiftKey) return;
+			if (!dinoOwnsKeyEvent(keyEvent)) return;
 			if (keyEvent.target !== element) return;
-			if (!(focused.current || hovered.current)) return;
 			keyEvent.preventDefault();
 		};
 		state.reduced = !!media?.matches;
@@ -567,6 +601,10 @@ export function DinoWidget() {
 		return () => {
 			if (raf.current) cancelAnimationFrame(raf.current);
 			raf.current = 0;
+			stopTimer();
+			if (ownerSet.current) setDinoKeyOwner(false);
+			focused.current = false;
+			hovered.current = false;
 			ro?.disconnect();
 			io?.disconnect();
 			mo?.disconnect();
@@ -579,7 +617,7 @@ export function DinoWidget() {
 			element.removeEventListener("pointerleave", onLeave);
 			syncRef.current = () => {};
 		};
-	}, [colors, paint, resize, sync]);
+	}, [colors, paint, resize, stopTimer, sync]);
 
 	const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
 		if (event.key !== " " && event.key !== "Spacebar" && event.key !== "ArrowUp" && event.key !== "ArrowDown" && event.key !== "Enter") return;
@@ -616,6 +654,8 @@ export function DinoWidget() {
 		// it focuses the game so Space/ArrowUp work immediately afterwards.
 		try { host.current?.focus({ preventScroll: true }); } catch { /* older webviews */ }
 		focused.current = true;
+		setDinoKeyOwner(true);
+		ownerSet.current = true;
 		game.current.held = true;
 		game.current.paused = false;
 		jump();
@@ -640,7 +680,7 @@ export function DinoWidget() {
 			onKeyUp={onKeyUp}
 			onPointerDown={onPointerDown}
 			onPointerUp={onPointerUp}
-			className="absolute inset-0 min-w-0 min-h-0 cursor-pointer overflow-hidden focus:ring-2 focus:ring-ring focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+			className="absolute inset-0 min-w-0 min-h-0 cursor-pointer overflow-hidden rounded-[inherit] focus:ring-2 focus:ring-inset focus:ring-ring focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
 		>
 			<canvas ref={canvas} aria-hidden="true" className={`${styles.dinoCanvas ?? ""} absolute inset-0 block size-full`} />
 			<div className="pointer-events-none absolute right-2 top-2 flex flex-col items-end gap-0.5 text-right">

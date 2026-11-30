@@ -33,14 +33,24 @@ type Harness = {
 	paint: () => Array<[number, number]>;
 	key: (type: string, value: string, extra?: KeyboardEventInit) => KeyboardEvent;
 	tick: (now: number) => Promise<void>;
+	tickTimer: () => Promise<void>;
 	press: (value: string) => Promise<KeyboardEvent>;
 	rafScheduled: () => number;
+	timerTicks: () => number;
 	focus: () => Promise<void>;
+	blur: () => Promise<void>;
 	hover: () => Promise<void>;
+	leave: () => Promise<void>;
 	cleanup: () => Promise<void>;
 };
 
-async function mount(reduced = false): Promise<Harness> {
+type MountOptions = {
+	lowPower?: boolean;
+	/** Register global listeners before React mounts the widget. */
+	beforeRender?: (win: Window & typeof globalThis, doc: Document) => void;
+};
+
+async function mount(reduced = false, options: MountOptions = {}): Promise<Harness> {
 	const dom = parseHTML("<!doctype html><html><head></head><body><div id='root'></div></body></html>");
 	const win = dom.window as unknown as Window & typeof globalThis;
 	if (typeof (win as { KeyboardEvent?: unknown }).KeyboardEvent !== "function") {
@@ -64,7 +74,9 @@ async function mount(reduced = false): Promise<Harness> {
 	Object.defineProperty(win, "matchMedia", { configurable: true, value: () => media });
 
 	const frames = new Map<number, FrameRequestCallback>();
+	const timers = new Map<number, () => void>();
 	let rafId = 0;
+	let timerId = 0;
 	let scheduled = 0;
 	const rects: Array<[number, number]> = [];
 	const globals: Record<string, unknown> = {
@@ -72,7 +84,7 @@ async function mount(reduced = false): Promise<Harness> {
 		HTMLElement: win.HTMLElement, HTMLCanvasElement: win.HTMLCanvasElement,
 		Element: win.Element, Node: win.Node, Event: win.Event,
 		KeyboardEvent: win.KeyboardEvent, CustomEvent: win.CustomEvent,
-		navigator: { userAgent: "fixture", hardwareConcurrency: 8 },
+		navigator: { userAgent: "fixture", hardwareConcurrency: options.lowPower ? 1 : 8 },
 		requestAnimationFrame: (callback: FrameRequestCallback) => {
 			const id = ++rafId;
 			frames.set(id, callback);
@@ -80,6 +92,12 @@ async function mount(reduced = false): Promise<Harness> {
 			return id;
 		},
 		cancelAnimationFrame: (id: number) => { frames.delete(id); },
+		setInterval: (callback: () => void) => {
+			const id = ++timerId;
+			timers.set(id, callback);
+			return id;
+		},
+		clearInterval: (id: number) => { timers.delete(id); },
 		MutationObserver: undefined, IntersectionObserver: undefined, ResizeObserver: undefined,
 		IS_REACT_ACT_ENVIRONMENT: true,
 	};
@@ -95,6 +113,7 @@ async function mount(reduced = false): Promise<Harness> {
 		set fillStyle(_value: string) {},
 	}) });
 
+	options.beforeRender?.(win, dom.document);
 	const { createRoot } = await import("react-dom/client");
 	const root = createRoot(dom.document.querySelector("#root")!);
 	await act(async () => { root.render(<DinoWidget />); });
@@ -113,9 +132,14 @@ async function mount(reduced = false): Promise<Harness> {
 		key: (type: string, value: string, extra: KeyboardEventInit = {}) =>
 			new win.KeyboardEvent(type, { bubbles: true, cancelable: true, key: value, ...extra }),
 		rafScheduled: () => scheduled,
+		timerTicks: () => timers.size,
 		async focus() { await act(async () => { host.focus(); }); },
+		async blur() { await act(async () => { host.dispatchEvent(new win.Event("blur")); }); },
 		async hover() {
 			await act(async () => { host.dispatchEvent(new win.Event("pointerenter", { bubbles: true })); });
+		},
+		async leave() {
+			await act(async () => { host.dispatchEvent(new win.Event("pointerleave", { bubbles: true })); });
 		},
 		async press(value: string) {
 			const event = new win.KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: value });
@@ -126,6 +150,10 @@ async function mount(reduced = false): Promise<Harness> {
 			const pending = [...frames.values()];
 			frames.clear();
 			await act(async () => { for (const callback of pending) callback(now); });
+		},
+		async tickTimer() {
+			const pending = [...timers.values()];
+			await act(async () => { for (const callback of pending) callback(); });
 		},
 		async cleanup() {
 			await act(async () => { root.unmount(); });
@@ -191,48 +219,109 @@ describe("T181 dino keyboard input", () => {
 
 			// Hover is enough to claim the keys (without stealing focus).
 			await h.hover();
+			assert.equal(h.dom.document.body.getAttribute("data-lh-key-owner"), "dino");
 			assert.equal((await h.press(" ")).defaultPrevented, true);
 			assert.equal(h.host.getAttribute("data-dino-mode"), "running");
+			await h.leave();
+			assert.equal(h.dom.document.body.getAttribute("data-lh-key-owner"), null);
 		} finally { await h.cleanup(); }
 	});
 
-	it("does not let a global shortcut handler consume the keys while focused", async () => {
-		const h = await mount();
+	it("keeps the keys from an earlier window capture guard once focused", async () => {
+		// This mirrors handleStudySpaceKeyDown: it registers on window BEFORE
+		// the widget mounts and stops plain arrows on targets outside a tile.
+		// A window listener added after mount could only prove the Dino's own
+		// stopPropagation, never that the earlier guard lets the key through.
 		let seen = 0;
 		let consumed = 0;
-		const onGlobal = (event: KeyboardEvent): void => {
-			seen += 1;
-			if (!event.defaultPrevented) { consumed += 1; event.preventDefault(); }
-		};
-		h.dom.window.addEventListener("keydown", onGlobal);
+		const h = await mount(false, {
+			beforeRender: (win) => {
+				win.addEventListener("keydown", (event: Event) => {
+					const key = event as KeyboardEvent;
+					// The fixed guard bails out for game keys while the shared
+					// ownership signal is set (modified chords stay global).
+					const owned = typeof document !== "undefined"
+						&& document.body?.getAttribute("data-lh-key-owner") === "dino"
+						&& [" ", "Spacebar", "ArrowUp", "ArrowDown", "Enter"].includes(key.key)
+						&& !key.ctrlKey && !key.metaKey && !key.altKey && !key.shiftKey;
+					if (owned) return;
+					seen += 1;
+					if (key.key !== "ArrowUp" && key.key !== "ArrowDown") return;
+					if ((event.target as Element | null)?.closest("[data-tile-id], [data-tile-scroll]")) return;
+					consumed += 1;
+					key.preventDefault();
+					key.stopPropagation();
+				}, true);
+			},
+		});
 		try {
+			// Without the signal the earlier capture listener really does eat
+			// the arrow and the game never sees it.
+			const blocked = await h.press("ArrowUp");
+			assert.equal(blocked.defaultPrevented, true);
+			assert.equal(seen, 1);
+			assert.equal(consumed, 1);
+			assert.equal(h.host.getAttribute("data-dino-mode"), "idle");
+
 			await h.focus();
+			assert.equal(h.dom.document.body.getAttribute("data-lh-key-owner"), "dino");
 			for (const key of [" ", "ArrowUp", "ArrowDown"]) {
 				const event = await h.press(key);
 				assert.equal(event.defaultPrevented, true, `${key} is claimed by the game`);
 			}
-			assert.equal(seen, 0, "the event never reaches the global shortcut listener");
-			assert.equal(consumed, 0);
+			assert.equal(seen, 1, "the earlier guard bails out while the game owns keys");
+			assert.equal(consumed, 1);
 			assert.equal(h.host.getAttribute("data-dino-mode"), "running");
 			assert.equal(h.host.getAttribute("data-dino-duck"), "true");
-		} finally {
-			h.dom.window.removeEventListener("keydown", onGlobal);
-			await h.cleanup();
-		}
+
+			await h.blur();
+			assert.equal(h.dom.document.body.getAttribute("data-lh-key-owner"), null);
+		} finally { await h.cleanup(); }
 	});
 
-	it("still starts and plays under reduced motion, without an rAF loop", async () => {
+	it("reaches game over under reduced motion on the slow timer, not one frame per key", async () => {
 		const h = await mount(true);
 		try {
 			await h.focus();
 			const start = await h.press(" ");
 			assert.equal(start.defaultPrevented, true);
 			assert.equal(h.host.getAttribute("data-dino-mode"), "running");
-			assert.equal(h.rafScheduled(), 0, "reduced motion never schedules a loop");
-			// Each key advances one discrete frame, so the game is playable.
+			assert.equal(h.rafScheduled(), 0, "reduced motion never schedules an rAF loop");
+			assert.ok(h.timerTicks() > 0, "an explicit start runs on a low-frequency timer");
 			await h.press("ArrowDown");
 			assert.equal(h.host.getAttribute("data-dino-duck"), "true");
-			assert.ok(h.paint().length > 0, "the game still paints a frame");
+			await act(async () => { h.host.dispatchEvent(h.key("keyup", "ArrowDown")); });
+
+			// No further keypresses: the timer alone must carry the game to a
+			// collision, so reduced motion is genuinely playable.
+			let ticks = 0;
+			while (h.host.getAttribute("data-dino-mode") !== "over" && ticks < 120) {
+				await h.tickTimer();
+				ticks += 1;
+			}
+			assert.equal(h.host.getAttribute("data-dino-mode"), "over");
+			assert.ok(ticks > 0 && ticks < 40, `game over after ${ticks} timer ticks, without key stepping`);
+			assert.equal(h.timerTicks(), 0, "the timer stops when the game ends");
+			assert.equal((await h.press(" ")).defaultPrevented, true);
+			assert.equal(h.host.getAttribute("data-dino-mode"), "running");
+		} finally { await h.cleanup(); }
+	});
+
+	it("does not freeze in a running game on a low-power device", async () => {
+		const h = await mount(false, { lowPower: true });
+		try {
+			await h.focus();
+			await h.press(" ");
+			assert.equal(h.host.getAttribute("data-dino-mode"), "running");
+			assert.equal(h.rafScheduled(), 0, "low power never schedules an rAF loop");
+			assert.ok(h.timerTicks() > 0, "the explicit start advances on the slow timer");
+			let ticks = 0;
+			while (h.host.getAttribute("data-dino-mode") !== "over" && ticks < 120) {
+				await h.tickTimer();
+				ticks += 1;
+			}
+			assert.equal(h.host.getAttribute("data-dino-mode"), "over");
+			assert.ok(ticks < 40, `the low-power game reached game over in ${ticks} ticks`);
 		} finally { await h.cleanup(); }
 	});
 });
