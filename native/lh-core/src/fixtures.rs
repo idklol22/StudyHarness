@@ -181,3 +181,92 @@ pub const MODELS: &str = r##"{
     {"id": "openrouter", "label": "OpenRouter", "keyPresent": true, "connected": true, "models": 2}
   ]
 }"##;
+
+/// `GET /api/chats` — the session picker's list (T179). Summaries carry the
+/// same fields as the web's `ChatListItem`; liveness is added by the client.
+pub const CHATS: &str = r##"{
+  "status": "2 sessions",
+  "chats": [
+    {
+      "id": "chat_biology", "title": "Cell structure", "createdAt": "2026-11-28T09:00:00Z",
+      "updatedAt": "2026-11-30T08:12:00Z", "kind": "teach",
+      "placement": {"subjectId": "subj_biology", "topicIds": [], "startMode": "scratch"},
+      "messageCount": 4, "phase": "teach", "pendingQuestion": false, "pendingProblem": false,
+      "busy": false, "compacting": false,
+      "messages": [
+        {"id": "chat_biology-user", "role": "user", "content": [{"type": "text", "text": "What should I revise today?"}]},
+        {"id": "chat_biology-assistant", "role": "assistant", "content": [{"type": "text", "text": "Let's start with the topics you covered in your last session."}]}
+      ]
+    },
+    {
+      "id": "chat_history", "title": "Ancient Rome", "createdAt": "2026-11-26T17:40:00Z",
+      "updatedAt": "2026-11-29T19:03:00Z", "kind": "teach",
+      "messageCount": 2, "phase": "teach", "pendingQuestion": false, "pendingProblem": false,
+      "busy": false, "compacting": false,
+      "messages": [
+        {"id": "chat_history-user", "role": "user", "content": [{"type": "text", "text": "Tell me about Rome."}]}
+      ]
+    }
+  ]
+}"##;
+
+/// `GET /api/workspace` — the open, non-chat tiles that supply the web chat's
+/// `viewSubjects` evidence and `buildContextHeader` context.
+pub const WORKSPACE: &str = r##"{
+  "status": "3 columns ready",
+  "version": 1,
+  "columns": [],
+  "tiles": [
+    {"kind": "file", "title": "Chapter 13 — Integrals", "fileId": "file_math_13", "subjectId": "subj_math", "page": 8},
+    {"kind": "slides", "title": "Cell structure", "fileId": "file_bio_01", "subjectId": "subj_biology", "page": 3},
+    {"kind": "chat", "title": "Ancient Rome", "fileId": "chat_history", "subjectId": "subj_history"}
+  ]
+}"##;
+
+/// `GET /api/study/map` — subjects with their topics/ideas and the links that
+/// pull subject clusters together. The native graph derives the same tree the
+/// web's `knowledgeGraph(map, links)` builds from this payload (T179).
+pub const STUDY_MAP: &str = r##"{
+  "status": "3 subjects in the knowledge map",
+  "map": {
+    "subjects": [
+      {
+        "id": "subj_biology", "name": "Biology", "href": "/subjects/subj_biology",
+        "color": 150, "field": "Life sciences",
+        "topics": [
+          {"id": "topic_cells", "name": "Cells", "href": "/topics/topic_cells",
+           "ideas": [
+             {"id": "idea_membrane", "name": "Membrane", "summary": "Selective barrier", "files": [], "chats": []},
+             {"id": "idea_mitochondrion", "name": "Mitochondrion", "summary": "Energy", "files": [], "chats": []}
+           ], "chats": []}
+        ],
+        "ideas": []
+      },
+      {
+        "id": "subj_history", "name": "History", "href": "/subjects/subj_history",
+        "color": 35, "field": "Humanities",
+        "topics": [
+          {"id": "topic_rome", "name": "Rome", "href": "/topics/topic_rome",
+           "ideas": [
+             {"id": "idea_republic", "name": "Republic", "summary": "Senate and consuls", "files": [], "chats": []}
+           ], "chats": []}
+        ],
+        "ideas": []
+      },
+      {
+        "id": "subj_math", "name": "Mathematics", "href": "/subjects/subj_math",
+        "color": 250, "field": "Formal sciences",
+        "topics": [
+          {"id": "topic_integrals", "name": "Integrals", "href": "/topics/topic_integrals",
+           "ideas": [
+             {"id": "idea_area", "name": "Area under a curve", "summary": "Riemann sums", "files": [], "chats": []}
+           ], "chats": []}
+        ],
+        "ideas": []
+      }
+    ],
+    "links": [
+      {"a": "subj_biology", "b": "subj_math", "weight": 1, "ideas": []}
+    ]
+  }
+}"##;

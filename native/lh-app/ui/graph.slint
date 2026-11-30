@@ -1,0 +1,177 @@
+// T179 — the 3D subjects graph. The GL underlay is drawn by lh-graph on the
+// femtovg context; this file owns only Slint-side input, labels and the
+// 3D ↔ 2D toggle. No loading state is ever constructed.
+
+import { ThemeTokens } from "theme.slint";
+import { FocusButton } from "controls.slint";
+
+export struct HubLabelUi {
+    id: string,
+    name: string,
+    x: float,
+    y: float,
+}
+
+export global GraphState {
+    in-out property <[HubLabelUi]> hub-labels;
+    in-out property <bool> graph-view: true;
+    // True while the GL pass owns the Subjects content area's base colour.
+    in-out property <bool> underlay-active: false;
+}
+
+export global GraphActions {
+    // The graph's window-space origin and size, reported on init and resize
+    // so gl.viewport can place the underlay. Pointer hits and labels are local.
+    callback viewport(float, float, float, float);
+    callback pointer-down(float, float);
+    callback pointer-move(float, float);
+    callback pointer-up();
+    callback wheel(float);
+    callback orbit(float, float);
+    callback zoom-key(bool);
+    callback clear-focus();
+    callback click(float, float);
+    callback double-click(float, float);
+    callback fit();
+}
+
+// A persistent toggle: the 3D page can be restored from the 2D list without
+// restarting, and both buttons remain mouse- and keyboard-reachable.
+export component GraphToggle inherits Rectangle {
+    in property <bool> page-active: true;
+    width: 96px;
+    height: 30px;
+    visible: root.page-active;
+    HorizontalLayout {
+        spacing: 4px;
+        FocusButton {
+            text: "3D";
+            width: 42px; height: 26px;
+            fill: GraphState.graph-view ? ThemeTokens.accent : transparent;
+            clicked => { GraphState.graph-view = true; }
+        }
+        FocusButton {
+            text: "List";
+            width: 42px; height: 26px;
+            fill: !GraphState.graph-view ? ThemeTokens.accent : transparent;
+            clicked => { GraphState.graph-view = false; }
+        }
+    }
+}
+
+export component GraphPage inherits Rectangle {
+    in property <bool> active;
+    visible: root.active;
+    // The base colour is painted by the GL pass while the underlay owns this
+    // area; an opaque fill here would cover nodes and edges completely.
+    background: GraphState.underlay-active ? transparent : ThemeTokens.background;
+
+    area := Rectangle {
+        x: 0px; y: 0px;
+        width: 100%;
+        height: 100%;
+        init => { GraphActions.viewport(area.absolute-position.x / 1px, area.absolute-position.y / 1px, area.width / 1px, area.height / 1px); }
+        changed width => { GraphActions.viewport(area.absolute-position.x / 1px, area.absolute-position.y / 1px, area.width / 1px, area.height / 1px); }
+        changed height => { GraphActions.viewport(area.absolute-position.x / 1px, area.absolute-position.y / 1px, area.width / 1px, area.height / 1px); }
+
+        // Slint dispatches pointer events front-to-back: declare the full-size
+        // input surfaces FIRST so labels and buttons above them receive clicks.
+        ta := TouchArea {
+            width: 100%; height: 100%;
+            enabled: root.active;
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down) { GraphActions.pointer-down(ta.mouse-x / 1px, ta.mouse-y / 1px); }
+                if (event.kind == PointerEventKind.up) { GraphActions.pointer-up(); }
+            }
+            moved => { GraphActions.pointer-move(ta.mouse-x / 1px, ta.mouse-y / 1px); }
+            clicked => { GraphActions.click(ta.mouse-x / 1px, ta.mouse-y / 1px); }
+            double-clicked => { GraphActions.double-click(ta.mouse-x / 1px, ta.mouse-y / 1px); }
+            scroll-event(event) => {
+                GraphActions.wheel(event.delta-y / 1px);
+                return accept;
+            }
+        }
+
+        fs := FocusScope {
+            width: 100%; height: 100%;
+            enabled: root.active;
+            key-pressed(event) => {
+                if (event.text == Key.LeftArrow) { GraphActions.orbit(-24, 0); return accept; }
+                if (event.text == Key.RightArrow) { GraphActions.orbit(24, 0); return accept; }
+                if (event.text == Key.UpArrow) { GraphActions.orbit(0, -24); return accept; }
+                if (event.text == Key.DownArrow) { GraphActions.orbit(0, 24); return accept; }
+                if (event.text == "+" || event.text == "=") { GraphActions.zoom-key(true); return accept; }
+                if (event.text == "-" || event.text == "_") { GraphActions.zoom-key(false); return accept; }
+                if (event.text == "f" || event.text == "F" || event.text == Key.Home) { GraphActions.fit(); return accept; }
+                if (event.text == Key.Escape) { GraphActions.clear-focus(); return accept; }
+                reject
+            }
+        }
+
+        // Subject names are crisp Slint text over the GL underlay. Hub label
+        // positions are graph-local pixels, matching the TouchArea's space.
+        for label in GraphState.hub-labels : Rectangle {
+            x: label.x * 1px - 48px;
+            y: label.y * 1px + 12px;
+            width: 96px;
+            height: 20px;
+            Text {
+                text: label.name;
+                font-family: ThemeTokens.font-family;
+                font-size: 11px;
+                font-weight: 600;
+                color: ThemeTokens.foreground;
+                horizontal-alignment: center;
+                overflow: elide;
+            }
+            label-ta := TouchArea {
+                width: 100%; height: 100%;
+                enabled: root.active;
+                // The same activateNode path as a canvas pick (focus → open).
+                clicked => { GraphActions.click(label.x, label.y); }
+            }
+        }
+
+        HorizontalLayout {
+            alignment: start;
+            VerticalLayout {
+                padding: 16px;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: "Knowledge graph";
+                        font-family: ThemeTokens.font-family;
+                        font-size: 20px;
+                        font-weight: 600;
+                        color: ThemeTokens.foreground;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { width: 12px; }
+                    FocusButton {
+                        text: "3D";
+                        width: 42px; height: 26px;
+                        fill: ThemeTokens.accent;
+                        clicked => { GraphState.graph-view = true; }
+                    }
+                    FocusButton {
+                        text: "List";
+                        width: 42px; height: 26px;
+                        clicked => { GraphState.graph-view = false; }
+                    }
+                    FocusButton {
+                        text: "Fit";
+                        width: 42px; height: 26px;
+                        clicked => { GraphActions.fit(); }
+                    }
+                }
+                Text {
+                    text: "Drag to orbit · scroll to zoom · click a subject to focus · click again to open";
+                    font-family: ThemeTokens.font-family;
+                    font-size: 11px;
+                    color: ThemeTokens.muted-foreground;
+                }
+            }
+        }
+    }
+}

@@ -6,7 +6,9 @@ build = "build.rs"
 
 [dependencies]
 futures = "=0.3.34"
+lh-chat = { path = "../lh-chat" }
 lh-client = { path = "../lh-client" }
+lh-graph = { path = "../lh-graph" }
 lh-core = { path = "../lh-core" }
 lh-md = { path = "../lh-md" }
 lh-pdf = { path = "../lh-pdf" }

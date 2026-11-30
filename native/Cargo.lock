@@ -2232,8 +2232,10 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "futures",
+ "lh-chat",
  "lh-client",
  "lh-core",
+ "lh-graph",
  "lh-md",
  "lh-pdf",
  "lh-study",
@@ -2243,6 +2245,13 @@ dependencies = [
  "slint",
  "slint-build",
  "tokio",
+]
+
+[[package]]
+name = "lh-chat"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
@@ -2265,6 +2274,14 @@ name = "lh-core"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "lh-graph"
+version = "0.1.0"
+dependencies = [
+ "glow",
  "serde_json",
 ]
 

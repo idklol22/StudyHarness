@@ -13,6 +13,9 @@ export global ThemeTokens {
     // Type: Inter with a system-font fallback in Slint's font engine.
     in-out property <string> font-family: "Inter";
 
+    // The web's graph tuning saturation (src/core/graph-3d-layout.ts DEFAULT_TUNING).
+    in-out property <float> graph-saturation: 0.26;
+
     // Light/dark semantic colours (--card gets alpha in Glass, opaque in Minimal).
     property <color> dark-card: glass ? #0d0d0db8 : #0d0d0d;
     property <color> light-card: glass ? #f0f0f0b8 : #f0f0f0;
