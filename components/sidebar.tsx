@@ -32,6 +32,7 @@ import { PluginSidebarActions } from "@/components/plugin-chrome";
 import { HostContentRootContext, HostRouteLifetimeProvider } from "@/components/host-content-root";
 import { isInteractionScopeEligible } from "@/components/plugin-input-focus";
 import { InteractionLayersProvider, useInteractionLayers, useOptionalInteractionLayers } from "@/components/interaction-layers";
+import { VirtualList } from "@/components/virtual-list";
 
 /**
  * Toggleable sidebar — NOT a modal drawer: no backdrop, no focus theft. It
@@ -901,47 +902,58 @@ function SessionsSidebar() {
 					<TagFilterBar chats={chats} filter={tagFilter} onToggle={toggleTag} onClear={clearTags} />
 				)}
 
-				<div ref={listRef} className="min-h-0 flex-1 overflow-y-auto p-2">
-					{shown === null ? (
-						<div className="px-2 py-4 text-xs text-muted-foreground">Loading…</div>
-					) : shown.length === 0 ? (
-						<div className="px-2 py-4 text-xs text-muted-foreground">
-							{query.trim()
-								? "No sessions match."
-								: tagFilterActive
-									? "No sessions match these tags."
-									: "No sessions yet."}
-						</div>
-					) : (
-						(() => {
-							const row = (c: (typeof shown)[number], i: number) =>
-								renamingId === c.id ? (
-									<RenameRow
-										key={c.id}
-										chat={c}
-										onCommit={(next) => void commitRename(c.id, next)}
-										onCancel={() => setRenamingId(null)}
-									/>
-								) : (
-									<SessionRow
-										key={c.id}
-										chat={c}
-										active={pathname === `/chat/${c.id}`}
-										kbdSelected={i === kbdIndex}
-										onOpen={() => {
-											setKbdIndex(null);
-											router.push(`/chat/${c.id}`);
-										}}
-										onContextMenu={(e) => openContext(e, c)}
-									/>
-								);
-							// Subjects/topics live in the panel above; Sessions is always a flat,
-							// ranked list (displayOrder keeps the keyboard walk in screen order,
-							// including the "Not filed" chats appended at the end).
-							return shown.map(row);
-						})()
-					)}
-				</div>
+				{(() => {
+					// Subjects/topics live in the panel above; Sessions is always a flat,
+					// ranked list (displayOrder keeps the keyboard walk in screen order,
+					// including the "Not filed" chats appended at the end). Long
+					// histories are windowed; short ones mount every row as before.
+					const row = (c: NonNullable<typeof shown>[number], i: number) =>
+						renamingId === c.id ? (
+							<RenameRow
+								key={c.id}
+								chat={c}
+								onCommit={(next) => void commitRename(c.id, next)}
+								onCancel={() => setRenamingId(null)}
+							/>
+						) : (
+							<SessionRow
+								key={c.id}
+								chat={c}
+								active={pathname === `/chat/${c.id}`}
+								kbdSelected={i === kbdIndex}
+								onOpen={() => {
+									setKbdIndex(null);
+									router.push(`/chat/${c.id}`);
+								}}
+								onContextMenu={(e) => openContext(e, c)}
+							/>
+						);
+					if (shown === null || shown.length === 0) {
+						return (
+							<div ref={listRef} className="min-h-0 flex-1 overflow-y-auto p-2">
+								<div className="px-2 py-4 text-xs text-muted-foreground">
+									{shown === null
+										? "Loading…"
+										: query.trim()
+											? "No sessions match."
+											: tagFilterActive
+												? "No sessions match these tags."
+												: "No sessions yet."}
+								</div>
+							</div>
+						);
+					}
+					return (
+						<VirtualList
+							hostRef={listRef}
+							items={shown}
+							rowHeight={68}
+							getKey={(c) => c.id}
+							className="min-h-0 flex-1 overflow-y-auto p-2"
+							renderRow={row}
+						/>
+					);
+				})()}
 				</div>
 
 					{/* Background agents (owner, sidebar round): the section is

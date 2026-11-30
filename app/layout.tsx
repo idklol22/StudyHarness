@@ -12,6 +12,7 @@ import UpdateBanner from "@/components/update-banner";
 import { PluginsProvider } from "@/components/plugins";
 import { SearchPalette } from "@/components/search-palette";
 import { ThemeScene } from "@/components/theme-scene";
+import { PerfPreload } from "@/components/perf-preload";
 import { effectiveTune } from "@/src/core";
 import { readThemeBoot } from "@/src/server";
 
@@ -50,6 +51,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 			<body className="min-h-dvh antialiased">
 			{/* Installs window.lh in Tauri before hydration; a no-op in browsers. */}
 			<TauriBridgeBootstrap />
+			{/* Owner rule: warm the code-split heavy chunks at idle so no route
+			    ever shows a loading state; one import per idle callback. */}
+			<PerfPreload />
 			{/* The notification channel rides OUTSIDE everything: sidebar, dock,
 				 and pages all subscribe as the polls retire (push S3, 2026-10-02). */}
 			<ServerEventsProvider>

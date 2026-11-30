@@ -4,7 +4,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { SurfaceRegion, usePageSurfaceBoundary, useSurfaceChromeStyle } from "./plugin-surfaces";
 import { CornerDownLeftIcon, DumbbellIcon } from "lucide-react";
-import { Knowledge3D } from "@/components/study/knowledge-3d";
+import dynamic from "next/dynamic";
+/** T166: the 3D globe (and its layout/picking helpers) is a separate chunk;
+ *  the composer and Today's first paint never wait for it. */
+const Knowledge3D = dynamic(() => import("@/components/study/knowledge-3d").then((mod) => mod.Knowledge3D), { ssr: false, loading: () => null });
 import { MinimalHome } from "@/components/minimal-home";
 import { SetupDialog } from "@/components/setup-dialog";
 import { ComposerActions, NodePickerControl } from "@/components/composer-actions";

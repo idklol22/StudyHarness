@@ -81,6 +81,7 @@ import { FILES_DEFAULT_WIDTH, FilesPanel, type FilesPanelState } from "./files-p
 import type { NoteDocument, NoteSearchResult } from "@/src/core/study-space/note-search.ts";
 import type { NoteTemplate } from "@/src/core/study-space/note-templates.ts";
 import { isMarkdownMaterial, loadNoteText } from "@/lib/note-text.ts";
+import { createIdleWriter } from "@/lib/idle-write.ts";
 import { StudySpaceProvider } from "./tile-registry.tsx";
 import { TileStrip } from "./tile-strip.tsx";
 import type { DragDescriptor } from "./tile-strip.tsx";
@@ -1010,12 +1011,25 @@ export function StudySpace() {
 		};
 	}, []);
 
-	// Debounced persistence: a change cancels the previous pending write, and
-	// unmount clears the last one.
+	// T166: coalesce layout changes into one idle-time write. The writer is
+	// created once so a burst of state updates cannot cancel each other's
+	// pending snapshot; pagehide/unmount flush the last value.
+	const layoutWriterRef = useRef<ReturnType<typeof createIdleWriter<WorkflowState>> | null>(null);
+	if (!layoutWriterRef.current) {
+		layoutWriterRef.current = createIdleWriter((next) => writeWorkflowState(next));
+	}
+	useEffect(() => { layoutWriterRef.current!.queue(state); }, [state]);
 	useEffect(() => {
-		const timer = window.setTimeout(() => writeWorkflowState(state), 250);
-		return () => window.clearTimeout(timer);
-	}, [state]);
+		const writer = layoutWriterRef.current!;
+		const onHide = () => { if (document.hidden) writer.flush(); };
+		window.addEventListener("pagehide", writer.flush);
+		document.addEventListener("visibilitychange", onHide);
+		return () => {
+			window.removeEventListener("pagehide", writer.flush);
+			document.removeEventListener("visibilitychange", onHide);
+			writer.flush();
+		};
+	}, []);
 
 	// One capture-phase listener: the global registry in KeyboardShortcuts is a
 	// bubble listener, so the chords below never reach it. The `?` cheat sheet

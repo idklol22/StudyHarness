@@ -16,11 +16,18 @@ import { useEffect, useRef } from "react";
 import { useAppearance } from "@/components/settings/appearance";
 import { subscribePowerState } from "@/components/power-mode";
 import { effectiveTune, hexToRgb, isExtraScene, SCENE_CONFIG, type ExtraScene, type ThemeScene } from "@/src/core";
-import { makeCyberPainter } from "./theme-scenes/cyber.ts";
-import { makeDrivePainter } from "./theme-scenes/drive.ts";
-import { makeGrovePainter } from "./theme-scenes/grove.ts";
-import { makeLifePainter } from "./theme-scenes/life.ts";
-import { makeRoomPainter } from "./theme-scenes/room.ts";
+/** T166: each extra scene is its own chunk, loaded only when that theme is
+ *  selected. The five painters share no code with the always-on dust/smoke
+ *  baseline, so a theme switch never downloads the other four. */
+type SceneFactory = (g: CanvasRenderingContext2D, ink: Rgb, bg: Rgb, accent: Rgb) => Painter;
+const EXTRA_FACTORIES: Record<ExtraScene, () => Promise<SceneFactory>> = {
+	grove: () => import("./theme-scenes/grove.ts").then((m) => m.makeGrovePainter),
+	cyber: () => import("./theme-scenes/cyber.ts").then((m) => m.makeCyberPainter),
+	drive: () => import("./theme-scenes/drive.ts").then((m) => m.makeDrivePainter),
+	life: () => import("./theme-scenes/life.ts").then((m) => m.makeLifePainter),
+	room: () => import("./theme-scenes/room.ts").then((m) => m.makeRoomPainter),
+};
+import { createSceneQuality } from "./theme-scene-quality.ts";
 
 type Rgb = readonly [number, number, number];
 type Painter = { frame: (t: number) => void; resize: (w: number, h: number) => void };
@@ -159,6 +166,17 @@ function lowPowerNow(): boolean {
 	return (nav.hardwareConcurrency ?? 8) <= 2 || (nav.deviceMemory ?? 8) <= 2;
 }
 
+/**
+ * A modal/dialog or a genuine fullscreen surface is on top of the backdrop.
+ * No pixels of the scene are visible then, so its loop must stop (T166).
+ */
+export function sceneCovered(doc: Document = document): boolean {
+	return Boolean(
+		doc.fullscreenElement
+		|| doc.querySelector('dialog[open], [aria-modal="true"][data-open="true"], [data-lh-fullscreen="true"], [data-lh-surface="fullscreen"]'),
+	);
+}
+
 export function ThemeScene() {
 	const { activeTheme, colors, appearance } = useAppearance();
 	const tune = effectiveTune(activeTheme, appearance.glassEffects);
@@ -176,45 +194,64 @@ export function ThemeScene() {
 		if (!g) return;
 		const ink = hexToRgb(peak) as Rgb, bg = hexToRgb(bgHex) as Rgb;
 		const accent = hexToRgb(colors.accent) as Rgb;
-		const painterFor: Record<ExtraScene, (g: CanvasRenderingContext2D, ink: Rgb, bg: Rgb, accent: Rgb) => Painter> = {
-			grove: makeGrovePainter, cyber: makeCyberPainter, drive: makeDrivePainter,
-			life: makeLifePainter, room: makeRoomPainter,
-		};
-		const painter = cfg ? painterFor[scene as ExtraScene](g, ink, bg, accent)
-			: scene === "dust" ? dustPainter(g, ink)
-			: scene === "smoke" ? smokePainter(g, ink)
-			: scene === "clouds" ? cloudPainter(g, ink, bg)
-			: swirlPainter(g, ink, bg);
+		const idlePainter: Painter = { frame() {}, resize() {} };
+		let painter: Painter = idlePainter;
+		if (!cfg) {
+			painter = scene === "dust" ? dustPainter(g, ink)
+				: scene === "smoke" ? smokePainter(g, ink)
+				: scene === "clouds" ? cloudPainter(g, ink, bg)
+				: swirlPainter(g, ink, bg);
+		}
 		const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-		let raf = 0, rafIsTimer = false, last = 0, lowBattery = false, onBattery = false, disposed = false;
-		const fpsGap = cfg?.frameGapMs ?? (scene === "dust" || scene === "smoke" ? 33 : 80);
+		let raf = 0, last = 0, lowBattery = false, onBattery = false, disposed = false;
+		let blurTimer = 0, blurOld = false;
+		const quality = createSceneQuality();
+		const baseK = cfg?.scale ?? SCALE[scene as Exclude<ThemeScene, ExtraScene>];
+		// rAF already caps at the display rate; never ask for more than 60 Hz.
+		const fpsGap = Math.max(cfg?.frameGapMs ?? (scene === "dust" || scene === "smoke" ? 33 : 80), 1000 / 60);
 		const still = () => !animate || reduced.matches || lowBattery || lowPowerNow();
-		// On mains power the scene keeps moving while the window is hidden/unfocused (owner ask); browsers stop rAF
-		// in hidden pages, so a timer drives it then. On battery it pauses while hidden, as before.
-		const paused = () => document.hidden && onBattery;
-		const schedule = () => {
-			rafIsTimer = document.hidden;
-			raf = rafIsTimer ? window.setTimeout(() => loop(performance.now()), fpsGap) : requestAnimationFrame(loop);
-		};
-		const cancel = () => { if (raf) { if (rafIsTimer) clearTimeout(raf); else cancelAnimationFrame(raf); } raf = 0; };
+		// T166: a scene that cannot be seen costs nothing. A short blur keeps
+		// animating so an alt-tab back is instant; after 30 s the loop stops.
+		const paused = () => document.hidden || blurOld || sceneCovered(document);
+		const schedule = () => { raf = requestAnimationFrame(loop); };
+		const cancel = () => { if (raf) cancelAnimationFrame(raf); raf = 0; };
 		const size = () => {
-			const k = cfg?.scale ?? SCALE[scene as Exclude<ThemeScene, ExtraScene>];
+			const k = baseK * quality.scale;
 			const w = Math.max(1, Math.ceil(window.innerWidth / k)), h = Math.max(1, Math.ceil(window.innerHeight / k));
-			cv.width = w; cv.height = h; painter.resize(w, h);
-			painter.frame(performance.now());
+			cv.width = w; cv.height = h;
+			if (painter !== idlePainter) { painter.resize(w, h); painter.frame(performance.now()); }
 		};
 		const loop = (now: number) => {
 			raf = 0;
 			if (disposed || paused() || still()) return;
-			if (now - last >= fpsGap) { last = now; painter.frame(now); }
+			if (now - last >= fpsGap) {
+				last = now;
+				const start = performance.now();
+				painter.frame(now);
+				// Adaptive DPR: sustained over-budget paint lowers the backing
+				// resolution; fast frames walk it back to the original visuals.
+				if (quality.sample(performance.now() - start)) size();
+			}
 			schedule();
 		};
 		// Battery pushes can arrive after this effect has been replaced (the
 		// theme changed) or the scene unmounted. Guard the re-arm as well as
 		// the frame: a late push must never start a fresh animation loop.
-		const run = () => { if (!disposed && !raf && !paused() && !still()) schedule(); };
-		// Re-arm on every change: a pending rAF never fires once hidden, and a pending timer is too slow once visible.
+		const run = () => { if (!disposed && painter !== idlePainter && !raf && !paused() && !still()) schedule(); };
+		// Re-arm on every change: a pending rAF never fires once hidden.
 		const onVisible = () => { cancel(); run(); };
+		const onBlur = () => {
+			blurOld = false;
+			if (blurTimer) window.clearTimeout(blurTimer);
+			blurTimer = window.setTimeout(() => { blurOld = true; }, 30_000);
+		};
+		const onFocus = () => {
+			if (blurTimer) window.clearTimeout(blurTimer);
+			blurTimer = 0; blurOld = false; run();
+		};
+		// A full-screen surface is detected on a slow poll; the loop itself
+		// checks `paused()` on its next frame and stops without rescheduling.
+		const coverTimer = window.setInterval(() => { if (!sceneCovered(document)) run(); }, 1000);
 		const offPower = subscribePowerState((state) => { onBattery = state === "battery"; run(); });
 		const onResize = () => { size(); run(); };
 		const onMotion = () => { painter.frame(performance.now()); run(); };
@@ -235,13 +272,27 @@ export function ThemeScene() {
 			batteryListener = upd;
 			b.addEventListener("levelchange", upd); b.addEventListener("chargingchange", upd); upd();
 		}).catch(() => {});
+		if (cfg) {
+			void EXTRA_FACTORIES[scene as ExtraScene]().then((factory) => {
+				if (disposed) return;
+				painter = factory(g, ink, bg, accent);
+				quality.reset();
+				size(); run();
+			}).catch(() => { /* scene chunk unavailable: keep the still backdrop */ });
+		}
 		size(); run();
 		window.addEventListener("resize", onResize);
+		window.addEventListener("blur", onBlur);
+		window.addEventListener("focus", onFocus);
 		document.addEventListener("visibilitychange", onVisible);
 		reduced.addEventListener("change", onMotion);
 		return () => {
 			disposed = true;
 			cancel(); offPower();
+			window.clearInterval(coverTimer);
+			if (blurTimer) window.clearTimeout(blurTimer);
+			window.removeEventListener("blur", onBlur);
+			window.removeEventListener("focus", onFocus);
 			if (battery && batteryListener) {
 				battery.removeEventListener?.("levelchange", batteryListener);
 				battery.removeEventListener?.("chargingchange", batteryListener);
@@ -254,7 +305,7 @@ export function ThemeScene() {
 
 	if (scene === "none") return null;
 	return (
-		<div id="lh-scene" data-scene={scene} aria-hidden="true">
+		<div id="lh-scene" data-scene={scene} aria-hidden="true" style={{ contain: "paint" }}>
 			<canvas ref={canvasRef} className={scene === "clouds" || scene === "swirl" || Boolean(cfg?.pixel) ? "lh-scene-pixel" : undefined} />
 			<div className="lh-scene-veil" />
 		</div>

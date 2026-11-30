@@ -73,7 +73,7 @@ import { CircleDotIcon, FileTextIcon, ListTreeIcon, Loader2Icon, LocateFixedIcon
 import { incrementalLayout, propositionSessionHref, type GraphCostSummary, type GraphNode, type GraphSnapshot } from "@/src/core";
 import { planCostLabel } from "@/components/usage-format";
 import { CLUSTER_LIGHTNESS, GraphCanvasRenderer, type GraphRenderSettings, type RendererCallbacks } from "./graph-canvas.ts";
-import { Graph3DRenderer, type Camera3DState } from "./graph-3d.ts";
+import type { Graph3DRenderer, Camera3DState } from "./graph-3d.ts";
 import { clusterHue } from "./cluster-geometry.ts";
 import { useAppearance } from "@/components/settings/appearance";
 import { usePopoverDismiss } from "@/components/popover-dismiss";
@@ -1553,31 +1553,42 @@ export function GraphView({
 					}).catch((err) => console.error("[graph] positions commit failed", err));
 				},
 		};
-		let renderer: GraphRenderer;
+		let renderer: GraphRenderer | null = null;
 		let camera3dTimer: ReturnType<typeof setTimeout> | null = null;
-		if (gl3dProblem === null) {
-			let camera3d: Camera3DState | null = null;
-			try {
-				const stored = JSON.parse(localStorage.getItem(CAMERA3D_STORAGE_KEY) ?? "null") as Camera3DState | null;
-				if (stored && Array.isArray(stored.position) && Array.isArray(stored.target)) camera3d = stored;
-			} catch { /* corrupt entry: the globe frames itself */ }
-			try {
-				renderer = new Graph3DRenderer(canvas, {
-					...callbacks,
-					onCamera3D: (state) => {
-						if (camera3dTimer) clearTimeout(camera3dTimer);
-						camera3dTimer = setTimeout(() => { try { localStorage.setItem(CAMERA3D_STORAGE_KEY, JSON.stringify(state)); } catch { /* best-effort */ } }, 250);
-					},
-					onUnavailable: (reason) => setGl3dProblem(reason),
-				}, camera3d);
-			} catch (error) {
-				// No WebGL (or it failed to start): fall back to the 2D graph and say why.
-				setGl3dProblem(error instanceof Error ? error.message : "WebGL is not available");
-				return;
-			}
-		} else renderer = new GraphCanvasRenderer(canvas, callbacks, initialCamera);
-		rendererRef.current = renderer;
+		let disposed = false;
+		// three.js and every 3D helper live in their own chunk: the 2D graph
+		// and every non-graph route never download them. The import is inside
+		// the effect, so it happens only when a WebGL view is actually needed.
+		const build = async () => {
+			if (gl3dProblem === null) {
+				let camera3d: Camera3DState | null = null;
+				try {
+					const stored = JSON.parse(localStorage.getItem(CAMERA3D_STORAGE_KEY) ?? "null") as Camera3DState | null;
+					if (stored && Array.isArray(stored.position) && Array.isArray(stored.target)) camera3d = stored;
+				} catch { /* corrupt entry: the globe frames itself */ }
+				const { Graph3DRenderer: Renderer3D } = await import("./graph-3d.ts");
+				if (disposed) return;
+				try {
+					renderer = new Renderer3D(canvas, {
+						...callbacks,
+						onCamera3D: (state) => {
+							if (camera3dTimer) clearTimeout(camera3dTimer);
+							camera3dTimer = setTimeout(() => { try { localStorage.setItem(CAMERA3D_STORAGE_KEY, JSON.stringify(state)); } catch { /* best-effort */ } }, 250);
+						},
+						onUnavailable: (reason) => setGl3dProblem(reason),
+					}, camera3d);
+				} catch (error) {
+					// No WebGL (or it failed to start): fall back to the 2D graph and say why.
+					setGl3dProblem(error instanceof Error ? error.message : "WebGL is not available");
+					return;
+				}
+			} else renderer = new GraphCanvasRenderer(canvas, callbacks, initialCamera);
+			if (disposed) { renderer?.destroy(); return; }
+			rendererRef.current = renderer;
+		};
+		void build().catch((error) => setGl3dProblem(error instanceof Error ? error.message : "Could not load the 3D graph"));
 		return () => {
+			disposed = true;
 			rendererRef.current = null;
 			// Flush a pending camera write so an unmount <250ms after a
 			// move still persists the user's last standpoint.
@@ -1591,7 +1602,7 @@ export function GraphView({
 				}
 			}
 			if (camera3dTimer) clearTimeout(camera3dTimer);
-			renderer.destroy();
+			renderer?.destroy();
 		};
 	}, [isEmpty, gl3dProblem]);
 

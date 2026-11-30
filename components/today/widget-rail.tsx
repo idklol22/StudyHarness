@@ -342,8 +342,13 @@ function FocusTile() {
 		if (!running) return;
 		const tick = (): void => setSeconds(Math.max(0, Math.ceil((deadlineRef.current - Date.now()) / 1000)));
 		tick();
-		const id = window.setInterval(tick, 250);
-		return () => window.clearInterval(id);
+		// T166: the tile shows seconds only. One render per displayed second,
+		// aligned to the wall clock, instead of four renders per second.
+		let id = window.setTimeout(() => {
+			tick();
+			id = window.setInterval(tick, 1000);
+		}, 1000 - (Date.now() % 1000));
+		return () => { window.clearTimeout(id); window.clearInterval(id); };
 	}, [running]);
 
 	useEffect(() => {

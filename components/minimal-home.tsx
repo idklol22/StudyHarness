@@ -19,9 +19,13 @@
  * lifts the pick set; the chip opens the overlay in select mode).
  */
 import { useCallback, useEffect, useState } from "react";
+import dynamic from "next/dynamic";
 import { ListTreeIcon } from "lucide-react";
-import { ChainTableOverlay } from "@/components/chain-table.tsx";
-import { GraphCostControl } from "@/components/graph-view.tsx";
+/** T166: the chain table pulls the whole markdown/highlighter stack and the
+ *  cost pill pulls the graph view. Neither belongs in Today's first load;
+ *  both are only rendered when the learner opens them. */
+const ChainTableOverlay = dynamic(() => import("@/components/chain-table.tsx").then((mod) => mod.ChainTableOverlay), { ssr: false });
+const GraphCostControl = dynamic(() => import("@/components/graph-view.tsx").then((mod) => mod.GraphCostControl), { ssr: false });
 import { NotesImportControl, NotesImportErrors, NotesImportNotices, useNotesImport } from "@/components/notes-import.tsx";
 import { Hint } from "@/components/ui/hint";
 import type { ChatSummary, GraphCostSummary, GraphSnapshot } from "@/src/core";

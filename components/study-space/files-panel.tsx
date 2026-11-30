@@ -31,6 +31,7 @@ import {
 } from "@/src/core";
 import { subjectColorCss } from "@/components/study/subject-color";
 import { searchNotes, type NoteDocument, type NoteSearchResult } from "@/src/core/study-space/note-search.ts";
+import { VirtualList } from "@/components/virtual-list";
 import { BUILTIN_TEMPLATES, renderTemplate, type NoteTemplate } from "@/src/core/study-space/note-templates.ts";
 import styles from "./study-space.module.css";
 import noteStyles from "./tiles/note-tile.module.css";
@@ -329,7 +330,13 @@ export function FilesPanel({ library, state, onOpenFile, onOpenChat, notes, user
 								</div>
 								{expanded(subjectKey) && (
 									<div className={styles.treeChildren}>
-										{files.map(fileRow)}
+										<VirtualList
+											items={files}
+											rowHeight={32}
+											height={Math.min(files.length * 32, 480)}
+											getKey={(entry) => entry.id}
+											renderRow={fileRow}
+										/>
 									</div>
 								)}
 							</section>
