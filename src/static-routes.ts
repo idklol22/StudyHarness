@@ -154,14 +154,15 @@ export const STATIC_CONTENT_MARKERS: Readonly<Record<string, readonly string[]>>
 export const STATIC_FORBIDDEN_MARKERS = ["data/settings.json", '"savedAt":'] as const;
 
 /**
- * 01-T169 review fix 5 — contract for Next's RSC/prefetch traffic on app://.
- * There is no server to stream a flight payload, so CA serves the same static
- * HTML for RSC requests; the redirect routes use window.location.replace and
- * therefore never need one.
+ * 01-T176 — contract for Next's RSC/prefetch traffic on app://. A static
+ * export ships a prerendered flight payload alongside every HTML page; CA
+ * serves THAT file (never the HTML) so the router commits a soft navigation
+ * instead of falling back to a full document load. Redirect routes still use
+ * window.location.replace and therefore never need a payload.
  */
 export const STATIC_RSC_POLICY = {
 	/** What CA must do with a `?_rsc=` query or `RSC: 1` request. */
-	strategy: "serve-html",
+	strategy: "serve-rsc-payload",
 	queryMarker: "_rsc",
 	headerMarker: "rsc",
 	headerValue: "1",
@@ -179,4 +180,82 @@ export function isRscRequest(
 		name.toLowerCase() === STATIC_RSC_POLICY.headerMarker && String(value).includes(STATIC_RSC_POLICY.headerValue),
 	);
 	return fromQuery || fromHeader;
+}
+
+/** Find the dynamic template a real pathname belongs to (fixed pages → null). */
+export function dynamicTemplateFor(pathname: string): string | null {
+	const path = normalizePathname(pathname);
+	for (const route of DYNAMIC_ROUTES) {
+		if (new RegExp(route.pattern).test(path)) return route.template;
+	}
+	return null;
+}
+
+export interface RscExportRequest {
+	/** Real page pathname (no `.txt`, no `__next.*` segment) whose ids fill the payload. */
+	pathname: string;
+	/** The prerendered payload file inside out/, with a leading slash. */
+	file: string;
+}
+
+/**
+ * Next's router appends `index.txt` to a trailing-slash URL and `.txt`
+ * otherwise, and its segment prefetches ask for `__next.<segment>.txt` files.
+ * Map any such URL to the payload the static export actually wrote. The page
+ * portion goes through the SAME dynamic rewrite as HTML: a real id resolves
+ * to the exported `_` placeholder directory.
+ */
+export function rscExportFor(requestPathname: string): RscExportRequest {
+	const path = normalizePathname(requestPathname);
+	let base = path;
+	let suffix: string | null = null;
+	if (base.endsWith("/index.txt")) {
+		base = base.slice(0, -"/index.txt".length);
+		suffix = "index.txt";
+	} else if (base.endsWith(".txt")) {
+		base = base.slice(0, -".txt".length);
+	}
+	const parts = base.split("/").filter(Boolean);
+	const nextIndex = parts.findIndex((part) => part.startsWith("__next."));
+	if (nextIndex >= 0) {
+		// A per-segment prefetch: everything from `__next.` on is part of the
+		// payload filename (it may itself contain slashes in the export).
+		suffix = `${parts.slice(nextIndex).join("/")}.txt`;
+		parts.length = nextIndex;
+	} else if (suffix === null) {
+		// `<route>.txt` (or a plain RSC request): with trailingSlash the export
+		// keeps that payload at `<route>/index.txt`.
+		suffix = "index.txt";
+	}
+	const pagePathname = `/${parts.join("/")}`;
+	const html = exportedHtmlFor(pagePathname);
+	const exportDir = html.replace(/\/index\.html$/, "");
+	return { pathname: pagePathname, file: `${exportDir}/${suffix}` };
+}
+
+/**
+ * Fill the baked `_` placeholders in a prerendered flight payload with the
+ * real ids from the requested pathname. A dynamic export is built ONCE with
+ * `generateStaticParams` sentinels, so both the dynamic param cache keys
+ * (`"k":"_"`) and the canonical router path (`"c":[...]`) would otherwise
+ * commit a `/subjects/_` route on soft navigation.
+ */
+export function rewriteRscPayload(payload: string, pathname: string): string {
+	const template = dynamicTemplateFor(pathname);
+	if (!template) return payload;
+	const ids = routeIdsFromPathname(pathname, template);
+	if (!ids) return payload;
+	const withIds = payload.replace(
+		/("n"\s*:\s*"([^"]+)"\s*,\s*"t"\s*:\s*"d"\s*,\s*"k"\s*:\s*)"_"/g,
+		(whole, prefix: string, name: string) => {
+			const id = ids[name];
+			return id === undefined ? whole : `${prefix}${JSON.stringify(id)}`;
+		},
+	);
+	const segments = template.split("/").filter(Boolean).map((segment) => {
+		const param = /^\[([^\]]+)\]$/.exec(segment);
+		return param ? ids[param[1]!] ?? STATIC_PLACEHOLDER : segment;
+	});
+	const canonical = JSON.stringify(["", ...segments, ""]);
+	return withIds.replace(/("c"\s*:\s*)\[([^\]]*)\]/g, (_whole, prefix: string) => `${prefix}${canonical}`);
 }

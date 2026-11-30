@@ -64,14 +64,17 @@ describe("md-blocks — code", () => {
 });
 
 describe("md-blocks — mermaid", () => {
-	it("renders as the bare app-owned block (skeleton in static render), never a code block, source never leaks", () => {
+	it("renders as the bare app-owned block with honest chart source, never a spinner or a code block", () => {
 		const html = render("```mermaid\ngraph TD\nA --> B\n```");
 		assert.ok(html.includes('data-testid="md-mermaid"'), "the app-owned mermaid block mounts");
 		assert.ok(
 			!html.includes('data-streamdown="code-block"'),
 			"mermaid fences must not render as code blocks",
 		);
-		assert.ok(!html.includes("graph TD"), "chart source is not leaked as text");
+		// T176: while the SVG is pending the chart source IS the content —
+		// no spinner, no empty box. It is the streamed text, not a leak.
+		assert.ok(html.includes("graph TD"), "chart source paints as honest text");
+		assert.doesNotMatch(html, /animate-spin|skeleton/i, "no spinner or skeleton");
 		// No chat page mounted → no overlay context → no expand button.
 		assert.ok(!html.includes('data-testid="md-mermaid-expand"'), "expand hidden without a session context");
 	});

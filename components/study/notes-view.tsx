@@ -10,6 +10,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { useServerEvent } from "@/components/server-events";
 import { DownloadIcon, EraserIcon, HighlighterIcon, MousePointer2Icon, PenLineIcon, SparklesIcon, StickyNoteIcon, Undo2Icon } from "lucide-react";
 import { MAX_NOTE_PAGES, MAX_SOURCE_PAGES, PAGE_H, PAGE_W, drawDiagram, normalizeCoverage, type Material, type Element, type Notebook, type NotePage } from "@/src/core";
+import { keyedSnapshot, writeSnapshot, type KeyedValue } from "@/src/lib/snapshot-cache";
+import { useSnapshot } from "@/src/lib/use-snapshot";
 import { markShapes } from "./notes-geometry";
 import { RichText, renderLatex } from "./rich-text";
 
@@ -181,7 +183,7 @@ interface NotebookTab { id: string; title: string; createdAt: string; target?: n
  */
 export function NotesPanel({ subjectId, topicId, label, files = [], chats = [] }: { subjectId: string; topicId?: string; label: string; /** The files the notes may cover. */ files?: readonly Material[]; /** The chats they may draw on. */ chats?: ReadonlyArray<{ id: string; title: string }> }) {
 	const scope = { subjectId, ...(topicId ? { topicId } : {}) };
-	const [book, setBook] = useState<Notebook | null>(null);
+	const [fetchedBook, setFetchedBook] = useState<KeyedValue<Notebook> | null>(null);
 	const [notebooks, setNotebooks] = useState<NotebookTab[]>([]);
 	const [notebookId, setNotebookId] = useState<string | null>(null);
 	const [tool, setTool] = useState<Tool>("view");
@@ -212,9 +214,31 @@ export function NotesPanel({ subjectId, topicId, label, files = [], chats = [] }
 	const [scale, setScale] = useState(0.8);
 	const base = { subjectId, ...(topicId ? { topicId } : {}) };
 	const query = new URLSearchParams({ ...base, ...(notebookId ? { notebookId } : {}) }).toString();
+	// T176: share the print route's snapshot key so an open notebook paints
+	// from cache on frame one; the GET is a quiet revalidation.
+	const bookKey = `notes:print:${query}`;
+	const cachedBook = useSnapshot<Notebook>(bookKey);
+	// 01-T176 review: the fetched notebook carries the key it was read for,
+	// so switching notebooks never flashes the previous one's pages.
+	const book = keyedSnapshot(fetchedBook, bookKey, cachedBook);
+	// `load` is memoised on scope only; a notebook switch must still resolve
+	// the CURRENT notebook when a response omits `notebookId`.
+	const notebookIdRef = useRef(notebookId);
+	notebookIdRef.current = notebookId;
 
 	const take = (data: { notebook?: Notebook; notebooks?: NotebookTab[]; notebookId?: string | null; error?: string }) => {
-		if (data.notebook) { setBook(data.notebook); setError(""); } else setError(data.error ?? "Could not load the notes.");
+		if (data.notebook) {
+			// The response can select a DIFFERENT notebook than the request
+			// (load(null) resolves the default). Key the result to the notebook
+			// it actually contains so the following notebookId state change
+			// does not discard it as if it belonged to another key.
+			const resolvedId = data.notebookId !== undefined ? data.notebookId : notebookIdRef.current;
+			const fetchedQuery = new URLSearchParams({ ...base, ...(resolvedId ? { notebookId: resolvedId } : {}) }).toString();
+			const fetchedKey = `notes:print:${fetchedQuery}`;
+			setFetchedBook({ key: fetchedKey, value: data.notebook });
+			writeSnapshot(fetchedKey, data.notebook);
+			setError("");
+		} else setError(data.error ?? "Could not load the notes.");
 		if (data.notebooks) setNotebooks(data.notebooks);
 		if (data.notebookId !== undefined) setNotebookId(data.notebookId);
 	};
@@ -335,8 +359,8 @@ export function NotesPanel({ subjectId, topicId, label, files = [], chats = [] }
 			)}
 			{error && <p role="alert" className="mb-2 rounded-md border border-destructive/40 bg-card px-3 py-2 text-xs text-destructive">{error}</p>}
 			<div ref={holder} className="rounded-lg border bg-muted/30 p-2">
-				{!book ? <p className="p-4 text-sm text-muted-foreground">Loading…</p>
-					: !first ? <p className="p-4 text-sm text-muted-foreground">No notes yet. Create them from the material and your chats, or ask in a chat to keep notes as you learn.</p>
+				{/* T176: a cold miss paints the honest empty copy, never a wait. */}
+				{!first ? <p className="p-4 text-sm text-muted-foreground">No notes yet. Create them from the material and your chats, or ask in a chat to keep notes as you learn.</p>
 					: book.pages.map((p, i) => <NotePageView key={p.id} page={p} number={i + 1} notebook={book} scale={scale} tool={tool} handlers={handlers} imageUrl={pageImageUrl} />)}
 			</div>
 			{stickyDraft && (

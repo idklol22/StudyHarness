@@ -13,7 +13,7 @@
  */
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CheckIcon, ChevronRightIcon, LightbulbIcon, MessageSquarePlusIcon, PlusIcon, XIcon } from "lucide-react";
 import { emptyLibrary, linkLabel, subjectColor, topicTreeRows, topicsOf, type Library, type Subject, type Topic, type TopicTreeRow } from "@/src/core";
 import { writeSnapshot } from "@/src/lib/snapshot-cache";
@@ -28,20 +28,30 @@ import { SubjectColor, subjectColorCss } from "./subject-color";
 const EXPANDED_KEY = "lh.sidebar.expanded.v1";
 const GHOSTS_KEY = "lh.suggestions.visible.v1";
 
-/** The library for the sidebar; the caller refetches on `sources-changed`. */
+/** Focus must be applied in the same commit that mounts the input: a passive
+ *  effect can land after the first keystroke was already sent to <body>. */
+const useFocusOnMount = typeof window === "undefined" ? useEffect : useLayoutEffect;
+
+/** The library for the sidebar; the caller refetches on `sources-changed`.
+ *  T176: the fetched record goes into React state as well as the snapshot.
+ *  Writing the snapshot alone only notified mounted screens after the debounce
+ *  (and never on a device with no storage), so a fresh tile stayed on its
+ *  empty first frame — the root cause of the missing slides view. */
 export function useLibrary(): { library: Library; refresh: () => void } {
-	const library = useSnapshot<Library>("library") ?? emptyLibrary();
+	const snapshot = useSnapshot<Library>("library");
+	const [fetched, setFetched] = useState<Library | null>(null);
 	const refresh = useCallback(() => {
 		void fetch("/api/study/library", { cache: "no-store" })
 			.then((r) => r.json() as Promise<{ library?: Library }>)
 			.then((d) => {
 				if (!d.library) return;
+				setFetched(d.library);
 				writeSnapshot("library", d.library);
 			})
 			.catch(() => {});
 	}, []);
 	useEffect(() => { refresh(); }, [refresh]);
-	return { library, refresh };
+	return { library: fetched ?? snapshot ?? emptyLibrary(), refresh };
 }
 
 function useExpanded(): [ReadonlySet<string>, (id: string) => void] {
@@ -130,12 +140,20 @@ async function act(body: unknown): Promise<void> {
 
 export function InlineAdd({ placeholder, onAdd, onCancel }: { placeholder: string; onAdd: (name: string) => void; onCancel: () => void }) {
 	const [name, setName] = useState("");
+	const input = useRef<HTMLInputElement>(null);
+	// T180: `autoFocus` alone is racy in the packaged renderer — when the click
+	// also activates the window, React's focus call lands before the window is
+	// active and is discarded. The characters then go to <body>, Enter never
+	// submits the form, and adding a subject silently does nothing. Re-focus on
+	// mount so the input owns the keystrokes regardless of how it was opened.
+	useFocusOnMount(() => { input.current?.focus(); }, []);
 	return (
 		<form
 			onSubmit={(e) => { e.preventDefault(); if (name.trim()) onAdd(name.trim()); }}
 			className="px-2 py-1"
 		>
 			<input
+				ref={input}
 				autoFocus
 				value={name}
 				maxLength={120}

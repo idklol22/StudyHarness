@@ -88,6 +88,7 @@ import type { DragDescriptor } from "./tile-strip.tsx";
 import { Overview } from "./overview.tsx";
 import { ShortcutGallery } from "./shortcut-gallery.tsx";
 import { isShortcutRecording } from "./shortcut-capture.ts";
+import { dinoOwnsKeyEvent } from "@/components/today/widgets/key-ownership.ts";
 import { WorkflowSwitcher } from "./workflow-switcher.tsx";
 import "./tiles/placeholder-tile.tsx";
 // T129 — the Markdown note tile replaces the "note" placeholder. Imported last
@@ -125,9 +126,6 @@ export function workflowZoomTitle(zoom: WorkflowZoom): string {
 
 const isWorkflowState = (value: StudySpaceState | WorkflowState): value is WorkflowState =>
 	Boolean(value) && Array.isArray((value as WorkflowState).workflows);
-
-/** useLibrary swallows a failed fetch; settle to the empty state instead of spinning forever. */
-const LOADING_SETTLE_MS = 1200;
 
 const isTypingTarget = (target: EventTarget | null): boolean => {
 	const element = target as HTMLElement | null;
@@ -215,6 +213,10 @@ export function handleWorkflowKeyDown(
 	dispatch: (action: WorkflowAction) => void,
 	options?: KeyHandlerOptions,
 ): void {
+	// T181: the Dino tile publishes focus/hover ownership before this earlier
+	// window capture listener runs, so its plain arrows are never consumed by
+	// the grid's focus walk. Modified chords still belong to this handler.
+	if (dinoOwnsKeyEvent(event)) return;
 	if (options?.recording) return;
 	// Fullscreen exit is checked BEFORE the typing guard: inside a fullscreen
 	// note/chat the focus is a textarea/contenteditable, which used to swallow
@@ -372,6 +374,9 @@ export function handleStudySpaceKeyDown(
 	dispatch: (action: any) => void,
 	options: KeyHandlerOptions = {},
 ): void {
+	// T181: same ownership bail-out as the workflow path — this is the window
+	// capture listener mounted before the Dino widget's own listener.
+	if (dinoOwnsKeyEvent(event)) return;
 	// Review 2 — while the gallery records a new combo its own window capture
 	// listener owns every chord. The shell registered first, so without this
 	// flag it would claim the OLD action before the gallery can stopPropagation.
@@ -895,7 +900,6 @@ export function StudySpace() {
 	const [galleryOpen, setGalleryOpen] = useState(false);
 	const galleryOpenRef = useRef(galleryOpen);
 	galleryOpenRef.current = galleryOpen;
-	const [loading, setLoading] = useState(true);
 	const [narrow, setNarrow] = useState(false);
 	const stateRef = useRef(state);
 	stateRef.current = state;
@@ -1043,16 +1047,6 @@ export function StudySpace() {
 		window.addEventListener("keydown", onKeyDown, true);
 		return () => window.removeEventListener("keydown", onKeyDown, true);
 	}, [dispatch]);
-
-	const firstLibrary = useRef(library);
-	useEffect(() => {
-		if (library !== firstLibrary.current) {
-			setLoading(false);
-			return;
-		}
-		const timer = window.setTimeout(() => setLoading(false), LOADING_SETTLE_MS);
-		return () => window.clearTimeout(timer);
-	}, [library]);
 
 	useEffect(() => {
 		if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
@@ -1393,7 +1387,6 @@ export function StudySpace() {
 		width: grid.filesWidth,
 		collapsed: grid.filesCollapsed,
 		query: filter,
-		loading,
 		narrow,
 		onQueryChange: setFilter,
 		onToggleCollapsed: () => dispatchGrid({ type: "toggleFilesCollapsed" }),

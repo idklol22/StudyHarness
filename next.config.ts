@@ -25,10 +25,24 @@ function linkedModulesRoot(): string | undefined {
 	} catch { return undefined; }
 }
 
+/**
+ * 01-T182: dynamic routes ship two thin page variants. Next reads route
+ * segment config (`dynamicParams`) from the page file's AST, so it must be a
+ * literal — a computed `isStaticExport ? false : true` is "unsupported" and
+ * silently ignored. Only compound extensions let us pick one variant without
+ * touching the plain `page.tsx` files used by every fixed route: in the
+ * server build `page.server.tsx` is the page and `page.static.tsx` is ignored;
+ * in the export the reverse holds. Both variants stay valid TS for typecheck.
+ */
+const pageExtensions = isStaticExport
+	? ["static.tsx", "tsx", "ts", "jsx", "js"]
+	: ["server.tsx", "tsx", "ts", "jsx", "js"];
+
 const nextConfig: NextConfig = {
 	// The dev-only Next.js badge sits bottom-right so it never covers the
 	// 64px app rail (Today / Subjects / Settings) on the left.
 	devIndicators: { position: "bottom-right" },
+	pageExtensions,
 	// Public build metadata only; no new runtime Electron version API.
 	// LH_STATIC_EXPORT is inlined into the client bundle only for the export,
 	// so the redirect seam can choose window.location.replace on app://lh/.

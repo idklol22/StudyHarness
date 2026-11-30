@@ -4,9 +4,9 @@
  * The allow-list below is EXPLICIT, not a category shorthand. Every remaining
  * user-facing loading surface in components/ is named with its owning lane:
  * AI turn/stream indicators (chat, artifacts, side-thread, reasoning,
- * braille-spinner), the graph/scene/PDF/study/study-space readers (lane BY),
- * plugin surfaces (plugin lane), the search palette, today's widgets, and the
- * sidebar/model-picker/dictation/session-overlay chrome. components/workspace.tsx
+ * braille-spinner) and plugin/sidebar/picker chrome. T176 swept every
+ * reading surface — graph/scene/PDF/study/study-space/today/search-palette —
+ * so those folders are now asserted clean below. components/workspace.tsx
  * is the spec's single named exception. Settings-dialog sub-sections not
  * listed here (keys, plugins, token usage, plugin settings, update, model
  * menus) belong to those feature lanes and are enumerated in the commit body.
@@ -64,13 +64,8 @@ const ALLOWED_LOADING_SOURCES = new Set([
 	"ai-elements/reasoning.tsx", "artifacts/dispatch-card.tsx", "artifacts/figure-card.tsx",
 	"artifacts/image-card.tsx", "artifacts/live-tool-card.tsx", "artifacts/visual-card.tsx",
 	"braille-spinner.tsx", "chat.tsx", "side-thread.tsx", "panel/side-panel.tsx",
-	// Graph / scene / PDF / study / study-space readers (lane BY)
-	"graph-view.tsx", "md-blocks.tsx", "refresh-graph-button.tsx",
-	"study/cards-panel.tsx", "study/material-reader.tsx", "study/notes-view.tsx",
-	"study/pdf-reader.tsx", "study/scope-page.tsx", "study/slide-viewer.tsx",
-	"study/subject-page.tsx", "study/subjects-overview.tsx",
-	"study-space/files-panel.tsx", "study-space/tiles/chat-tile.tsx",
-	"study-space/tiles/note-tile.tsx", "study-space/tiles/slides-tile.tsx",
+	// T176: graph / scene / PDF / study / study-space / today / search-palette
+	// are swept (asserted clean below), not allow-listed any more.
 	// Plugin surfaces (plugin lane)
 	"plugin-model-picker.tsx", "plugin-view.tsx",
 	"settings/plugin-settings-page.tsx", "settings/plugins-section.tsx",
@@ -79,11 +74,37 @@ const ALLOWED_LOADING_SOURCES = new Set([
 	"settings/update-settings.tsx",
 	// Sidebar / picker / dictation / session chrome
 	"model-picker.tsx", "sidebar.tsx", "dictation.tsx", "session-overlay.tsx",
-	// Today widgets (their own lane)
-	"today/today-screen.tsx",
-	// Search palette
-	"search-palette.tsx", "extraction-coverage.tsx",
 ]);
+
+/**
+ * T176 sweep: every reading surface in these folders paints from a snapshot,
+ * cached content or an honest empty state. No spinner, skeleton or wait text.
+ * Genuine AI streaming (inline text arriving) is the only remaining motion,
+ * and it lives in the allow-listed chat/artifacts surfaces above.
+ */
+const SWEPT_PATHS = [
+	"components/graph-view.tsx",
+	"components/refresh-graph-button.tsx",
+	"components/md-blocks.tsx",
+	"components/search-palette.tsx",
+	"components/extraction-coverage.tsx",
+	"components/study/",
+	"components/study-space/",
+	"components/today/",
+	"components/theme-scene/",
+	"components/theme-scenes/",
+];
+/**
+ * 01-T176 review: pulse/bounce motion and the wait labels the sweep missed
+ * (extracting…, Uploading…, Retrying…, Saving…) are loading states too.
+ * Targeted labels only — a blanket "any ellipsis" rule would wrongly flag
+ * legitimate dialog actions like note-tile's "Save note…".
+ */
+const SWEPT_LOADING = /\bLoading(?:\s+(?:chat|subjects|files|notes|cards|settings|keys|plugins|models|fonts|figure|image)|\.\.\.|…)|animate-(?:spin|pulse|bounce)|\bSkeleton\b|BrailleSpinner|search-palette-loading|note-loading|\b(?:extracting|uploading|retrying|saving)\s*(?:…|\.\.\.)|ctx-coverage-running|coverage-ring-running/i;
+/** Comments that SAY "no Loading…" are not a loading surface. */
+function stripComments(source: string): string {
+	return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+}
 
 describe("no loading states in the BZ lane", () => {
 	it("removes every app/**/loading.tsx route fallback", () => {
@@ -104,6 +125,45 @@ describe("no loading states in the BZ lane", () => {
 			}
 			assert.doesNotMatch(text, /\bSkeleton\b|animate-spin|BrailleSpinner|data-testid="skeleton"/, `${relative} shows a placeholder`);
 		}
+	});
+
+	it("T176 swept every reading surface: no wait state in graph/scene/PDF/study/study-space/today/search-palette", () => {
+		const found: string[] = [];
+		for (const file of walk(fileURLToPath(new URL("components", root)))) {
+			if (!/\.tsx?$/.test(file)) continue;
+			const relative = file.replace(/\\/g, "/").replace(/^.*\/components\//, "");
+			const swept = SWEPT_PATHS.some((prefix) => {
+				const local = prefix.slice("components/".length);
+				return prefix.endsWith("/") ? relative.startsWith(local) : relative === local;
+			});
+			if (swept && SWEPT_LOADING.test(stripComments(readFileSync(file, "utf8")))) found.push(relative);
+		}
+		assert.deepEqual(found.sort(), [], `reading states remain: ${found.join(", ")}`);
+	});
+
+	it("01-T176 review: the four missed wait surfaces are swept, not allow-listed", () => {
+		// Extraction coverage: last real numbers + real fill, no pulse or
+		// "extracting…"; the Extract button is merely inert while running.
+		const coverage = stripComments(source("components/extraction-coverage.tsx"));
+		assert.doesNotMatch(coverage, /animate-(?:pulse|bounce)|extracting…|ctx-coverage-running|coverage-ring-running/i);
+		assert.match(coverage, /aria-busy=\{busy\}/);
+		assert.match(coverage, /<CoverageRingGlyph fill=\{fill\} \/>/);
+		// Files table: a stable button label and a last-known digest state.
+		const files = stripComments(source("components/study/files-table.tsx"));
+		assert.match(files, /<UploadIcon className="size-3\.5" \/>Add files<\/button>/);
+		assert.match(files, /aria-busy=\{busy\}/);
+		assert.doesNotMatch(files, /Uploading…|Retrying…/i);
+		// The sibling card view had the same pending-digest wait label.
+		assert.doesNotMatch(stripComments(source("components/study/subject-files.tsx")), /Retrying…/i);
+		// Note tile: a steady "Save note" label; outcome in the status/error row.
+		const note = stripComments(source("components/study-space/tiles/note-tile.tsx"));
+		assert.match(note, /aria-busy=\{dialog\.saving\}/);
+		assert.match(note, />\s*Save note\s*<\/button>/);
+		assert.doesNotMatch(note, /dialog\.saving \? "Saving…"/i);
+		// The shared editor's autosave status row carries no wait text either.
+		assert.doesNotMatch(stripComments(source("components/study-space/tiles/note-editor.tsx")), /status === "saving" && <span>Saving…<\/span>/i);
+		// "Save note…" (the dialog-opening action) is legitimate and stays.
+		assert.match(note, />Save note…<\/button>/);
 	});
 
 	it("the settings dialog paints a cached record on its first frame", () => {
@@ -144,7 +204,7 @@ describe("no loading states in the BZ lane", () => {
 		const pattern = /["'`][^"'`]*Loading(?:\s+[\w-]+)*(?:…|\.\.\.)[^"'`]*["'`]|animate-spin|\bSkeleton\b|BrailleSpinner/;
 		const found: string[] = [];
 		for (const file of walk(fileURLToPath(new URL("components", root)))) {
-			if (!/\.tsx?$/.test(file) || !pattern.test(readFileSync(file, "utf8"))) continue;
+			if (!/\.tsx?$/.test(file) || !pattern.test(stripComments(readFileSync(file, "utf8")))) continue;
 			const relative = file.replace(/\\/g, "/").replace(/^.*\/components\//, "");
 			if (!ALLOWED_LOADING_SOURCES.has(relative)) found.push(relative);
 		}

@@ -17,15 +17,22 @@ import { HostDialog } from "@/components/host-dialog";
 import {
 	EMPTY_PALETTE_SECTIONS,
 	PALETTE_QUERY_MAX,
+	buildPaletteCorpus,
 	flattenPalette,
+	groupPaletteResults,
 	kbdEventForAction,
 	movePaletteCursor,
 	paletteActions,
+	type ChatListItem,
+	type Library,
 	type PaletteAction,
 	type PaletteHit,
 	type PaletteRow,
 	type PaletteSections,
 } from "@/src/core";
+import { CHATS_SNAPSHOT_KEY, readLocalSnapshot } from "@/lib/local-snapshot";
+import { readSnapshot, writeSnapshot } from "@/src/lib/snapshot-cache";
+import { useSnapshot } from "@/src/lib/use-snapshot";
 
 const OPEN_EVENT = kbdEventForAction("open-search-palette");
 const DEBOUNCE_MS = 120;
@@ -57,7 +64,6 @@ export function SearchPalette() {
 	const [open, setOpen] = useState(false);
 	const [q, setQ] = useState("");
 	const [sections, setSections] = useState<PaletteSections>(EMPTY_PALETTE_SECTIONS);
-	const [loading, setLoading] = useState(false);
 	const [failed, setFailed] = useState(false);
 	const [selected, setSelected] = useState(0);
 	const inputRef = useRef<HTMLInputElement>(null);
@@ -65,6 +71,18 @@ export function SearchPalette() {
 	const requestRef = useRef(0);
 
 	const query = q.trim();
+	// T176: the first result frame is computed synchronously from data already
+	// on the device — the shared library snapshot + the sidebar's chat list.
+	const cachedLibrary = useSnapshot<Library>("library");
+	const cachedChats = useMemo(() => readLocalSnapshot<ChatListItem[]>(CHATS_SNAPSHOT_KEY) ?? [], []);
+	const localSections = useMemo<PaletteSections>(() => {
+		if (!query) return EMPTY_PALETTE_SECTIONS;
+		const library = cachedLibrary ?? { subjects: [], topics: [], materials: [] };
+		return {
+			...groupPaletteResults(query, buildPaletteCorpus(library, cachedChats, query)),
+			do: paletteActions(query),
+		};
+	}, [cachedChats, cachedLibrary, query]);
 	const rows = useMemo(() => flattenPalette(sections), [sections]);
 	const activeRow: PaletteRow | undefined = rows[selected];
 	const hasHits = sections.files.length + sections.ideas.length + sections.chats.length > 0;
@@ -76,7 +94,6 @@ export function SearchPalette() {
 			setQ("");
 			setSections(EMPTY_PALETTE_SECTIONS);
 			setFailed(false);
-			setLoading(false);
 			setSelected(0);
 			setOpen(true);
 		};
@@ -84,21 +101,19 @@ export function SearchPalette() {
 		return () => window.removeEventListener(OPEN_EVENT, onOpen);
 	}, []);
 
-	// Type → 120 ms debounce → one GET. Stale responses are ignored by id and
-	// by AbortController; a failed request keeps the last good sections.
+	// Type → local/cached rows on the SAME frame → 120 ms debounce → one quiet
+	// GET. Stale responses are ignored by id and by AbortController; a failed
+	// request keeps the last good rows. No skeleton, ever (owner rule).
 	useEffect(() => {
 		const id = ++requestRef.current;
 		if (!query) {
 			setSections(EMPTY_PALETTE_SECTIONS);
 			setFailed(false);
-			setLoading(false);
 			return;
 		}
 		const controller = new AbortController();
-		setLoading(true);
-		// Do rows are pure: refresh them for the new query while the last-good
-		// hits stay in place, so they remain usable even if the GET never lands.
-		setSections((current) => ({ ...current, do: paletteActions(query) }));
+		setSections(readSnapshot<PaletteSections>(`search:${query}`) ?? localSections);
+		setFailed(false);
 		const timer = window.setTimeout(() => {
 			fetch(`/api/search?q=${encodeURIComponent(query.slice(0, PALETTE_QUERY_MAX))}`, {
 				cache: "no-store",
@@ -110,23 +125,20 @@ export function SearchPalette() {
 				})
 				.then((data) => {
 					if (requestRef.current !== id) return;
+					writeSnapshot(`search:${query}`, data.sections);
 					setSections(data.sections);
 					setFailed(false);
 					setSelected(0);
 				})
 				.catch(() => {
 					if (requestRef.current !== id || controller.signal.aborted) return;
-					setFailed(true); // keep the last good sections, if any
-					// Seed the offline Do rows (Test me / map) without the network.
+					setFailed(true); // keep the local rows already on screen
 					setSections((current) => ({ ...current, do: paletteActions(query) }));
 					setSelected(0);
-				})
-				.finally(() => {
-					if (requestRef.current === id) setLoading(false);
 				});
 		}, DEBOUNCE_MS);
 		return () => { window.clearTimeout(timer); controller.abort(); };
-	}, [query]);
+	}, [localSections, query]);
 
 	// Selected row follows the cursor into view (body scroll only).
 	useEffect(() => {
@@ -156,12 +168,6 @@ export function SearchPalette() {
 
 	const activate = useCallback((row: PaletteRow | undefined) => {
 		close(); // every activation closes the palette first
-		if (loading) {
-			// Only skeletons are visible while in flight: ask the current text,
-			// never an invisible, stale hit from the previous query.
-			if (query) void createAndOpen(query, query);
-			return;
-		}
 		if (!row || row.kind !== "action") {
 			if (row) router.push(row.href); // a hit row just opens its URL
 			else if (query) void createAndOpen(query, query); // Enter with no rows = Ask
@@ -175,13 +181,12 @@ export function SearchPalette() {
 		const title = row.id === "ask" ? (row.prompt ?? query) : row.title;
 		const prompt = row.prompt ?? query;
 		void createAndOpen(title, prompt);
-	}, [close, createAndOpen, loading, query, router]);
+	}, [close, createAndOpen, query, router]);
 
 	const onKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
 		if (event.key === "ArrowDown" || event.key === "ArrowUp") {
 			event.preventDefault(); // arrows walk rows, never the text caret
 			event.stopPropagation();
-			if (loading) return; // no rows are displayed while skeletons are up
 			setSelected((current) => movePaletteCursor(rows, current, event.key === "ArrowDown" ? 1 : -1));
 		} else if (event.key === "Enter") {
 			event.preventDefault();
@@ -256,14 +261,8 @@ export function SearchPalette() {
 			</header>
 
 			<div ref={bodyRef} className="max-h-[min(60vh,520px)] overflow-y-auto p-2">
-				{loading && query ? (
-					<div data-testid="search-palette-loading">
-						{[0, 1, 2].map((i) => (
-							<div key={i} className="mx-3 my-1 h-[38px] animate-pulse rounded-md bg-accent/40" />
-						))}
-					</div>
-				) : (
-					<>
+				{/* T176: rows (or the honest empty copy) on every frame. */}
+				<>
 						{sections.files.length > 0 && (
 							<section>
 								<SectionLabel>Files</SectionLabel>
@@ -285,7 +284,7 @@ export function SearchPalette() {
 						{failed && !hasHits && query && (
 							<p className="py-2 text-center text-[12px] text-muted-foreground">Search is unavailable.</p>
 						)}
-						{!failed && !hasHits && query && !loading && (
+						{!failed && !hasHits && query && (
 							<p className="py-2 text-center text-[12px] text-muted-foreground">
 								Nothing found. Press Enter to ask.
 							</p>
@@ -296,8 +295,7 @@ export function SearchPalette() {
 								{sections.do.map(nextRow)}
 							</section>
 						)}
-					</>
-				)}
+				</>
 			</div>
 
 			<footer className="flex h-9 items-center gap-3 border-t border-border px-4 text-[11px] text-muted-foreground">

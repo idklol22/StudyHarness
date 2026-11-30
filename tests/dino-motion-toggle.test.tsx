@@ -57,7 +57,9 @@ it("reducing motion resets the dino so restoring motion does not restart it", as
 	const root = createRoot(dom.document.querySelector("#root")!);
 	try {
 		await act(async () => { root.render(<DinoWidget />); });
-		const host = dom.document.querySelector('[role="button"]')!;
+		const host = dom.document.querySelector('[role="button"]')! as unknown as HTMLElement;
+		// T181 — game keys belong to the focused widget, so focus it first.
+		await act(async () => { host.focus(); });
 		const press = new dom.window.Event("keydown", { bubbles: true, cancelable: true });
 		Object.defineProperty(press, "key", { value: " " });
 		await act(async () => { host.dispatchEvent(press); });

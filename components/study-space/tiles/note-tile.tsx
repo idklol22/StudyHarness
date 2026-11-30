@@ -483,9 +483,9 @@ function NoteTileSurface({ tile, setState, openTile, subject, library }: TileCom
 	const retryLoad = useCallback(() => { setLoadAttempt((attempt) => attempt + 1); }, []);
 
 	// A failed load stays visible with a retry instead of looking like an empty
-	// note. A *pending* load no longer unmounts the editor: the data-safety
-	// guard (noteSaveDecision + no autosave timer) keeps every keystroke away
-	// from disk until the text arrives.
+	// note. A *pending* load keeps the editor mounted with no visible wait: the
+	// data-safety guard (noteSaveDecision + no autosave timer) keeps every
+	// keystroke away from disk until the text arrives. T176: no "Loading…" line.
 	if (loadError) return (
 		<div className={styles.editor} role="alert" data-testid="note-load-error" onPointerDown={(event) => event.stopPropagation()}>
 			<div className={styles.status}>{loadError}</div>
@@ -495,7 +495,6 @@ function NoteTileSurface({ tile, setState, openTile, subject, library }: TileCom
 
 	return (
 		<div className={styles.editor} onPointerDown={(event) => event.stopPropagation()}>
-			{loadState === "loading" && <div className={styles.status} data-testid="note-loading">Loading…</div>}
 			{!sourceMaterialId && !dialog && (
 				<button
 					type="button"
@@ -554,8 +553,11 @@ function NoteTileSurface({ tile, setState, openTile, subject, library }: TileCom
 						{dialog.error && <div className={styles.saveError} role="alert">{dialog.error}</div>}
 						<div className={styles.saveActions}>
 							<button type="button" data-testid="note-save-cancel" className={styles.retry} onClick={cancelSave} disabled={dialog.saving}>Cancel</button>
-							<button type="button" data-testid="note-save-confirm" className={styles.saveConfirm} onClick={() => { void confirmSave(); }} disabled={dialog.saving}>
-								{dialog.saving ? "Saving…" : "Save note"}
+							{/* T176 review: the label stays steady; the button is inert
+							    via disabled + aria-busy. The outcome lands in the
+							    error row above (or the editor's status row on success). */}
+							<button type="button" data-testid="note-save-confirm" className={styles.saveConfirm} onClick={() => { void confirmSave(); }} disabled={dialog.saving} aria-busy={dialog.saving}>
+								Save note
 							</button>
 						</div>
 					</div>

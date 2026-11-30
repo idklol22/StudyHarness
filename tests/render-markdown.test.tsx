@@ -190,17 +190,18 @@ describe("render — line breaks (remark-breaks)", () => {
 });
 
 describe("render — mermaid", () => {
-	it("renders a mermaid fence as a diagram container, not a raw code block", () => {
-		// SSR renders the lazy chunk's Suspense skeleton (the diagram itself
-		// mounts client-side after hydration) — so assert on what must NOT
-		// happen: the mermaid language must not take the code-block path, and
-		// the chart source must not leak as visible code.
+	it("renders a mermaid fence as an app-owned block with honest chart source, not a code block", () => {
+		// T176: while the SVG renders, the fence's own source is painted as
+		// real inline text (no spinner, no empty skeleton). It must never take
+		// the streamdown code-block path.
 		const html = render("```mermaid\ngraph TD\nA --> B\n```");
 		assert.ok(
 			!html.includes('data-streamdown="code-block"'),
 			"mermaid fences must not render as code blocks",
 		);
-		assert.ok(!html.includes("graph TD"), "chart source is not leaked as text");
+		assert.ok(html.includes('data-testid="md-mermaid"'), "the app-owned mermaid block mounts");
+		assert.ok(html.includes("graph TD"), "chart source paints as honest text");
+		assert.doesNotMatch(html, /animate-spin|skeleton/i, "no spinner or skeleton");
 	});
 
 	it("still renders ordinary code fences as code blocks (contrast)", () => {

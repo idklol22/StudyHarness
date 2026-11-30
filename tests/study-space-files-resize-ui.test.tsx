@@ -36,7 +36,7 @@ Object.defineProperty(globalThis, "navigator", {
 
 const library = { subjects: [], files: [], materials: [] } as never;
 const base: FilesPanelState = {
-	width: 280, collapsed: false, query: "", loading: false, narrow: false,
+	width: 280, collapsed: false, query: "", narrow: false,
 	onQueryChange: () => undefined, onToggleCollapsed: () => undefined,
 	onResize: () => undefined, onResetWidth: () => undefined, onClose: () => undefined,
 	onNewNote: () => undefined,

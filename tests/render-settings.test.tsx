@@ -17,7 +17,7 @@ import { InteractionLayersProvider } from "../components/interaction-layers.tsx"
 import { TOGGLE_TOOLS, AgentSection } from "../components/settings/agent-section.tsx";
 import { AppearanceSection, GraphSection } from "../components/settings/appearance-section.tsx";
 import { AppearanceProvider } from "../components/settings/appearance.tsx";
-import { BUILTIN_THEMES, resolveTheme, THEME_COLOR_KEYS, type AppearanceSettings, type Theme } from "../src/core/index.ts";
+import { BUILTIN_THEMES, FACTORY_SETTINGS, resolveTheme, THEME_COLOR_KEYS, type AppearanceSettings, type Theme } from "../src/core/index.ts";
 import { KeysSection } from "../components/settings/keys-section.tsx";
 import { KeyboardSection } from "../components/settings/keyboard-section.tsx";
 import type { GraphSettings } from "../src/core/index.ts";
@@ -438,7 +438,14 @@ describe("AppearanceSection (thin SSR)", () => {
 		assert.ok(html.includes('data-testid="font-trigger"'));
 		assert.ok(html.includes('data-testid="row-prose-size"'));
 		assert.ok(html.includes('data-testid="row-heading-weight"'));
-		assert.ok(html.includes("16px"));
+		// e4b2f4ce deliberately moved the factory reading size 16 → 14 ("denser
+		// UI") and updated settings-pure/resolution with it. This UI test was
+		// left behind; pin the resolved factory value, not a stale literal.
+		const factoryPx = `${FACTORY_SETTINGS.appearance.proseFontSize}px`;
+		assert.equal(factoryPx, "14px", "the factory reading size is 14px");
+		assert.ok(html.includes(factoryPx), `the hint reads the factory size ${factoryPx}`);
+		assert.ok(tagOf(html, "input-prose-size").includes(`placeholder="${FACTORY_SETTINGS.appearance.proseFontSize}"`),
+			"the empty input hints the same factory size");
 		assert.ok(!html.includes('data-testid="row-mode"'), "the mode row is gone — the theme declares it");
 	});
 });

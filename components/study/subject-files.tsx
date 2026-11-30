@@ -63,10 +63,12 @@ function FileCard({ card, highlighted, onRetryTopics }: { card: ReturnType<typeo
 					<span className="shrink-0 font-mono text-[11px] text-muted-foreground">{card.pp}</span>
 				</div>
 			</Link>
-			{/* T159: a failed or interrupted digest stays visible, including while a retry runs. */}
+			{/* T159: a failed or interrupted digest stays visible, including while a retry runs.
+			    T176 review: the last-known state and a stable "Retry" label stay
+			    on screen; `disabled` + `aria-busy` make the action inert. */}
 			{card.retryTopics && (
 				<div className="flex items-center justify-between gap-2 border-t px-3 py-1.5" data-testid="topics-pending" title={card.digestError}>
-					<span className="text-[11px] text-warning">{card.retrying ? "Retrying…" : "Topics pending: retry"}</span>
+					<span className="text-[11px] text-warning">Topics pending: retry</span>
 					{onRetryTopics && (
 						<button
 							type="button"
@@ -74,9 +76,10 @@ function FileCard({ card, highlighted, onRetryTopics }: { card: ReturnType<typeo
 							aria-label={`Retry finding topics for ${card.name}`}
 							title={card.digestError}
 							disabled={card.retrying}
+							aria-busy={card.retrying}
 							onClick={(e) => { e.preventDefault(); e.stopPropagation(); onRetryTopics(card.id); }}
 							className="shrink-0 rounded border px-2 py-0.5 text-[11px] text-primary hover:bg-accent disabled:cursor-default disabled:text-muted-foreground disabled:hover:bg-transparent"
-						>{card.retrying ? "Retrying…" : "Retry"}</button>
+						>Retry</button>
 					)}
 				</div>
 			)}
