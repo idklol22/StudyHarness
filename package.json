@@ -30,7 +30,8 @@
 		"desktop:dist:win": "node -e \"for (const p of ['dist','.next/standalone']) require('node:fs').rmSync(p,{recursive:true,force:true})\" && npm run build && node scripts/smoke-provider-runtime.mjs && node scripts/build-server.mjs && node scripts/smoke-server.mjs && electron-builder --win --x64 --publish never",
 		"desktop:tauri:dev": "concurrently -k \"npm run dev\" \"LH_DEV_URL=http://localhost:3000 npx tauri dev\"",
 		"desktop:tauri:build": "npm run build && node scripts/build-server.mjs && npx tauri build",
-		"desktop:tauri:check": "cargo check --manifest-path src-tauri/Cargo.toml"
+		"desktop:tauri:check": "cargo check --manifest-path src-tauri/Cargo.toml",
+		"perf:desktop:startup": "node scripts/perf-desktop-startup.mjs"
 	},
 	"dependencies": {
 		"@earendil-works/pi-agent-core": "1.4.0",

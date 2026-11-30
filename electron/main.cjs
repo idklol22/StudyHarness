@@ -30,7 +30,7 @@ const { createChatGPT, fileStore } = require("./chatgpt.cjs");
 const { attachChatGPTChild, trustedSender, chatGPTControl } = require("./chatgpt-ipc.cjs");
 const { createSubscriptions, loadSubscriptionSDK } = require("./subscriptions.cjs");
 const { attachSubscriptionChild, subscriptionControl } = require("./subscription-ipc.cjs");
-const { desktopAPIHeaders } = require("./desktop-api.cjs");
+const { desktopAPIHeaders, HEADER } = require("./desktop-api.cjs");
 const { openWebSubscriptionBrowser } = require("./web-subscription-browser.cjs");
 const { randomBytes } = require("node:crypto");
 const { spawn } = require("node:child_process");
@@ -38,6 +38,23 @@ const fs = require("node:fs");
 const http = require("node:http");
 const net = require("node:net");
 const path = require("node:path");
+
+/** Startup timeline (scripts/perf-desktop-startup.mjs). Marks are deduped so a
+ *  reload/reopen cannot rewrite an earlier milestone. Nothing is logged unless
+ *  LH_PERF is set — ordinary launches pay one Date.now() per milestone. */
+const PERF_ORIGIN = Date.now();
+const perfMarks = [];
+const perfSeen = new Set();
+function perfMark(name) {
+	if (perfSeen.has(name)) return;
+	perfSeen.add(name);
+	const at = Date.now();
+	perfMarks.push({ name, at, ms: at - PERF_ORIGIN });
+	if (process.env.LH_PERF) {
+		try { console.log(`[lh perf] ${name} ${at - PERF_ORIGIN}ms`); } catch { /* stdout gone */ }
+	}
+}
+perfMark("process-start");
 
 // Mirrors SIDEBAR_AUTOCLOSE in components/sidebar.tsx — keep in sync (the
 // renderer owns the number; this is the IPC widen target).
@@ -161,6 +178,35 @@ let powerState = "power";
 let runtimeDataDir = null;
 const trustedAppWindows = new Set();
 
+/** Non-critical boot work waits for the FIRST PAINT barrier — a window event,
+ *  never a timer. Tests stub the window events to prove nothing runs early. */
+let resolveFirstPaint;
+const firstPaint = new Promise((resolve) => { resolveFirstPaint = resolve; });
+function afterFirstPaint(task) {
+	firstPaint.then(() => {
+		// A macrotask, not a microtask: even loading electron-updater's module
+		// graph must not sit between the splash paint and the app's first load.
+		const later = typeof setTimeout === "function" ? setTimeout : (fn) => queueMicrotask(fn);
+		later(() => { Promise.resolve().then(() => task()); });
+	}, () => {});
+}
+function markFirstPaint() {
+	perfMark("first-paint");
+	try { resolveFirstPaint(); } catch { /* already resolved */ }
+}
+
+/** Chromium's battery-friendly background throttling stays at its default
+ *  except while a lesson/chat response is actually streaming. Detected from
+ *  the server-bound requests in main — no new renderer IPC surface. */
+const activeStreams = new Set();
+const STREAM_PATH = /^\/api\/(?:chat(?:\/|$)|events(?:\/|$))/;
+function isStreamRequest(details) {
+	try { return STREAM_PATH.test(new URL(details.url).pathname); } catch { return false; }
+}
+function streamKey(details) {
+	return `${details.webContentsId}:${details.method ?? "GET"}:${details.url}`;
+}
+
 // A GUI shell must never die to a stray exception (EPIPE dialogs, a race
 // in an event handler): the window + child server are the product, and
 // anything main-side is recoverable by logging it. Log-and-continue.
@@ -205,11 +251,20 @@ function log(line) {
 		/* stdout gone — userData/logs/main.log still carries it */
 	}
 	// Belt and braces: also append to userData/logs so a misbehaving child
-	// can be diagnosed after the window is gone. Best effort only.
+	// can be diagnosed after the window is gone. Best effort only, and NEVER
+	// synchronous: server stdout/stderr lines land here on the main hot path,
+	// where appendFileSync would stall the UI loop. The sync path remains only
+	// as a fallback for fixtures/runtimes without fs.promises.
 	try {
 		const dir = path.join(app.getPath("userData"), "logs");
-		fs.mkdirSync(dir, { recursive: true });
-		fs.appendFileSync(path.join(dir, "main.log"), `[${stamp}] ${line}\n`);
+		const file = path.join(dir, "main.log");
+		const text = `[${stamp}] ${line}\n`;
+		const write = () => {
+			if (typeof fs.promises?.appendFile === "function") void fs.promises.appendFile(file, text).catch(() => {});
+			else fs.appendFileSync(file, text);
+		};
+		if (typeof fs.promises?.mkdir === "function") void fs.promises.mkdir(dir, { recursive: true }).then(write, () => {});
+		else { fs.mkdirSync(dir, { recursive: true }); write(); }
 	} catch {
 		/* best effort */
 	}
@@ -232,29 +287,66 @@ function writePowerState(state) {
 	}
 }
 
-/** Update the snapshot, push to every window (a closing one can throw), and
- *  persist it. Last event wins on rapid AC↔battery flips. */
-/** Owner ask: on mains power, animations (theme scene, graph rotation) keep
- *  running while the window is unfocused, covered or minimized, so Chromium's
- *  background throttling is off; on battery it is on, to save power. */
+/** Throttling stays at Chromium's battery-friendly DEFAULT except while a
+ *  lesson/chat response is streaming. The old "off whenever on mains power"
+ *  rule cost idle battery; a stream is the only reason to keep an unfocused
+ *  renderer at full rate. */
 function applyBackgroundThrottling(win) {
-	try { win.webContents.setBackgroundThrottling(powerState === "battery"); }
+	try { win.webContents.setBackgroundThrottling(activeStreams.size === 0); }
 	catch { /* destroyed window or older Electron */ }
 }
+function updateStreamThrottling() {
+	for (const win of BrowserWindow.getAllWindows()) applyBackgroundThrottling(win);
+}
+function trackStream(details, active) {
+	if (!isStreamRequest(details)) return;
+	const key = streamKey(details);
+	if (active) activeStreams.add(key);
+	else activeStreams.delete(key);
+	updateStreamThrottling();
+}
 
+/** Update the snapshot, push to every window (a closing one can throw), and
+ *  persist it. Last event wins on rapid AC↔battery flips. */
 function publishPowerState(state) {
 	const changed = powerState !== state;
 	powerState = state;
 	for (const win of BrowserWindow.getAllWindows()) {
-		try { win.webContents.send("lh:power-state", state); applyBackgroundThrottling(win); }
+		try { win.webContents.send("lh:power-state", state); }
 		catch { /* window destroyed mid-broadcast */ }
 	}
 	writePowerState(state);
 	if (changed) log(`power state: ${state}`);
 }
 
+/** Next's standalone server prints its listening line once it accepts
+ *  connections. That line is the fast readiness signal; the bounded HTTP poll
+ *  stays the fallback for builds that print a different banner. */
+const LISTENING_LINE = /(?:listening(?:\s+on)?|ready\s*-\s*started\s+server|Local:\s*http)/i;
+
+/** The hubs are created AFTER first paint. These delegates let the child's
+ *  inherited IPC attach at spawn without capturing a null hub — an early
+ *  request fails closed instead of leaking or blocking the boot. */
+const chatgptHub = {
+	status: () => (chatgpt ? chatgpt.status() : Promise.resolve({ status: "unavailable" })),
+	stamp: () => (chatgpt ? chatgpt.stamp() : {}),
+	models: () => (chatgpt ? chatgpt.models() : Promise.resolve([])),
+	lease: (...args) => (chatgpt ? chatgpt.lease(...args) : Promise.reject(new Error("ChatGPT hub not ready"))),
+};
+const subscriptionHub = {
+	snapshot: () => (subscriptions ? subscriptions.snapshot() : Promise.reject(new Error("Subscription hub not ready"))),
+	lease: (...args) => (subscriptions ? subscriptions.lease(...args) : Promise.reject(new Error("Subscription hub not ready"))),
+};
+
 function startServer(port) {
-	return new Promise((resolve, reject) => {
+	return new Promise((resolve) => {
+		// V8 code cache lives in userData (never in the read-only bundle). Node
+		// 22+ (Electron 44 bundles a newer Node) reuses it to skip recompiling
+		// the whole server module graph on every launch.
+		const cacheDir = path.join(app.getPath("userData"), "v8-code-cache");
+		try { fs.mkdirSync(cacheDir, { recursive: true }); } catch { /* best effort */ }
+		let signalListening;
+		const listening = new Promise((r) => { signalListening = r; });
 		const child = spawn(
 			process.execPath,
 			// Only the macOS backend needs this: Next's native title setter
@@ -277,14 +369,20 @@ function startServer(port) {
 					LH_AUTH_FILE: AUTH_FILE(),
 					LH_DESKTOP_SERVER: "1",
 					LH_DESKTOP_API_SECRET: desktopAPISecret,
+					NODE_COMPILE_CACHE: cacheDir,
 				},
 				stdio: ["ignore", "pipe", "pipe", "ipc"],
 			},
 		);
 		serverProcess = child;
-		chatgptChild = attachChatGPTChild(child, chatgpt);
-		subscriptionChild = attachSubscriptionChild(child, subscriptions);
-		const fwd = (buf) => buf.toString().trimEnd().split("\n").forEach((l) => l && log(`server: ${l}`));
+		perfMark("server-spawned");
+		chatgptChild = attachChatGPTChild(child, chatgptHub);
+		subscriptionChild = attachSubscriptionChild(child, subscriptionHub);
+		const fwd = (buf) => buf.toString().trimEnd().split("\n").forEach((l) => {
+			if (!l) return;
+			log(`server: ${l}`);
+			if (LISTENING_LINE.test(l)) { perfMark("listening-signal"); signalListening(true); }
+		});
 		child.stdout.on("data", fwd);
 		child.stderr.on("data", fwd);
 		// Without an 'error' listener Node throws an uncaught exception when a
@@ -304,7 +402,7 @@ function startServer(port) {
 			chatgpt?.close();
 			subscriptions?.close();
 		});
-		resolve(child);
+		resolve({ child, listening });
 	});
 }
 
@@ -314,20 +412,22 @@ function startServer(port) {
  *  The TOTAL deadline also bounds the case the retry counter cannot see:
  *  a server that accepts the TCP connection but never sends headers leaves
  *  http.get pending forever, which would strand the app with no window. */
-function waitUntilUp(url, { tries = 150, signal, serverAlive, timeoutMs = 30000 } = {}) {
+function waitUntilUp(url, { tries = 150, signal, serverAlive, timeoutMs = 30000, retryMs = 200, listening } = {}) {
 	return new Promise((resolve, reject) => {
 		let settled = false;
+		let pending = false;
 		let activeRequest;
 		let retryTimer;
 		const finish = (error) => {
 			if (settled) return;
 			settled = true;
+			pending = false;
 			clearTimeout(deadline);
 			clearTimeout(retryTimer);
 			signal?.removeEventListener("abort", abort);
 			activeRequest?.destroy();
 			if (error) reject(error);
-			else resolve(true);
+			else { perfMark("server-listening"); resolve(true); }
 		};
 		const abort = () => finish(signal.reason instanceof Error ? signal.reason : new Error("Server startup cancelled by application quit"));
 		const deadline = setTimeout(() => finish(new Error(`server never answered on ${url} within ${timeoutMs}ms`)), timeoutMs);
@@ -335,19 +435,71 @@ function waitUntilUp(url, { tries = 150, signal, serverAlive, timeoutMs = 30000 
 			if (settled) return;
 			if (signal?.aborted) return abort();
 			if (serverAlive && !serverAlive()) return finish(new Error(`server exited before answering on ${url}`));
+			pending = true;
 			activeRequest = http.get(url, (res) => {
+				pending = false;
 				res.resume();
 				finish();
 			});
 			activeRequest.on("error", () => {
+				pending = false;
 				if (n <= 0) finish(new Error(`server never answered on ${url}`));
-				else retryTimer = setTimeout(() => attempt(n - 1), 200);
+				else retryTimer = setTimeout(() => attempt(n - 1), retryMs);
 			});
 		};
+		// The stdout "listening" signal skips the remaining backoff: probe at
+		// once instead of sleeping another 200ms. If the banner lies, the
+		// bounded poll continues unchanged.
+		listening?.then?.(() => {
+			perfMark("listening-signal-consumed");
+			clearTimeout(retryTimer);
+			if (!settled && !pending) attempt(tries);
+		}, () => {});
 		signal?.addEventListener("abort", abort, { once: true });
 		if (signal?.aborted) abort();
 		else attempt(tries);
 	});
+}
+
+/** Request each route once after the server answers. The API probe carries the
+ *  same capability header the renderer gets — without it the desktop gate
+ *  would answer 403. Bounded and best effort: a slow route never holds the
+ *  window back. */
+function warmRoutes(baseUrl) {
+	const warmOne = (target) => new Promise((resolve) => {
+		let done = false;
+		let request;
+		const finish = () => {
+			if (done) return;
+			done = true;
+			clearTimeout(timer);
+			request?.destroy?.();
+			resolve();
+		};
+		const timer = setTimeout(finish, 1500);
+		if (typeof timer.unref === "function") timer.unref();
+		const reply = (res) => {
+			res?.resume?.();
+			if (typeof res?.on === "function") { res.on("end", finish); res.on("error", finish); }
+			else finish();
+		};
+		const api = new URL(target).pathname.startsWith("/api/");
+		const options = api && desktopAPISecret ? { headers: { [HEADER]: desktopAPISecret } } : undefined;
+		try { request = options ? http.get(target, options, reply) : http.get(target, reply); }
+		catch { finish(); return; }
+		request.on?.("error", finish);
+	});
+	// The spec's two required warms plus the other main routes the owner rule
+	// wants ready: every one is fetched once in parallel, never serially.
+	const routes = [
+		baseUrl,
+		`${baseUrl}/api/today`,
+		`${baseUrl}/workspace`,
+		`${baseUrl}/subjects`,
+		`${baseUrl}/chat/new`,
+		`${baseUrl}/settings`,
+	];
+	return Promise.allSettled(routes.map(warmOne));
 }
 
 function killServer() {
@@ -419,6 +571,62 @@ function trustedDesktopSender(event, origin) {
 	} catch { return false; }
 }
 
+/** Inline themed splash (data URL): paints with the same palette as the
+ *  native window background, so there is no white flash and never a blank
+ *  surface while the server boots. No scripts, no network, no bridge. */
+function splashURL() {
+	const { color, symbolColor } = chromeColors(appearance);
+	const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="color-scheme" content="${appearance.mode}"><style>
+html,body{margin:0;height:100%;background:${color};color:${symbolColor};font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;overflow:hidden}
+.splash{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;opacity:.9}
+.mark{font-size:15px;font-weight:650;letter-spacing:.18em}
+.bars{display:flex;flex-direction:column;gap:9px;width:340px}
+.bar{height:9px;border-radius:5px;background:currentColor;opacity:.13;animation:pulse 1.2s ease-in-out infinite}
+.bar:nth-child(2){width:78%;animation-delay:.15s}.bar:nth-child(3){width:55%;animation-delay:.3s}
+@keyframes pulse{0%,100%{opacity:.1}50%{opacity:.24}}
+@media(prefers-reduced-motion:reduce){.bar{animation:none}}
+</style></head><body><div class="splash"><div class="mark">LH</div><div class="bars"><div class="bar"></div><div class="bar"></div><div class="bar"></div></div></div></body></html>`;
+	return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+}
+
+/** App-origin navigation guards are installed on the window that hosts the
+ *  real app, not on the inline data-URL splash. Deny-by-default as before:
+ *  external links go to the OS browser via openExternalLink. */
+function attachAppGuards(win, url) {
+	if (win.__lhGuards) return;
+	win.__lhGuards = true;
+	const allowedOrigin = () => new URL(url).origin;
+	win.webContents.on("will-navigate", (event, target) => {
+		if (new URL(target).origin !== allowedOrigin()) {
+			event.preventDefault();
+			openExternalLink(target);
+		}
+	});
+	win.webContents.setWindowOpenHandler(({ url: target }) => {
+		openExternalLink(target);
+		return { action: "deny" };
+	});
+}
+
+/** Swap the already painted splash window to the app URL in place — one
+ *  window for the whole boot, one server process across macOS reopen. */
+function swapToApp(win, url) {
+	if (!win || (typeof win.isDestroyed === "function" && win.isDestroyed())) return null;
+	trustedAppWindows.add(win);
+	attachAppGuards(win, url);
+	if (!win.__lhAppLoad) {
+		win.__lhAppLoad = true;
+		win.webContents.on("did-finish-load", () => {
+			perfMark("did-finish-load");
+			perfMark("first-interactive-route");
+			win.webContents.send("lh:zoom", win.webContents.getZoomFactor());
+			win.webContents.send("lh:power-state", powerState);
+		});
+	}
+	void win.loadURL(url);
+	return win;
+}
+
 /** Security posture (all defaults asserted explicitly; the guards are the
  *  checklist's own recommendations for localhost-app shells):
  *  - deny-by-default permission handler allowing only our loopback origin
@@ -427,7 +635,7 @@ function trustedDesktopSender(event, origin) {
  *  - will-navigate pinned to the app origin; window.open always denied —
  *    external links go to the real browser via shell.openExternal, for
  *    http, https and mailto only (openExternalLink). */
-function createWindow(url) {
+function createWindow(url, { splash = false } = {}) {
 	const win = new BrowserWindow({
 		width: 1440,
 		height: 900,
@@ -480,9 +688,25 @@ function createWindow(url) {
 		minHeight: 600,
 	});
 
-	trustedAppWindows.add(win);
+	if (!splash) trustedAppWindows.add(win);
+	perfMark("window-created");
 	applyBackgroundThrottling(win);
 	win.once("closed", () => trustedAppWindows.delete(win));
+	// Stream detection uses the same deny-by-default session as the desktop
+	// API header gate; guard the API for fixtures/older Electron builds.
+	const webRequest = session.defaultSession.webRequest;
+	if (typeof webRequest?.onBeforeRequest === "function") {
+		webRequest.onBeforeRequest({ urls: ["<all_urls>"] }, (details, callback) => {
+			trackStream(details, true);
+			callback({ cancel: false });
+		});
+	}
+	if (typeof webRequest?.onCompleted === "function") {
+		webRequest.onCompleted({ urls: ["<all_urls>"] }, (details) => trackStream(details, false));
+	}
+	if (typeof webRequest?.onErrorOccurred === "function") {
+		webRequest.onErrorOccurred({ urls: ["<all_urls>"] }, (details) => trackStream(details, false));
+	}
 	const allowedOrigin = () => new URL(url).origin;
 	// Deny-by-default; the ONLY grants are media (mic/STT groundwork) and
 	// clipboard-sanitized-write — the copy affordances in the transcript
@@ -503,24 +727,17 @@ function createWindow(url) {
 		return fromOwnOrigin(origin, permission);
 	});
 
-	win.webContents.on("will-navigate", (event, target) => {
-		if (new URL(target).origin !== allowedOrigin()) {
-			event.preventDefault();
-			openExternalLink(target);
-		}
-	});
-	win.webContents.setWindowOpenHandler(({ url: target }) => {
-		openExternalLink(target);
-		return { action: "deny" };
-	});
+	if (!splash) attachAppGuards(win, url);
 
-	void win.loadURL(url);
+	void win.loadURL(splash ? splashURL() : url);
 	// Zoom truth reaches the renderer for EVERY load (reload, nav): the
 	// renderer's --lh-zoom must never go stale. The fallback catcher below
 	// covers ⌘= / layout variants the menu's ⌘Plus may not claim — menu-
 	// claimed keys never reach before-input-event, so exactly one of the
 	// two applies any given zoom keypress.
-	win.webContents.on("did-finish-load", () => {
+	if (!splash) win.webContents.on("did-finish-load", () => {
+		perfMark("did-finish-load");
+		perfMark("first-interactive-route");
 		win.webContents.send("lh:zoom", win.webContents.getZoomFactor());
 		// Late loads (reload, reopen) get the current power state too.
 		win.webContents.send("lh:power-state", powerState);
@@ -534,7 +751,10 @@ function createWindow(url) {
 		event.preventDefault();
 	});
 
-	win.once("ready-to-show", () => win.show());
+	// The window is created with the themed background + inline splash and is
+	// revealed as soon as the splash paints — never blank, never white. The
+	// same event releases deferred boot work.
+	win.once("ready-to-show", () => { markFirstPaint(); win.show(); });
 	return win;
 }
 
@@ -790,6 +1010,7 @@ async function main() {
 	process.on("SIGHUP", killServer);
 
 	await app.whenReady();
+	perfMark("app-ready");
 
 	// Read the same record/custom theme the server uses before constructing
 	// any native window, including the external development shell.
@@ -800,25 +1021,29 @@ async function main() {
 	appearance = readAppearance(runtimeDataDir);
 	nativeTheme.themeSource = themeSourceFor(appearance.mode);
 
-	// T24: seed the snapshot from powerMonitor, persist it for the server's
-	// daily scheduler, then follow on-battery/on-ac. Optional-chained so a
-	// missing API (test fixture, older Electron) is simply a no-op at full power.
-	try {
-		powerState = typeof powerMonitor?.isOnBatteryPower === "function" && powerMonitor.isOnBatteryPower() === true ? "battery" : "power";
-		writePowerState(powerState);
-		if (typeof powerMonitor?.on === "function") {
-			powerMonitor.on("on-battery", () => publishPowerState("battery"));
-			powerMonitor.on("on-ac", () => publishPowerState("power"));
+	// T24: the power monitor, the first update check and the credential hubs
+	// are all non-critical — defer them past first paint. Optional-chained so a
+	// missing API (test fixture, older Electron) is a no-op at full power.
+	afterFirstPaint(() => {
+		try {
+			powerState = typeof powerMonitor?.isOnBatteryPower === "function" && powerMonitor.isOnBatteryPower() === true ? "battery" : "power";
+			writePowerState(powerState);
+			if (typeof powerMonitor?.on === "function") {
+				powerMonitor.on("on-battery", () => publishPowerState("battery"));
+				powerMonitor.on("on-ac", () => publishPowerState("power"));
+			}
+		} catch (error) {
+			log(`power monitor setup failed: ${error?.message ?? error}`);
 		}
-	} catch (error) {
-		log(`power monitor setup failed: ${error?.message ?? error}`);
-	}
+	});
 
 	// Dev mode: point at a running `next dev` server (LH_DEV_URL) — no
 	// spawn, no packaging, full HMR. The rest of this shell still applies
 	// (guards, menu, single instance).
 	const devUrl = process.env.LH_DEV_URL;
 	const url = devUrl ?? `http://127.0.0.1:${await freePort()}`;
+	let serverBoot = null;
+	let bootWindow = null;
 	if (!devUrl) {
 		desktopAPISecret = randomBytes(32).toString("hex");
 		const ownedOrigin = new URL(url).origin;
@@ -826,36 +1051,49 @@ async function main() {
 		session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ["<all_urls>"] }, (details, callback) => {
 			callback({ requestHeaders: desktopAPIHeaders(details, ownedOrigin, desktopAPISecret, [...trustedAppWindows]) });
 		});
-		chatgpt = createChatGPT({
-			store: fileStore(path.join(app.getPath("userData"), "chatgpt-credentials.json")),
-			openExternal: (target) => shell.openExternal(target),
-			onChange: (value) => {
-				chatgptChild?.send(value);
-				for (const win of BrowserWindow.getAllWindows()) win.webContents.send("lh:chatgpt:changed");
-			},
+		// The credential stores read/decrypt files on disk — real work that
+		// must not sit on the boot path. The child attaches to the delegates
+		// above at spawn; the hubs are swapped in after first paint.
+		afterFirstPaint(() => {
+			chatgpt = createChatGPT({
+				store: fileStore(path.join(app.getPath("userData"), "chatgpt-credentials.json")),
+				openExternal: (target) => shell.openExternal(target),
+				onChange: (value) => {
+					chatgptChild?.send(value);
+					for (const win of BrowserWindow.getAllWindows()) win.webContents.send("lh:chatgpt:changed");
+				},
+			});
+			subscriptions = createSubscriptions({
+				directory: app.getPath("userData"),
+				loadSDK: () => loadSubscriptionSDK(path.dirname(serverEntry())),
+				openExternal: (target) => shell.openExternal(target),
+				onChange: (snapshot) => {
+					subscriptionChild?.send(snapshot);
+					for (const win of BrowserWindow.getAllWindows()) win.webContents.send("lh:subscriptions:changed");
+				},
+			});
+			Promise.resolve(subscriptions.ready).catch((error) => log(`subscription hub failed: ${error?.message ?? error}`));
 		});
-		subscriptions = createSubscriptions({
-			directory: app.getPath("userData"),
-			loadSDK: () => loadSubscriptionSDK(path.dirname(serverEntry())),
-			openExternal: (target) => shell.openExternal(target),
-			onChange: (snapshot) => {
-				subscriptionChild?.send(snapshot);
-				for (const win of BrowserWindow.getAllWindows()) win.webContents.send("lh:subscriptions:changed");
-			},
-		});
-		await subscriptions.ready;
 		log(`starting server: ${serverEntry()}`);
-		log(`data dir: ${DATA_DIR()}${fs.existsSync(AUTH_FILE()) ? " · auth.json: present" : " · auth.json: ABSENT (no BYOK keys yet)"}`);
+		log(`data dir: ${DATA_DIR()}`);
+		// startServer's executor spawns synchronously. The themed window is
+		// created immediately after, in parallel with the server's boot.
+		serverBoot = startServer(new URL(url).port);
+		try { bootWindow = createWindow(url, { splash: true }); }
+		catch (error) { log(`splash window unavailable: ${error?.message ?? error}`); }
+		const listening = (await serverBoot).listening;
 		// Same cancellation contract as the dev path: a quit during startup
 		// must stop the poll (and its timers), not race a late window.
 		const startup = new AbortController();
 		const cancelStartup = () => startup.abort(new Error("Startup cancelled by application quit"));
 		app.once("before-quit", cancelStartup);
 		try {
-			await startServer(new URL(url).port);
-			await waitUntilUp(url, { signal: startup.signal, serverAlive: () => serverProcess !== null });
+			await waitUntilUp(url, { signal: startup.signal, serverAlive: () => serverProcess !== null, listening });
 			if (startup.signal.aborted) return;
 			log(`server up: ${url}`);
+			// Warm the first route and its Today data while the window is being
+			// constructed. Fire-and-forget: a slow route never delays the paint.
+			void warmRoutes(url);
 		} catch (error) {
 			if (!startup.signal.aborted) {
 				log(`server startup failed: ${error?.message ?? error}`);
@@ -866,6 +1104,8 @@ async function main() {
 			app.removeListener("before-quit", cancelStartup);
 		}
 	} else {
+		try { bootWindow = createWindow(url, { splash: true }); }
+		catch (error) { log(`splash window unavailable: ${error?.message ?? error}`); }
 		log(`dev mode: ${devUrl} — waiting for server`);
 		const { waitForDevServer } = require("./dev-server-readiness.cjs");
 		const startup = new AbortController();
@@ -948,11 +1188,10 @@ async function main() {
 		return app.getLoginItemSettings().openAtLogin;
 	});
 
-	// Auto-update (Wave C): wire the updater before the window so the
-	// banner channel is live from first paint; the first check and the 24h
-	// interval fire after it below. setupAutoUpdater's contract: failures
-	// are log lines — this can never block boot.
-	setupAutoUpdater();
+	// Auto-update (Wave C/T165): wiring, the first check and the 24h interval
+	// are all deferred until after first paint — the updater's module graph is
+	// large enough to sit between the splash paint and the app's first load.
+	// The snapshot channels are already live and return "idle" until then.
 	// Preload runs in every frame, including cross-origin iframes. Only the
 	// app window's own main frame may kill the server and quit-and-install.
 	ipcMain.on("lh:update-install", (event) => {
@@ -1004,12 +1243,19 @@ async function main() {
 	app.on("activate", () => {
 		if (BrowserWindow.getAllWindows().length === 0) reopenWindow();
 	});
-	createWindow(url);
-	log(`window open: ${url}`);
+	// Swap the already painted splash window to the app in place — one window
+	// for the whole boot, one server process across macOS close/reopen.
+	if (bootWindow) swapToApp(bootWindow, url);
+	else { createWindow(url); log(`window open: ${url}`); }
 	// Startup + 24h checks stay main-owned and read the current preference.
-	// No renderer subscription is required; late loads retrieve the snapshot.
-	if (autoUpdater) {
-		checkForUpdates();
-		setInterval(() => checkForUpdates(), UPDATE_CHECK_INTERVAL_MS);
-	}
+	// They are deliberately the LAST work of boot: a feed request must never
+	// compete with the first paint. No renderer subscription is required;
+	// late loads retrieve the snapshot.
+	afterFirstPaint(() => {
+		setupAutoUpdater();
+		if (autoUpdater) {
+			checkForUpdates();
+			setInterval(() => checkForUpdates(), UPDATE_CHECK_INTERVAL_MS);
+		}
+	});
 }

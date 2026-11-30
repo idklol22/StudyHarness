@@ -30,22 +30,30 @@ type FetchState = {
 export function TodayScreen({
 	initialConfigured,
 	rendering = true,
+	initialDate,
+	initialData,
 }: {
 	initialConfigured: boolean;
 	/** Same resolved graph setting the map branch passes to Home. */
 	rendering?: boolean;
+	/** Server-rendered date/data so the first frame is the real screen — no
+	 *  loading state on the startup route (owner rule). */
+	initialDate?: string;
+	initialData?: TodayResponse | null;
 }) {
 	/** One stable real today, captured at mount. Never read it from the API:
 	 *  GET /api/today echoes the requested date, so after navigation that
 	 *  echoed date would move the cream "today" circle and make the header's
 	 *  Today button a no-op. */
-	const [today] = useState(() => localDateISO());
+	const [today] = useState(() => initialDate ?? localDateISO());
 	const [date, setDate] = useState(today);
 	/** A click selects immediately; until one happens, the requested date
 	 *  (the date the API echoes) is selected. */
 	const [pickedDate, setPickedDate] = useState<string | null>(null);
 	const [reloadKey, setReloadKey] = useState(0);
-	const [state, setState] = useState<FetchState>({ data: null, loading: true, error: null });
+	/** The server-rendered snapshot paints synchronously on first frame; the
+	 *  effect below only refreshes it quietly in the background. */
+	const [state, setState] = useState<FetchState>({ data: initialData ?? null, loading: false, error: null });
 	/** Monotonic request id: an aborted fetch can still resolve (a mocked or
 	 *  non-cancellable transport), so a late response must not overwrite the
 	 *  newest date's data. */
@@ -60,7 +68,6 @@ export function TodayScreen({
 	 *  response is still in flight, so the calendar renders a data-free skeleton
 	 *  for the new month and the other slots wait — no stale month or tasks. */
 	const dataForDate = state.data && state.data.date === date ? state.data : null;
-	const awaitingDate = !dataForDate && !state.error;
 	const skeletonMonth = {
 		year: Number(date.slice(0, 4)),
 		month: Number(date.slice(5, 7)),
@@ -192,7 +199,7 @@ export function TodayScreen({
 				className={styles.grid}
 				style={{ "--today-columns": layout.gridTemplateColumns, "--today-rail": `${layout.railWidth}px`, "--today-gap": `${layout.gap}px` } as React.CSSProperties}
 			>
-				<section className={`${styles.calendar} ${styles.rise}`} data-testid="today-calendar-slot" aria-busy={awaitingDate}>
+				<section className={`${styles.calendar} ${styles.rise}`} data-testid="today-calendar-slot">
 					{dataForDate || !state.error ? (
 						<>
 							<CalendarCard
@@ -202,13 +209,12 @@ export function TodayScreen({
 								today={today}
 								onSelect={onSelect}
 							/>
-							{awaitingDate && <p role="status" className="sr-only">Loading…</p>}
 						</>
 					) : (
 						<p role="alert" className="text-[13px] text-muted-foreground">{state.error}</p>
 					)}
 				</section>
-				<section className={`${styles.tasks} ${styles.rise}`} style={{ "--rise-delay": "50ms" } as React.CSSProperties} data-testid="today-tasks-slot" aria-busy={awaitingDate}>
+				<section className={`${styles.tasks} ${styles.rise}`} style={{ "--rise-delay": "50ms" } as React.CSSProperties} data-testid="today-tasks-slot">
 					{dataForDate ? (
 						<TasksCard
 							date={date}
@@ -222,18 +228,14 @@ export function TodayScreen({
 						/>
 					) : state.error ? (
 						<p role="alert" className="text-[13px] text-muted-foreground">{state.error}</p>
-					) : (
-						<p role="status" className="text-[13px] text-muted-foreground">Loading…</p>
-					)}
+					) : null}
 				</section>
-				<section className={`${styles.rail} ${styles.rise} ${layout.railBelow ? styles.railBelow : ""}`} style={{ "--rise-delay": "100ms" } as React.CSSProperties} data-testid="today-rail-slot" aria-busy={awaitingDate}>
+				<section className={`${styles.rail} ${styles.rise} ${layout.railBelow ? styles.railBelow : ""}`} style={{ "--rise-delay": "100ms" } as React.CSSProperties} data-testid="today-rail-slot">
 					{dataForDate ? (
 						<WidgetRail date={date} widgets={dataForDate.widgets} width={layout.railWidth} />
 					) : state.error ? (
 						<p role="alert" className="text-[13px] text-muted-foreground">{state.error}</p>
-					) : (
-						<p role="status" className="text-[13px] text-muted-foreground">Loading…</p>
-					)}
+					) : null}
 				</section>
 			</main>
 
