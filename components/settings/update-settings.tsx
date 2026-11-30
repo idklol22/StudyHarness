@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { BrailleSpinner } from "@/components/braille-spinner";
+import { formatVersion } from "@/lib/version";
 import { SettingsRow, Toggle } from "./controls.tsx";
 
 /** Observational snapshot from electron/main.cjs; never updater permission. */
@@ -47,9 +48,9 @@ export function useUpdateState() {
 export function updateStatusText(state: UpdateState | null): string | null {
 	switch (state?.status) {
 		case "checking": return "Checking for updates…";
-		case "downloading": return state.version ? `Downloading version ${state.version}…` : "Downloading an update…";
+		case "downloading": return state.version ? `Downloading version ${formatVersion(state.version)}…` : "Downloading an update…";
 		case "up-to-date": return "No newer version was found at the last check.";
-		case "downloaded": return `${state.version ? `Version ${state.version}` : "An update"} is ready. It will install when you quit the app.`;
+		case "downloaded": return `${state.version ? `Version ${formatVersion(state.version)}` : "An update"} is ready. It will install when you quit the app.`;
 		case "error": return UPDATE_ERROR;
 		default: return null;
 	}
