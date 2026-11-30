@@ -46,6 +46,7 @@ const path = require("node:path");
 // T168: the packaged app has no server process. The in-process backend lives
 // in new files; main only registers the scheme (before ready) and installs it.
 const { registerAppScheme, installAppProtocol, stop: stopBackend } = require("./backend/app-protocol.cjs");
+const { install: installDeepLinks, parseDeepLink, urlsFromArgv } = require("./deep-link.cjs");
 registerAppScheme();
 
 /** Startup timeline (scripts/perf-desktop-startup.mjs). Marks are deduped so a
@@ -162,10 +163,12 @@ if (process.argv.includes("--browser-service")) {
 	if (!app.requestSingleInstanceLock()) {
 		app.quit();
 	} else {
-		app.on("second-instance", () => {
+		app.on("second-instance", (_event, argv) => {
 			// macOS may be resident with zero windows; focusOrReopenWindow
-			// always leaves a usable window for the second launch.
+			// always leaves a usable window for the second launch. On Windows
+			// argv carries the learnharness:// URL of the OS "open" action.
 			focusOrReopenWindow();
+			for (const url of urlsFromArgv(argv)) handleDeepLink(url);
 		});
 		main();
 	}
@@ -188,6 +191,33 @@ let powerState = "power";
  *  the server via LH_DATA_DIR/config.PATHS.data, so no HTTP route is needed. */
 let runtimeDataDir = null;
 const trustedAppWindows = new Set();
+
+/** learnharness:// links arrive before React subscribes (OS launch, second
+ *  instance, macOS open-url). Preload buffers lh:open-settings, so sending once
+ *  the real document has finished loading is safe; a missing window queues the
+ *  section for the first usable one. */
+const pendingDeepLinks = [];
+function openSettingsSection(section) {
+	let win;
+	try { win = focusOrReopenWindow(); }
+	catch { win = null; }
+	if (!win) { pendingDeepLinks.push(section); return null; }
+	const send = () => {
+		try { win.webContents.send("lh:open-settings", section); }
+		catch { pendingDeepLinks.push(section); }
+		return win;
+	};
+	if (typeof win.webContents.isLoadingMainFrame === "function" && win.webContents.isLoadingMainFrame()) {
+		win.webContents.once("did-finish-load", send);
+		return win;
+	}
+	return send();
+}
+function handleDeepLink(url) {
+	const link = parseDeepLink(url);
+	if (link) openSettingsSection(link.section);
+	return link;
+}
 
 /** Non-critical boot work waits for the FIRST PAINT barrier — the real app
  *  window's ready-to-show, never a timer or a stand-in page. Tests stub that
@@ -714,7 +744,7 @@ function reportUpdateStatus(status, version = null) {
  * Re-read for each automatic check so saving the toggle needs no restart. */
 function automaticUpdatesEnabled() {
 	try {
-		const settings = JSON.parse(fs.readFileSync(path.join(DATA_DIR(), "settings.json"), "utf8"));
+		const settings = JSON.parse(fs.readFileSync(path.join(runtimeDataDir ?? DATA_DIR(), "settings.json"), "utf8"));
 		return settings?.general?.autoUpdate !== false;
 	} catch {
 		return true;
@@ -796,16 +826,8 @@ function setupAutoUpdater() {
 /** One result surface for manual checks. Preload buffers the navigation
  * request until React subscribes, including when all macOS windows closed. */
 function checkForUpdatesFromMenu() {
-	try {
-		const win = focusOrReopenWindow();
-		if (win) {
-			const openSettings = () => {
-				try { win.webContents.send("lh:open-settings", "general"); } catch { /* window closed */ }
-			};
-			if (win.webContents.isLoadingMainFrame()) win.webContents.once("did-finish-load", openSettings);
-			else openSettings();
-		}
-	} catch {
+	try { openSettingsSection("general"); }
+	catch {
 		/* Navigation failure must not prevent the manual check. */
 	}
 	checkForUpdates({ manual: true });
@@ -1004,6 +1026,18 @@ async function main() {
 			app.removeListener("before-quit", cancelStartup);
 		}
 	}
+
+	// learnharness:// parity with the Tauri shell: register the OS handler and
+	// replay a link that arrived as this process's launch arguments. Every
+	// parsed link reuses the buffered, trusted lh:open-settings IPC.
+	installDeepLinks({
+		app,
+		register: app.isPackaged === true,
+		onDeepLink: (link) => openSettingsSection(link.section),
+		log,
+	});
+	for (const url of urlsFromArgv(process.argv)) handleDeepLink(url);
+	for (const section of pendingDeepLinks.splice(0)) openSettingsSection(section);
 
 	// The renderer dispatches "lh:interactive" once React has hydrated; preload
 	// forwards it here. Same trusted-main-frame guard as every other channel.

@@ -1,8 +1,11 @@
 /** The utility process's cwd, config.ROOT and the copied payload must agree. */
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { bundledPdfjsRoot } from "../src/server/pdf-pages.ts";
 
 const read = (relative: string) => fs.readFileSync(fileURLToPath(new URL(relative, import.meta.url)), "utf8");
 
@@ -28,6 +31,25 @@ describe("in-process backend runtime roots", () => {
 		for (const asset of ["scripts/plugin-loader.cjs", "src/agent/system-prompt.md", "src/agent/prompts", "src/agent/skills"]) {
 			assert.match(build, new RegExp(asset.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
 		}
+	});
+
+	it("ships pdfjs's fake worker and fonts so packaged PDF uploads work", () => {
+		const build = read("../scripts/build-backend.mjs");
+		assert.match(build, /pdf\.worker\.mjs/);
+		assert.match(build, /standard_fonts/);
+		assert.match(read("../src/server/pdf-pages.ts"), /GlobalWorkerOptions\.workerSrc/);
+		const dist = fileURLToPath(new URL("../electron/backend/dist/", import.meta.url));
+		if (fs.existsSync(path.join(dist, "dispatch.mjs"))) {
+			assert.ok(fs.existsSync(path.join(dist, "pdfjs", "pdf.worker.mjs")), "built worker is next to the bundle");
+			assert.ok(fs.statSync(path.join(dist, "pdfjs", "standard_fonts")).isDirectory(), "built fonts are next to the bundle");
+		}
+		const home = fs.mkdtempSync(path.join(os.tmpdir(), "lh-pdfjs-"));
+		try {
+			assert.equal(bundledPdfjsRoot(home), null);
+			fs.mkdirSync(path.join(home, "pdfjs", "standard_fonts"), { recursive: true });
+			fs.writeFileSync(path.join(home, "pdfjs", "pdf.worker.mjs"), "");
+			assert.equal(bundledPdfjsRoot(home), path.join(home, "pdfjs"));
+		} finally { fs.rmSync(home, { recursive: true, force: true }); }
 	});
 
 	it("resolves the subscription SDK from backend/dist/node_modules", () => {

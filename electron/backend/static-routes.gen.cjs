@@ -22,11 +22,15 @@ var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: tru
 var static_routes_exports = {};
 __export(static_routes_exports, {
   DYNAMIC_ROUTES: () => DYNAMIC_ROUTES,
+  STATIC_CONTENT_MARKERS: () => STATIC_CONTENT_MARKERS,
+  STATIC_FORBIDDEN_MARKERS: () => STATIC_FORBIDDEN_MARKERS,
   STATIC_PAGES: () => STATIC_PAGES,
   STATIC_PLACEHOLDER: () => STATIC_PLACEHOLDER,
+  STATIC_RSC_POLICY: () => STATIC_RSC_POLICY,
   chatParams: () => chatParams,
   dynamicRoute: () => dynamicRoute,
   exportedHtmlFor: () => exportedHtmlFor,
+  isRscRequest: () => isRscRequest,
   materialParams: () => materialParams,
   normalizePathname: () => normalizePathname,
   pluginParams: () => pluginParams,
@@ -122,14 +126,49 @@ var topicParams = () => [{ subjectId: STATIC_PLACEHOLDER, topicId: STATIC_PLACEH
 var materialParams = () => [{ subjectId: STATIC_PLACEHOLDER, materialId: STATIC_PLACEHOLDER }];
 var chatParams = () => [{ id: STATIC_PLACEHOLDER }];
 var pluginParams = () => [{ pluginId: STATIC_PLACEHOLDER, viewId: STATIC_PLACEHOLDER }];
+var STATIC_CONTENT_MARKERS = {
+  "/index.html": ['data-testid="today-header"', "Search, or ask about your material", "New chat"],
+  "/subjects/index.html": ['data-testid="subjects-overview"'],
+  "/subjects/_/index.html": ['data-testid="subject-route-shell"'],
+  "/subjects/_/_/index.html": ['data-testid="topic-route-shell"'],
+  "/subjects/_/read/_/index.html": ['data-testid="reader-route-shell"'],
+  "/workspace/index.html": ['data-testid="workflow-name"'],
+  "/settings/index.html": ['data-testid="settings-route-shell"'],
+  "/chat/new/index.html": ["New session"],
+  "/tiles/index.html": ['data-testid="tiles-route-shell"'],
+  "/chat/_/index.html": ['data-testid="chat-route-shell"'],
+  "/plugins/_/_/index.html": ['data-testid="plugin-route-shell"'],
+  "/study-notes/print/index.html": ['data-testid="print-route-shell"']
+};
+var STATIC_FORBIDDEN_MARKERS = ["data/settings.json", '"savedAt":'];
+var STATIC_RSC_POLICY = {
+  /** What CA must do with a `?_rsc=` query or `RSC: 1` request. */
+  strategy: "serve-html",
+  queryMarker: "_rsc",
+  headerMarker: "rsc",
+  headerValue: "1",
+  redirectsUseFullNavigation: true
+};
+function isRscRequest(requestUrl, headers = {}) {
+  const query = requestUrl.split("?")[1]?.split("#")[0] ?? "";
+  const fromQuery = new URLSearchParams(query).has(STATIC_RSC_POLICY.queryMarker);
+  const fromHeader = Object.entries(headers).some(
+    ([name, value]) => name.toLowerCase() === STATIC_RSC_POLICY.headerMarker && String(value).includes(STATIC_RSC_POLICY.headerValue)
+  );
+  return fromQuery || fromHeader;
+}
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
   DYNAMIC_ROUTES,
+  STATIC_CONTENT_MARKERS,
+  STATIC_FORBIDDEN_MARKERS,
   STATIC_PAGES,
   STATIC_PLACEHOLDER,
+  STATIC_RSC_POLICY,
   chatParams,
   dynamicRoute,
   exportedHtmlFor,
+  isRscRequest,
   materialParams,
   normalizePathname,
   pluginParams,

@@ -5,7 +5,7 @@ const { APP_ORIGIN } = require("../app-origin.cjs");
 // Generated from CB's src/static-routes.ts — the single rewrite contract.
 // Do NOT hand-copy its regexes here: /chat/new is a real page and the
 // reader route must win over the topic route, both encoded in that module.
-const { DYNAMIC_ROUTES, rewriteToExportedHtml: contractRewrite } = require("./static-routes.gen.cjs");
+const { DYNAMIC_ROUTES, isRscRequest: contractIsRscRequest, rewriteToExportedHtml: contractRewrite } = require("./static-routes.gen.cjs");
 
 const MIME = {
 	".html": "text/html; charset=utf-8",
@@ -64,6 +64,21 @@ function rewriteStaticPath(pathname) {
 	return contractRewrite(clean) ?? (clean === "/" ? "/index.html" : clean.replace(/\/$/, "") + "/index.html");
 }
 
+/** Next's RSC prefetch asks for `<route>/__next.<route>.__PAGE__.txt?_rsc=…`.
+ *  A static export has no flight payload: serve the PAGE's HTML instead, so a
+ *  link prefetch never logs a console-visible 404 in the packaged renderer. */
+function rscPathname(pathname, isRsc) {
+	if (!isRsc) return pathname;
+	const clean = String(pathname).split("?")[0].split("#")[0];
+	// Next asks for __next.<route>.__PAGE__.txt on fixed pages and
+	// __next._tree.txt on dynamic ones — both have no flight payload here.
+	return clean.replace(/\/__next\.[^/]+\.txt\/?$/, "") || "/";
+}
+
+function isRscRequest(request) {
+	return contractIsRscRequest(request.url, Object.fromEntries(request.headers.entries()));
+}
+
 function mimeType(file) {
 	return MIME[path.extname(file).toLowerCase()] ?? "application/octet-stream";
 }
@@ -78,4 +93,4 @@ function cacheControl(file) {
 	return "no-cache";
 }
 
-module.exports = { APP_ORIGIN, DYNAMIC_ROUTES, safeStaticPath, rewriteStaticPath, mimeType, cacheControl };
+module.exports = { APP_ORIGIN, DYNAMIC_ROUTES, safeStaticPath, rewriteStaticPath, rscPathname, isRscRequest, mimeType, cacheControl };

@@ -108,6 +108,10 @@ for (const directory of ["src/agent/prompts", "src/agent/skills", "src/agent/ima
 	// esbuild, and the standalone server traced them as runtime assets.
 	copy(path.join(ROOT, directory), path.join(OUT, directory));
 }
+// pdfjs's node fake worker is a runtime dynamic import, invisible to esbuild.
+// Without these the packaged upload route 400s with "No GlobalWorkerOptions.workerSrc".
+copy(path.join(ROOT, "node_modules", "pdfjs-dist", "legacy", "build", "pdf.worker.mjs"), path.join(OUT, "pdfjs", "pdf.worker.mjs"));
+copy(path.join(ROOT, "node_modules", "pdfjs-dist", "standard_fonts"), path.join(OUT, "pdfjs", "standard_fonts"));
 
 const core = path.join(ROOT, "core-plugins");
 if (exists(core)) {
@@ -146,9 +150,11 @@ for (const asset of [
 	"src/agent/image-processing/resize-worker.mjs",
 	"src/agent/image-processing/learner-image-worker.mjs",
 	"src/agent/image-processing/photon.mjs",
+	"pdfjs/pdf.worker.mjs",
 ]) {
 	if (!exists(path.join(OUT, asset))) throw new Error(`[build-backend] runtime asset missing: ${asset}`);
 }
+if (!exists(path.join(OUT, "pdfjs", "standard_fonts"))) throw new Error("[build-backend] runtime asset missing: pdfjs/standard_fonts");
 
 const bytes = size(OUT);
 console.log(`[build-backend] dispatch bundle + runtime assets: ${bytes} bytes (${(bytes / 1024 / 1024).toFixed(1)} MiB)`);

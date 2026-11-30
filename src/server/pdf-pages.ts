@@ -4,7 +4,10 @@
  * under the pdf-reader's memory bounds; one document open serves a whole batch (text and images together),
  * and JPEG is the default so uploads to a model are small and fast.
  */
+import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
+import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import { pdfCanvasGeometry } from "../agent/subagents/headless.ts";
 import { standardFontsDir } from "../agent/subagents/pdf-ops.ts";
 import { documentToMarkdown } from "../agent/subagents/pdf-markdown.ts";
@@ -26,9 +29,25 @@ export interface RenderedPage {
 
 export interface RenderOptions { pages: readonly number[]; dpi?: number; format?: "jpeg" | "png" }
 
+/** In the packaged esbuild bundle there is no node_modules tree: build-backend
+ *  copies pdfjs's fake worker and standard fonts beside dispatch.mjs (the
+ *  utility process's cwd). In dev/Next the externalised package resolves them
+ *  itself, so only the bundled layout overrides these paths. */
+export function bundledPdfjsRoot(root = process.cwd()): string | null {
+	try {
+		const directory = path.join(root, "pdfjs");
+		return fs.existsSync(path.join(directory, "pdf.worker.mjs")) && fs.statSync(path.join(directory, "standard_fonts")).isDirectory()
+			? directory
+			: null;
+	} catch { return null; }
+}
+
 async function openPdf(absolute: string) {
 	const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
-	const task = pdfjs.getDocument({ data: new Uint8Array(await fsp.readFile(absolute)), standardFontDataUrl: standardFontsDir(), verbosity: 0 });
+	const bundled = bundledPdfjsRoot();
+	if (bundled) pdfjs.GlobalWorkerOptions.workerSrc = pathToFileURL(path.join(bundled, "pdf.worker.mjs")).href;
+	const fontDir = bundled ? path.join(bundled, "standard_fonts") + "/" : standardFontsDir();
+	const task = pdfjs.getDocument({ data: new Uint8Array(await fsp.readFile(absolute)), standardFontDataUrl: fontDir, verbosity: 0 });
 	return { task, doc: await task.promise };
 }
 

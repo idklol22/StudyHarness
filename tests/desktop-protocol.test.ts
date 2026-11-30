@@ -11,6 +11,7 @@ const files = require("../electron/backend/static-files.cjs") as {
 	APP_ORIGIN: string;
 	safeStaticPath: (pathname: string, outDir: string) => string | undefined;
 	rewriteStaticPath: (pathname: string) => string;
+	rscPathname: (pathname: string, isRsc: boolean) => string;
 	mimeType: (file: string) => string;
 	cacheControl: (file: string) => string;
 };
@@ -112,6 +113,33 @@ describe("app:// static file serving", () => {
 			// /chat/new is a real exported page, never a chat-id placeholder.
 			assert.equal(files.rewriteStaticPath("/chat/new"), "/chat/new/index.html");
 			assert.equal(files.rewriteStaticPath("/chat/chat-42"), "/chat/_/index.html");
+		} finally {
+			fs.rmSync(out, { recursive: true, force: true });
+		}
+	});
+
+	it("serves RSC prefetch requests the page HTML instead of a 404", async () => {
+		const out = fs.mkdtempSync(path.join(os.tmpdir(), "lh-protocol-rsc-"));
+		try {
+			fs.mkdirSync(path.join(out, "workspace"), { recursive: true });
+			fs.writeFileSync(path.join(out, "workspace", "index.html"), "<html>workspace</html>");
+			fs.mkdirSync(path.join(out, "subjects", "_", "read", "_"), { recursive: true });
+			fs.writeFileSync(path.join(out, "subjects", "_", "read", "_", "index.html"), "<html>reader</html>");
+			protocol.configureStaticDir(out);
+			for (const [request, expected] of [
+				[new Request("app://lh/workspace/__next.workspace.__PAGE__.txt?_rsc=0G8KOUA82-VMLnLf"), "<html>workspace</html>"],
+				[new Request("app://lh/workspace/__next.workspace.__PAGE__.txt", { headers: { rsc: "1" } }), "<html>workspace</html>"],
+				[new Request("app://lh/workspace?_rsc=0G8KOUA82-VMLnLf"), "<html>workspace</html>"],
+				[new Request("app://lh/subjects/s1/read/m2/__next._tree.txt?_rsc=p9ySY8xwDudK8zIz"), "<html>reader</html>"],
+			] as Array<[Request, string]>) {
+				const response = protocol.serveFile(request, new URL(request.url));
+				assert.equal(response.status, 200, request.url);
+				assert.match(response.headers.get("content-type")!, /^text\/html/);
+				assert.equal(await response.text(), expected);
+			}
+			assert.equal(files.rscPathname("/subjects/a/__next.subjects.__PAGE__.txt", true), "/subjects/a");
+			assert.equal(files.rscPathname("/subjects/a/read/b/__next._tree.txt", true), "/subjects/a/read/b");
+			assert.equal(files.rscPathname("/workspace", false), "/workspace");
 		} finally {
 			fs.rmSync(out, { recursive: true, force: true });
 		}
