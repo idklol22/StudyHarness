@@ -291,10 +291,11 @@ export function Knowledge3D({ placement, embedded = false, focusRequest = null, 
 			anchors: graph.anchors,
 			hues: subjectHues,
 			topicIds: new Set(graph.nodes.filter((n) => n.kind === "topic").map((n) => n.id)),
+			coverage: new Map((map?.subjects ?? []).flatMap((s) => s.topics.flatMap((t) => (t.coverage ? [[t.id, t.coverage] as const] : [])))),
 			colors: { node: tokenHex("--primary"), edge: tokenHex("--muted-foreground"), label: tokenHex("--muted-foreground"), hoverText: tokenHex("--foreground"), clusterLightness: CLUSTER_LIGHTNESS[resolvedMode] },
 			fontFamily: getComputedStyle(document.body).fontFamily,
 		});
-	}, [graph, subjectHues, resolvedMode, colors, noGl, rendererReady]);
+	}, [graph, map, subjectHues, resolvedMode, colors, noGl, rendererReady]);
 	useEffect(() => { rendererRef.current?.setCentreVisible(centre); }, [centre, graph, rendererReady]);
 	// Narrow to one subject (its topics and ideas), then frame it.
 	useEffect(() => {

@@ -156,6 +156,8 @@ export interface CanvasData {
 	hues?: Readonly<Record<string, number>>;
 	/** 3D only (Study): topic node ids — used to frame the right neighbourhood on click. */
 	topicIds?: ReadonlySet<string>;
+	/** T185: topic id -> provenance; reference-only/mixed topics are drawn dimmer. */
+	coverage?: ReadonlyMap<string, "reference-only" | "mixed">;
 	colors: CanvasColors;
 	/** Body font family (labels must match the app typography). */
 	fontFamily: string;

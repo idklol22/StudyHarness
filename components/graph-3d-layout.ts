@@ -1170,3 +1170,8 @@ export function placeLabels(candidates: LabelCandidate[], limit: number): LabelC
 	}
 	return placed;
 }
+
+/** T185: brightness factor for a topic by provenance (matches the 2D subject map). */
+export function provenanceDim(coverage: "reference-only" | "mixed" | undefined, label = false): number {
+	return coverage === "reference-only" ? (label ? 0.6 : 0.5) : coverage === "mixed" ? (label ? 1 : 0.85) : 1;
+}

@@ -31,7 +31,7 @@ import { subjectActivation } from "../src/core/graph-3d-focus.ts";
 import type { CanvasData, GraphRenderSettings, RendererCallbacks } from "./graph-canvas.ts";
 import { clusterHue } from "./cluster-geometry.ts";
 import { subscribePowerState } from "./power-mode.ts";
-import { DEFAULT_TUNING, FRAME_FILL, Layout3D, NODE_HUB, NODE_JUNCTION, NODE_ROOT, STUDY_FIT_MARGIN_PROJECTED, clusterBounds, fitTargetFrame, focusDistance, focusGroup, focusSet, hash01, hubId, isStaleCamera, pickNearest3D, placeLabels, projectedFit, screenPixelsToWorld, subjectBounds, type ClusterBounds, type GraphTuning, type LabelCandidate } from "./graph-3d-layout.ts";
+import { DEFAULT_TUNING, FRAME_FILL, Layout3D, NODE_HUB, NODE_JUNCTION, NODE_ROOT, STUDY_FIT_MARGIN_PROJECTED, clusterBounds, fitTargetFrame, focusDistance, focusGroup, focusSet, hash01, hubId, isStaleCamera, pickNearest3D, provenanceDim, placeLabels, projectedFit, screenPixelsToWorld, subjectBounds, type ClusterBounds, type GraphTuning, type LabelCandidate } from "./graph-3d-layout.ts";
 import { clampPixelRatio } from "./graph-resolution.ts";
 
 export { FOCUS_MIN_FIT, FRAME_FILL, clusterBounds, focusDistance, frameDistance, screenPixelsToWorld, type FocusKind } from "./graph-3d-layout.ts";
@@ -110,6 +110,7 @@ export class Graph3DRenderer {
 	private clusterOf: (string | null)[] = [];
 	/** Study: topic node ids (the renderer otherwise only knows idea/hub/root). */
 	private topicIds: ReadonlySet<string> = new Set();
+	private coverage: ReadonlyMap<string, "reference-only" | "mixed"> = new Map();
 	private edgeIdx: Array<[number, number]> = [];
 	/** Per edge: true = a tree branch (always drawn), false = an interconnection (hover only). */
 	private edgeTree: boolean[] = [];
@@ -276,6 +277,7 @@ export class Graph3DRenderer {
 	setData(data: CanvasData): void {
 		this.data = data;
 		this.topicIds = data.topicIds ?? new Set();
+		this.coverage = data.coverage ?? new Map();
 		const nodeIds = data.nodes.map((n) => n.id);
 		const nodeIndex = new Map(nodeIds.map((id, i) => [id, i]));
 		// A node belongs to the FIRST group that lists it — the same rule as the 2D view and the legend.
@@ -690,6 +692,7 @@ export class Graph3DRenderer {
 				c.getHSL(hsl);
 				c.setHSL(hsl.h, chosen ? Math.min(1, hsl.s + 0.12) : hsl.s * 0.55, chosen ? Math.min(1, hsl.l + 0.12) : hsl.l * 0.45);
 			}
+			c.multiplyScalar(provenanceDim(this.coverage.get(this.layout.ids[li] ?? "")));
 			this.nodeMesh!.setColorAt(k, c);
 		});
 		if (this.nodeMesh.instanceColor) this.nodeMesh.instanceColor.needsUpdate = true;
@@ -782,7 +785,7 @@ export class Graph3DRenderer {
 			el.textContent = shortText.get(li) ?? this.labels[li] ?? "";
 			Object.assign(el.style, { display: "block", left: `${p.x}px`, top: `${p.y - (labelPx + 3) / 2}px`, maxWidth: hub ? "220px" : "180px", fontFamily: font, fontSize: `${this.study ? (hub ? labelPx : labelPx - 1) : hub ? labelPx + 2 : labelPx}px`, fontWeight: forced && !this.study ? "600" : "500",
 				color: hub && g && this.data ? `hsl(${this.hueOf(g)} ${this.study ? 18 : 62}% ${this.data.colors.clusterLightness.label}%)` : forced ? strong : color,
-				opacity: forced ? "1" : String(Math.min(0.92, 0.5 + 0.5 * Math.min(1, 1.4 / Math.max(this.screen[this.instanceOf[li]!]?.depth ?? 1, 1) * this.fitDist * 0.5))) });
+				opacity: String(provenanceDim(this.coverage.get(this.layout.ids[li] ?? ""), true) * (forced ? 1 : Math.min(0.92, 0.5 + 0.5 * Math.min(1, 1.4 / Math.max(this.screen[this.instanceOf[li]!]?.depth ?? 1, 1) * this.fitDist * 0.5)))) });
 			// Study hubs are subjects: give their labels the same click path as the node.
 			if (this.study && this.layout.kind[li] === NODE_HUB) hubLabels.push({ p, li });
 		});

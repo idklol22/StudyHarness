@@ -16,7 +16,6 @@
 import type { ChatTopicTags, Idea, Library } from "./model.ts";
 import { isHiddenInMap, placementTopicIds, taggedTopicIds, topicsOf } from "./model.ts";
 import { coverageOf } from "./topic-provenance.ts";
-import { coverageOf } from "./topic-provenance.ts";
 
 export interface MapIdea {
 	id: string;
