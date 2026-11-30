@@ -142,6 +142,8 @@ export type * from "./plugin-ui.ts";
 export type * from "./plugin-tree.ts";
 export * from "./plugin-agents.ts";
 export * from "./study/model.ts";
+// T184: pure fuzzy subject search (name / instructor / topic), ranked with a match label.
+export * from "./study/subject-search.ts";
 export * from "./study/colors.ts";
 export * from "./study/deadlines.ts";
 export * from "./study/inbox.ts";

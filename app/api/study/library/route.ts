@@ -90,6 +90,8 @@ export async function POST(request: Request) {
 				return Response.json({ topic, library: study.library() });
 			}
 			case "rename-subject": study.renameSubject(text(raw.id, "id"), raw.name); break;
+			case "set-instructor": study.setInstructor(text(raw.id, "id"), raw.instructor === null ? null : text(raw.instructor, "instructor")); break;
+			case "set-hidden-in-map": study.setHiddenInMap(text(raw.id, "id"), raw.hiddenInMap === true); break;
 			case "rename-topic": study.renameTopic(text(raw.id, "id"), raw.name); break;
 			case "delete-subject": {
 				const id = text(raw.id, "id");
