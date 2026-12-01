@@ -225,4 +225,20 @@ describe("digest job records failures and re-runs on retry (T159)", () => {
 		assert.ok(worker.calls() >= 1, "the interrupted digest was re-run on startup");
 		assert.equal(study.library().materials.find((m) => m.id === running.id)?.digest?.status, "pending", "a fresh digest keeps its grace period");
 	});
+
+	it("startup retries a failed digest once (retryFailed), but not without the option", async () => {
+		const subject = createSubject(emptyLibrary(), "Scanned slides");
+		const m = addMaterial(subject.library, {
+			sha256: "e".repeat(64), fileName: "lec1.pdf", pageCount: 6, bytes: 10,
+			scope: { subjectId: subject.subject.id }, kind: "text",
+		}).material;
+		const failed = { ...m, digest: { status: "failed" as const, at: new Date().toISOString(), error: "Path2D is not defined" } };
+		studyStore.writeLibrary({ ...subject.library, materials: [failed] });
+		const worker = fauxEngine([toolStep("submit_topics", SUBMIT), toolStep("submit_context", { context: "Updated." })]);
+		redigestPendingMaterials({ engineFor: () => worker.engine });
+		assert.equal(study.library().materials.find((x) => x.id === m.id)?.digest?.status, "failed", "no retry without the option");
+		redigestPendingMaterials({ engineFor: () => worker.engine }, { retryFailed: true });
+		await settle(() => study.library().materials.find((x) => x.id === m.id)?.digest?.status === "done");
+		assert.ok(worker.calls() >= 1);
+	});
 });
