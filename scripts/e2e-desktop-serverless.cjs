@@ -35,6 +35,8 @@ const SCRATCH = process.env.LH_E2E_SCRATCH || path.join(os.tmpdir(), "lh-e2e-ser
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), "lh-e2e-serverless-"));
 const APP_DATA = path.join(HOME, "AppData", "Roaming");
 const DATA_DIR = path.join(HOME, "data");
+// An explicit profile: never share the single-instance lock with the user's running app.
+const USER_DATA_ARG = `--user-data-dir=${path.join(HOME, "userData")}`;
 const SUBJECT_NAME = `E2E Physics ${Date.now().toString(36)}`;
 const PDF_NAME = "e2e-notes.pdf";
 // A tiny but structurally valid one-page PDF (no provider/model calls needed).
@@ -563,6 +565,11 @@ async function verifyPdfOpen(material, subjectId) {
 
 		await page.goto("app://lh/workspace", { waitUntil: "domcontentloaded", timeout: 60000 });
 		const rowSel = `button[title^="${BIG_NAME.replace(/.pdf$/i, "")}"]`;
+		// Subject groups start collapsed; filtering the files panel reveals the row.
+		await page.waitForSelector('input[aria-label="Filter files"], button[aria-label="Open files"]', { timeout: 20000 });
+		if (!await page.$('input[aria-label="Filter files"]')) await page.click('button[aria-label="Open files"]');
+		await page.waitForSelector('input[aria-label="Filter files"]', { timeout: 10000 });
+		await page.type('input[aria-label="Filter files"]', "e2e-big");
 		await page.waitForSelector(rowSel, { timeout: 20000 });
 		await page.evaluate(() => {
 			const real = window.fetch;
@@ -627,11 +634,11 @@ async function verifyDeepLink() {
 	// second-instance event; the shell maps it to the buffered settings route.
 	// Appearance (not the default General) proves the section mapping works.
 	await drainLoading("deep link (before)");
-	const opener = spawn(EXE, ["learnharness://settings/appearance"], {
+	const opener = spawn(EXE, [USER_DATA_ARG, "learnharness://settings/appearance"], {
 		cwd: ROOT,
 		env: {
 			...process.env, HOME, USERPROFILE: HOME, APPDATA: APP_DATA,
-			TEMP: HOME, TMP: HOME, LH_DATA_DIR: DATA_DIR, LH_IGNORE_ENV_KEYS: "1",
+			TEMP: HOME, TMP: HOME, LH_DATA_DIR: DATA_DIR, LH_E2E_BACKGROUND: "1", LH_IGNORE_ENV_KEYS: "1",
 		},
 		stdio: ["ignore", "ignore", "ignore"],
 	});
@@ -656,6 +663,9 @@ try {
 	const spawnedAt = Date.now();
 	child = spawn(EXE, [
 		`--remote-debugging-port=${PORT}`,
+		USER_DATA_ARG,
+		"--disable-features=CalculateNativeWinOcclusion",
+		"--disable-backgrounding-occluded-windows",
 		"--disable-background-networking",
 		"--disable-component-update",
 		"--no-first-run",
@@ -663,7 +673,7 @@ try {
 		cwd: ROOT,
 		env: {
 			...process.env, HOME, USERPROFILE: HOME, APPDATA: APP_DATA,
-			TEMP: HOME, TMP: HOME, LH_DATA_DIR: DATA_DIR, LH_PERF: "1",
+			TEMP: HOME, TMP: HOME, LH_DATA_DIR: DATA_DIR, LH_E2E_BACKGROUND: "1", LH_PERF: "1",
 			LH_IGNORE_ENV_KEYS: "1", NODE_ENV: "production",
 		},
 		stdio: ["ignore", "pipe", "pipe"],
@@ -782,6 +792,9 @@ try {
 	const warmProcessAt = Date.now();
 	child = spawn(EXE, [
 		`--remote-debugging-port=${PORT}`,
+		USER_DATA_ARG,
+		"--disable-features=CalculateNativeWinOcclusion",
+		"--disable-backgrounding-occluded-windows",
 		"--disable-background-networking",
 		"--disable-component-update",
 		"--no-first-run",
@@ -789,7 +802,7 @@ try {
 		cwd: ROOT,
 		env: {
 			...process.env, HOME, USERPROFILE: HOME, APPDATA: APP_DATA,
-			TEMP: HOME, TMP: HOME, LH_DATA_DIR: DATA_DIR, LH_PERF: "1",
+			TEMP: HOME, TMP: HOME, LH_DATA_DIR: DATA_DIR, LH_E2E_BACKGROUND: "1", LH_PERF: "1",
 			LH_IGNORE_ENV_KEYS: "1", NODE_ENV: "production",
 		},
 		stdio: ["ignore", "pipe", "pipe"],

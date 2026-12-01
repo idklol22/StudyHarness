@@ -239,7 +239,7 @@ function handleDeepLink(url) {
  *  from a browser link is buffered in pendingDeepLinks instead of lost. */
 installDeepLinks({
 	app,
-	register: app.isPackaged === true,
+	register: app.isPackaged === true && !process.env.LH_E2E_BACKGROUND,
 	onDeepLink: (link) => openSettingsSection(link.section),
 	log,
 });
@@ -514,7 +514,7 @@ function focusOrReopenWindow() {
 	if (!win) return null;
 	try {
 		if (win.isMinimized()) win.restore();
-		win.focus();
+		if (!process.env.LH_E2E_BACKGROUND) win.focus();
 	} catch { /* window closed mid-activation */ }
 	return win;
 }
@@ -685,7 +685,14 @@ function createWindow(url) {
 	// The window is hidden with its themed background from construction and
 	// revealed only when the REAL app has painted (after loadAppWindow). No
 	// splash, no blank/white surface. The same event releases deferred work.
-	win.once("ready-to-show", () => { markFirstPaint(); win.show(); });
+	win.once("ready-to-show", () => {
+		markFirstPaint();
+		if (!process.env.LH_E2E_BACKGROUND) return win.show();
+		// E2E runs paint off-screen: no pop-up, no focus steal.
+		win.setPosition(-32000, -32000);
+		win.setSkipTaskbar(true);
+		win.showInactive();
+	});
 	return win;
 }
 
