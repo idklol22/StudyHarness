@@ -60,27 +60,29 @@ import * as route49 from "../../app/api/study/library/route.ts";
 import * as route50 from "../../app/api/study/links/route.ts";
 import * as route51 from "../../app/api/study/map/route.ts";
 import * as route52 from "../../app/api/study/materials/[materialId]/file/route.ts";
-import * as route53 from "../../app/api/study/materials/[materialId]/text/route.ts";
-import * as route54 from "../../app/api/study/materials/route.ts";
-import * as route55 from "../../app/api/study/note-image/[sha256]/route.ts";
-import * as route56 from "../../app/api/study/note-image/route.ts";
-import * as route57 from "../../app/api/study/note/route.ts";
-import * as route58 from "../../app/api/study/notes/route.ts";
-import * as route59 from "../../app/api/study/pages/[materialId]/[page]/route.ts";
-import * as route60 from "../../app/api/study/progress/route.ts";
-import * as route61 from "../../app/api/study/subjects/[subjectId]/files/[sha256]/route.ts";
-import * as route62 from "../../app/api/study/subjects/[subjectId]/photos/[sha256]/route.ts";
-import * as route63 from "../../app/api/subscriptions/browser/route.ts";
-import * as route64 from "../../app/api/subscriptions/route.ts";
-import * as route65 from "../../app/api/themes/[id]/route.ts";
-import * as route66 from "../../app/api/themes/route.ts";
-import * as route67 from "../../app/api/today/route.ts";
-import * as route68 from "../../app/api/today/tasks/[id]/route.ts";
-import * as route69 from "../../app/api/today/tasks/route.ts";
-import * as route70 from "../../app/api/today/widget-pictures/[...name]/route.ts";
-import * as route71 from "../../app/api/today/widget-pictures/route.ts";
-import * as route72 from "../../app/api/uploads/route.ts";
-import * as route73 from "../../app/api/usage/route.ts";
+import * as route53 from "../../app/api/study/materials/[materialId]/rescan/route.ts";
+import * as route54 from "../../app/api/study/materials/[materialId]/route.ts";
+import * as route55 from "../../app/api/study/materials/[materialId]/text/route.ts";
+import * as route56 from "../../app/api/study/materials/route.ts";
+import * as route57 from "../../app/api/study/note-image/[sha256]/route.ts";
+import * as route58 from "../../app/api/study/note-image/route.ts";
+import * as route59 from "../../app/api/study/note/route.ts";
+import * as route60 from "../../app/api/study/notes/route.ts";
+import * as route61 from "../../app/api/study/pages/[materialId]/[page]/route.ts";
+import * as route62 from "../../app/api/study/progress/route.ts";
+import * as route63 from "../../app/api/study/subjects/[subjectId]/files/[sha256]/route.ts";
+import * as route64 from "../../app/api/study/subjects/[subjectId]/photos/[sha256]/route.ts";
+import * as route65 from "../../app/api/subscriptions/browser/route.ts";
+import * as route66 from "../../app/api/subscriptions/route.ts";
+import * as route67 from "../../app/api/themes/[id]/route.ts";
+import * as route68 from "../../app/api/themes/route.ts";
+import * as route69 from "../../app/api/today/route.ts";
+import * as route70 from "../../app/api/today/tasks/[id]/route.ts";
+import * as route71 from "../../app/api/today/tasks/route.ts";
+import * as route72 from "../../app/api/today/widget-pictures/[...name]/route.ts";
+import * as route73 from "../../app/api/today/widget-pictures/route.ts";
+import * as route74 from "../../app/api/uploads/route.ts";
+import * as route75 from "../../app/api/usage/route.ts";
 
 export const routes: ApiRoute[] = [
 	{ pattern: "/api/activity/abort", module: "app/api/activity/abort/route.ts", methods: ["POST"], handler: route0 as unknown as Record<string, ApiHandler> },
@@ -136,25 +138,27 @@ export const routes: ApiRoute[] = [
 	{ pattern: "/api/study/links", module: "app/api/study/links/route.ts", methods: ["GET","POST"], handler: route50 as unknown as Record<string, ApiHandler> },
 	{ pattern: "/api/study/map", module: "app/api/study/map/route.ts", methods: ["GET"], handler: route51 as unknown as Record<string, ApiHandler> },
 	{ pattern: "/api/study/materials/[materialId]/file", module: "app/api/study/materials/[materialId]/file/route.ts", methods: ["GET"], handler: route52 as unknown as Record<string, ApiHandler> },
-	{ pattern: "/api/study/materials/[materialId]/text", module: "app/api/study/materials/[materialId]/text/route.ts", methods: ["POST"], handler: route53 as unknown as Record<string, ApiHandler> },
-	{ pattern: "/api/study/materials", module: "app/api/study/materials/route.ts", methods: ["POST"], handler: route54 as unknown as Record<string, ApiHandler> },
-	{ pattern: "/api/study/note-image/[sha256]", module: "app/api/study/note-image/[sha256]/route.ts", methods: ["GET"], handler: route55 as unknown as Record<string, ApiHandler> },
-	{ pattern: "/api/study/note-image", module: "app/api/study/note-image/route.ts", methods: ["POST"], handler: route56 as unknown as Record<string, ApiHandler> },
-	{ pattern: "/api/study/note", module: "app/api/study/note/route.ts", methods: ["GET","POST"], handler: route57 as unknown as Record<string, ApiHandler> },
-	{ pattern: "/api/study/notes", module: "app/api/study/notes/route.ts", methods: ["GET","POST"], handler: route58 as unknown as Record<string, ApiHandler> },
-	{ pattern: "/api/study/pages/[materialId]/[page]", module: "app/api/study/pages/[materialId]/[page]/route.ts", methods: ["GET"], handler: route59 as unknown as Record<string, ApiHandler> },
-	{ pattern: "/api/study/progress", module: "app/api/study/progress/route.ts", methods: ["GET"], handler: route60 as unknown as Record<string, ApiHandler> },
-	{ pattern: "/api/study/subjects/[subjectId]/files/[sha256]", module: "app/api/study/subjects/[subjectId]/files/[sha256]/route.ts", methods: ["GET"], handler: route61 as unknown as Record<string, ApiHandler> },
-	{ pattern: "/api/study/subjects/[subjectId]/photos/[sha256]", module: "app/api/study/subjects/[subjectId]/photos/[sha256]/route.ts", methods: ["GET"], handler: route62 as unknown as Record<string, ApiHandler> },
-	{ pattern: "/api/subscriptions/browser", module: "app/api/subscriptions/browser/route.ts", methods: ["GET","POST"], handler: route63 as unknown as Record<string, ApiHandler> },
-	{ pattern: "/api/subscriptions", module: "app/api/subscriptions/route.ts", methods: ["GET","POST"], handler: route64 as unknown as Record<string, ApiHandler> },
-	{ pattern: "/api/themes/[id]", module: "app/api/themes/[id]/route.ts", methods: ["DELETE"], handler: route65 as unknown as Record<string, ApiHandler> },
-	{ pattern: "/api/themes", module: "app/api/themes/route.ts", methods: ["GET","POST"], handler: route66 as unknown as Record<string, ApiHandler> },
-	{ pattern: "/api/today", module: "app/api/today/route.ts", methods: ["GET"], handler: route67 as unknown as Record<string, ApiHandler> },
-	{ pattern: "/api/today/tasks/[id]", module: "app/api/today/tasks/[id]/route.ts", methods: ["PATCH"], handler: route68 as unknown as Record<string, ApiHandler> },
-	{ pattern: "/api/today/tasks", module: "app/api/today/tasks/route.ts", methods: ["POST"], handler: route69 as unknown as Record<string, ApiHandler> },
-	{ pattern: "/api/today/widget-pictures/[...name]", module: "app/api/today/widget-pictures/[...name]/route.ts", methods: ["GET"], handler: route70 as unknown as Record<string, ApiHandler> },
-	{ pattern: "/api/today/widget-pictures", module: "app/api/today/widget-pictures/route.ts", methods: ["GET"], handler: route71 as unknown as Record<string, ApiHandler> },
-	{ pattern: "/api/uploads", module: "app/api/uploads/route.ts", methods: ["POST"], handler: route72 as unknown as Record<string, ApiHandler> },
-	{ pattern: "/api/usage", module: "app/api/usage/route.ts", methods: ["GET"], handler: route73 as unknown as Record<string, ApiHandler> },
+	{ pattern: "/api/study/materials/[materialId]/rescan", module: "app/api/study/materials/[materialId]/rescan/route.ts", methods: ["POST"], handler: route53 as unknown as Record<string, ApiHandler> },
+	{ pattern: "/api/study/materials/[materialId]", module: "app/api/study/materials/[materialId]/route.ts", methods: ["DELETE"], handler: route54 as unknown as Record<string, ApiHandler> },
+	{ pattern: "/api/study/materials/[materialId]/text", module: "app/api/study/materials/[materialId]/text/route.ts", methods: ["POST"], handler: route55 as unknown as Record<string, ApiHandler> },
+	{ pattern: "/api/study/materials", module: "app/api/study/materials/route.ts", methods: ["POST"], handler: route56 as unknown as Record<string, ApiHandler> },
+	{ pattern: "/api/study/note-image/[sha256]", module: "app/api/study/note-image/[sha256]/route.ts", methods: ["GET"], handler: route57 as unknown as Record<string, ApiHandler> },
+	{ pattern: "/api/study/note-image", module: "app/api/study/note-image/route.ts", methods: ["POST"], handler: route58 as unknown as Record<string, ApiHandler> },
+	{ pattern: "/api/study/note", module: "app/api/study/note/route.ts", methods: ["GET","POST"], handler: route59 as unknown as Record<string, ApiHandler> },
+	{ pattern: "/api/study/notes", module: "app/api/study/notes/route.ts", methods: ["GET","POST"], handler: route60 as unknown as Record<string, ApiHandler> },
+	{ pattern: "/api/study/pages/[materialId]/[page]", module: "app/api/study/pages/[materialId]/[page]/route.ts", methods: ["GET"], handler: route61 as unknown as Record<string, ApiHandler> },
+	{ pattern: "/api/study/progress", module: "app/api/study/progress/route.ts", methods: ["GET"], handler: route62 as unknown as Record<string, ApiHandler> },
+	{ pattern: "/api/study/subjects/[subjectId]/files/[sha256]", module: "app/api/study/subjects/[subjectId]/files/[sha256]/route.ts", methods: ["GET"], handler: route63 as unknown as Record<string, ApiHandler> },
+	{ pattern: "/api/study/subjects/[subjectId]/photos/[sha256]", module: "app/api/study/subjects/[subjectId]/photos/[sha256]/route.ts", methods: ["GET"], handler: route64 as unknown as Record<string, ApiHandler> },
+	{ pattern: "/api/subscriptions/browser", module: "app/api/subscriptions/browser/route.ts", methods: ["GET","POST"], handler: route65 as unknown as Record<string, ApiHandler> },
+	{ pattern: "/api/subscriptions", module: "app/api/subscriptions/route.ts", methods: ["GET","POST"], handler: route66 as unknown as Record<string, ApiHandler> },
+	{ pattern: "/api/themes/[id]", module: "app/api/themes/[id]/route.ts", methods: ["DELETE"], handler: route67 as unknown as Record<string, ApiHandler> },
+	{ pattern: "/api/themes", module: "app/api/themes/route.ts", methods: ["GET","POST"], handler: route68 as unknown as Record<string, ApiHandler> },
+	{ pattern: "/api/today", module: "app/api/today/route.ts", methods: ["GET"], handler: route69 as unknown as Record<string, ApiHandler> },
+	{ pattern: "/api/today/tasks/[id]", module: "app/api/today/tasks/[id]/route.ts", methods: ["PATCH"], handler: route70 as unknown as Record<string, ApiHandler> },
+	{ pattern: "/api/today/tasks", module: "app/api/today/tasks/route.ts", methods: ["POST"], handler: route71 as unknown as Record<string, ApiHandler> },
+	{ pattern: "/api/today/widget-pictures/[...name]", module: "app/api/today/widget-pictures/[...name]/route.ts", methods: ["GET"], handler: route72 as unknown as Record<string, ApiHandler> },
+	{ pattern: "/api/today/widget-pictures", module: "app/api/today/widget-pictures/route.ts", methods: ["GET"], handler: route73 as unknown as Record<string, ApiHandler> },
+	{ pattern: "/api/uploads", module: "app/api/uploads/route.ts", methods: ["POST"], handler: route74 as unknown as Record<string, ApiHandler> },
+	{ pattern: "/api/usage", module: "app/api/usage/route.ts", methods: ["GET"], handler: route75 as unknown as Record<string, ApiHandler> },
 ];

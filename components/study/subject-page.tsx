@@ -298,6 +298,8 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 								onAddFiles={addFiles}
 								onSetTags={(ids, tags) => { void run({ action: "set-tags", ids, tags }); }}
 								onRetryTopics={(id) => { void run({ action: "understand-material", id }, () => setMessage("Looking for topics again — watch the activity panel.")); }}
+								onRemove={(id) => { void run({ action: "remove-material", id }); }}
+								onRescan={(id) => { void run({ action: "understand-material", id }, () => setMessage("Rescanning — watch the activity panel.")); }}
 								busy={busy}
 							/>
 						</div>

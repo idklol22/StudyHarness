@@ -24,6 +24,7 @@ import { noteFileName, parseNoteFile, sanitizeNoteName, serializeNoteFile, uniqu
 import { parseFrontmatter, stripFrontmatter } from "../core/study-space/frontmatter.ts";
 import { searchNotes, type NoteDocument } from "../core/study-space/note-search.ts";
 import type { NoteTemplate } from "../core/study-space/note-templates.ts";
+import { dropIdeasOnlyFrom, topicsOnlyFrom } from "../core/study/material-cleanup.ts";
 import { addDeadline, editDeadline, removeDeadline, toggleDeadline, type NewDeadline } from "../core/study/deadlines.ts";
 import { lookup, recordBatch, recordPages, type MaterialMemory } from "../core/study/material-memory.ts";
 import { isTextName, textOutline, textPages } from "../core/study/text-material.ts";
@@ -413,7 +414,14 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 		/** Bulk actions filter by subject when given and run sequentially so later accepts see the updated library. */
 		acceptAllSuggestions: (subjectId?: string) => guard(() => change((lib) => { const r = acceptAllSuggestions(lib, subjectId); return { library: r.library, result: { topics: r.topics, accepted: r.accepted } }; })),
 		dismissAllSuggestions: (subjectId?: string) => guard(() => change((lib) => { const r = dismissAllSuggestions(lib, subjectId); return { library: r.library, result: r.count }; })),
-		removeMaterial: (id: string) => guard(() => change((lib) => withRemoval(removeMaterial(lib, id)))),
+		/** Removes the file, the ideas only it produced and the topics only it made; the stored bytes only when no other material shares the hash. */
+		removeMaterial: (id: string) => guard(() => {
+			const orphanTopics = topicsOnlyFrom(store.readLibrary(), id);
+			change((lib) => { const r = removeMaterial(dropIdeasOnlyFrom(lib, id), id); return withRemoval(r); });
+			for (const topicId of orphanTopics) {
+				if (store.readLibrary().topics.some((t) => t.id === topicId)) api.deleteTopic(topicId, "promote");
+			}
+		}),
 		moveMaterial: (id: string, scope: StudyScope) => guard(() => change((lib) => ({ library: moveMaterial(lib, id, scope), result: undefined }))),
 		/** T185: set role/source/year/kind/note on one or many files (bulk edit); only those files change. */
 		setMaterialTags: (ids: readonly string[], patch: unknown) => guard(() => change((lib) => ({ library: bulkApplyTags(lib, ids, patch as Partial<MaterialTags>), result: undefined }))),
