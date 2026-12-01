@@ -41,7 +41,7 @@ function exportedMethods(source) {
 	return METHODS.filter((method) => methods.has(method));
 }
 
-const files = walk(API_DIR).sort((a, b) => a.localeCompare(b));
+const files = walk(API_DIR).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 const entries = files.map((file) => {
 	const relative = path.relative(ROOT, file).split(path.sep).join("/");
 	const pattern = "/" + path.relative(path.join(ROOT, "app"), file).split(path.sep).join("/").replace(/\/route\.ts$/, "");

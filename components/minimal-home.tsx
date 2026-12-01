@@ -18,7 +18,7 @@
  * The practice pick flow mirrors GraphView's contract verbatim (home
  * lifts the pick set; the chip opens the overlay in select mode).
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { ListTreeIcon } from "lucide-react";
 /** Review / owner rule: an implicit-null dynamic pops these panels in late
  *  and leaves a blank gap on first paint. Both render synchronously from the
@@ -100,9 +100,16 @@ export function MinimalHome({
 }) {
 	// All three paint from the last device snapshot; the fetches below only
 	// reconcile that picture in place.
-	const [snapshot, setSnapshot] = useState<GraphSnapshot | null>(() => readLocalSnapshot<GraphSnapshot>(GRAPH_SNAPSHOT_KEY));
-	const [costs, setCosts] = useState<GraphCostSummary | null>(() => readLocalSnapshot<GraphCostSummary>(GRAPH_COSTS_SNAPSHOT_KEY));
-	const [chats, setChats] = useState<ChatSummary[]>(() => readLocalSnapshot<ChatSummary[]>(CHATS_SNAPSHOT_KEY) ?? []);
+	const [snapshot, setSnapshot] = useState<GraphSnapshot | null>(null);
+	const [costs, setCosts] = useState<GraphCostSummary | null>(null);
+	const [chats, setChats] = useState<ChatSummary[]>([]);
+	// Applied after mount, before paint, so hydration matches the exported HTML.
+	useLayoutEffect(() => {
+		setSnapshot((prev) => prev ?? readLocalSnapshot<GraphSnapshot>(GRAPH_SNAPSHOT_KEY));
+		setCosts((prev) => prev ?? readLocalSnapshot<GraphCostSummary>(GRAPH_COSTS_SNAPSHOT_KEY));
+		const cached = readLocalSnapshot<ChatSummary[]>(CHATS_SNAPSHOT_KEY);
+		if (cached) setChats((prev) => (prev.length ? prev : cached));
+	}, []);
 	const [chainsOpen, setChainsOpen] = useState(false);
 
 	const readState = useCallback(() => {

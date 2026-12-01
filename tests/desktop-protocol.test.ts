@@ -128,7 +128,8 @@ describe("app:// static file serving", () => {
 			fs.mkdirSync(path.join(out, "workspace"), { recursive: true });
 			fs.writeFileSync(path.join(out, "workspace", "index.html"), "<html>workspace</html>");
 			fs.writeFileSync(path.join(out, "workspace", "index.txt"), "FLIGHT workspace");
-			fs.writeFileSync(path.join(out, "workspace", "__next.workspace.__PAGE__.txt"), "FLIGHT workspace page");
+			fs.mkdirSync(path.join(out, "workspace", "__next.workspace"), { recursive: true });
+			fs.writeFileSync(path.join(out, "workspace", "__next.workspace", "__PAGE__.txt"), "FLIGHT workspace page");
 			fs.mkdirSync(path.join(out, "subjects"), { recursive: true });
 			fs.writeFileSync(path.join(out, "subjects", "index.html"), "<html>subjects</html>");
 			fs.writeFileSync(path.join(out, "subjects", "index.txt"), "FLIGHT subjects");
