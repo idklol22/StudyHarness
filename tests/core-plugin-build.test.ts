@@ -1,3 +1,4 @@
+import { canSymlink } from "./helpers/symlink.ts";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -47,7 +48,7 @@ test("failed builds/validation leave the previous staged tree intact", () => fix
 	assert.equal(fs.readFileSync(path.join(out, "previous"), "utf8"), "keep");
 }));
 
-test("staging rejects data, credentials, source/tooling and symlinks instead of copying them", () => {
+test("staging rejects data, credentials, source/tooling and symlinks instead of copying them", { skip: !canSymlink }, () => {
 	for (const entry of ["data/private.json", "auth.json", ".env", "tests/test.js", "node_modules/x/index.js", "src/main.ts", "linked"]) fixture(root => {
 		const code = path.join(root, "plugins", "one", "dist"); const file = path.join(code, entry);
 		fs.mkdirSync(path.dirname(file), { recursive: true });

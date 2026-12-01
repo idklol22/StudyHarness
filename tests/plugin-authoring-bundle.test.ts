@@ -1,3 +1,4 @@
+import { canSymlink } from "./helpers/symlink.ts";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -140,7 +141,7 @@ it("regenerates deterministic dev and standalone archives without stale expanded
 	assert.equal(packaged.directory, path.join(root, ".next/standalone/plugin-authoring"));
 }));
 
-it("refuses unsafe example contents, source symlinks and output symlinks without changing their targets", () => {
+it("refuses unsafe example contents, source symlinks and output symlinks without changing their targets", { skip: !canSymlink }, () => {
 	for (const mode of ["data", "credentials", "source-link", "output-link", "dangling-output-link"]) fixture(root => {
 		const dist = path.join(root, "examples/plugins/hello-plugin/dist");
 		const outside = path.join(root, "keep.txt"); fs.writeFileSync(outside, "preserve");
@@ -155,7 +156,7 @@ it("refuses unsafe example contents, source symlinks and output symlinks without
 		assert.equal(fs.readFileSync(outside, "utf8"), "preserve");
 	});
 });
-it("rejects every curated source-file symlink before replacing existing outputs", () => {
+it("rejects every curated source-file symlink before replacing existing outputs", { skip: !canSymlink }, () => {
 	for (const relative of ["skills/learnharness-plugins/SKILL.md", "package.json", "LICENSE", "docs/plugin-authoring.md", "skills/learnharness-plugins/README.md", "examples/plugins/hello-plugin/README.md", "examples/plugins/hello-plugin/dist/manifest.json", "examples/plugins/hello-plugin/dist/main.js", "scripts/build-plugin-types.mjs", "scripts/build-plugin-api-reference.mjs", "scripts/install-plugin-local.mjs", "plugins/coding-questions/src/main.js", "plugins/ui-showcase/README.md"]) fixture(root => {
 		const built = buildPluginAuthoring({ root });
 		const archive = fs.readFileSync(built.archive), skill = fs.readFileSync(path.join(built.directory, "SKILL.md"));
@@ -170,7 +171,7 @@ it("rejects every curated source-file symlink before replacing existing outputs"
 		} finally { fs.rmSync(external, { recursive: true, force: true }); }
 	});
 });
-it("rejects source ancestor-directory symlinks before replacing existing outputs", () => {
+it("rejects source ancestor-directory symlinks before replacing existing outputs", { skip: !canSymlink }, () => {
 	for (const relative of ["docs", "skills", "skills/learnharness-plugins", "examples", "examples/plugins", "examples/plugins/hello-plugin", "examples/plugins/hello-plugin/dist", "scripts", "plugins", "plugins/coding-questions", "plugins/coding-questions/src"]) fixture(root => {
 		const built = buildPluginAuthoring({ root });
 		const archive = fs.readFileSync(built.archive), skill = fs.readFileSync(path.join(built.directory, "SKILL.md"));

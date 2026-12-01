@@ -7,6 +7,7 @@ import { after, describe, it } from "node:test";
 import { createCanvas } from "@napi-rs/canvas";
 import { createFauxCore } from "@earendil-works/pi-ai";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
+import { canSymlink } from "./helpers/symlink.ts";
 import type { ChatStore, JobStore } from "../src/core/ports.ts";
 
 // Set this test process's locations BEFORE importing config/agent modules.
@@ -31,6 +32,7 @@ async function write(relative: string, body = "LH_SYNTHETIC_SECRET_MARKER\n"): P
 	return file;
 }
 async function link(target: string, alias: string, directory = false): Promise<void> {
+	if (!canSymlink) return;
 	await fs.symlink(target, alias, directory ? (process.platform === "win32" ? "junction" : "dir") : "file");
 }
 
@@ -80,7 +82,7 @@ async function text(tool: AgentTool<any>, args: unknown): Promise<string> {
 }
 const denied = /Access denied: .* is a protected location/;
 
-describe("source access: configured credentials only", () => {
+describe("source access: configured credentials only", { skip: !canSymlink }, () => {
 	const protectedFiles = [
 		auth, targetKey, path.join(home, "notes", "key-alias"),
 		authTemp, `${auth}.tmp-${uuid}`, path.join(home, "notes", "key-temp-alias"),
@@ -132,7 +134,7 @@ describe("source access: configured credentials only", () => {
 	});
 });
 
-describe("source access: canonical roots and all tool paths", () => {
+describe("source access: canonical roots and all tool paths", { skip: !canSymlink }, () => {
 	for (const alias of [home, path.join(root, "home-alias"), path.join(root, "home-alias-2")]) {
 		it(`find/grep/walk cannot bypass denials through ${path.basename(alias)}`, async () => {
 			const found = await text(findTool, { path: alias, pattern: "*" });
@@ -239,7 +241,7 @@ describe("source access: canonical roots and all tool paths", () => {
 	});
 });
 
-describe("source access: case-sensitive home-location variants", () => {
+describe("source access: case-sensitive home-location variants", { skip: !canSymlink }, () => {
 	it("expands every matching spelling at every segment, including coexisting case variants", () => {
 		const listings = new Map([
 			[home, [".ssh", ".SSH", ".config", ".CONFIG", ".claudette"]],
@@ -304,7 +306,7 @@ describe("source access: case-sensitive home-location variants", () => {
 	});
 });
 
-describe("source access: credential case aliases on the fixture filesystem", () => {
+describe("source access: credential case aliases on the fixture filesystem", { skip: !canSymlink }, () => {
 	async function caseAliasesAvailable(): Promise<boolean> {
 		try {
 			const [named, alias] = await Promise.all([fs.stat(path.join(root, "keyfiles")), fs.stat(path.join(root, "KEYFILES"))]);
