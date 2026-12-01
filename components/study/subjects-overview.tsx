@@ -324,7 +324,7 @@ export function SubjectsOverviewView({
 			</aside>
 
 			<div className="flex min-w-0 flex-1 flex-col">
-				<header className="flex h-[60px] shrink-0 items-center gap-2 border-b border-border px-4">
+				<header className="lh-wco-gutter flex h-[60px] shrink-0 items-center gap-2 border-b border-border px-4">
 					{collapsed && (
 						<button
 							type="button"
