@@ -12,6 +12,7 @@
  * Suggestions appear as faint inline ghost rows in the topic tree, behind a quiet pill.
  */
 import Link from "next/link";
+import { workspaceChatHref } from "@/components/study/workspace-chat-href";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CheckIcon, ChevronRightIcon, LightbulbIcon, MessageSquarePlusIcon, PlusIcon, XIcon } from "lucide-react";
@@ -492,7 +493,7 @@ export function SubjectsPanel({
 	// then open Home, where the composer asks for the start mode before creating anything.
 	const newChatHere = (subjectId: string) => {
 		try { localStorage.setItem(LAST_CHOICE_KEY, JSON.stringify({ subjectId, topicIds: [] })); } catch { /* best-effort */ }
-		router.push("/");
+		router.push(workspaceChatHref(subjectId, undefined));
 	};
 	return (
 		<SubjectPanelView

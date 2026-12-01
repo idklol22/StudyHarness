@@ -921,7 +921,9 @@ export function StudySpace() {
 		if (typeof window === "undefined") return;
 		const saved = readWorkflowState();
 		setState((current) => saved.workflows.length ? saved : current);
+		setRestored(true);
 	}, []);
+	const [restored, setRestored] = useState(false);
 	/** FIX B2 — load filed `.md` notes once for client-side search/backlinks. */
 	const [noteDocs, setNoteDocs] = useState<NoteDocument[]>([]);
 	useEffect(() => {
@@ -1155,6 +1157,18 @@ export function StudySpace() {
 		setPendingColumnId(null);
 		if (narrow && !current.filesCollapsed) dispatchGrid({ type: "toggleFilesCollapsed" });
 	}, [dispatch, narrow, pendingColumnId]);
+
+	/** Subject/topic pages link here as /workspace?chat=<subjectId>: open one chat, then drop the param. */
+	useEffect(() => {
+		if (!restored || !library) return;
+		const params = new URLSearchParams(window.location.search);
+		const subjectId = params.get("chat");
+		if (subjectId === null) return;
+		params.delete("chat"); params.delete("topic");
+		const rest = params.toString();
+		try { window.history.replaceState(null, "", window.location.pathname + (rest ? "?" + rest : "") + window.location.hash); } catch { /* best-effort */ }
+		void onOpenChat(subjectId || undefined, { newColumn: true, focus: true, atStart: true });
+	}, [restored, library, onOpenChat]);
 
 	/**
 	 * T134 — the toolbar "Add chat" action. The focused tile supplies the
