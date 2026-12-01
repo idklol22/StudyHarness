@@ -44,3 +44,17 @@ test("a forged forwarded origin cannot authorize a foreign Origin header", async
 	const response = await claudeCodeInstallationResponse(request({ origin: "https://attacker.invalid", "x-forwarded-host": "attacker.invalid", "x-forwarded-proto": "https" }), async () => assert.fail("must not probe"));
 	assert.equal(response.status, 403);
 });
+
+test("packaged app://lh same-origin request is accepted (serverless Electron)", async () => {
+	const response = await claudeCodeInstallationResponse(new Request("app://lh/api/claude-code", { headers: { "x-learnharness-claude-code": "1", origin: "app://lh", host: "lh" } }), async () => status);
+	assert.equal(response.status, 200);
+	const other = await claudeCodeInstallationResponse(new Request("app://evil/api/claude-code", { headers: { "x-learnharness-claude-code": "1" } }), async () => status);
+	assert.equal(other.status, 403);
+});
+
+test("packaged app://lh same-origin request is accepted (serverless Electron)", async () => {
+	const response = await claudeCodeInstallationResponse(new Request("app://lh/api/claude-code", { headers: { "x-learnharness-claude-code": "1", origin: "app://lh", host: "lh" } }), async () => status);
+	assert.equal(response.status, 200);
+	const other = await claudeCodeInstallationResponse(new Request("app://evil/api/claude-code", { headers: { "x-learnharness-claude-code": "1" } }), async () => status);
+	assert.equal(other.status, 403);
+});
