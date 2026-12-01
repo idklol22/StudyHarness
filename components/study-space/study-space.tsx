@@ -748,7 +748,7 @@ export function StudySpaceView({
 	return (
 		<div className={`flex h-dvh min-w-0 flex-col overflow-x-hidden bg-background text-foreground ${styles.shell}`}>
 			{!fullscreenId && (
-			<header className={`h-11 shrink-0 ${styles.header}`}>
+			<header className={`lh-wco-gutter h-11 shrink-0 ${styles.header}`}>
 				<h1 className={styles.headerTitle} data-testid="workflow-name">Workspace · {activeName}</h1>
 				{chatError && (
 					<span className={styles.chatError} role="status" aria-live="polite" title={chatError}>

@@ -236,7 +236,7 @@ export function TodayScreen({
 		<div className={`${styles.dim} flex h-dvh min-h-0 flex-col`}>
 			<header
 				data-testid="today-header"
-				className="flex h-[58px] shrink-0 items-center gap-2.5 px-3 pt-2"
+				className="lh-wco-gutter flex h-[58px] shrink-0 items-center gap-2.5 px-3 pt-2"
 			>
 				<SidebarToggle />
 				<span className="shrink-0 px-2 text-[19px] font-semibold tracking-tight">Today</span>
