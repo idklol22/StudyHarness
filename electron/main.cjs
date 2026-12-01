@@ -315,35 +315,12 @@ function freePort() {
  *  effect on the next model call — no restart. Real environment variables
  *  still win over the file inside the child (its documented rule). */
 
+let mainLogger = null;
 function log(line) {
-	const stamp = new Date().toISOString();
-	// The stdout write is guarded (EPIPE hardening, 2026-10-10): a packaged
-	// app launched with a consumer-owned pipe (a launcher that exits, a
-	// piped run) must not die on its next log line when the pipe breaks.
-	// The file below stays the durable channel.
 	try {
-		console.log(`[lh ${stamp}] ${line}`);
-	} catch {
-		/* stdout gone — userData/logs/main.log still carries it */
-	}
-	// Belt and braces: also append to userData/logs so a misbehaving child
-	// can be diagnosed after the window is gone. Best effort only, and NEVER
-	// synchronous: server stdout/stderr lines land here on the main hot path,
-	// where appendFileSync would stall the UI loop. The sync path remains only
-	// as a fallback for fixtures/runtimes without fs.promises.
-	try {
-		const dir = path.join(app.getPath("userData"), "logs");
-		const file = path.join(dir, "main.log");
-		const text = `[${stamp}] ${line}\n`;
-		const write = () => {
-			if (typeof fs.promises?.appendFile === "function") void fs.promises.appendFile(file, text).catch(() => {});
-			else fs.appendFileSync(file, text);
-		};
-		if (typeof fs.promises?.mkdir === "function") void fs.promises.mkdir(dir, { recursive: true }).then(write, () => {});
-		else { fs.mkdirSync(dir, { recursive: true }); write(); }
-	} catch {
-		/* best effort */
-	}
+		mainLogger ??= require("./main-log.cjs").createLogger({ dir: path.join(app.getPath("userData"), "logs") });
+		mainLogger(line);
+	} catch { /* logging must never throw */ }
 }
 
 /** T24: best-effort signal for the server's daily scheduler. The dir is the

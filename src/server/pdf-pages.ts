@@ -5,6 +5,7 @@
  * and JPEG is the default so uploads to a model are small and fast.
  */
 import * as fs from "node:fs";
+import { installNodeCanvasGlobals, nodeCanvasFactory } from "../agent/subagents/pdf-ops.ts";
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -43,11 +44,14 @@ export function bundledPdfjsRoot(root = process.cwd()): string | null {
 }
 
 async function openPdf(absolute: string) {
+	// Packaged utility process: pdfjs's own Path2D/DOMMatrix polyfill and its document-based
+	// canvas factory both fail there ("Path2D is not defined", "reading 'createElement'").
+	await installNodeCanvasGlobals();
 	const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
 	const bundled = bundledPdfjsRoot();
 	if (bundled) pdfjs.GlobalWorkerOptions.workerSrc = pathToFileURL(path.join(bundled, "pdf.worker.mjs")).href;
 	const fontDir = bundled ? path.join(bundled, "standard_fonts") + "/" : standardFontsDir();
-	const task = pdfjs.getDocument({ data: new Uint8Array(await fsp.readFile(absolute)), standardFontDataUrl: fontDir, verbosity: 0 });
+	const task = pdfjs.getDocument({ data: new Uint8Array(await fsp.readFile(absolute)), standardFontDataUrl: fontDir, verbosity: 0, CanvasFactory: await nodeCanvasFactory() } as Parameters<typeof pdfjs.getDocument>[0]);
 	return { task, doc: await task.promise };
 }
 
