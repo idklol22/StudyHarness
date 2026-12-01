@@ -562,7 +562,7 @@ class ClaudeProcess implements LiveProcess {
 		if (!event) return;
 		if (event.type === "toolResults") {
 			if (event.ids.some((id) => this.sourceCalls.some((call) => call.id === id))) {
-				this.fail("claude CLI refused a harness tool call before MCP admission");
+				this.fail(`claude CLI refused a harness tool call before MCP admission${event.detail ? `: ${event.detail}` : ""}`);
 			}
 			return;
 		}
