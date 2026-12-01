@@ -102,7 +102,6 @@ import noteStyles from "./tiles/note-tile.module.css";
 // this import last, so last-registration-wins installs ChatTile for "chat".
 import "./tiles/chat-tile.tsx";
 import "./tiles/pdf-tile.tsx";
-import "./tiles/slides-tile.tsx";
 import styles from "./study-space.module.css";
 
 export { STUDY_SPACE_STORAGE_KEY, WORKFLOW_STORAGE_KEY };

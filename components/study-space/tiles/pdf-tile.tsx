@@ -51,3 +51,5 @@ export function PdfTile({ tile, setState }: TileComponentProps) {
 
 // Module side effect, never in a render body: last registration wins.
 registerTileKind("pdf", PdfTile);
+// Slides are PDFs too: one continuous scrollable, zoomable viewer for both.
+registerTileKind("slides", PdfTile);

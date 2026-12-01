@@ -31,6 +31,8 @@ import {
 import type { Library } from "@/src/core";
 import { writeSnapshot } from "@/src/lib/snapshot-cache";
 import { useSnapshot } from "@/src/lib/use-snapshot";
+import { acquirePdf } from "@/lib/pdf-doc";
+import { placeholderSizes, windowPages } from "@/lib/pdf-virtual";
 import type { PDFDocumentProxy, PDFPageProxy, RenderTask, TextLayer } from "pdfjs-dist";
 import { NoteContent } from "./note-content";
 
@@ -125,7 +127,7 @@ function Thumbnail({ doc, page, width, height, root }: { doc: PDFDocumentProxy; 
  * re-render at the new scale × devicePixelRatio then keeps them sharp and
  * aligned.
  */
-function PdfPage({ lib, doc, page, size, scale, active, dpr }: { lib: PdfLib; doc: PDFDocumentProxy; page: number; size: Size; scale: number; active: boolean; dpr: number }) {
+function PdfPage({ lib, doc, page, size, scale, active, dpr, onMeasure }: { lib: PdfLib; doc: PDFDocumentProxy; page: number; size: Size; scale: number; active: boolean; dpr: number; onMeasure?: (page: number, size: Size) => void }) {
 	const canvas = useRef<HTMLCanvasElement>(null);
 	const textLayer = useRef<HTMLDivElement>(null);
 	// `renderScale` is what is currently painted (canvas + text layer together);
@@ -153,6 +155,8 @@ function PdfPage({ lib, doc, page, size, scale, active, dpr }: { lib: PdfLib; do
 		void (async () => {
 			const pdfPage: PDFPageProxy = await doc.getPage(page);
 			if (cancelled) return;
+			const natural = pdfPage.getViewport({ scale: 1 });
+			onMeasure?.(page, { width: natural.width, height: natural.height });
 			const viewport = pdfPage.getViewport({ scale: renderTarget });
 			const ratio = dpr || window.devicePixelRatio || 1;
 			// Render offscreen so the visible canvas keeps its committed bitmap
@@ -166,16 +170,7 @@ function PdfPage({ lib, doc, page, size, scale, active, dpr }: { lib: PdfLib; do
 			renderTask = pdfPage.render({ canvas: offscreen, canvasContext: ctx, viewport, transform: [ratio, 0, 0, ratio, 0, 0], background: "#ffffff" });
 			await renderTask.promise;
 			if (cancelled) return;
-			const content = await pdfPage.getTextContent();
-			if (cancelled) return;
-			const staging = document.createElement("div");
-			staging.className = "textLayer";
-			staging.style.setProperty("--total-scale-factor", String(renderTarget));
-			layer = new lib.TextLayer({ textContentSource: content, container: staging, viewport });
-			await layer.render();
-			if (cancelled) return;
-			// One task: commit the scale React renders, then copy the bitmap and
-			// the fully rendered text spans before the browser can paint.
+			// Paint the canvas first; the text layer is built after and never blocks it.
 			flushSync(() => setRenderScale(renderTarget));
 			const el = canvas.current;
 			if (el) {
@@ -183,20 +178,21 @@ function PdfPage({ lib, doc, page, size, scale, active, dpr }: { lib: PdfLib; do
 				el.height = offscreen.height;
 				el.getContext("2d")?.drawImage(offscreen, 0, 0);
 			}
+			textLayer.current?.replaceChildren();
+			const content = await pdfPage.getTextContent();
+			if (cancelled) return;
 			const host = textLayer.current;
-			if (host) {
-				host.replaceChildren(...Array.from(staging.childNodes));
-				host.style.setProperty("--total-scale-factor", String(renderTarget));
-				const minFont = staging.style.getPropertyValue("--min-font-size");
-				if (minFont) host.style.setProperty("--min-font-size", minFont);
-			}
+			if (!host) return;
+			host.style.setProperty("--total-scale-factor", String(renderTarget));
+			layer = new lib.TextLayer({ textContentSource: content, container: host, viewport });
+			await layer.render();
 		})().catch(() => { /* the canvas stays visible even when text extraction fails */ });
 		return () => {
 			cancelled = true;
 			try { renderTask?.cancel(); } catch { /* already finished */ }
 			try { layer?.cancel(); } catch { /* already finished */ }
 		};
-	}, [active, dpr, doc, lib, page, renderTarget]);
+	}, [active, dpr, doc, lib, onMeasure, page, renderTarget]);
 
 	const factor = cssScaleFactor(scale, renderScale);
 	return (
@@ -366,36 +362,37 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 		return () => query?.removeEventListener("change", onChange);
 	}, []);
 
+	const measurePage = useCallback((n: number, next: Size) => {
+		setSizes((prev) => {
+			const old = prev[n - 1];
+			if (!old || (old.width === next.width && old.height === next.height)) return prev;
+			return prev.map((size, i) => (i === n - 1 ? next : size));
+		});
+	}, []);
+
 	useEffect(() => {
 		if (!materialKey || !materialSha || isText) return;
 		let cancelled = false;
-		let task: ReturnType<PdfLib["getDocument"]> | undefined;
+		const handle = acquirePdf(materialKey);
 		void (async () => {
 			try {
-				const pdfjs = await import("pdfjs-dist");
+				const { pdfjs, document } = await handle.promise;
 				if (cancelled) return;
-				pdfjs.GlobalWorkerOptions.workerSrc = new URL("pdfjs-dist/build/pdf.worker.min.mjs", import.meta.url).href;
-				task = pdfjs.getDocument({ url: `/api/study/materials/${encodeURIComponent(materialKey)}/file` });
-				const document = await task.promise;
-				if (cancelled) { void task.destroy(); return; }
-				const measured: Size[] = [];
-				for (let n = 1; n <= document.numPages; n++) {
-					const page = await document.getPage(n);
-					const viewport = page.getViewport({ scale: 1 });
-					measured.push({ width: viewport.width, height: viewport.height });
-					if (cancelled) return;
-				}
+				// Paint the shell at once from page 1's aspect. Other pages are measured when
+				// they render: walking them all here would range-fetch most of the file.
+				const v1 = (await document.getPage(1)).getViewport({ scale: 1 });
+				if (cancelled) return;
 				setLib(pdfjs);
 				setDoc(document);
 				setPdfTotal(document.numPages);
-				setSizes(measured);
+				setSizes(placeholderSizes(document.numPages, { width: v1.width, height: v1.height }));
 			} catch (reason) {
 				if (!cancelled) setError(reason instanceof Error ? reason.message : "Could not open this PDF.");
 			}
 		})();
 		return () => {
 			cancelled = true;
-			void task?.destroy();
+			handle.release();
 			setLib(null); setDoc(null); setPdfTotal(0); setSizes([]);
 		};
 	}, [isText, materialKey, materialSha]);
@@ -409,7 +406,6 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 	useEffect(() => {
 		currentRef.current = current;
 		setPageInput(String(current));
-		setRendered((prev) => prev.has(current) ? prev : new Set(prev).add(current));
 		reportPageChange(current);
 		// A zoom anchored before this page change must not scroll the new page.
 		pendingZoomScroll.current = null;
@@ -427,20 +423,18 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 		if (!ready) return;
 		const box = scrollBox.current;
 		if (!box) return;
+		// Virtualize: only visible pages +/-1 stay rendered; the rest unmount
+		// (cancelling their render). A hidden tab has no height: render nothing.
+		const visible = new Set<number>();
 		const io = new IntersectionObserver((entries) => {
-			setRendered((prev) => {
-				let next = prev;
-				for (const entry of entries) {
-					if (!entry.isIntersecting) continue;
-					const n = Number((entry.target as HTMLElement).dataset.page);
-					if (Number.isInteger(n) && !next.has(n)) {
-						if (next === prev) next = new Set(prev);
-						next.add(n);
-					}
-				}
-				return next;
-			});
-		}, { root: box, rootMargin: "600px 0px" });
+			for (const entry of entries) {
+				const n = Number((entry.target as HTMLElement).dataset.page);
+				if (!Number.isInteger(n)) continue;
+				if (entry.isIntersecting) visible.add(n); else visible.delete(n);
+			}
+			const next = box.clientHeight === 0 ? new Set<number>() : windowPages(visible, total, 1);
+			setRendered((prev) => prev.size === next.size && [...next].every((n) => prev.has(n)) ? prev : next);
+		}, { root: box, rootMargin: "300px 0px" });
 		for (const el of pageEls.current.values()) io.observe(el);
 		return () => io.disconnect();
 	}, [ready, total]);
@@ -952,7 +946,7 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 										) : (
 											<div className="w-fit max-w-none overflow-hidden rounded-sm border border-border bg-card shadow-sm">
 												{shown && lib && doc && size
-													? <PdfPage lib={lib} doc={doc} page={n} size={size} scale={scale} dpr={dpr} active />
+													? <PdfPage lib={lib} doc={doc} page={n} size={size} scale={scale} dpr={dpr} onMeasure={measurePage} active />
 													: <div style={{ width: size ? Math.max(1, size.width * scale) : 320, height: size ? Math.max(1, size.height * scale) : 440 }} className="flex items-center justify-center bg-white text-xs text-muted-foreground">{n}</div>}
 											</div>
 										)}
