@@ -19,6 +19,7 @@ import { documentOutline } from "../core/study/outline.ts";
 import { studyStore } from "../store/study.ts";
 import { beginStudyWork } from "./study-activity.ts";
 import { refreshContext, type StudyDeps } from "./study-context.ts";
+import { ocrMaterial } from "./study-ocr.ts";
 import { readMaterialPages } from "./study-reading.ts";
 import { study } from "./study-runtime.ts";
 
@@ -58,6 +59,11 @@ export function digestMaterial(materialId: string, deps: StudyDeps, chatId?: str
 					const to = Math.min(first.pageCount, from + TEXT_BATCH - 1);
 					work.say(`Extracting the text of pages ${from}–${to} of ${first.pageCount}…`);
 					withText += await study.extractText(first.sha256, parseRange(`${from}-${to}`, first.pageCount));
+				}
+				// Scanned pages: offline OCR (free) gives every page its full text; falls back to the page reader.
+				if (withText < first.pageCount) {
+					try { if (await ocrMaterial(first, work)) withText = Object.values(studyStore.readMemory(first.sha256).pages).filter((t) => t.trim()).length; }
+					catch (error) { work.say(`Offline OCR failed: ${error instanceof Error ? error.message : String(error)}`); }
 				}
 				work.say(withText ? `Text extracted from ${withText} of ${first.pageCount} pages.` : "No text layer (a scanned file): relying on the page reader.");
 				// 2. Token diet (2026-11-20): NO vision on upload. Pages with a text layer feed the cheap-model outline; only a
@@ -148,7 +154,7 @@ export function digestMaterial(materialId: string, deps: StudyDeps, chatId?: str
  * dismissed digest is never repeated. Safe on every boot; each file keeps its
  * own "running" guard.
  */
-export function redigestPendingMaterials(deps: StudyDeps): void {
+export function redigestPendingMaterials(deps: StudyDeps, opts: { retryFailed?: boolean } = {}): void {
 	const lib = study.library();
 	const suggested = new Set((lib.suggestions ?? []).map((s) => s.materialId));
 	const withIdeas = new Set(
@@ -158,7 +164,7 @@ export function redigestPendingMaterials(deps: StudyDeps): void {
 	for (const m of lib.materials) {
 		const started = m.digest?.status === "pending" ? Date.parse(m.digest.at) : Number.NaN;
 		const stale = m.digest?.status === "pending" && (!Number.isFinite(started) || now - started > STALE_DIGEST_MS);
-		if (stale || (!m.digest && !suggested.has(m.id) && !withIdeas.has(m.id))) digestMaterial(m.id, deps);
+		if (stale || (opts.retryFailed && m.digest?.status === "failed") || (!m.digest && !suggested.has(m.id) && !withIdeas.has(m.id))) digestMaterial(m.id, deps);
 	}
 }
 
