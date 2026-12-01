@@ -74,6 +74,14 @@ const glideTuples = (g: CameraGlide): GlideState => ({
 	fromTarget: vec3Tuple(g.fromTarget), toTarget: vec3Tuple(g.toTarget),
 });
 
+/** Link edges are hidden by default; shown only when an endpoint (or its subject/topic ancestor) is hovered or selected. */
+export function linkEdgeVisible(parent: ArrayLike<number>, a: number, b: number, active: ReadonlyArray<number>): boolean {
+	const on = active.filter((x) => x >= 0);
+	if (!on.length) return false;
+	for (const start of [a, b]) { let i = start; for (let g = 0; g < 4 && i >= 0; g++) { if (on.includes(i)) return true; i = parent[i] ?? -1; } }
+	return false;
+}
+
 export class Graph3DRenderer {
 	private renderer: THREE.WebGLRenderer;
 	private isTauri = false;
@@ -667,7 +675,7 @@ export class Graph3DRenderer {
 			const idA = ids[from] ?? "", idB = ids[to] ?? "";
 			const isLink = this.linkEdgeKeys.has(idA < idB ? `${idA}|${idB}` : `${idB}|${idA}`);
 			const alpha = !vis ? 0
-				: isLink ? (this.hoverIdx >= 0 && (from === this.hoverIdx || to === this.hoverIdx) ? 0.9 : 0.18)
+				: isLink ? (linkEdgeVisible(this.layout.parent, from, to, [this.hoverIdx, this.selectedId ? this.layout.indexOf(this.selectedId) : -1]) ? 0.45 : 0)
 				: lit ? 0.85 * shown : 0;
 			colAttr.setXYZW(e * 2, edgeColor.r, edgeColor.g, edgeColor.b, alpha); colAttr.setXYZW(e * 2 + 1, edgeColor.r, edgeColor.g, edgeColor.b, alpha);
 		});
