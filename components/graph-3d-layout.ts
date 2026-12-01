@@ -100,6 +100,23 @@ export function placeLinkedSubjects(centres: ReadonlyArray<readonly [number, num
 	return out;
 }
 
+/** Tilt subject directions on the shell toward linked subjects (by link weight), never closer than `minAngle`. */
+export function pullDirections(dirs: ReadonlyArray<readonly [number, number, number]>, weights: ReadonlyMap<string, number>, minAngle: number): Array<[number, number, number]> {
+	const out = dirs.map((d) => [d[0], d[1], d[2]] as [number, number, number]);
+	const nrm = (v: number[]): [number, number, number] => { const l = Math.hypot(v[0]!, v[1]!, v[2]!) || 1; return [v[0]! / l, v[1]! / l, v[2]! / l]; };
+	for (const [key, w] of weights) {
+		const [a, b] = key.split("|").map(Number) as [number, number];
+		const f = Math.min(0.35, 0.12 * w);
+		for (let step = 0; step < 6; step++) {
+			const na = nrm([0, 1, 2].map((q) => out[a]![q]! + (out[b]![q]! - out[a]![q]!) * f * 0.5));
+			const nb = nrm([0, 1, 2].map((q) => out[b]![q]! + (out[a]![q]! - out[b]![q]!) * f * 0.5));
+			if (Math.acos(Math.max(-1, Math.min(1, na[0] * nb[0] + na[1] * nb[1] + na[2] * nb[2]))) < minAngle) break;
+			out[a] = na; out[b] = nb;
+		}
+	}
+	return out;
+}
+
 export const LAYOUT_LINK_DISTANCE = 40;
 
 /**
@@ -516,7 +533,7 @@ export class Layout3D {
 		this.linkSignature = signature;
 		this.linkPairs = pairs;
 		// Subject-level attraction: re-place the clusters; the tick settles them smoothly.
-		if (this.ids.length && !this.centred) { this.computeTargets(); this.alpha = Math.max(this.alpha, 0.5); }
+		if (this.ids.length) { this.computeTargets(); this.alpha = Math.max(this.alpha, 0.5); }
 	}
 
 	private linkSignature = "";
@@ -654,13 +671,25 @@ export class Layout3D {
 		const norm = (v: readonly number[]): [number, number, number] => { const l = Math.hypot(v[0]!, v[1]!, v[2]!) || 1; return [v[0]! / l, v[1]! / l, v[2]! / l]; };
 		const tops = children[root]!;
 		const fallback = fibonacciSphere(tops.length);
-		const dirs = tops.map((t, k) => norm(this.kind[t] === NODE_HUB ? this.anchors.get(this.group[t]!) ?? fallback[k]! : fallback[k]!));
+		const dirs0 = tops.map((t, k) => norm(this.kind[t] === NODE_HUB ? this.anchors.get(this.group[t]!) ?? fallback[k]! : fallback[k]!));
+		const links = this.subjectLinks(tops);
+		const minA0 = dirs0.length > 1 ? Math.min(...dirs0.flatMap((d, k) => dirs0.map((o, j) => (j === k ? Infinity : angleBetween(d, o))))) : Math.PI;
+		const dirs = links.weights.size ? pullDirections(dirs0, links.weights, minA0) : dirs0;
 		const room = dirs.map((d, k) => (dirs.length > 1 ? Math.min(...dirs.map((o, j) => (j === k ? Infinity : angleBetween(d, o)))) / 2 : Math.PI / 2));
 		tops.forEach((top, k) => {
 			setTarget(top, dirs[k]!, R1);
 			const kids = children[top]!;
 			const wT = Math.min(room[k]! * 0.85, (0.12 + 0.09 * kids.length) * sp);
 			const tdirs = coneDirections(dirs[k]!, kids.length === 1 ? 0 : wT, kids.length);
+			// Facing: rotate the topics so the linked ones sit toward the linked subjects.
+			const lj = kids.map((t, j) => (links.linkedTopics[k]!.has(t) ? j : -1)).filter((j) => j >= 0);
+			const fs = [0, 0, 0];
+			for (const [x, y] of links.linkSub) if (x === k || y === k) { const o = dirs[x === k ? y : x]!; for (let q = 0; q < 3; q++) fs[q]! += o[q]! - dirs[k]![q]!; }
+			if (lj.length && Math.hypot(fs[0]!, fs[1]!, fs[2]!) > 1e-6) {
+				const mean = norm([0, 1, 2].map((q) => lj.reduce((acc, j) => acc + tdirs[j]![q]!, 0)));
+				const face = norm([0, 1, 2].map((q) => dirs[k]![q]! + norm(fs)[q]! * 0.5));
+				for (let j = 0; j < tdirs.length; j++) tdirs[j] = rotateOnto(tdirs[j]!, mean, face);
+			}
 			kids.forEach((t, j) => {
 				setTarget(t, tdirs[j]!, R2);
 				const below = children[t]!;
@@ -691,6 +720,26 @@ export class Layout3D {
 	}
 
 
+	/** Cross-subject link weights ("a|b" by subject order), linked topics per subject and subject pairs. */
+	private subjectLinks(tops: number[]) {
+		const topIdx = new Map(tops.map((t, k) => [t, k] as const));
+		const anc = (i: number): number[] => { const path = [i]; for (let g = 0; g < 8 && this.parent[path[path.length - 1]!]! >= 0; g++) path.push(this.parent[path[path.length - 1]!]!); return path.reverse(); };
+		const weights = new Map<string, number>();
+		const linkedTopics = tops.map(() => new Set<number>());
+		const linkSub: Array<[number, number]> = [];
+		for (const [x, y] of this.linkPairs) {
+			const px = anc(x), py = anc(y);
+			const kx = topIdx.get(px[1]!), ky = topIdx.get(py[1]!);
+			if (kx === undefined || ky === undefined || kx === ky) continue;
+			const key = kx < ky ? `${kx}|${ky}` : `${ky}|${kx}`;
+			weights.set(key, (weights.get(key) ?? 0) + 1);
+			if (px[2] !== undefined) linkedTopics[kx]!.add(px[2]);
+			if (py[2] !== undefined) linkedTopics[ky]!.add(py[2]);
+			linkSub.push([kx, ky]);
+		}
+		return { weights, linkedTopics, linkSub };
+	}
+
 	/**
 	 * Study without the centre: every subject is the middle of its own cluster. Its topics surround it on a small
 	 * sphere, each topic's ideas fan out away from the subject, and the clusters sit apart in their field directions.
@@ -708,22 +757,8 @@ export class Layout3D {
 		// Far enough out that neighbouring clusters never touch.
 		const D = dirs.length > 1 ? Math.max(L * 3, (clusterR * 1.15) / Math.sin(Math.min(Math.PI / 2, minAngle / 2))) * this.tune.centreDistance : 0;
 		// Subject-level link attraction: linked subjects' centres sit side by side (never overlapping).
-		const topIdx = new Map(tops.map((t, k) => [t, k] as const));
-		const anc = (i: number): number[] => { const path = [i]; for (let g = 0; g < 8 && this.parent[path[path.length - 1]!]! >= 0; g++) path.push(this.parent[path[path.length - 1]!]!); return path.reverse(); };
-		const weights = new Map<string, number>();
-		const linkedTopics = tops.map(() => new Set<number>());
+		const { weights, linkedTopics, linkSub } = this.subjectLinks(tops);
 		const facingSum = tops.map(() => [0, 0, 0]);
-		const linkSub: Array<[number, number, number, number]> = [];
-		for (const [x, y] of this.linkPairs) {
-			const px = anc(x), py = anc(y);
-			const kx = topIdx.get(px[1]!), ky = topIdx.get(py[1]!);
-			if (kx === undefined || ky === undefined || kx === ky) continue;
-			const key = kx < ky ? `${kx}|${ky}` : `${ky}|${kx}`;
-			weights.set(key, (weights.get(key) ?? 0) + 1);
-			if (px[2] !== undefined) linkedTopics[kx]!.add(px[2]);
-			if (py[2] !== undefined) linkedTopics[ky]!.add(py[2]);
-			linkSub.push([kx, ky, 0, 0]);
-		}
 		const centres = placeLinkedSubjects(dirs.map((d) => [d[0] * D, d[1] * D, d[2] * D] as [number, number, number]), weights, clusterR * 2.15);
 		for (const [kx, ky] of linkSub) for (let q = 0; q < 3; q++) { facingSum[kx]![q]! += centres[ky]![q]! - centres[kx]![q]!; facingSum[ky]![q]! += centres[kx]![q]! - centres[ky]![q]!; }
 		let reach = D;

@@ -123,6 +123,7 @@ export class Graph3DRenderer {
 	/** Per edge: true = a tree branch (always drawn), false = an interconnection (hover only). */
 	private edgeTree: boolean[] = [];
 	/** 02-T163: explicit links (sorted `from|to`), faint at rest and bright on hover. */
+	private linkObjs: Array<THREE.LineSegments | THREE.Points> = [];
 	private linkEdgeKeys: Set<string> = new Set();
 	private linkEdgeRelations: Map<string, "same" | "related"> = new Map();
 	private children: number[][] = [];
@@ -502,6 +503,8 @@ export class Graph3DRenderer {
 		if (this.edgeLines) { this.scene.remove(this.edgeLines); this.edgeLines.geometry.dispose(); (this.edgeLines.material as THREE.Material).dispose(); }
 		if (this.dust) { this.scene.remove(this.dust); this.dust.geometry.dispose(); (this.dust.material as THREE.Material).dispose(); }
 		if (this.glowPoints) { this.scene.remove(this.glowPoints); this.glowPoints.geometry.dispose(); (this.glowPoints.material as THREE.Material).dispose(); }
+		for (const o of this.linkObjs) { this.scene.remove(o); o.geometry.dispose(); (o.material as THREE.Material).dispose(); }
+		this.linkObjs = [];
 		this.nodeMesh = null; this.edgeLines = null; this.dust = null; this.glowPoints = null;
 	}
 
@@ -675,12 +678,52 @@ export class Graph3DRenderer {
 			const idA = ids[from] ?? "", idB = ids[to] ?? "";
 			const isLink = this.linkEdgeKeys.has(idA < idB ? `${idA}|${idB}` : `${idB}|${idA}`);
 			const alpha = !vis ? 0
-				: isLink ? (linkEdgeVisible(this.layout.parent, from, to, [this.hoverIdx, this.selectedId ? this.layout.indexOf(this.selectedId) : -1]) ? 0.45 : 0)
+				: isLink ? 0
 				: lit ? 0.85 * shown : 0;
 			colAttr.setXYZW(e * 2, edgeColor.r, edgeColor.g, edgeColor.b, alpha); colAttr.setXYZW(e * 2 + 1, edgeColor.r, edgeColor.g, edgeColor.b, alpha);
 		});
 		posAttr.needsUpdate = true; colAttr.needsUpdate = true;
+		this.drawLinks(edgeColor);
 		this.updateRing();
+	}
+
+	/** Cross-subject links: short, faint, gently curved; only for the hovered or selected node's subject/topic. "same" solid, "related" dashed. Linked topics keep a tiny dot hint. */
+	private drawLinks(color: THREE.Color): void {
+		const pos = this.layout.pos, ids = this.layout.ids, active = [this.hoverIdx, this.selectedId ? this.layout.indexOf(this.selectedId) : -1];
+		for (const o of this.linkObjs) { this.scene.remove(o); o.geometry.dispose(); (o.material as THREE.Material).dispose(); }
+		this.linkObjs = [];
+		if (!this.linkEdgeKeys.size) return;
+		const segs = { same: [] as number[], related: [] as number[] }, dots: number[] = [];
+		const seen = new Set<number>();
+		const P = (i: number) => new THREE.Vector3(pos[i * 3]!, pos[i * 3 + 1]!, pos[i * 3 + 2]!);
+		this.edgeIdx.forEach(([from, to]) => {
+			const idA = ids[from] ?? "", idB = ids[to] ?? "", key = idA < idB ? `${idA}|${idB}` : `${idB}|${idA}`;
+			if (!this.linkEdgeKeys.has(key) || !this.nodeVisible[from] || !this.nodeVisible[to]) return;
+			for (const i of [from, to]) if (!seen.has(i)) { seen.add(i); dots.push(pos[i * 3]!, pos[i * 3 + 1]!, pos[i * 3 + 2]!); }
+			if (!linkEdgeVisible(this.layout.parent, from, to, active)) return;
+			const a = P(from), b = P(to), mid = a.clone().lerp(b, 0.5), len = a.distanceTo(b);
+			mid.y += len * 0.18;
+			const out = this.linkEdgeRelations.get(key) === "related" ? segs.related : segs.same;
+			let prev = a;
+			for (let t = 1; t <= 10; t++) {
+				const u = t / 10, w = (1 - u) * (1 - u), v = 2 * (1 - u) * u, z = u * u;
+				const cur = new THREE.Vector3(a.x * w + mid.x * v + b.x * z, a.y * w + mid.y * v + b.y * z, a.z * w + mid.z * v + b.z * z);
+				out.push(prev.x, prev.y, prev.z, cur.x, cur.y, cur.z); prev = cur;
+			}
+		});
+		const add = (arr: number[], dashed: boolean) => {
+			if (!arr.length) return;
+			const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(arr, 3));
+			const m = dashed ? new THREE.LineDashedMaterial({ color, transparent: true, opacity: 0.4, depthWrite: false, dashSize: 3, gapSize: 2 }) : new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.4, depthWrite: false });
+			const l = new THREE.LineSegments(g, m); if (dashed) l.computeLineDistances();
+			l.frustumCulled = false; l.renderOrder = -1; this.scene.add(l); this.linkObjs.push(l);
+		};
+		add(segs.same, false); add(segs.related, true);
+		if (dots.length) {
+			const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(dots, 3));
+			const d = new THREE.Points(g, new THREE.PointsMaterial({ color, size: 4, sizeAttenuation: false, transparent: true, opacity: 0.45, depthWrite: false }));
+			d.frustumCulled = false; this.scene.add(d); this.linkObjs.push(d);
+		}
 	}
 
 	private syncColors(): void {

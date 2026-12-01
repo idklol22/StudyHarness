@@ -26,3 +26,18 @@ test("link edges hidden by default, shown for hovered or selected id", () => {
 	assert.equal(linkEdgeVisible(parent, 3, 2, [-1, 1]), true);
 	assert.equal(linkEdgeVisible(parent, 3, 2, [0, -1]), true);
 });
+
+import { pullDirections } from "../components/graph-3d-layout";
+test("shell: linked subject directions tilt together, topics stay within the cluster radius, linked topics face each other", () => {
+	const dirs: Array<[number, number, number]> = [[1, 0, 0], [0, 0, 1], [0, 1, 0]];
+	const out = pullDirections(dirs, new Map([["0|1", 2]]), 0.5);
+	const ang = (a: readonly number[], b: readonly number[]) => Math.acos(a[0]! * b[0]! + a[1]! * b[1]! + a[2]! * b[2]!);
+	assert.ok(ang(out[0]!, out[1]!) < ang(dirs[0]!, dirs[1]!));
+	assert.ok(ang(out[0]!, out[1]!) >= 0.5 - 1e-9);
+	assert.ok(Math.abs(Math.hypot(...out[0]!) - 1) < 1e-9);
+	// facing: a linked topic's direction is rotated onto the direction to the other subject; it stays on the cluster sphere (radius unchanged).
+	const toOther = [-1, 0, 0];
+	const topic = rotateOnto([0, 0, 1], [0, 0, 1], toOther);
+	assert.ok(topic[0] * toOther[0]! > 0.99);
+	assert.ok(Math.abs(Math.hypot(...topic) - 1) < 1e-9);
+});
