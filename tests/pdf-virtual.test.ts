@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createDocCache, placeholderSizes, windowPages } from "../lib/pdf-virtual.ts";
+import { createDocCache, placeholderSizes, windowPages, retryRead } from "../lib/pdf-virtual.ts";
 import { zoomAnchorOffset } from "../lib/reader-zoom.ts";
 
 describe("pdf virtualization window", () => {
@@ -47,5 +47,16 @@ describe("pdf doc cache", () => {
 		cache.acquire("m").release();
 		cache.acquire("m");
 		assert.equal(opened, 1);
+	});
+});
+
+describe("retryRead", () => {
+	it("recovers from failed range reads and stops when told to", async () => {
+		let calls = 0;
+		const flaky = async () => { if (++calls < 4) throw new Error("range failed"); return calls; };
+		assert.equal(await retryRead(flaky, () => false, 1), 4);
+		calls = 0;
+		await assert.rejects(retryRead(flaky, (failures) => failures >= 2, 1), /range failed/);
+		assert.equal(calls, 2);
 	});
 });

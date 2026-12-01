@@ -1,6 +1,6 @@
 /** Shared pdf.js document cache: one download+parse per material across tiles/tabs. Client-only. */
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import { createDocCache } from "./pdf-virtual";
+import { createDocCache, retryRead } from "./pdf-virtual";
 
 type PdfLib = typeof import("pdfjs-dist");
 export interface OpenedPdf { pdfjs: PdfLib; document: PDFDocumentProxy }
@@ -25,12 +25,14 @@ const cache = createDocCache<OpenedPdf>((key) => {
 		const first = await read(0, CHUNK);
 		const total = Number(first.response.headers.get("content-range")?.split("/")[1]);
 		const options = { disableAutoFetch: true, disableStream: true, rangeChunkSize: CHUNK };
+		let opened = false;
 		let fail: (error: unknown) => void = () => {};
 		const failed = new Promise<never>((_, reject) => { fail = reject; });
 		if (first.response.status === 206 && total > first.bytes.length) {
 			const range = new pdfjs.PDFDataRangeTransport(total, first.bytes);
 			range.requestDataRange = (begin: number, end: number) => {
-				void read(begin, end).catch(() => read(begin, end)).then(({ bytes }) => range.onDataRange(begin, bytes), fail);
+				void retryRead(() => read(begin, end), (failures) => abort.signal.aborted || (!opened && failures >= 3))
+					.then(({ bytes }) => range.onDataRange(begin, bytes), fail);
 			};
 			range.abort = () => abort.abort();
 			abort.signal.throwIfAborted();
@@ -39,7 +41,9 @@ const cache = createDocCache<OpenedPdf>((key) => {
 			abort.signal.throwIfAborted();
 			task = pdfjs.getDocument({ ...options, data: first.bytes });
 		}
-		return { pdfjs, document: await Promise.race([task.promise, failed]) };
+		const document = await Promise.race([task.promise, failed]);
+		opened = true;
+		return { pdfjs, document };
 	})();
 	return { promise, destroy() { abort.abort(); void task?.destroy(); } };
 });

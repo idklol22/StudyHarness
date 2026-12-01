@@ -18,6 +18,20 @@ export function placeholderSizes(total: number, first: PageSize, measured: Reado
 	return Array.from({ length: total }, (_, i) => get(i) ?? first);
 }
 
+/**
+ * Retry a failed byte-range read with capped backoff. pdf.js never re-asks for
+ * a range, so giving up on an open document would leave its page blank: only
+ * `stop` (aborted, or the document never opened) ends the loop.
+ */
+export async function retryRead<T>(read: () => Promise<T>, stop: (failures: number) => boolean, baseMs = 250): Promise<T> {
+	for (let failures = 1; ; failures++) {
+		try { return await read(); } catch (error) {
+			if (stop(failures)) throw error;
+			await new Promise((done) => setTimeout(done, Math.min(baseMs * 2 ** (failures - 1), 5000)));
+		}
+	}
+}
+
 export interface DocHandle<T> { promise: Promise<T>; release(): void }
 
 /**
