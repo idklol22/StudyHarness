@@ -729,6 +729,8 @@ async function verifyWindowControls(subjectId) {
 		["workspace", "app://lh/workspace", '[data-testid="workflow-name"]'],
 	];
 	const original = await page.evaluate(() => [outerWidth, outerHeight]);
+	// The panes added below are persisted; later steps must see the layout from before them.
+	const layout = await page.evaluate(() => ["lh.studyspace.v1", "lh.studyspace.v2"].map((key) => [key, localStorage.getItem(key)]));
 	const results = [];
 	for (const width of [original[0], 940, 640]) {
 		await page.evaluate((w, h) => window.resizeTo(w, h), width, original[1]);
@@ -757,6 +759,12 @@ async function verifyWindowControls(subjectId) {
 		await page.evaluate(() => document.querySelector('[data-testid="exit-fullscreen"]').click());
 	}
 	await page.evaluate((w, h) => window.resizeTo(w, h), original[0], original[1]);
+	// Leave the Workspace first: its pagehide flush would overwrite the restore.
+	await page.goto("app://lh/subjects", { waitUntil: "domcontentloaded", timeout: 60000 });
+	await waitForVisible('[data-testid="subjects-overview"]');
+	await page.evaluate((saved) => {
+		for (const [key, value] of saved) value === null ? localStorage.removeItem(key) : localStorage.setItem(key, value);
+	}, layout);
 	metrics.windowControls = results.map((r) => `${r.where} inner=${r.width} controlsLeft=${r.controls[0]} h=${r.controls[3]}${r.tiles === undefined ? "" : ` tiles=${r.tiles}`} hits=${r.hits.length}`);
 	assert.deepEqual(results.filter((r) => r.hits.length).map((r) => `${r.where}: ${r.hits.join("; ")}`), [], "interactive elements under the window controls");
 	checks.push("no interactive element sits under the window controls (Today, Home, Subjects, subject, Workspace, panes, fullscreen)");
