@@ -336,7 +336,7 @@ export function deleteTopic(lib: Library, id: string, mode: DeleteMode = "promot
 	const childIds = new Set(lib.topics.filter((t) => (t.parentId ?? null) === id).map((t) => t.id));
 	// Reparent through the same sibling-name check create/move use: the target parent's existing children
 	// keep their names, and a colliding child gets a unique suffix instead of creating a duplicate sibling.
-	const usedNames = lib.topics.filter((t) => (t.parentId ?? null) === parentId && t.id !== id).map((t) => t.name);
+	const usedNames = lib.topics.filter((t) => t.subjectId === topic.subjectId && (t.parentId ?? null) === parentId && t.id !== id).map((t) => t.name);
 	const renames = new Map<string, string>();
 	for (const child of lib.topics.filter((t) => childIds.has(t.id))) {
 		const unique = uniqueSiblingName(child.name, usedNames);

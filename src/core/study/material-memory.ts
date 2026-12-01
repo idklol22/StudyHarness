@@ -38,7 +38,7 @@ export function parseRange(spec: unknown, max: number): number[] {
 		const m = text.match(/^(\d+)\s*(?:-|–|to)\s*(\d+)$/) ?? text.match(/^(\d+)$/);
 		if (!m) throw new Error(`Could not read the page range "${text}". Use e.g. "1-12, 20, 30-34".`);
 		const a = Number(m[1]), b = Number(m[2] ?? m[1]);
-		for (let n = Math.min(a, b); n <= Math.max(a, b); n++) if (n >= 1 && n <= max) out.add(n);
+		for (let n = Math.max(1, Math.min(a, b)); n <= Math.min(max, Math.max(a, b)); n++) out.add(n);
 	}
 	return [...out].sort((x, y) => x - y);
 }
