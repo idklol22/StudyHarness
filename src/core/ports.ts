@@ -243,6 +243,8 @@ export interface ThemeStore {
 	listThemes(): Theme[];
 	/** One custom theme, or null when the file is absent or invalid. */
 	readTheme(id: string): Theme | null;
+	/** True when `<id>.json` exists on disk, even if its contents are invalid. */
+	hasThemeFile?(id: string): boolean;
 	/** Persist a theme file at `<id>.json` (creates the dir). */
 	writeTheme(id: string, theme: ThemeFile): void;
 	/** Remove `<id>.json`, if present. */

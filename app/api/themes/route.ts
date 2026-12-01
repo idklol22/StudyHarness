@@ -24,7 +24,7 @@ export async function POST(request: Request) {
 	const parsed = parseThemeFile(body);
 	if (!parsed.ok) return Response.json({ error: parsed.error }, { status: 400 });
 	const base = themeIdFromName(parsed.theme.name);
-	const taken = (id: string) => isBuiltinThemeId(id) || themeStore.readTheme(id) !== null;
+	const taken = (id: string) => isBuiltinThemeId(id) || themeStore.readTheme(id) !== null || themeStore.hasThemeFile?.(id) === true;
 	let id = base;
 	for (let n = 2; taken(id); n++) {
 		const suffix = `-${n}`;

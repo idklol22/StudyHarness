@@ -170,6 +170,16 @@ describe("importing a theme file makes it a selectable card; a bad file leaves n
 		assert.deepEqual((await list()).map((t) => t.id), BUILTIN_THEMES.map((t) => t.id));
 	});
 
+	it("a corrupt existing theme file is never overwritten by an import", async () => {
+		fs.mkdirSync(THEMES_DIR, { recursive: true });
+		fs.writeFileSync(path.join(THEMES_DIR, "mine.json"), "{ not json");
+		const valid = { ...ayu, name: "Mine" };
+		const res = await post(valid);
+		assert.equal(res.status, 201);
+		assert.equal(fs.readFileSync(path.join(THEMES_DIR, "mine.json"), "utf8"), "{ not json");
+		assert.equal(((await res.json()) as { theme: { id: string } }).theme.id, "mine-2");
+	});
+
 	it("a name taken by a preset or an earlier import gets a numbered id", async () => {
 		const first = (await (await post({ ...ayu, name: "Default" })).json()) as { theme: Theme };
 		assert.equal(first.theme.id, "default-2");

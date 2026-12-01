@@ -45,6 +45,10 @@ export const themeStore: ThemeStore = {
 
 	readTheme: read,
 
+	hasThemeFile(id: string): boolean {
+		return isThemeId(id) && fs.existsSync(fileFor(id));
+	},
+
 	writeTheme(id: string, theme: ThemeFile): void {
 		if (!isThemeId(id) || isBuiltinThemeId(id)) throw new Error(`Invalid custom theme id "${id}"`);
 		fs.mkdirSync(THEMES_DIR, { recursive: true });
