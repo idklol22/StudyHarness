@@ -389,11 +389,18 @@ async function verifyUiAddSubject() {
 		'[data-testid="subjects-overview"]', { expectedPath: "/subjects" });
 	const plus = 'button[aria-label="New subject"]:not([data-testid])';
 	await waitForVisible(plus);
-	await page.evaluate((selector) => {
+	// REAL mouse click at the centre: element.click() bypasses Electron's
+	// -webkit-app-region hit-testing, which once hid a dead "+".
+	const box = await page.evaluate((selector) => {
 		const button = document.querySelector(selector);
 		if (!button) throw new Error(`missing ${selector}`);
-		button.click();
+		const r = button.getBoundingClientRect();
+		const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+		console.log("ADDCLICK", JSON.stringify({ r, hit: hit && (hit.tagName + "." + hit.className) }));
+		return { x: r.x + r.width / 2, y: r.y + r.height / 2, hit: hit === button || button.contains(hit) };
 	}, plus);
+	assert.ok(box.hit, "the + is the topmost element at its centre");
+	await page.mouse.click(box.x, box.y);
 	await waitForVisible('input[aria-label="New subject name"]');
 	await page.waitForFunction(() => document.activeElement === document.querySelector('input[aria-label="New subject name"]'), { timeout: 10000 });
 	// page.type needs the field to own the keystrokes: a lost autoFocus used to

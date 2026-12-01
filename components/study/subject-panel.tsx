@@ -164,7 +164,7 @@ export function InlineAdd({ placeholder, onAdd, onCancel }: { placeholder: strin
 	return (
 		<form
 			onSubmit={(e) => { e.preventDefault(); if (name.trim()) onAdd(name.trim()); }}
-			className="px-2 py-1"
+			className="lh-no-drag px-2 py-1"
 		>
 			<input
 				ref={input}
@@ -176,7 +176,7 @@ export function InlineAdd({ placeholder, onAdd, onCancel }: { placeholder: strin
 				onChange={(e) => setName(e.target.value)}
 				onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); onCancel(); } }}
 				onBlur={() => { if (!name.trim()) onCancel(); }}
-				className="h-7 w-full rounded-md border border-border bg-background px-2 text-xs outline-none focus-visible:border-ring"
+				className="lh-no-drag h-7 w-full rounded-md border border-border bg-background px-2 text-xs outline-none focus-visible:border-ring"
 			/>
 		</form>
 	);
