@@ -1,3 +1,4 @@
+import { canSymlink } from "./helpers/symlink.ts";
 import assert from "node:assert/strict";
 import fsSync from "node:fs";
 import * as fs from "node:fs/promises";
@@ -86,7 +87,7 @@ describe("strict persisted file-access policy", () => {
 		assert.equal(readFileAccessSettings().ok, false);
 		assert.throws(() => resolveSourcePath(path.join(a, "notes.md")), blocked);
 	});
-	it("directories, dangling settings symlinks and dangling data-directory symlinks are not first boot", async () => {
+	it("directories, dangling settings symlinks and dangling data-directory symlinks are not first boot", { skip: !canSymlink }, async () => {
 		await fs.mkdir(SETTINGS_FILE);
 		assert.equal(readFileAccessSettings().ok, false);
 		await fs.rmdir(SETTINGS_FILE);

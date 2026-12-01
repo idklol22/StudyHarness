@@ -1,3 +1,4 @@
+import { canSymlink } from "./helpers/symlink.ts";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -180,7 +181,7 @@ test("background-tool factory delegates to the activation service and rejects st
 	assert.equal(factoryCalls, 1);
 });
 
-test("frontend-only assets are explicitly allowlisted, immutable by revision, and fail closed on symlinks", async t => {
+test("frontend-only assets are explicitly allowlisted, immutable by revision, and fail closed on symlinks", { skip: !canSymlink }, async t => {
 	const f = fixture(t);
 	const dir = f.plugin("example", { backend: undefined, main: "main.js", styles: "style.css" });
 	fs.writeFileSync(path.join(dir, "main.js"), "export const version = 1");
@@ -338,7 +339,7 @@ test("an unbuilt project is discovered on its first build without a restart or r
 	assert.equal(fs.existsSync(path.join(root, "dist", "data")), false);
 });
 
-test("symlinked plugin roots and build directories cannot be activated", async t => {
+test("symlinked plugin roots and build directories cannot be activated", { skip: !canSymlink }, async t => {
 	for (const target of ["root", "dist"]) {
 		const f = fixture(t), code = f.plugin(), root = path.dirname(code);
 		const from = target === "root" ? root : code, outside = path.join(f.root, "outside");
@@ -351,7 +352,7 @@ test("symlinked plugin roots and build directories cannot be activated", async t
 	}
 });
 
-test("asset access rejects a plugin-root symlink introduced after discovery", async t => {
+test("asset access rejects a plugin-root symlink introduced after discovery", { skip: !canSymlink }, async t => {
 	const f = fixture(t), code = f.plugin("example", { backend: undefined, main: "main.js" }), root = path.dirname(code);
 	fs.writeFileSync(path.join(code, "main.js"), "export const safe = true");
 	await f.host.initialize(); await f.host.setEnabled("example", true);

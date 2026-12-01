@@ -1,3 +1,4 @@
+import { canSymlink } from "./helpers/symlink.ts";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -72,7 +73,7 @@ test("reserved IDs cannot be shadowed even with missing/invalid core code; confl
 	assert.deepEqual(f.host.conflicts().map(p => p.id), ["missing"]);
 });
 
-test("core provenance/configuration is captured, and replacing the core root with a symlink revokes assets", async t => {
+test("core provenance/configuration is captured, and replacing the core root with a symlink revokes assets", { skip: !canSymlink }, async t => {
 	const f = fixture(t); const code = f.pkg("official", "core"), data = f.core.dataDirectory, root = f.core.directory;
 	f.core.ids.splice(0, f.core.ids.length, "impostor"); f.core.directory = path.join(f.root, "wrong-code"); f.core.dataDirectory = path.join(f.root, "wrong-data");
 	await f.host.initialize(); await f.host.setEnabled("official", true);
@@ -83,7 +84,7 @@ test("core provenance/configuration is captured, and replacing the core root wit
 	assert.throws(() => f.host.asset("official", ["main.js"]), /unsafe plugin asset/);
 });
 
-test("core data and package symlinks fail closed without writing their targets", async t => {
+test("core data and package symlinks fail closed without writing their targets", { skip: !canSymlink }, async t => {
 	for (const kind of ["package", "data-root", "data-id"] as const) {
 		const f = fixture(t); const code = f.pkg("official", "core"); const outside = path.join(f.root, `outside-${kind}`); fs.mkdirSync(outside);
 		if (kind === "package") { fs.rmSync(code, { recursive: true }); fs.symlinkSync(outside, code); }
