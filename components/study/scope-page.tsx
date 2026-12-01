@@ -8,6 +8,7 @@
  * place in the URL hash; upload still works by dropping files anywhere on the page or attaching them in a chat.
  */
 import { NowCurrentNote, ProvenanceLegend, provenanceProps, useBecameCurrent } from "./provenance";
+import { workspaceChatHref } from "@/components/study/workspace-chat-href";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -161,7 +162,7 @@ export function ScopePage({ subjectId, topicId }: { subjectId: string; topicId?:
 	};
 	const newChatHere = () => {
 		try { localStorage.setItem(LAST_CHOICE_KEY, JSON.stringify({ subjectId, topicIds: topic ? [topic.id] : [] })); } catch { /* best-effort */ }
-		router.push("/");
+		router.push(workspaceChatHref(subjectId, topic?.id));
 	};
 	const addFiles = () => { setFilesTrigger(true); setActiveTab("files"); };
 	const deleteScope = () => {

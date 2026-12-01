@@ -7,6 +7,7 @@
  * Topic pages keep using ScopePage unchanged.
  */
 import { ProvenanceLegend } from "./provenance";
+import { workspaceChatHref } from "@/components/study/workspace-chat-href";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -183,7 +184,7 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 	};
 	const newChatHere = () => {
 		try { localStorage.setItem(LAST_CHOICE_KEY, JSON.stringify({ subjectId, topicIds: [] })); } catch { /* best-effort */ }
-		router.push("/");
+		router.push(workspaceChatHref(subjectId, undefined));
 	};
 	const addFiles = () => { setFilesTrigger(true); setActiveTab("files"); };
 	const closeIdea = () => setPickedIdea(null);

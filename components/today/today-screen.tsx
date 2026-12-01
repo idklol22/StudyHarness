@@ -19,7 +19,6 @@ import { todayLayout } from "@/src/core/today/layout";
 // the same schema bump and writes are debounced in one place.
 import { readSnapshot, writeSnapshot } from "@/src/lib/snapshot-cache";
 import { CalendarCard } from "./calendar-card";
-import { NewChatDialog } from "./new-chat-dialog";
 import { TasksCard } from "./tasks-card";
 import { WidgetRail } from "./widget-rail";
 import type { TodayResponse, TodayTaskView } from "./types";
@@ -109,7 +108,6 @@ export function TodayScreen({
 	 *  non-cancellable transport), so a late response must not overwrite the
 	 *  newest date's data. */
 	const requestRef = useRef(0);
-	const [newChatOpen, setNewChatOpen] = useState(false);
 	/** T70 — the grid, not the viewport, owns the column widths. 1160 is the
 	 *  pre-measure three-column default; the effect replaces it on first paint. */
 	const gridRef = useRef<HTMLElement>(null);
@@ -257,14 +255,6 @@ export function TodayScreen({
 						Ctrl K
 					</kbd>
 				</button>
-				<button
-					type="button"
-					data-testid="today-new-chat"
-					onClick={() => setNewChatOpen(true)}
-					className="h-[40px] shrink-0 rounded-full bg-foreground px-5 text-[13px] font-semibold text-background cursor-pointer transition-opacity hover:opacity-90"
-				>
-					New chat
-				</button>
 			</header>
 
 			<main
@@ -302,12 +292,6 @@ export function TodayScreen({
 				</section>
 			</main>
 
-			<NewChatDialog
-				initialConfigured={initialConfigured}
-				rendering={rendering}
-				open={newChatOpen}
-				onClose={() => setNewChatOpen(false)}
-			/>
 		</div>
 	);
 }
