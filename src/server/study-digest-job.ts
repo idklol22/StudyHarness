@@ -31,6 +31,17 @@ export const DIGEST_OUTLINE_CHARS = 12000;
 export const STALE_DIGEST_MS = 5 * 60 * 1000;
 const running = new Set<string>();
 
+/** The CLI answers a harness tool call itself when its MCP bridge is briefly unreachable: wait, then ask the model once more. */
+export const MCP_REFUSED = /before MCP admission/;
+export async function withMcpRetry<T>(failure: () => unknown, reset: () => void, run: () => Promise<T>, delayMs = 3000): Promise<T> {
+	const first = await run();
+	const f = failure();
+	if (f === undefined || !MCP_REFUSED.test(f instanceof Error ? f.message : String(f))) return first;
+	reset();
+	await new Promise((resolve) => setTimeout(resolve, delayMs));
+	return run();
+}
+
 /** The whole-document outline from the file's memory (page texts, else the skim's summaries). */
 function outlineOf(m: Material): string {
 	const memory = studyStore.readMemory(m.sha256);
@@ -84,7 +95,7 @@ export function digestMaterial(materialId: string, deps: StudyDeps, chatId?: str
 			const topic = m.scope.topicId ? topicOf(lib, m.scope.topicId) : undefined;
 			work.say(topic ? `Working out which ideas of "${topic.name}" this file covers…` : "Working out which topics this file covers…");
 			const outline = outlineOf(m);
-			const proposals = await suggestTopics({
+			const proposals = await withMcpRetry(() => fallbackError, () => { fallbackError = undefined; }, () => suggestTopics({
 				fileName: m.fileName, pageCount: m.pageCount, outline,
 				existing: topicsOf(lib, m.scope.subjectId).map((t) => ({ id: t.id, name: t.name, context: t.context })),
 				...(topic ? { intoTopic: topic.name } : {}),
@@ -92,7 +103,7 @@ export function digestMaterial(materialId: string, deps: StudyDeps, chatId?: str
 				engine: deps.engineFor("extractor"), signal: deps.signal, chatId, onUsage: (u) => deps.onUsage?.(u),
 				// The pure outline fallback still produced topics, but the model failed: record it so the UI can offer Retry.
 				onTopicFallback: (error) => { fallbackError = error; },
-			});
+			}));
 			const suggested: SuggestedTopic[] = proposals.map((p) => {
 				// BU owns emitting these from the finder; pass them through when present (no prompt/schema edits here).
 				const extra = p as typeof p & { parentTopicId?: string; linkTo?: SuggestedTopic["linkTo"] };
