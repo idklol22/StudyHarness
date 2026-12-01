@@ -1,6 +1,6 @@
 "use client";
 
-import { Activity, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Activity, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AppRail } from "@/components/app-rail";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -502,7 +502,13 @@ export function TagFilterBar({ chats, filter, onToggle, onClear }: TagFilterBarP
 function SessionsSidebar() {
 	const interactions = useInteractionLayers();
 	const { open, toggle } = useSidebar();
-	const [chats, setChats] = useState<ChatListItem[]>(() => readLocalSnapshot<ChatListItem[]>(CHATS_SNAPSHOT_KEY) ?? []);
+	const [chats, setChats] = useState<ChatListItem[]>([]);
+	// Hydration must match the exported HTML (React #418), so the device
+	// snapshot is applied after mount but before the first paint.
+	useLayoutEffect(() => {
+		const cached = readLocalSnapshot<ChatListItem[]>(CHATS_SNAPSHOT_KEY);
+		if (cached) setChats((prev) => (prev.length ? prev : cached));
+	}, []);
 	const chatsLoaded = useRef(false);
 	const snapshotWriter = useRef(createIdleWriter<ChatListItem[]>((value) => writeLocalSnapshot(CHATS_SNAPSHOT_KEY, value)));
 	const [query, setQuery] = useState("");
