@@ -526,11 +526,11 @@ async function verifyDeepLink() {
 	// second-instance event; the shell maps it to the buffered settings route.
 	// Appearance (not the default General) proves the section mapping works.
 	await drainLoading("deep link (before)");
-	const opener = spawn(EXE, ["learnharness://settings/appearance"], {
+	const opener = spawn(EXE, [`--user-data-dir=${path.join(APP_DATA, "LearnHarness")}`, "learnharness://settings/appearance"], {
 		cwd: ROOT,
 		env: {
 			...process.env, HOME, USERPROFILE: HOME, APPDATA: APP_DATA,
-			TEMP: HOME, TMP: HOME, LH_DATA_DIR: DATA_DIR, LH_IGNORE_ENV_KEYS: "1",
+			TEMP: HOME, TMP: HOME, LH_DATA_DIR: DATA_DIR, LH_IGNORE_ENV_KEYS: "1", LH_E2E_OFFSCREEN: "1",
 		},
 		stdio: ["ignore", "ignore", "ignore"],
 	});
@@ -548,6 +548,73 @@ async function verifyDeepLink() {
 	await page.waitForFunction(() => !document.querySelector('[data-testid="settings-dialog"]'), { timeout: 10000 });
 }
 
+/** No interactive element may be painted under the native min/max/close buttons. */
+async function assertClearOfWindowControls(where) {
+	await sleep(400); // layout settles after a resize or a tile change
+	const found = await page.evaluate(() => {
+		const overlay = navigator.windowControlsOverlay;
+		if (!overlay?.visible) return null;
+		const bar = overlay.getTitlebarAreaRect();
+		const left = bar.x + bar.width;
+		const hits = [];
+		const selector = 'button, a[href], input, select, textarea, summary, [role="button"], [role="tab"], [role="menuitem"]';
+		for (const element of document.querySelectorAll(selector)) {
+			const r = element.getBoundingClientRect();
+			const x0 = Math.max(r.left, left), x1 = Math.min(r.right, innerWidth);
+			const y0 = Math.max(r.top, bar.y), y1 = Math.min(r.bottom, bar.y + bar.height);
+			if (x1 - x0 < 1 || y1 - y0 < 1) continue;
+			const hit = document.elementFromPoint((x0 + x1) / 2, (y0 + y1) / 2);
+			if (!hit || !(hit === element || element.contains(hit))) continue; // clipped or covered
+			hits.push(`${element.getAttribute("aria-label") || element.textContent.trim().slice(0, 30) || element.tagName} [${Math.round(r.left)},${Math.round(r.top)},${Math.round(r.right)},${Math.round(r.bottom)}]`);
+		}
+		return { width: innerWidth, controls: [left, bar.y, innerWidth, bar.y + bar.height], hits };
+	});
+	assert.ok(found && found.controls[2] > found.controls[0], `${where}: no window controls overlay to measure`);
+	return { where, ...found };
+}
+
+async function verifyWindowControls(subjectId) {
+	const surfaces = [
+		["today", "app://lh/", '[data-testid="today-header"]'],
+		["home", "app://lh/chat/new", "header"],
+		["subjects", "app://lh/subjects", '[data-testid="subjects-overview"]'],
+		["subject", `app://lh/subjects/${encodeURIComponent(subjectId)}`, '[data-testid="subject-left-column"]'],
+		["workspace", "app://lh/workspace", '[data-testid="workflow-name"]'],
+	];
+	const original = await page.evaluate(() => [outerWidth, outerHeight]);
+	const results = [];
+	for (const width of [original[0], 940, 640]) {
+		await page.evaluate((w, h) => window.resizeTo(w, h), width, original[1]);
+		for (const [name, url, selector] of surfaces) {
+			await page.goto(url, { waitUntil: "domcontentloaded", timeout: 60000 });
+			await waitForVisible(selector);
+			results.push(await assertClearOfWindowControls(`${name}@${width}`));
+			await page.screenshot({ path: path.join(SCRATCH, `wco-${name}-${width}.png`) });
+		}
+		// Workspace is the last surface: add split panes through the toolbar.
+		for (const label of ["Add chat", "New note", "Add chat"]) {
+			await page.evaluate((l) => document.querySelector(`button[aria-label="${l}"]`)?.click(), label);
+			await sleep(500);
+		}
+		const tiles = await page.evaluate(() => document.querySelectorAll('[data-testid="study-grid"] [data-tile-id], [data-tile-id]').length);
+		results.push({ ...(await assertClearOfWindowControls(`workspace-panes@${width}`)), tiles });
+		await page.screenshot({ path: path.join(SCRATCH, `wco-panes-${width}.png`) });
+		await page.evaluate(() => document.querySelector('[data-tile-id] button[aria-label="Tile options"]')?.click());
+		await sleep(200);
+		await page.evaluate(() => document.querySelector('[data-testid^="tiling-menu-"]')?.click());
+		await sleep(200);
+		await page.evaluate(() => [...document.querySelectorAll('[role="menuitem"]')].find((i) => i.textContent.includes("Fullscreen window"))?.click());
+		await waitForVisible('[data-testid="exit-fullscreen"]', 10000);
+		results.push(await assertClearOfWindowControls(`workspace-fullscreen@${width}`));
+		await page.screenshot({ path: path.join(SCRATCH, `wco-fullscreen-${width}.png`) });
+		await page.evaluate(() => document.querySelector('[data-testid="exit-fullscreen"]').click());
+	}
+	await page.evaluate((w, h) => window.resizeTo(w, h), original[0], original[1]);
+	metrics.windowControls = results.map((r) => `${r.where} inner=${r.width} controlsLeft=${r.controls[0]} h=${r.controls[3]}${r.tiles === undefined ? "" : ` tiles=${r.tiles}`} hits=${r.hits.length}`);
+	assert.deepEqual(results.filter((r) => r.hits.length).map((r) => `${r.where}: ${r.hits.join("; ")}`), [], "interactive elements under the window controls");
+	checks.push("no interactive element sits under the window controls (Today, Home, Subjects, subject, Workspace, panes, fullscreen)");
+}
+
 async function main() {
 try {
 	assert.ok(fs.existsSync(EXE), `packaged app missing: ${EXE} — run npm run desktop:dist:win first`);
@@ -557,13 +624,15 @@ try {
 		`--remote-debugging-port=${PORT}`,
 		"--disable-background-networking",
 		"--disable-component-update",
+		"--disable-features=CalculateNativeWinOcclusion",
+		`--user-data-dir=${path.join(APP_DATA, "LearnHarness")}`,
 		"--no-first-run",
 	], {
 		cwd: ROOT,
 		env: {
 			...process.env, HOME, USERPROFILE: HOME, APPDATA: APP_DATA,
 			TEMP: HOME, TMP: HOME, LH_DATA_DIR: DATA_DIR, LH_PERF: "1",
-			LH_IGNORE_ENV_KEYS: "1", NODE_ENV: "production",
+			LH_IGNORE_ENV_KEYS: "1", NODE_ENV: "production", LH_E2E_OFFSCREEN: "1",
 		},
 		stdio: ["ignore", "pipe", "pipe"],
 	});
@@ -629,6 +698,7 @@ try {
 	metrics.fullDocumentLoadsMs.workspace = await observeLoad("04-workspace",
 		() => page.goto("app://lh/workspace", { waitUntil: "domcontentloaded", timeout: 60000 }),
 		'[data-testid="workflow-name"]', { expectedPath: "/workspace" });
+	if (process.platform === "win32") await verifyWindowControls(subject.id);
 	// /settings is dialog-only: its client redirect lands on /chat/new?settings=1.
 	metrics.fullDocumentLoadsMs.settings = await observeLoad("05-settings",
 		() => page.goto("app://lh/settings", { waitUntil: "domcontentloaded", timeout: 60000 }),
@@ -682,13 +752,15 @@ try {
 		`--remote-debugging-port=${PORT}`,
 		"--disable-background-networking",
 		"--disable-component-update",
+		"--disable-features=CalculateNativeWinOcclusion",
+		`--user-data-dir=${path.join(APP_DATA, "LearnHarness")}`,
 		"--no-first-run",
 	], {
 		cwd: ROOT,
 		env: {
 			...process.env, HOME, USERPROFILE: HOME, APPDATA: APP_DATA,
 			TEMP: HOME, TMP: HOME, LH_DATA_DIR: DATA_DIR, LH_PERF: "1",
-			LH_IGNORE_ENV_KEYS: "1", NODE_ENV: "production",
+			LH_IGNORE_ENV_KEYS: "1", NODE_ENV: "production", LH_E2E_OFFSCREEN: "1",
 		},
 		stdio: ["ignore", "pipe", "pipe"],
 	});
