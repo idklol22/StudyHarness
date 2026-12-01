@@ -45,10 +45,16 @@ export function materialTitle(m: Material): string {
 
 export const clamp = (n: number, max: number): number => (Number.isFinite(n) ? Math.max(0, Math.min(max, Math.round(n))) : 0);
 
+/** A date-only due (YYYY-MM-DD) is a LOCAL calendar day; `new Date("YYYY-MM-DD")` would be UTC midnight and show the previous day west of UTC. */
+export function parseDue(due: string): Date {
+	const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(due.trim());
+	return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(due);
+}
+
 /** Whole calendar days from `now` to `due` (negative = overdue). */
 export function daysUntil(due: string, now: Date | number = new Date()): number {
 	const at = typeof now === "number" ? now : now.getTime();
-	const date = new Date(due);
+	const date = parseDue(due);
 	if (!Number.isFinite(date.getTime())) return 0;
 	const day = (ms: number) => { const d = new Date(ms); return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / DAY; };
 	return day(date.getTime()) - day(at);
