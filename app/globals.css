@@ -634,6 +634,8 @@ html[data-glass="off"] [data-testid="subjects-graph-panel"] {
    still needs to clear the native buttons when dragging is disabled. */
 .lh-electron:is([data-lh-platform="win32"], [data-lh-platform="linux"]) {
 	--lh-wco-right: max(0px, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)));
+	/* Defined here: CSS modules would rename the env() identifier. */
+	--lh-wco-top: env(titlebar-area-height, 0px);
 }
 .lh-electron .lh-wco-gutter {
 	padding-right: calc(0.75rem + var(--lh-wco-right, 0px));

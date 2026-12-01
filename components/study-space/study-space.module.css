@@ -1616,7 +1616,7 @@
 	min-height: 0;
 	flex: 1;
 	/* No app header here: start below the Windows/Linux window controls. */
-	padding-top: env(titlebar-area-height, 0px);
+	padding-top: var(--lh-wco-top, 0px);
 }
 
 .exitFullscreen {

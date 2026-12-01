@@ -239,7 +239,7 @@ function handleDeepLink(url) {
  *  from a browser link is buffered in pendingDeepLinks instead of lost. */
 installDeepLinks({
 	app,
-	register: app.isPackaged === true,
+	register: app.isPackaged === true && !process.env.LH_E2E_OFFSCREEN,
 	onDeepLink: (link) => openSettingsSection(link.section),
 	log,
 });
