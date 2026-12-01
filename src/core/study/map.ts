@@ -63,7 +63,7 @@ export interface MapInput {
 }
 
 const IDEAS_SHOWN = 8;
-const key = (name: string) => name.toLowerCase().normalize("NFKD").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+const key = (name: string) => name.toLowerCase().normalize("NFKD").replace(/\p{M}+/gu, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
 export function buildStudyMap({ library, chats, graph }: MapInput): StudyMap {
 	const titles = new Map(chats.map((c) => [c.id, c.title]));
