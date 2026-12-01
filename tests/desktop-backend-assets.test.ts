@@ -38,8 +38,11 @@ describe("in-process backend runtime roots", () => {
 		assert.match(build, /pdf\.worker\.mjs/);
 		assert.match(build, /standard_fonts/);
 		assert.match(read("../src/server/pdf-pages.ts"), /GlobalWorkerOptions\.workerSrc/);
+		assert.match(build, /src\/agent\/pdf-render\/render-worker\.mjs/);
+		assert.match(read("../scripts/gate-desktop-payload.mjs"), /pdf-render\/render-worker\.mjs/);
 		const dist = fileURLToPath(new URL("../electron/backend/dist/", import.meta.url));
 		if (fs.existsSync(path.join(dist, "dispatch.mjs"))) {
+			assert.ok(fs.existsSync(path.join(dist, "src", "agent", "pdf-render", "render-worker.mjs")), "built render worker is next to the bundle");
 			assert.ok(fs.existsSync(path.join(dist, "pdfjs", "pdf.worker.mjs")), "built worker is next to the bundle");
 			assert.ok(fs.statSync(path.join(dist, "pdfjs", "standard_fonts")).isDirectory(), "built fonts are next to the bundle");
 		}

@@ -9,7 +9,7 @@ import { installNodeCanvasGlobals, nodeCanvasFactory } from "../agent/subagents/
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { pdfCanvasGeometry } from "../agent/subagents/headless.ts";
+import { bundledPdfjsRoot, renderPageImages } from "./pdf-render.ts";
 import { standardFontsDir } from "../agent/subagents/pdf-ops.ts";
 import { documentToMarkdown } from "../agent/subagents/pdf-markdown.ts";
 import type { TextRun } from "../core/study/text-boxes.ts";
@@ -30,18 +30,7 @@ export interface RenderedPage {
 
 export interface RenderOptions { pages: readonly number[]; dpi?: number; format?: "jpeg" | "png" }
 
-/** In the packaged esbuild bundle there is no node_modules tree: build-backend
- *  copies pdfjs's fake worker and standard fonts beside dispatch.mjs (the
- *  utility process's cwd). In dev/Next the externalised package resolves them
- *  itself, so only the bundled layout overrides these paths. */
-export function bundledPdfjsRoot(root = process.cwd()): string | null {
-	try {
-		const directory = path.join(root, "pdfjs");
-		return fs.existsSync(path.join(directory, "pdf.worker.mjs")) && fs.statSync(path.join(directory, "standard_fonts")).isDirectory()
-			? directory
-			: null;
-	} catch { return null; }
-}
+export { bundledPdfjsRoot };
 
 async function openPdf(absolute: string) {
 	// Packaged utility process: pdfjs's own Path2D/DOMMatrix polyfill and its document-based
@@ -108,7 +97,6 @@ export async function renderPdfPages(absolute: string, options: RenderOptions): 
 	if (!Number.isFinite(dpi) || dpi < 50 || dpi > 200) throw new Error("dpi must be between 50 and 200.");
 	const format = options.format ?? "jpeg";
 	if (format !== "jpeg" && format !== "png") throw new Error("format must be jpeg or png.");
-	const { createCanvas } = await import("@napi-rs/canvas");
 	const { task, doc } = await openPdf(absolute);
 	try {
 		const wanted = pages.filter((n) => n <= doc.numPages);
@@ -116,24 +104,9 @@ export async function renderPdfPages(absolute: string, options: RenderOptions): 
 		try {
 			for (const p of await documentToMarkdown(doc, wanted)) texts.set(p.number, p.kind === "text" ? p.markdown.trim().slice(0, MAX_TEXT) : "");
 		} catch { /* image-only or unusual pages: no text */ }
-		const out: RenderedPage[] = [];
-		for (const n of wanted) {
-			const page = await doc.getPage(n);
-			const base = page.getViewport({ scale: 1 });
-			const geometry = pdfCanvasGeometry(base.width, base.height, dpi);
-			const canvas = createCanvas(geometry.width, geometry.height);
-			const ctx = canvas.getContext("2d");
-			if (format === "jpeg") { ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, geometry.width, geometry.height); } // JPEG has no alpha
-			await page.render({
-				canvasContext: ctx as unknown as CanvasRenderingContext2D,
-				canvas: canvas as unknown as HTMLCanvasElement,
-				viewport: page.getViewport({ scale: geometry.scale }),
-			}).promise;
-			const bytes = format === "jpeg" ? await canvas.encode("jpeg", 82) : await canvas.encode("png");
-			out.push({ page: n, image: bytes.toString("base64"), mimeType: format === "jpeg" ? "image/jpeg" : "image/png", width: geometry.width, height: geometry.height, text: texts.get(n) ?? "" });
-			page.cleanup();
-		}
-		return out;
+		const images = await renderPageImages(absolute, wanted, { dpi, format });
+		const mimeType = format === "jpeg" ? "image/jpeg" as const : "image/png" as const;
+		return images.map((r) => ({ page: r.page, image: Buffer.from(r.bytes).toString("base64"), mimeType, width: r.width, height: r.height, text: texts.get(r.page) ?? "" }));
 	} finally {
 		await task.destroy().catch(() => {});
 	}
