@@ -183,6 +183,7 @@ provider: ${feedConfig.provider}
 				},
 				existsSync: () => false,
 			};
+			if (id === "./main-log.cjs") return { createLogger: () => (line: string) => logLines.push(line) };
 			return mainRequire(id);
 		},
 		process: { resourcesPath: "/fixture/resources", argv: [], env: { LH_DEV_URL: "http://127.0.0.1:9000" }, platform, on() {} },

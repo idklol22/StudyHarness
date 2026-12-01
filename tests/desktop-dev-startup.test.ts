@@ -127,7 +127,7 @@ function boot() {
 			: id === "./appearance-chrome.cjs" ? { ...mainRequire(id), readAppearance: () => ({ mode: "dark", background: "#141414" }) }
 			: id === "./dev-server-readiness.cjs" ? { waitForDevServer: (url: string, { signal }: { signal: AbortSignal }) => {
 				probes.push({ url, signal }); signal.addEventListener("abort", () => fail(signal.reason), { once: true }); return readiness;
-			} } : mainRequire(id),
+			} } : id === "./main-log.cjs" ? { createLogger: () => (line: string) => logs.push(line) } : mainRequire(id),
 		process: Object.assign(new EventEmitter(), { platform: "darwin", argv: [], env: { LH_DEV_URL: "http://localhost:3000" } }),
 		__dirname: dirname(mainFile), AbortController,
 		console: { log: (line: string) => logs.push(line) },

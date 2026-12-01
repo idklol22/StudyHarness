@@ -84,6 +84,7 @@ function packagedBoot() {
 			if (id === "./subscriptions.cjs") return { createSubscriptions: () => ({ ready: Promise.resolve(), pause() {}, resume() {}, close() {} }), loadSubscriptionSDK: () => ({}) };
 			if (id === "./chatgpt-ipc.cjs") return { attachChatGPTChild: () => ({ send() {}, dispose() {} }) };
 			if (id === "./subscription-ipc.cjs") return { attachSubscriptionChild: () => ({ send() {}, dispose() {} }) };
+			if (id === "./main-log.cjs") return { createLogger: () => (line: string) => logs.push(line) };
 			return mainRequire(id);
 		},
 		process: Object.assign(new EventEmitter(), {

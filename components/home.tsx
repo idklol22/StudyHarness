@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { SurfaceRegion, usePageSurfaceBoundary, useSurfaceChromeStyle } from "./plugin-surfaces";
 import { CornerDownLeftIcon, DumbbellIcon } from "lucide-react";
@@ -14,8 +14,11 @@ import { CHATS_SNAPSHOT_KEY, GRAPH_SNAPSHOT_KEY, readLocalSnapshot } from "@/lib
 import type { ChatSummary, GraphSnapshot } from "@/src/core";
 
 function KnowledgeGraphFallback() {
-	const snapshot = readLocalSnapshot<GraphSnapshot>(GRAPH_SNAPSHOT_KEY);
-	const chats = readLocalSnapshot<ChatSummary[]>(CHATS_SNAPSHOT_KEY) ?? [];
+	// Read after mount, before paint, so hydration matches the exported HTML.
+	const [{ snapshot, chats }, setCached] = useState<{ snapshot: GraphSnapshot | null; chats: ChatSummary[] }>({ snapshot: null, chats: [] });
+	useLayoutEffect(() => {
+		setCached({ snapshot: readLocalSnapshot<GraphSnapshot>(GRAPH_SNAPSHOT_KEY), chats: readLocalSnapshot<ChatSummary[]>(CHATS_SNAPSHOT_KEY) ?? [] });
+	}, []);
 	return (
 		<div className="pointer-events-none flex h-full items-center justify-center pb-40">
 			<KnowledgeSummary

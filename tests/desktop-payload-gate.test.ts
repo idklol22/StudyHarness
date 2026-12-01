@@ -19,7 +19,7 @@ describe("desktop payload packaging gate", () => {
 			assert.match(result.stderr, /backend.*dispatch\.mjs/);
 			assert.match(result.stderr, /out.*index\.html/);
 
-			for (const file of ["backend/host.cjs", "backend/bridge.cjs", "backend/dist/dispatch.mjs"]) {
+			for (const file of ["backend/host.cjs", "backend/bridge.cjs", "backend/dist/dispatch.mjs", "backend/dist/src/agent/pdf-render/render-worker.mjs"]) {
 				fs.mkdirSync(path.dirname(path.join(resources, file)), { recursive: true });
 				fs.writeFileSync(path.join(resources, file), "fixture");
 			}
