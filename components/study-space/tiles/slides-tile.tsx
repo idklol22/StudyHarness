@@ -34,9 +34,8 @@ export function SlidesTile({ tile, setState }: TileComponentProps) {
 		<div className="h-full min-h-0" data-testid="tile-slides-view">
 			{material
 				? <SlideView material={material} page={page} onPage={onPage} />
-				: <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-					No slides here yet.
-				</div>}
+				: null
+				}}
 		</div>
 	);
 }
