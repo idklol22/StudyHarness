@@ -15,6 +15,7 @@ import { ideasOf } from "../core/study/ideas.ts";
 import { linkToForTopic } from "../core/study/links.ts";
 import { parseRange } from "../core/study/material-memory.ts";
 import { subjectOf, topicOf, topicsOf, type Material, type SuggestedTopic } from "../core/study/model.ts";
+import { cleanPages } from "../core/study/text-quality.ts";
 import { documentOutline } from "../core/study/outline.ts";
 import { studyStore } from "../store/study.ts";
 import { beginStudyWork } from "./study-activity.ts";
@@ -33,8 +34,9 @@ const running = new Set<string>();
 /** The whole-document outline from the file's memory (page texts, else the skim's summaries). */
 function outlineOf(m: Material): string {
 	const memory = studyStore.readMemory(m.sha256);
-	const withText = Object.values(memory.pages).filter((t) => t.trim()).length;
-	if (withText >= Math.min(3, m.pageCount)) return documentOutline({ pages: memory.pages, pageCount: m.pageCount, toc: memory.toc }, DIGEST_OUTLINE_CHARS);
+	const pages = cleanPages(memory.pages);
+	const withText = Object.values(pages).filter((t) => t.trim()).length;
+	if (withText >= Math.min(3, m.pageCount)) return documentOutline({ pages, pageCount: m.pageCount, toc: memory.toc }, DIGEST_OUTLINE_CHARS);
 	// A scanned file has no text layer: the skim is all there is.
 	return memory.chunks.map((c) => `pages ${c.from}–${c.to}: ${c.summary} [${c.concepts.join(", ")}]`).join("\n") || `${m.fileName}: no readable text.`;
 }

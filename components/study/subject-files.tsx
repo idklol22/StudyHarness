@@ -60,7 +60,7 @@ function RoleChip({ material, onSetTags }: { material: Material; onSetTags?: (id
 	);
 }
 
-function FileCard({ card, highlighted, onRetryTopics, material, onSetTags, selected, onSelect }: { card: ReturnType<typeof subjectFileCards>[number]; highlighted: boolean; onRetryTopics?: (id: string) => void; material?: Material; onSetTags?: (ids: string[], tags: Partial<MaterialTags>) => void; selected?: boolean; onSelect?: (id: string) => void }) {
+function FileCard({ card, highlighted, onRetryTopics, onRemove, onRescan, material, onSetTags, selected, onSelect }: { card: ReturnType<typeof subjectFileCards>[number]; highlighted: boolean; onRetryTopics?: (id: string) => void; onRemove?: (id: string) => void; onRescan?: (id: string) => void; material?: Material; onSetTags?: (ids: string[], tags: Partial<MaterialTags>) => void; selected?: boolean; onSelect?: (id: string) => void }) {
 	const stateTone = card.tone === "warn" ? "text-warning" : card.tone === "ok" ? "text-success" : "text-muted-foreground";
 	const MediaIcon = card.mediaKind === "image" ? ImageIcon : card.mediaKind === "audio" ? MicIcon : null;
 	return (
@@ -97,6 +97,12 @@ function FileCard({ card, highlighted, onRetryTopics, material, onSetTags, selec
 				<label className="flex items-center gap-1 px-3 pb-1 text-[11px] text-muted-foreground"><input type="checkbox" data-testid="file-select" checked={!!selected} onChange={() => onSelect(card.id)} aria-label={`Select ${card.name}`} />Select</label>
 			)}
 			{material && <RoleChip material={material} onSetTags={onSetTags} />}
+			{(onRescan || onRemove) && (
+				<div className="flex items-center gap-3 px-3 pb-1.5 text-[11px]">
+					{onRescan && <button type="button" data-testid="file-rescan" aria-label={`Rescan ${card.name}`} onClick={() => onRescan(card.id)} className="text-muted-foreground hover:text-foreground">Rescan</button>}
+					{onRemove && <button type="button" data-testid="file-remove" aria-label={`Remove ${card.name}`} onClick={() => { if (window.confirm(`Remove "${card.name}"? Topics and ideas that came only from this file are removed too.`)) onRemove(card.id); }} className="text-muted-foreground hover:text-destructive">Remove</button>}
+				</div>
+			)}
 			{/* T159: a failed or interrupted digest stays visible, including while a retry runs.
 			    T176 review: the last-known state and a stable "Retry" label stay
 			    on screen; `disabled` + `aria-busy` make the action inert. */}
@@ -132,11 +138,15 @@ export function SubjectFiles(props: {
 	onAddFiles?: () => void
 	/** T159: re-run the background topic digest of a file whose digest failed. */
 	onRetryTopics?: (id: string) => void
+	/** Remove a file with the topics/ideas only it produced (the card asks for confirmation first). */
+	onRemove?: (id: string) => void
+	/** Re-run the digest of one file. */
+	onRescan?: (id: string) => void
 	/** T185: edit role/source/year/kind/note of one or many files. */
 	onSetTags?: (ids: string[], tags: Partial<MaterialTags>) => void
 	busy?: boolean
 }) {
-	const { library, subjectId, files, progress, highlightMaterialId, onRetryTopics, onSetTags } = props;
+	const { library, subjectId, files, progress, highlightMaterialId, onRetryTopics, onRemove, onRescan, onSetTags } = props;
 	const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
 	const [bulkMode, setBulkMode] = useState<"reference" | "note" | null>(null);
 	const [bulkText, setBulkText] = useState("");
@@ -263,7 +273,7 @@ export function SubjectFiles(props: {
 									{section.name} <span className="font-normal text-muted-foreground">{section.cards.length}</span>
 								</h3>
 							)}
-							{section.cards.map((card) => <FileCard key={card.id} card={card} highlighted={highlightMaterialId === card.id} onRetryTopics={onRetryTopics} material={byId.get(card.id)} onSetTags={onSetTags} selected={picked.has(card.id)} onSelect={onSetTags ? toggle : undefined} />)}
+							{section.cards.map((card) => <FileCard key={card.id} card={card} highlighted={highlightMaterialId === card.id} onRetryTopics={onRetryTopics} onRemove={onRemove} onRescan={onRescan} material={byId.get(card.id)} onSetTags={onSetTags} selected={picked.has(card.id)} onSelect={onSetTags ? toggle : undefined} />)}
 						</Fragment>
 					))}
 					{noMatch && <p className="col-span-full py-3 text-[12.5px] text-muted-foreground">No files match that search.</p>}

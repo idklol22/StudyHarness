@@ -627,6 +627,11 @@ function continueLiveProcess(turn: ClaudeTurn, owner: symbol, sessionId: string 
 	return true;
 }
 
+function loopbackNoProxy(existing?: string): string {
+	const have = (existing ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+	return [...have, ...["127.0.0.1", "localhost"].filter((h) => !have.includes(h))].join(",");
+}
+
 function toClaudeEnv(): NodeJS.ProcessEnv {
 	// Preserve native CLI auth/routing, including launch-environment credentials.
 	// Claude Code chooses the account and billing method, not LearnHarness.
@@ -634,6 +639,8 @@ function toClaudeEnv(): NodeJS.ProcessEnv {
 	// the tutor's system prompt must not inherit them.
 	return {
 		...externalCliEnv(),
+		NO_PROXY: loopbackNoProxy(process.env.NO_PROXY ?? process.env.no_proxy), // the harness MCP bridge is loopback: a proxy must never intercept it
+		no_proxy: loopbackNoProxy(process.env.NO_PROXY ?? process.env.no_proxy),
 		MCP_TOOL_TIMEOUT: String(MCP_TOOL_TIMEOUT_MS),
 		CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT: String(MCP_TOOL_TIMEOUT_MS),
 		CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1",

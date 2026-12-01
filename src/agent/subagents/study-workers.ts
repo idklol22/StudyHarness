@@ -144,6 +144,7 @@ export async function keepContext(input: { name: string; level: "topic" | "subje
 import type { Block } from "../../core/study/notes.ts";
 import type { MarkPick } from "../../core/study/text-boxes.ts";
 import { DIAGRAM_GUIDE, diagramFromFlat } from "../../core/study/diagram.ts";
+import { topicNameProblem } from "../../core/study/text-quality.ts";
 import { topicsFromOutline, type OutlineTopic } from "../../core/study/topic-fallback.ts";
 
 const MARKER_PROMPT = `You mark up ONE page of course material the way a student does with a pen, but sparingly: only what the learner needs to look at for the point given. You see the page's text.
@@ -396,7 +397,8 @@ export type TopicProposal = OutlineTopic;
 const topicsProblem = (v: { topics: TopicProposal[] }): string | null =>
 	!v.topics.length ? "Submit at least one topic."
 		: v.topics.length > 2 ? "At most 2 topics: merge them into broader ones."
-			: v.topics.some((t) => !t.ideas.length) ? "Give every topic its ideas." : null;
+			: v.topics.some((t) => !t.ideas.length) ? "Give every topic its ideas."
+				: v.topics.some((t) => topicNameProblem(t.name)) ? `Topic names must be real subject names, not lecture headers or OCR noise: ${v.topics.filter((t) => topicNameProblem(t.name)).map((t) => `"${t.name}"`).join(", ")}.` : null;
 
 /** T159: a well-formed JSON answer in plain text is the same deliverable, just on the wrong channel. */
 const parseTopicsText = jsonTextFallback<{ topics: TopicProposal[] }>(
@@ -440,7 +442,7 @@ export async function suggestTopics(input: { fileName: string; pageCount: number
 			return cap((await attempt(true)).topics);
 		} catch (second) {
 			env.onTopicFallback?.(second);
-			return cap(topicsFromOutline(input));
+			return cap(topicsFromOutline(input).filter((t) => !topicNameProblem(t.name)));
 		}
 	}
 }
