@@ -635,6 +635,33 @@ try {
 		'[data-testid="subject-left-column"]', { expectedPath: `/subjects/${subject.id}` });
 	checks.push("deep-linked subject page survives a reload");
 
+	// "New chat here" must open a Workspace chat (not bounce to Today) whose composer takes real keystrokes.
+	const chatBtn = '[data-testid="new-chat-here"]';
+	await waitForVisible(chatBtn);
+	const chatBox = await page.evaluate((selector) => {
+		const b = document.querySelector(selector);
+		const r = b.getBoundingClientRect();
+		const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+		console.log("CHATTYPE", JSON.stringify({ click: hit && (hit.tagName + "." + hit.className) }));
+		return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+	}, chatBtn);
+	await page.mouse.click(chatBox.x, chatBox.y);
+	await page.waitForFunction(() => location.href.startsWith("app://lh/workspace"), { timeout: 20000 });
+	assert.ok(page.url().startsWith("app://lh/workspace"), `New chat here lands on the Workspace, got ${page.url()}`);
+	const composer = '[data-testid^="tile-"] [role="textbox"], [role="textbox"]';
+	await waitForVisible(composer);
+	const compBox = await page.evaluate((selector) => {
+		const c = document.querySelector(selector);
+		const r = c.getBoundingClientRect();
+		const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+		console.log("CHATTYPE", JSON.stringify({ composer: hit && (hit.tagName + "." + hit.className) }));
+		return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+	}, composer);
+	await page.mouse.click(compBox.x, compBox.y);
+	await page.keyboard.type("hello e2e");
+	await page.waitForFunction((selector) => document.querySelector(selector)?.textContent.includes("hello e2e"), { timeout: 10000 }, composer);
+	checks.push("New chat here opened a Workspace chat and its composer accepted typing");
+
 	// True warm process start: same throwaway profile, V8 compile cache and OS
 	// file cache warm, second launch of the packaged executable.
 	await browser.disconnect();
