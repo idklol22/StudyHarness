@@ -521,6 +521,52 @@ async function verifyUpload(subjectId) {
 	return material;
 }
 
+const pdfFailures = [];
+/** Range 206, first-page paint time and Ctrl+wheel zoom for the uploaded PDF. Never aborts later steps. */
+async function verifyPdfOpen(material) {
+	try {
+		const range = await page.evaluate(async (id) => {
+			const r = await fetch(`/api/study/materials/${encodeURIComponent(id)}/file`, { headers: { Range: "bytes=0-1023" } });
+			return { status: r.status, contentRange: r.headers.get("content-range") };
+		}, material.id);
+		console.log(`PDFRANGE status ${range.status} ${range.contentRange}`);
+		assert.equal(range.status, 206, "Range request answered 206");
+		assert.ok(range.contentRange, "Content-Range present");
+		checks.push(`PDF byte-range served (206 ${range.contentRange})`);
+
+		await page.goto("app://lh/workspace", { waitUntil: "domcontentloaded", timeout: 60000 });
+		const rowSel = `button[title^="${PDF_NAME.replace(/.pdf$/i, "").replace(/"/g, "")}"]`;
+		await page.waitForSelector(rowSel, { timeout: 20000 });
+		const t0 = Date.now();
+		await page.click(rowSel);
+		await page.waitForFunction(() => {
+			const c = document.querySelector(".lh-pdf-page canvas");
+			if (!c || !c.width || !c.height) return false;
+			const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+			for (let i = 0; i < d.length; i += 4) if (d[i] < 250 || d[i + 1] < 250 || d[i + 2] < 250) return true;
+			return false;
+		}, { timeout: 15000, polling: "raf" });
+		const ms = Date.now() - t0;
+		console.log(`PDFOPEN ${ms} ms`);
+		metrics.pdfFirstPageMs = ms;
+		assert.ok(ms < 1500, `first PDF page painted in ${ms} ms (limit 1500)`);
+		checks.push(`PDF first page painted in ${ms} ms`);
+
+		const zoomText = () => page.evaluate(() => document.querySelector('[data-testid="reader-zoom-menu"]')?.textContent ?? "");
+		const before = await zoomText();
+		const box = await page.evaluate(() => { const r = document.querySelector('[data-testid="reader-pages"]').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+		await page.mouse.move(box.x, box.y);
+		await page.keyboard.down("Control");
+		await page.mouse.wheel(0, -300);
+		await page.keyboard.up("Control");
+		await page.waitForFunction((b) => document.querySelector('[data-testid="reader-zoom-menu"]')?.textContent !== b, before, { timeout: 5000 });
+		checks.push(`PDF Ctrl+wheel zoom changed scale (${before} -> ${await zoomText()})`);
+	} catch (error) {
+		console.log("PDFOPEN FAILED", error && error.message);
+		pdfFailures.push(String(error && error.message || error)); metrics.pdfFailures = pdfFailures;
+	}
+}
+
 async function verifyDeepLink() {
 	// On Windows a second launch passes the URL to the running instance's
 	// second-instance event; the shell maps it to the buffered settings route.
@@ -613,7 +659,8 @@ try {
 	await seedSubject(subject.id);
 
 	await verifySse();
-	await verifyUpload(subject.id);
+	const uploadedMaterial = await verifyUpload(subject.id);
+	await verifyPdfOpen(uploadedMaterial);
 
 	// Full document loads (page.goto) — NOT route switches.
 	metrics.fullDocumentLoadsMs = {};

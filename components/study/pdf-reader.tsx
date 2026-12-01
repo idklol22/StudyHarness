@@ -168,16 +168,7 @@ function PdfPage({ lib, doc, page, size, scale, active, dpr }: { lib: PdfLib; do
 			renderTask = pdfPage.render({ canvas: offscreen, canvasContext: ctx, viewport, transform: [ratio, 0, 0, ratio, 0, 0], background: "#ffffff" });
 			await renderTask.promise;
 			if (cancelled) return;
-			const content = await pdfPage.getTextContent();
-			if (cancelled) return;
-			const staging = document.createElement("div");
-			staging.className = "textLayer";
-			staging.style.setProperty("--total-scale-factor", String(renderTarget));
-			layer = new lib.TextLayer({ textContentSource: content, container: staging, viewport });
-			await layer.render();
-			if (cancelled) return;
-			// One task: commit the scale React renders, then copy the bitmap and
-			// the fully rendered text spans before the browser can paint.
+			// Paint the canvas first; the text layer is built after and never blocks it.
 			flushSync(() => setRenderScale(renderTarget));
 			const el = canvas.current;
 			if (el) {
@@ -185,13 +176,14 @@ function PdfPage({ lib, doc, page, size, scale, active, dpr }: { lib: PdfLib; do
 				el.height = offscreen.height;
 				el.getContext("2d")?.drawImage(offscreen, 0, 0);
 			}
+			textLayer.current?.replaceChildren();
+			const content = await pdfPage.getTextContent();
+			if (cancelled) return;
 			const host = textLayer.current;
-			if (host) {
-				host.replaceChildren(...Array.from(staging.childNodes));
-				host.style.setProperty("--total-scale-factor", String(renderTarget));
-				const minFont = staging.style.getPropertyValue("--min-font-size");
-				if (minFont) host.style.setProperty("--min-font-size", minFont);
-			}
+			if (!host) return;
+			host.style.setProperty("--total-scale-factor", String(renderTarget));
+			layer = new lib.TextLayer({ textContentSource: content, container: host, viewport });
+			await layer.render();
 		})().catch(() => { /* the canvas stays visible even when text extraction fails */ });
 		return () => {
 			cancelled = true;
