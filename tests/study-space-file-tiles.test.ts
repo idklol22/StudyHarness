@@ -252,50 +252,16 @@ describe("tile renderer registration", () => {
 		assert(!html.includes("tile-pdf"), "the placeholder is gone");
 	});
 
-	it("renders the slides testid from the slides tile and the slide view itself", async () => {
+	it("maps slides material to the same scrollable PDF viewer (no slide-by-slide tile)", () => {
+		assert.equal(tileComponent("slides"), tileComponent("pdf"));
 		const Slides = tileComponent("slides")!;
-		const props = {
+		const html = renderToStaticMarkup(inProvider(createElement(Slides, {
 			tile: tile({ id: "slides-1", kind: "slides" as const, state: { page: 2 } }),
 			focused: false, setState() {}, openTile() {},
-		};
-		const html = renderToStaticMarkup(inProvider(createElement(Slides, props)));
-		assert.ok(parseHTML(`<html><body>${html}</body></html>`).document.querySelector('[data-testid="tile-slides-view"]'));
-		// T176: a cold library paints an honest empty slide slot, never a wait.
+		})));
+		const doc = parseHTML(`<html><body>${html}</body></html>`).document;
+		assert.ok(doc.querySelector('[data-testid="pdf-reader"]'));
+		assert.ok(!doc.querySelector('[data-testid="slide-view"]'));
 		assert.doesNotMatch(html, /Loading…|animate-spin|skeleton/i);
-
-		const material: Material = {
-			id: "file-1", sha256: "sha", fileName: "Deck.pdf", pageCount: 3, bytes: 1,
-			scope: { subjectId: "subject-1" }, addedAt: "2026-01-01T00:00:00Z", pages: { from: 1, to: 3 },
-		};
-		const dom = parseHTML("<html><body></body></html>");
-		Object.assign(globalThis, {
-			window: dom.window, document: dom.document,
-			Element: dom.window.Element, HTMLElement: dom.window.HTMLElement,
-			CustomEvent: dom.window.CustomEvent, IS_REACT_ACT_ENVIRONMENT: true,
-			localStorage: { getItem: () => null, setItem() {} },
-		});
-		const originalFetch = globalThis.fetch;
-		globalThis.fetch = async (input: unknown) => String(input) === "/api/study/library"
-			? Response.json({ library: { ...emptyLibrary(), materials: [material] } })
-			: Response.json({});
-
-		const { act } = await import("react");
-		const { createRoot } = await import("react-dom/client");
-		const host = dom.document.createElement("div");
-		dom.document.body.append(host);
-		const root = createRoot(host as unknown as HTMLElement);
-		try {
-			await act(async () => {
-				root.render(inProvider(createElement(Slides, props)));
-			});
-			assert.ok(dom.document.querySelector('[data-testid="tile-slides-view"]'));
-			assert.ok(dom.document.querySelector('[data-testid="slide-view"]'));
-			assert.equal(dom.document.querySelectorAll('button[aria-label="Previous page"]').length, 1);
-			assert.equal(dom.document.querySelectorAll('button[aria-label="Next page"]').length, 1);
-		} finally {
-			await act(async () => root.unmount());
-			host.remove();
-			globalThis.fetch = originalFetch;
-		}
 	});
 });

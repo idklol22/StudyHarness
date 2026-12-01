@@ -31,6 +31,8 @@ import {
 import type { Library } from "@/src/core";
 import { writeSnapshot } from "@/src/lib/snapshot-cache";
 import { useSnapshot } from "@/src/lib/use-snapshot";
+import { acquirePdf } from "@/lib/pdf-doc";
+import { placeholderSizes, windowPages } from "@/lib/pdf-virtual";
 import type { PDFDocumentProxy, PDFPageProxy, RenderTask, TextLayer } from "pdfjs-dist";
 import { NoteContent } from "./note-content";
 
@@ -369,33 +371,33 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 	useEffect(() => {
 		if (!materialKey || !materialSha || isText) return;
 		let cancelled = false;
-		let task: ReturnType<PdfLib["getDocument"]> | undefined;
+		const handle = acquirePdf(materialKey);
 		void (async () => {
 			try {
-				const pdfjs = await import("pdfjs-dist");
+				const { pdfjs, document } = await handle.promise;
 				if (cancelled) return;
-				pdfjs.GlobalWorkerOptions.workerSrc = new URL("pdfjs-dist/build/pdf.worker.min.mjs", import.meta.url).href;
-				task = pdfjs.getDocument({ url: `/api/study/materials/${encodeURIComponent(materialKey)}/file` });
-				const document = await task.promise;
-				if (cancelled) { void task.destroy(); return; }
-				const measured: Size[] = [];
-				for (let n = 1; n <= document.numPages; n++) {
-					const page = await document.getPage(n);
-					const viewport = page.getViewport({ scale: 1 });
-					measured.push({ width: viewport.width, height: viewport.height });
-					if (cancelled) return;
-				}
+				// Paint the shell at once from page 1's aspect; refine sizes in the background.
+				const v1 = (await document.getPage(1)).getViewport({ scale: 1 });
+				if (cancelled) return;
+				const firstSize = { width: v1.width, height: v1.height };
+				const measured = new Map<number, Size>([[1, firstSize]]);
 				setLib(pdfjs);
 				setDoc(document);
 				setPdfTotal(document.numPages);
-				setSizes(measured);
+				setSizes(placeholderSizes(document.numPages, firstSize, measured));
+				for (let n = 2; n <= document.numPages; n++) {
+					const v = (await document.getPage(n)).getViewport({ scale: 1 });
+					if (cancelled) return;
+					measured.set(n, { width: v.width, height: v.height });
+					if (n % 8 === 0 || n === document.numPages) setSizes(placeholderSizes(document.numPages, firstSize, measured));
+				}
 			} catch (reason) {
 				if (!cancelled) setError(reason instanceof Error ? reason.message : "Could not open this PDF.");
 			}
 		})();
 		return () => {
 			cancelled = true;
-			void task?.destroy();
+			handle.release();
 			setLib(null); setDoc(null); setPdfTotal(0); setSizes([]);
 		};
 	}, [isText, materialKey, materialSha]);
@@ -409,7 +411,6 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 	useEffect(() => {
 		currentRef.current = current;
 		setPageInput(String(current));
-		setRendered((prev) => prev.has(current) ? prev : new Set(prev).add(current));
 		reportPageChange(current);
 		// A zoom anchored before this page change must not scroll the new page.
 		pendingZoomScroll.current = null;
@@ -427,20 +428,18 @@ export function PdfReaderView({ materialId, page: startPage, compact = false, ba
 		if (!ready) return;
 		const box = scrollBox.current;
 		if (!box) return;
+		// Virtualize: only visible pages +/-1 stay rendered; the rest unmount
+		// (cancelling their render). A hidden tab has no height: render nothing.
+		const visible = new Set<number>();
 		const io = new IntersectionObserver((entries) => {
-			setRendered((prev) => {
-				let next = prev;
-				for (const entry of entries) {
-					if (!entry.isIntersecting) continue;
-					const n = Number((entry.target as HTMLElement).dataset.page);
-					if (Number.isInteger(n) && !next.has(n)) {
-						if (next === prev) next = new Set(prev);
-						next.add(n);
-					}
-				}
-				return next;
-			});
-		}, { root: box, rootMargin: "600px 0px" });
+			for (const entry of entries) {
+				const n = Number((entry.target as HTMLElement).dataset.page);
+				if (!Number.isInteger(n)) continue;
+				if (entry.isIntersecting) visible.add(n); else visible.delete(n);
+			}
+			const next = box.clientHeight === 0 ? new Set<number>() : windowPages(visible, total, 1);
+			setRendered((prev) => prev.size === next.size && [...next].every((n) => prev.has(n)) ? prev : next);
+		}, { root: box, rootMargin: "300px 0px" });
 		for (const el of pageEls.current.values()) io.observe(el);
 		return () => io.disconnect();
 	}, [ready, total]);
