@@ -144,11 +144,15 @@ export function Knowledge3D({ placement, embedded = false, focusRequest = null, 
 	const mapRef = useRef<StudyMap | null>(null);
 	mapRef.current = map;
 
+	const loadSeq = useRef(0);
 	const load = useCallback(async () => {
+		const seq = ++loadSeq.current;
 		try {
 			const r = await fetch("/api/study/map", { cache: "no-store" });
 			if (r.ok) {
 				const next = ((await r.json()) as { map: StudyMap }).map;
+				// A newer request started meanwhile: its answer wins, never this stale one.
+				if (seq !== loadSeq.current) return;
 				setMap(next);
 				writeLocalSnapshot(STUDY_MAP_SNAPSHOT_KEY, next);
 			}
