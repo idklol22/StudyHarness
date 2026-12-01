@@ -68,7 +68,7 @@ export async function postCreateSubject(name: string, fetcher: typeof fetch = fe
 }
 
 const GHOST =
-	"flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
+	"lh-no-drag flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
 
 export async function postSubjectAction(body: Record<string, unknown>, fetcher: typeof fetch = fetch): Promise<CreateSubjectResult> {
 	try {
@@ -130,7 +130,7 @@ export function ShowHiddenControl({ count, showing, onChange }: { count: number;
 			data-testid="show-hidden"
 			aria-pressed={showing}
 			onClick={() => onChange(!showing)}
-			className="absolute right-3 top-3 z-10 inline-flex h-7 items-center gap-1.5 rounded-md border border-border bg-card px-2 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+			className="lh-no-drag absolute right-3 top-3 z-10 inline-flex h-7 items-center gap-1.5 rounded-md border border-border bg-card px-2 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 		>
 			{showing ? <EyeOffIcon className="size-3.5" aria-hidden="true" /> : <EyeIcon className="size-3.5" aria-hidden="true" />}
 			{showing ? "Hide hidden" : `Show hidden (${count})`}
@@ -179,7 +179,7 @@ export function SubjectsOverviewView({
 			<aside
 				data-testid="subjects-panel"
 				className={cn(
-					"shrink-0 overflow-hidden border-r border-border",
+					"lh-no-drag shrink-0 overflow-hidden border-r border-border",
 					collapsed ? "w-0 border-r-0" : "w-[244px]",
 					narrow && !collapsed && "absolute left-0 top-0 z-20 h-full w-[244px] bg-background",
 					mounted && "transition-[width] duration-200",
@@ -216,7 +216,7 @@ export function SubjectsOverviewView({
 					)}
 					{error && <p role="alert" className="mx-2.5 mt-1 text-[11px] text-destructive">{error}</p>}
 
-					<div className="relative mx-2.5 mb-1 shrink-0">
+					<div className="lh-no-drag relative mx-2.5 mb-1 shrink-0">
 						<SearchIcon className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
 						<input
 							ref={searchInputRef}
@@ -230,7 +230,7 @@ export function SubjectsOverviewView({
 								if (e.key === "Escape") { e.preventDefault(); onQueryChange?.(""); }
 								else if (e.key === "Enter" && searching && hits[0]) { e.preventDefault(); onOpenFirst?.(hits[0].subject.id); }
 							}}
-							className="h-8 w-full rounded-md border border-border bg-transparent pl-7 pr-2 text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring"
+							className="lh-no-drag h-8 w-full rounded-md border border-border bg-transparent pl-7 pr-2 text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring"
 						/>
 					</div>
 
@@ -260,7 +260,7 @@ export function SubjectsOverviewView({
 								progress[s.id] ?? [],
 							);
 							return (
-								<div key={s.id} className="group relative" onContextMenu={(e) => { e.preventDefault(); setMenuId(s.id); }}>
+								<div key={s.id} className="lh-no-drag group relative" onContextMenu={(e) => { e.preventDefault(); setMenuId(s.id); }}>
 								<Link
 									href={`/subjects/${s.id}`}
 									aria-current={active ? "page" : undefined}
@@ -270,7 +270,7 @@ export function SubjectsOverviewView({
 									onKeyDown={view === "3d" ? (e) => { if (e.key === "Enter") { e.preventDefault(); onSubjectActivate?.(s.id); } } : undefined}
 									onDoubleClick={view === "3d" ? (e) => { e.preventDefault(); onSubjectOpen?.(s.id); } : undefined}
 									className={cn(
-										"flex min-h-11 items-center gap-2 rounded-lg px-2.5 py-2 pr-8",
+										"lh-no-drag flex min-h-11 items-center gap-2 rounded-lg px-2.5 py-2 pr-8",
 										hidden && "opacity-60",
 										focused ? "bg-accent text-foreground" : active ? "bg-accent text-foreground" : "hover:bg-accent/60",
 									)}
@@ -303,13 +303,13 @@ export function SubjectsOverviewView({
 									<EllipsisIcon className="size-3.5" aria-hidden="true" />
 								</button>
 								{menuId === s.id && (
-									<div role="menu" className="absolute right-1 top-9 z-30 w-40 rounded-lg border bg-card p-1 text-xs shadow-lg">
+									<div role="menu" className="lh-no-drag absolute right-1 top-9 z-30 w-40 rounded-lg border bg-card p-1 text-xs shadow-lg">
 										<button
 											type="button"
 											role="menuitem"
 											data-testid={`subject-toggle-hidden-${s.id}`}
 											onClick={() => { setMenuId(null); onToggleHidden?.(s.id, !hidden); }}
-											className="flex w-full items-center gap-1.5 rounded px-2 py-1.5 text-left hover:bg-accent"
+											className="lh-no-drag flex w-full items-center gap-1.5 rounded px-2 py-1.5 text-left hover:bg-accent"
 										>
 											{hidden ? <EyeIcon className="size-3.5" aria-hidden="true" /> : <EyeOffIcon className="size-3.5" aria-hidden="true" />}
 											{hidden ? "Unhide" : "Hide from map"}
@@ -337,7 +337,7 @@ export function SubjectsOverviewView({
 						</button>
 					)}
 					<h1 className="text-[19px] font-semibold leading-none">All subjects</h1>
-					<div role="group" aria-label="View" className="ml-auto flex items-center gap-0.5 rounded-md border border-border p-0.5">
+					<div role="group" aria-label="View" className="lh-no-drag ml-auto flex items-center gap-0.5 rounded-md border border-border p-0.5">
 						{(["2d", "3d"] as const).map((value) => (
 							<button
 								key={value}
