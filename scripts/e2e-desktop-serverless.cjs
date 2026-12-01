@@ -521,9 +521,26 @@ async function verifyUpload(subjectId) {
 	return material;
 }
 
+const BIG_NAME = "e2e-big.pdf";
+/** A valid 60-page, ~6 MB PDF with a real xref table, so partial fetching is observable. */
+function bigPdf(pages = 60, pad = 100000) {
+	const kids = Array.from({ length: pages }, (_, i) => `${4 + i * 2} 0 R`).join(" ");
+	const objects = ["<</Type/Catalog/Pages 2 0 R>>", `<</Type/Pages/Count ${pages}/Kids[${kids}]>>`, "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"];
+	for (let i = 0; i < pages; i++) {
+		const stream = `BT /F1 36 Tf 72 700 Td (Range page ${i + 1}) Tj ET\n%${"x".repeat(pad)}\n`;
+		objects.push(`<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 3 0 R>>>>/Contents ${5 + i * 2} 0 R>>`, `<</Length ${stream.length}>>stream\n${stream}endstream`);
+	}
+	let out = "%PDF-1.4\n";
+	const offsets = objects.map((body, i) => { const at = out.length; out += `${i + 1} 0 obj${body}endobj\n`; return at; });
+	const xref = out.length;
+	const rows = offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("");
+	out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${rows}trailer\n<</Size ${objects.length + 1}/Root 1 0 R>>\nstartxref\n${xref}\n%%EOF\n`;
+	return Buffer.from(out);
+}
+
 const pdfFailures = [];
 /** Range 206, first-page paint time and Ctrl+wheel zoom for the uploaded PDF. Never aborts later steps. */
-async function verifyPdfOpen(material) {
+async function verifyPdfOpen(material, subjectId) {
 	try {
 		const range = await page.evaluate(async (id) => {
 			const r = await fetch(`/api/study/materials/${encodeURIComponent(id)}/file`, { headers: { Range: "bytes=0-1023" } });
@@ -534,9 +551,32 @@ async function verifyPdfOpen(material) {
 		assert.ok(range.contentRange, "Content-Range present");
 		checks.push(`PDF byte-range served (206 ${range.contentRange})`);
 
+		const big = bigPdf();
+		await page.evaluate(async ({ subjectId, name, base64 }) => {
+			const form = new FormData();
+			const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+			form.append("files", new File([bytes], name, { type: "application/pdf" }));
+			form.set("subjectId", subjectId);
+			const r = await fetch("/api/study/materials", { method: "POST", body: form });
+			if (!r.ok) throw new Error(`big PDF upload ${r.status}`);
+		}, { subjectId, name: BIG_NAME, base64: big.toString("base64") });
+
 		await page.goto("app://lh/workspace", { waitUntil: "domcontentloaded", timeout: 60000 });
-		const rowSel = `button[title^="${PDF_NAME.replace(/.pdf$/i, "").replace(/"/g, "")}"]`;
+		const rowSel = `button[title^="${BIG_NAME.replace(/.pdf$/i, "")}"]`;
 		await page.waitForSelector(rowSel, { timeout: 20000 });
+		await page.evaluate(() => {
+			const real = window.fetch;
+			window.__pdfBytes = { requests: 0, bytes: 0, full: 0 };
+			window.fetch = async (...args) => {
+				const r = await real(...args);
+				if (String(args[0]).endsWith("/file")) {
+					window.__pdfBytes.requests++;
+					window.__pdfBytes.bytes += Number(r.headers.get("content-length"));
+					if (r.status !== 206) window.__pdfBytes.full++;
+				}
+				return r;
+			};
+		});
 		const t0 = Date.now();
 		await page.click(rowSel);
 		await page.waitForFunction(() => {
@@ -551,6 +591,21 @@ async function verifyPdfOpen(material) {
 		metrics.pdfFirstPageMs = ms;
 		assert.ok(ms < 1500, `first PDF page painted in ${ms} ms (limit 1500)`);
 		checks.push(`PDF first page painted in ${ms} ms`);
+
+		await new Promise((done) => setTimeout(done, 2000));
+		const moved = await page.evaluate(() => window.__pdfBytes);
+		console.log(`PDFBYTES ${moved.bytes} of ${big.length} in ${moved.requests} requests (${moved.full} full)`);
+		assert.ok(moved.requests > 0 && moved.full === 0 && moved.bytes < big.length / 2, `only part of the PDF fetched: ${JSON.stringify(moved)} of ${big.length}`);
+		checks.push(`PDF open fetched ${moved.bytes} of ${big.length} bytes`);
+
+		await page.evaluate(() => { const box = document.querySelector('[data-testid="reader-pages"]'); box.scrollTop = box.scrollHeight / 2; });
+		await page.waitForFunction(() => {
+			const box = document.querySelector('[data-testid="reader-pages"]').getBoundingClientRect();
+			return [...document.querySelectorAll('.lh-pdf-page canvas')].some((c) => { const r = c.getBoundingClientRect(); return r.bottom > box.top && r.top < box.bottom && Number(c.getAttribute('aria-label')?.slice(5)) > 20 && c.width > 300; });
+		}, { timeout: 10000 });
+		const mounted = await page.evaluate(() => document.querySelectorAll('.lh-pdf-page').length);
+		assert.ok(mounted <= 8, `virtualized: ${mounted} pages mounted of 60`);
+		checks.push(`PDF scrolled to the middle; ${mounted} of 60 pages mounted`);
 
 		const zoomText = () => page.evaluate(() => document.querySelector('[data-testid="reader-zoom-menu"]')?.textContent ?? "");
 		const before = await zoomText();
@@ -660,7 +715,7 @@ try {
 
 	await verifySse();
 	const uploadedMaterial = await verifyUpload(subject.id);
-	await verifyPdfOpen(uploadedMaterial);
+	await verifyPdfOpen(uploadedMaterial, subject.id);
 
 	// Full document loads (page.goto) — NOT route switches.
 	metrics.fullDocumentLoadsMs = {};
