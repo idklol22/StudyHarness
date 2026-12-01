@@ -83,7 +83,7 @@ function resolve(deps: TodayDeps): Resolved {
 		now: deps.now ?? (() => new Date()),
 		cacheFile: deps.cacheFile ?? TODAY_HUB_CACHE_FILE,
 		tasksFile: deps.tasksFile ?? TODAY_TASKS_FILE,
-		memoryRoot: deps.memoryRoot ?? path.join(PATHS.study, "memory"),
+		memoryRoot: deps.memoryRoot ?? path.join(/* turbopackIgnore: true */ PATHS.study, "memory"),
 		library: deps.library ?? (() => study.library()),
 		cards: deps.cards ?? ((subjectId) => readCards({ subjectId }).cards),
 		chats: deps.chats ?? ((subjectId) => chatsInScope({ subjectId })),

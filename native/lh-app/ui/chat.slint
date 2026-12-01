@@ -1,0 +1,528 @@
+// T179 — streaming chat. Self-contained: app.slint only imports ChatPage and
+// ChatTile and re-exports the two globals. All colours and motion come from
+// ThemeTokens, so Glass/Minimal and light/dark follow the shell automatically.
+
+import { ThemeTokens } from "theme.slint";
+import { FocusButton } from "controls.slint";
+
+export struct ChatRowUi {
+    id: string,
+    title: string,
+    meta: string,
+    subject: string,
+}
+
+export struct ChatMessageUi {
+    id: string,
+    role: string,
+    text: string,
+    reasoning: string,
+    stopped: bool,
+    error: string,
+}
+
+export struct ChatRunUi {
+    message: int,
+    kind: string,
+    text: string,
+    level: int,
+}
+
+export struct ChatSpanUi {
+    run: int,
+    text: string,
+    bold: bool,
+    italic: bool,
+    code: bool,
+    href: string,
+}
+
+export struct SubjectChipUi {
+    id: string,
+    name: string,
+    selected: bool,
+    color: color,
+}
+
+export global ChatState {
+    in-out property <[ChatRowUi]> chats;
+    in-out property <[ChatMessageUi]> messages;
+    in-out property <[ChatRunUi]> runs;
+    in-out property <[ChatSpanUi]> spans;
+    in-out property <[SubjectChipUi]> subjects;
+    in-out property <string> draft: "";
+    in-out property <string> title: "";
+    in-out property <string> status: "";
+    in-out property <string> placement-label: "";
+    in-out property <bool> open: false;
+    in-out property <bool> open-picker: false;
+    in-out property <string> switch-name: "";
+    in-out property <string> chip-name: "All subjects";
+    in-out property <color> chip-color: #8f8f8f;
+    in-out property <bool> streaming: false;
+}
+
+export global ChatActions {
+    callback new-chat();
+    callback select-chat(string);
+    callback send();
+    callback stop();
+    callback close();
+    callback open-history();
+    callback toggle-picker();
+    callback choose-subject(string);
+    callback choose-history(string);
+}
+
+// The tile lane NG mounts in the Workspace. It is a real, focusable control,
+// fully live: activating it starts a subject-inferring Workspace chat.
+export component ChatTile inherits Rectangle {
+    in property <bool> page-active: true;
+    height: 76px;
+    min-width: 190px;
+    max-width: 260px;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: ThemeTokens.border;
+    background: ta.has-hover || fs.has-focus ? ThemeTokens.accent : ThemeTokens.card;
+    VerticalLayout {
+        padding: 12px;
+        spacing: 4px;
+        Text {
+            text: "+";
+            font-family: ThemeTokens.font-family;
+            font-size: 20px;
+            color: ThemeTokens.ring;
+        }
+        Text {
+            text: "Add chat";
+            font-family: ThemeTokens.font-family;
+            font-size: 13px;
+            font-weight: 600;
+            color: ThemeTokens.foreground;
+        }
+        Text {
+            text: "Open chats · infer the subject";
+            font-family: ThemeTokens.font-family;
+            font-size: 10px;
+            color: ThemeTokens.muted-foreground;
+        }
+    }
+    fs := FocusScope {
+        width: 100%; height: 100%;
+        enabled: root.page-active;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { ChatActions.open-history(); return accept; }
+            reject
+        }
+    }
+    ta := TouchArea {
+        width: 100%; height: 100%;
+        enabled: root.page-active;
+        clicked => { fs.focus(); ChatActions.open-history(); }
+    }
+}
+
+component ChatHistoryRow inherits Rectangle {
+    in property <ChatRowUi> entry;
+    in property <bool> page-active: true;
+    height: 52px;
+    border-radius: 7px;
+    background: ta.has-hover || fs.has-focus ? ThemeTokens.selection : transparent;
+    VerticalLayout {
+        padding-left: 10px; padding-right: 8px;
+        spacing: 2px;
+        Text {
+            text: root.entry.title;
+            font-family: ThemeTokens.font-family;
+            font-size: 12px;
+            color: ThemeTokens.foreground;
+            overflow: elide;
+        }
+        Text {
+            text: root.entry.meta + (root.entry.subject != "" ? " · " + root.entry.subject : "");
+            font-family: ThemeTokens.font-family;
+            font-size: 10px;
+            color: ThemeTokens.muted-foreground;
+            overflow: elide;
+        }
+    }
+    fs := FocusScope {
+        width: 100%; height: 100%;
+        enabled: root.page-active;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { ChatActions.choose-history(root.entry.id); return accept; }
+            reject
+        }
+    }
+    ta := TouchArea {
+        width: 100%; height: 100%;
+        enabled: root.page-active;
+        clicked => { fs.focus(); ChatActions.choose-history(root.entry.id); }
+    }
+}
+
+component ChatSubjectChip inherits Rectangle {
+    in property <SubjectChipUi> chip;
+    in property <bool> page-active: true;
+    height: 24px;
+    min-width: 62px;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: root.chip.selected ? ThemeTokens.ring : ThemeTokens.border;
+    background: root.chip.selected ? ThemeTokens.selection : transparent;
+    HorizontalLayout {
+        padding-left: 9px; padding-right: 9px;
+        spacing: 6px;
+        Rectangle {
+            width: 8px; height: 8px;
+            border-radius: 4px;
+            background: root.chip.color;
+        }
+        Text {
+            text: root.chip.name;
+            font-family: ThemeTokens.font-family;
+            font-size: 10px;
+            color: root.chip.selected ? ThemeTokens.foreground : ThemeTokens.muted-foreground;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    fs := FocusScope {
+        width: 100%; height: 100%;
+        enabled: root.page-active;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { ChatActions.choose-subject(root.chip.id); ChatState.open-picker = false; return accept; }
+            reject
+        }
+    }
+    ta := TouchArea {
+        width: 100%; height: 100%;
+        enabled: root.page-active;
+        clicked => { fs.focus(); ChatActions.choose-subject(root.chip.id); ChatState.open-picker = false; }
+    }
+}
+
+// The web's single action chip: one colour dot, a popover of subjects and a
+// transient "Switched … from your question" title. Unlike the plain context
+// pill it actually changes the session's placement.
+component SubjectScopeChip inherits Rectangle {
+    in property <bool> page-active: true;
+    height: 28px;
+    min-width: 132px;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: ThemeTokens.border;
+    background: ThemeTokens.card;
+    HorizontalLayout {
+        padding-left: 10px; padding-right: 10px;
+        spacing: 7px;
+        Rectangle {
+            width: 9px; height: 9px;
+            border-radius: 5px;
+            background: ChatState.chip-color;
+        }
+        Text {
+            text: ChatState.switch-name != "" ? "→ " + ChatState.switch-name : ChatState.chip-name;
+            font-family: ThemeTokens.font-family;
+            font-size: 11px;
+            color: ThemeTokens.foreground;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            text: "▾";
+            font-family: ThemeTokens.font-family;
+            font-size: 10px;
+            color: ThemeTokens.muted-foreground;
+            vertical-alignment: center;
+        }
+    }
+    fs := FocusScope {
+        width: 100%; height: 100%;
+        enabled: root.page-active;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == Key.Space || event.text == " ") { ChatActions.toggle-picker(); return accept; }
+            if (event.text == Key.Escape) { ChatState.open-picker = false; return accept; }
+            reject
+        }
+    }
+    TouchArea {
+        width: 100%; height: 100%;
+        enabled: root.page-active;
+        clicked => { fs.focus(); ChatActions.toggle-picker(); }
+    }
+}
+
+component MessageBlock inherits Rectangle {
+    in property <ChatMessageUi> message;
+    in property <int> index;
+    in property <bool> page-active: true;
+    in-out property <bool> reasoning-open: false;
+
+    function heading-size(level: int) -> length {
+        level == 1 ? 19px : level == 2 ? 16px : level == 3 ? 14px : 13px
+    }
+
+    VerticalLayout {
+        padding: 10px;
+        spacing: 5px;
+        Text {
+            text: root.message.role == "user" ? "You" : root.message.role == "toolResult" ? "Tool" : "Assistant";
+            font-family: ThemeTokens.font-family;
+            font-size: 10px;
+            font-weight: 600;
+            color: ThemeTokens.muted-foreground;
+        }
+        if root.message.role == "user" : Text {
+            text: root.message.text;
+            font-family: ThemeTokens.font-family;
+            font-size: 13px;
+            color: ThemeTokens.foreground;
+            wrap: word-wrap;
+        }
+        // Tool results render as a card, matching the web's tool result cards.
+        if root.message.role == "toolResult" : Rectangle {
+            border-radius: 6px;
+            background: ThemeTokens.surface-2;
+            Text {
+                text: root.message.text;
+                font-family: ThemeTokens.font-family;
+                font-size: 11px;
+                color: ThemeTokens.foreground;
+                wrap: word-wrap;
+            }
+        }
+        // Reasoning is collapsible and collapsed by default, as in the web.
+        if root.message.reasoning != "" : Rectangle {
+            VerticalLayout {
+                spacing: 3px;
+                FocusButton {
+                    text: root.reasoning-open ? "Hide reasoning" : "Reasoning";
+                    width: 104px; height: 22px;
+                    font-size: 10px;
+                    clicked => { root.reasoning-open = !root.reasoning-open; }
+                }
+                if root.reasoning-open : Text {
+                    text: root.message.reasoning;
+                    font-family: ThemeTokens.font-family;
+                    font-size: 11px;
+                    color: ThemeTokens.muted-foreground;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        if root.message.role != "user" && root.message.role != "toolResult" : VerticalLayout {
+            spacing: 4px;
+            for run[i] in ChatState.runs : Rectangle {
+                if run.message == root.index && run.kind == "code" : Rectangle {
+                    border-radius: 6px;
+                    background: ThemeTokens.surface-2;
+                    HorizontalLayout {
+                        padding: 8px;
+                        Text {
+                            text: run.text;
+                            font-family: "Consolas";
+                            font-size: 12px;
+                            color: ThemeTokens.foreground;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                if run.message == root.index && run.kind == "heading" : Text {
+                    text: run.text;
+                    font-family: ThemeTokens.font-family;
+                    font-size: root.heading-size(run.level);
+                    font-weight: 900;
+                    color: ThemeTokens.foreground;
+                    wrap: word-wrap;
+                }
+                if run.message == root.index && run.kind != "code" && run.kind != "heading" : FlexboxLayout {
+                    flex-wrap: wrap;
+                    spacing: 0px;
+                    for span in ChatState.spans : Rectangle {
+                        if span.run == i : Rectangle {
+                            Text {
+                                text: span.text;
+                                font-family: span.code ? "Consolas" : ThemeTokens.font-family;
+                                font-size: 13px;
+                                font-weight: span.bold ? 700 : 400;
+                                font-italic: span.italic;
+                                color: span.href != "" ? ThemeTokens.ring : ThemeTokens.foreground;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if root.message.error != "" : Text {
+            text: root.message.error;
+            font-family: ThemeTokens.font-family;
+            font-size: 11px;
+            color: ThemeTokens.error;
+        }
+        if root.message.stopped : Text {
+            text: "Stopped";
+            font-family: ThemeTokens.font-family;
+            font-size: 10px;
+            color: ThemeTokens.warning;
+        }
+    }
+}
+
+export component ChatPage inherits Rectangle {
+    in property <bool> active;
+    visible: root.active;
+    background: ThemeTokens.background;
+
+    HorizontalLayout {
+        spacing: 0px;
+        Rectangle {
+            width: 228px;
+            VerticalLayout {
+                padding: 16px;
+                spacing: 8px;
+                FocusButton {
+                    text: "+ New chat";
+                    height: 32px;
+                    fill: ThemeTokens.accent;
+                    clicked => { ChatActions.new-chat(); }
+                }
+                Text {
+                    text: "Sessions";
+                    font-family: ThemeTokens.font-family;
+                    font-size: 11px;
+                    font-weight: 600;
+                    color: ThemeTokens.muted-foreground;
+                }
+                Flickable {
+                    content-height: Math.max(root.height - 190px, ChatState.chats.length * 56px);
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: 4px;
+                        for chat in ChatState.chats : ChatHistoryRow { entry: chat; page-active: root.active; }
+                    }
+                }
+                Rectangle {
+                    x: parent.width - 1px;
+                    width: 1px;
+                    height: 100%;
+                    background: ThemeTokens.border;
+                }
+            }
+        }
+        pane := Rectangle {
+            VerticalLayout {
+                padding: 18px;
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    FocusButton {
+                        text: "←";
+                        width: 34px; height: 28px;
+                        clicked => { ChatActions.close(); }
+                    }
+                    Text {
+                        text: ChatState.title;
+                        font-family: ThemeTokens.font-family;
+                        font-size: 17px;
+                        font-weight: 600;
+                        color: ThemeTokens.foreground;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Rectangle { horizontal-stretch: 1; min-width: 8px; }
+                    Text {
+                        text: ChatState.status;
+                        font-family: ThemeTokens.font-family;
+                        font-size: 11px;
+                        color: ThemeTokens.muted-foreground;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    SubjectScopeChip { page-active: root.active; }
+                    Text {
+                        text: ChatState.placement-label;
+                        font-family: ThemeTokens.font-family;
+                        font-size: 10px;
+                        color: ThemeTokens.text-faint;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+                // Popover under the scope chip; keyboard and mouse both reach
+                // every subject. "All subjects (clear)" is the first row.
+                if ChatState.open-picker : Rectangle {
+                    height: 172px;
+                    border-width: 1px;
+                    border-color: ThemeTokens.border;
+                    background: ThemeTokens.card;
+                    Flickable {
+                        VerticalLayout {
+                            alignment: start;
+                            spacing: 2px;
+                            padding: 6px;
+                            for chip in ChatState.subjects : ChatSubjectChip {
+                                chip: chip;
+                                page-active: root.active && ChatState.open-picker;
+                            }
+                        }
+                    }
+                }
+                Flickable {
+                    content-height: Math.max(root.height - 210px, chat-content.preferred-height + 30px);
+                    chat-content := VerticalLayout {
+                        width: pane.width - 36px;
+                        alignment: start;
+                        spacing: 8px;
+                        for message[i] in ChatState.messages : Rectangle {
+                            border-radius: 10px;
+                            border-width: 1px;
+                            border-color: ThemeTokens.border;
+                            background: message.role == "user" ? ThemeTokens.card : ThemeTokens.surface-2;
+                            MessageBlock { message: message; index: i; page-active: root.active; }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle {
+                        height: 36px;
+                        vertical-stretch: 1;
+                        TextInput {
+                            text <=> ChatState.draft;
+                            enabled: !ChatState.streaming;
+                            width: 100%; height: 100%;
+                            font-family: ThemeTokens.font-family;
+                            font-size: 13px;
+                            color: ThemeTokens.foreground;
+                            accepted => { if !ChatState.streaming { ChatActions.send(); } }
+                        }
+                        if ChatState.draft == "" : Text {
+                            x: 8px;
+                            text: "Ask a question…";
+                            font-family: ThemeTokens.font-family;
+                            font-size: 13px;
+                            color: ThemeTokens.text-faint;
+                        }
+                    }
+                    if ChatState.streaming : FocusButton {
+                        text: "Stop";
+                        width: 72px; height: 36px;
+                        fill: ThemeTokens.raised;
+                        clicked => { ChatActions.stop(); }
+                    }
+                    if !ChatState.streaming : FocusButton {
+                        text: "Send";
+                        width: 72px; height: 36px;
+                        fill: ThemeTokens.accent;
+                        clicked => { ChatActions.send(); }
+                    }
+                }
+            }
+        }
+    }
+}

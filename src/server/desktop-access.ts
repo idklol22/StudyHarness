@@ -32,6 +32,8 @@ export function subscriptionRequestOrigin(request: Request): string | undefined 
 		const url = new URL(request.url);
 		const host = request.headers.get("host") ?? url.host;
 		const addressed = new URL(`${url.protocol}//${host}`);
+		// The packaged app serves its UI and API from app://lh; WHATWG origin is "null" for it.
+		if (addressed.protocol === "app:" && addressed.host === "lh" && !addressed.username && !addressed.password && addressed.pathname === "" && !addressed.search && !addressed.hash) return "app://lh";
 		if (!["http:", "https:"].includes(addressed.protocol) || addressed.username || addressed.password || addressed.pathname !== "/" || addressed.search || addressed.hash) return;
 		return addressed.origin;
 	} catch { return; }

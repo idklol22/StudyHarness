@@ -4,6 +4,8 @@
  *   {action:"add", a, b, relation}    → {link, links}
  *   {action:"remove", id}             → {links}
  *   {action:"set-relation", id, relation} → {link, links}
+ *   {action:"dismiss", a, b}          → {dismissed}   (never suggest this pair again)
+ *   {action:"sync"}                   → {links, created, removed}  (reconcile auto links)
  * Bad input is a 400 with a `StudyInputError` message. No auth/session changes.
  */
 import { StudyInputError, study } from "@/src/server";
@@ -33,6 +35,8 @@ export async function POST(request: Request) {
 			case "add": return Response.json(study.addLink({ a: raw.a, b: raw.b, relation: raw.relation }));
 			case "remove": return Response.json(study.removeLink(text(raw.id, "id")));
 			case "set-relation": return Response.json(study.setRelation(text(raw.id, "id"), relation(raw.relation)));
+			case "dismiss": return Response.json(study.dismissLinkSuggestion(raw.a, raw.b));
+			case "sync": return Response.json(study.syncAutoLinks());
 			default: return Response.json({ error: "Unknown action." }, { status: 400 });
 		}
 	} catch (error) {

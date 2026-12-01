@@ -69,7 +69,7 @@ describe("runDailyGraphUpdate power deferral", () => {
 		try {
 			const powerFile = writePowerFile(dir, { state: "battery", at: new Date(NOW).toISOString() });
 			const deps = depsFor();
-			assert.equal(await runDailyGraphUpdate(NOW, { powerFile, deps }), null);
+			assert.equal(await runDailyGraphUpdate(NOW, { powerFile, deps, graph: { enabled: true, updateMode: "daily" } }), null);
 			assert.deepEqual(deps.calls, [], "updateGraphNow was not called");
 			assert.equal(fs.existsSync(LAST_UPDATE_FILE), false, "no stamp means the next hourly tick retries");
 			assert.equal(readLastGraphUpdate(), null);
@@ -86,7 +86,7 @@ describe("runDailyGraphUpdate power deferral", () => {
 					? writePowerFile(dir, { state: "power", at: new Date(NOW).toISOString() })
 					: path.join(dir, "missing-power-state.json");
 				const deps = depsFor();
-				assert.deepEqual(await runDailyGraphUpdate(NOW, { powerFile, deps }), { chatsProcessed: 1, runs: 1 });
+				assert.deepEqual(await runDailyGraphUpdate(NOW, { powerFile, deps, graph: { enabled: true, updateMode: "daily" } }), { chatsProcessed: 1, runs: 1 });
 				assert.deepEqual(deps.calls, ["c1"]);
 				assert.equal(readLastGraphUpdate(), NOW, "a successful pass stamps the 24h time");
 			} finally {

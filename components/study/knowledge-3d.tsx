@@ -14,7 +14,8 @@ import { useAppearance } from "@/components/settings/appearance";
 import { CLUSTER_LIGHTNESS } from "@/components/graph-canvas";
 import type { Graph3DRenderer } from "@/components/graph-3d";
 import { tokenHex } from "@/components/graph-view";
-import { DEFAULT_RENDER_SETTINGS, findMapIdea, knowledgeGraph, subjectColor, type Library, type StudyMap } from "@/src/core";
+import { DEFAULT_RENDER_SETTINGS, findMapIdea, knowledgeGraph, subjectColor, visibleStudyMap, type Library, type StudyMap } from "@/src/core";
+import { searchHighlight } from "@/src/core/graph-3d-focus.ts";
 import { MOTION_MS } from "@/src/core/graph-3d-motion.ts";
 import { IdeaCard, TopicChats } from "./idea-card";
 import { knowledgeCardPlacement } from "./knowledge-card-placement";
@@ -43,9 +44,13 @@ export interface Knowledge3DProps {
 	onFocusChange?: (subjectId: string | null) => void;
 	/** 02-T161: lets the idea card resolve a promoted idea id to its new topic page. */
 	library?: Library;
+	/** T184: reveal subjects hidden from the map (view-only, never persisted). */
+	showHidden?: boolean;
+	/** T184: subject ids matching the search; null = no search. Matches stay bright, the rest dim. */
+	highlightSubjectIds?: readonly string[] | null;
 }
 
-export function Knowledge3D({ placement, embedded = false, focusRequest = null, focusedSubjectId = null, onFocusChange, library }: Knowledge3DProps) {
+export function Knowledge3D({ placement, embedded = false, focusRequest = null, focusedSubjectId = null, onFocusChange, library, showHidden = false, highlightSubjectIds = null }: Knowledge3DProps) {
 	const router = useRouter();
 	const hostRef = useRef<HTMLDivElement>(null);
 	const routerRef = useRef(router);
@@ -64,6 +69,8 @@ export function Knowledge3D({ placement, embedded = false, focusRequest = null, 
 	const [centre, setCentre] = useState(true);
 	/** A crossfade while the centre toggle re-places and re-fits the graph, matched to the camera glide. */
 	const [transitioning, setTransitioning] = useState(false);
+	const centreTimer = useRef<number | null>(null);
+	useEffect(() => () => { if (centreTimer.current) clearTimeout(centreTimer.current); }, []);
 	/** The subject the graph is narrowed to ("" = all). */
 	const [only, setOnly] = useState("");
 	const lastOnly = useRef("");
@@ -129,18 +136,23 @@ export function Knowledge3D({ placement, embedded = false, focusRequest = null, 
 		const next = !centre;
 		setCentre(next);
 		setTransitioning(true);
-		window.setTimeout(() => setTransitioning(false), MOTION_MS);
+		if (centreTimer.current) clearTimeout(centreTimer.current);
+		centreTimer.current = window.setTimeout(() => { setTransitioning(false); centreTimer.current = null; }, MOTION_MS) as unknown as number;
 		try { localStorage.setItem(CENTRE_KEY, next ? "on" : "off"); } catch { /* best-effort */ }
 	};
 	const { resolvedMode, colors } = useAppearance();
 	const mapRef = useRef<StudyMap | null>(null);
 	mapRef.current = map;
 
+	const loadSeq = useRef(0);
 	const load = useCallback(async () => {
+		const seq = ++loadSeq.current;
 		try {
 			const r = await fetch("/api/study/map", { cache: "no-store" });
 			if (r.ok) {
 				const next = ((await r.json()) as { map: StudyMap }).map;
+				// A newer request started meanwhile: its answer wins, never this stale one.
+				if (seq !== loadSeq.current) return;
 				setMap(next);
 				writeLocalSnapshot(STUDY_MAP_SNAPSHOT_KEY, next);
 			}
@@ -163,7 +175,7 @@ export function Knowledge3D({ placement, embedded = false, focusRequest = null, 
 	}, []);
 
 	const { links } = useStudyLinks();
-	const graph = useMemo(() => (map ? knowledgeGraph(map, links) : null), [map, links]);
+	const graph = useMemo(() => (map ? knowledgeGraph(visibleStudyMap(map, showHidden), links) : null), [map, links, showHidden]);
 	// A distinct colour per subject: hues spaced by the golden angle in name order (stable as subjects are added).
 	const subjectHues = useMemo(() => Object.fromEntries((map?.subjects ?? []).map((s) => [s.id, subjectColor(map!.subjects, s.id)])), [map]);
 	// A single click on a subject/topic node also steers the composer's placement; idea clicks only show their card.
@@ -237,8 +249,15 @@ export function Knowledge3D({ placement, embedded = false, focusRequest = null, 
 				}, camera);
 			} catch (error) { canvas.remove(); canvas = null; setNoGl(error instanceof Error ? error.message : "WebGL is not available"); return; }
 			rendererRef.current = renderer;
-			renderer.setSettings(DEFAULT_RENDER_SETTINGS);
-			renderer.setTuning(tuningRef.current);
+			try {
+				renderer.setSettings(DEFAULT_RENDER_SETTINGS);
+				renderer.setTuning(tuningRef.current);
+			} catch (error) {
+				// Construction succeeded but setup failed: fall back to the 2D
+				// map instead of leaving an unhandled rejection and a blank host.
+				setNoGl(error instanceof Error ? error.message : "Could not set up the 3D renderer");
+				return;
+			}
 			setRendererReady((n) => n + 1);
 		};
 		const w = window as unknown as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number; cancelIdleCallback?: (h: number) => void };
@@ -276,10 +295,11 @@ export function Knowledge3D({ placement, embedded = false, focusRequest = null, 
 			anchors: graph.anchors,
 			hues: subjectHues,
 			topicIds: new Set(graph.nodes.filter((n) => n.kind === "topic").map((n) => n.id)),
+			coverage: new Map((map?.subjects ?? []).flatMap((s) => s.topics.flatMap((t) => (t.coverage ? [[t.id, t.coverage] as const] : [])))),
 			colors: { node: tokenHex("--primary"), edge: tokenHex("--muted-foreground"), label: tokenHex("--muted-foreground"), hoverText: tokenHex("--foreground"), clusterLightness: CLUSTER_LIGHTNESS[resolvedMode] },
 			fontFamily: getComputedStyle(document.body).fontFamily,
 		});
-	}, [graph, subjectHues, resolvedMode, colors, noGl, rendererReady]);
+	}, [graph, map, subjectHues, resolvedMode, colors, noGl, rendererReady]);
 	useEffect(() => { rendererRef.current?.setCentreVisible(centre); }, [centre, graph, rendererReady]);
 	// Narrow to one subject (its topics and ideas), then frame it.
 	useEffect(() => {
@@ -299,6 +319,15 @@ export function Knowledge3D({ placement, embedded = false, focusRequest = null, 
 			: graph.nodes.filter((n) => n.kind === "topic" && n.subjectId === subjectId).map((n) => n.id);
 		r.setPicked([...ids, ...pickedTopics]);
 	}, [placement?.choice.subjectId, placement?.choice.topicIds, graph, rendererReady]);
+
+	// T184: search highlight reuses setPicked: matched subjects' hubs and nodes stay bright, the rest dim.
+	useEffect(() => {
+		const r = rendererRef.current;
+		if (!r || !graph || !highlightSubjectIds) return;
+		const ids = new Set(highlightSubjectIds);
+		const bright = [...ids].map(hubId).concat(graph.nodes.filter((n) => n.subjectId && ids.has(n.subjectId)).map((n) => n.id));
+		r.setPicked(searchHighlight("q", bright).highlightIds);
+	}, [highlightSubjectIds, graph, rendererReady]);
 
 	/** Remove what is selected (an idea, a topic with its files and notes, or a whole subject), after asking. */
 	const removeSelected = async () => {
@@ -322,7 +351,9 @@ export function Knowledge3D({ placement, embedded = false, focusRequest = null, 
 	const removeRef = useRef(removeSelected);
 	removeRef.current = removeSelected;
 
-	if (noGl) return <SubjectMap />;
+	// The 2D fallback still needs the library so a promoted idea id resolves to
+	// its new topic page in the idea card.
+	if (noGl) return <SubjectMap library={library} />;
 	const picked = selected && map ? findMapIdea(map, selected) : undefined;
 	// A picked subject or topic: a small card with what it holds and a way in (double-clicking the node opens it too).
 	const pickedSubject = selected?.startsWith("subject:") ? map?.subjects.find((s) => `subject:${s.id}` === selected) : undefined;

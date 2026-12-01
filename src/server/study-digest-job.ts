@@ -12,12 +12,15 @@
 import { fieldOf, suggestTopics } from "../agent/subagents/study-workers.ts";
 import { FIELDS, isField } from "../core/study/fields.ts";
 import { ideasOf } from "../core/study/ideas.ts";
+import { linkToForTopic } from "../core/study/links.ts";
 import { parseRange } from "../core/study/material-memory.ts";
 import { subjectOf, topicOf, topicsOf, type Material, type SuggestedTopic } from "../core/study/model.ts";
+import { cleanPages } from "../core/study/text-quality.ts";
 import { documentOutline } from "../core/study/outline.ts";
 import { studyStore } from "../store/study.ts";
 import { beginStudyWork } from "./study-activity.ts";
 import { refreshContext, type StudyDeps } from "./study-context.ts";
+import { ocrMaterial } from "./study-ocr.ts";
 import { readMaterialPages } from "./study-reading.ts";
 import { study } from "./study-runtime.ts";
 
@@ -28,11 +31,23 @@ export const DIGEST_OUTLINE_CHARS = 12000;
 export const STALE_DIGEST_MS = 5 * 60 * 1000;
 const running = new Set<string>();
 
+/** The CLI answers a harness tool call itself when its MCP bridge is briefly unreachable: wait, then ask the model once more. */
+export const MCP_REFUSED = /before MCP admission/;
+export async function withMcpRetry<T>(failure: () => unknown, reset: () => void, run: () => Promise<T>, delayMs = 3000): Promise<T> {
+	const first = await run();
+	const f = failure();
+	if (f === undefined || !MCP_REFUSED.test(f instanceof Error ? f.message : String(f))) return first;
+	reset();
+	await new Promise((resolve) => setTimeout(resolve, delayMs));
+	return run();
+}
+
 /** The whole-document outline from the file's memory (page texts, else the skim's summaries). */
 function outlineOf(m: Material): string {
 	const memory = studyStore.readMemory(m.sha256);
-	const withText = Object.values(memory.pages).filter((t) => t.trim()).length;
-	if (withText >= Math.min(3, m.pageCount)) return documentOutline({ pages: memory.pages, pageCount: m.pageCount, toc: memory.toc }, DIGEST_OUTLINE_CHARS);
+	const pages = cleanPages(memory.pages);
+	const withText = Object.values(pages).filter((t) => t.trim()).length;
+	if (withText >= Math.min(3, m.pageCount)) return documentOutline({ pages, pageCount: m.pageCount, toc: memory.toc }, DIGEST_OUTLINE_CHARS);
 	// A scanned file has no text layer: the skim is all there is.
 	return memory.chunks.map((c) => `pages ${c.from}–${c.to}: ${c.summary} [${c.concepts.join(", ")}]`).join("\n") || `${m.fileName}: no readable text.`;
 }
@@ -43,7 +58,9 @@ export function digestMaterial(materialId: string, deps: StudyDeps, chatId?: str
 	running.add(materialId);
 	void (async () => {
 		const first = study.library().materials.find((x) => x.id === materialId);
-		if (!first) return;
+		// A file deleted between dispatch and the async body must still release
+		// the running guard, or every later retry for that id is silently skipped.
+		if (!first) { running.delete(materialId); return; }
 		const work = beginStudyWork(`Understanding ${first.fileName}`, `New file in ${first.scope.topicId ? "the topic" : "the subject"}: ${first.pageCount} page${first.pageCount === 1 ? "" : "s"}`);
 		try { study.setDigestStatus(materialId, "pending"); } catch { /* status is best-effort */ }
 		let fallbackError: unknown;
@@ -55,6 +72,11 @@ export function digestMaterial(materialId: string, deps: StudyDeps, chatId?: str
 					const to = Math.min(first.pageCount, from + TEXT_BATCH - 1);
 					work.say(`Extracting the text of pages ${from}–${to} of ${first.pageCount}…`);
 					withText += await study.extractText(first.sha256, parseRange(`${from}-${to}`, first.pageCount));
+				}
+				// Scanned pages: offline OCR (free) gives every page its full text; falls back to the page reader.
+				if (withText < first.pageCount) {
+					try { if (await ocrMaterial(first, work)) withText = Object.values(studyStore.readMemory(first.sha256).pages).filter((t) => t.trim()).length; }
+					catch (error) { work.say(`Offline OCR failed: ${error instanceof Error ? error.message : String(error)}`); }
 				}
 				work.say(withText ? `Text extracted from ${withText} of ${first.pageCount} pages.` : "No text layer (a scanned file): relying on the page reader.");
 				// 2. Token diet (2026-11-20): NO vision on upload. Pages with a text layer feed the cheap-model outline; only a
@@ -73,7 +95,7 @@ export function digestMaterial(materialId: string, deps: StudyDeps, chatId?: str
 			const topic = m.scope.topicId ? topicOf(lib, m.scope.topicId) : undefined;
 			work.say(topic ? `Working out which ideas of "${topic.name}" this file covers…` : "Working out which topics this file covers…");
 			const outline = outlineOf(m);
-			const proposals = await suggestTopics({
+			const proposals = await withMcpRetry(() => fallbackError, () => { fallbackError = undefined; }, () => suggestTopics({
 				fileName: m.fileName, pageCount: m.pageCount, outline,
 				existing: topicsOf(lib, m.scope.subjectId).map((t) => ({ id: t.id, name: t.name, context: t.context })),
 				...(topic ? { intoTopic: topic.name } : {}),
@@ -81,10 +103,14 @@ export function digestMaterial(materialId: string, deps: StudyDeps, chatId?: str
 				engine: deps.engineFor("extractor"), signal: deps.signal, chatId, onUsage: (u) => deps.onUsage?.(u),
 				// The pure outline fallback still produced topics, but the model failed: record it so the UI can offer Retry.
 				onTopicFallback: (error) => { fallbackError = error; },
-			});
+			}));
 			const suggested: SuggestedTopic[] = proposals.map((p) => {
 				// BU owns emitting these from the finder; pass them through when present (no prompt/schema edits here).
 				const extra = p as typeof p & { parentTopicId?: string; linkTo?: SuggestedTopic["linkTo"] };
+				// T183: a pending topic with the same name as an existing topic in ANOTHER subject
+				// gets a `linkTo` hint, so accepting it creates both the topic and its same link.
+				// The digest has no model configured in many installs — this is pure, deterministic.
+				const linkTo = extra.linkTo ?? linkToForTopic(lib, p.name, m.scope.subjectId, studyStore.readLinks());
 				return {
 					name: p.name,
 					...(p.existingTopicId ? { topicId: p.existingTopicId } : {}),
@@ -92,7 +118,7 @@ export function digestMaterial(materialId: string, deps: StudyDeps, chatId?: str
 					summary: p.summary,
 					ideas: p.ideas,
 					...(extra.parentTopicId ? { parentTopicId: extra.parentTopicId } : {}),
-					...(extra.linkTo ? { linkTo: extra.linkTo } : {}),
+					...(linkTo ? { linkTo } : {}),
 				};
 			});
 			if (topic) {
@@ -127,7 +153,10 @@ export function digestMaterial(materialId: string, deps: StudyDeps, chatId?: str
 			console.error("[study] could not digest a file:", error);
 			work.say(`Could not finish understanding ${first.fileName}: ${message}`);
 		} finally { work.done(); running.delete(materialId); }
-	})();
+	})().catch((error) => {
+		running.delete(materialId);
+		console.error("[study] digest job failed before it started:", error);
+	});
 }
 
 /**
@@ -138,7 +167,7 @@ export function digestMaterial(materialId: string, deps: StudyDeps, chatId?: str
  * dismissed digest is never repeated. Safe on every boot; each file keeps its
  * own "running" guard.
  */
-export function redigestPendingMaterials(deps: StudyDeps): void {
+export function redigestPendingMaterials(deps: StudyDeps, opts: { retryFailed?: boolean } = {}): void {
 	const lib = study.library();
 	const suggested = new Set((lib.suggestions ?? []).map((s) => s.materialId));
 	const withIdeas = new Set(
@@ -148,7 +177,7 @@ export function redigestPendingMaterials(deps: StudyDeps): void {
 	for (const m of lib.materials) {
 		const started = m.digest?.status === "pending" ? Date.parse(m.digest.at) : Number.NaN;
 		const stale = m.digest?.status === "pending" && (!Number.isFinite(started) || now - started > STALE_DIGEST_MS);
-		if (stale || (!m.digest && !suggested.has(m.id) && !withIdeas.has(m.id))) digestMaterial(m.id, deps);
+		if (stale || (opts.retryFailed && m.digest?.status === "failed") || (!m.digest && !suggested.has(m.id) && !withIdeas.has(m.id))) digestMaterial(m.id, deps);
 	}
 }
 

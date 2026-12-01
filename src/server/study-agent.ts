@@ -19,6 +19,7 @@ import { formatLookup } from "../core/study/material-memory.ts";
 import type { ChatPlacement } from "../core/study/model.ts";
 import { sha256Of, studyStore } from "../store/study.ts";
 import { chatStore } from "../store/chats.ts";
+import { topicsForFocus } from "../core/study/topic-provenance.ts";
 import { study } from "./study-runtime.ts";
 import { readMaterialPages } from "./study-reading.ts";
 import { refreshContext } from "./study-context.ts";
@@ -150,7 +151,9 @@ export function studyContributions(
 				if (topic) return [{ key: topic.id, group: topic.name, set: cardsOf(topic.id) }];
 			}
 			// Whole-subject and multi-topic chats can play cards from the subject and from each selected topic.
-			const topics = ids.length ? topicsOf(lib2, placement.subjectId).filter((t) => ids.includes(t.id)) : topicsOf(lib2, placement.subjectId);
+			// T185: under "Syllabus only" reference-only topics' cards/quizzes stay out of reach.
+			const allowed = new Set(topicsForFocus(lib2, placement.subjectId, placement.focus?.mode === "syllabus").map((t) => t.id));
+			const topics = (ids.length ? topicsOf(lib2, placement.subjectId).filter((t) => ids.includes(t.id)) : topicsOf(lib2, placement.subjectId)).filter((t) => allowed.has(t.id));
 			return [
 				{ key: placement.subjectId, group: "General", set: cardsOf(placement.subjectId) },
 				...topics.map((t) => ({ key: t.id, group: t.name, set: cardsOf(t.id) })),

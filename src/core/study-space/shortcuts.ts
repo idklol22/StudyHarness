@@ -122,16 +122,11 @@ export function followUpOpenAction(
 	if (!parentHome) return null;
 	const storedDepth = Number(parent.state?.depth ?? 1);
 	if (Number.isFinite(storedDepth) && storedDepth >= FOLLOW_UP_MAX_DEPTH) return null;
-	let depth = Math.max(followUpDepth(state, parentId), Number.isFinite(storedDepth) ? storedDepth : 1);
-	const seen = new Set<string>([parentId, tile.id]);
-	let cursor: string | undefined = parentId;
-	while (cursor) {
-		const next: unknown = state.tiles[cursor]?.state?.parentTileId;
-		if (typeof next !== "string" || !next || seen.has(next)) break;
-		seen.add(next);
-		depth += 1;
-		cursor = next;
-	}
+	// `followUpDepth` already walks the WHOLE parent chain (with a cycle guard)
+	// and caps at FOLLOW_UP_MAX_DEPTH. Walking it a second time double-counts
+	// every ancestor and blocks a legitimate last-level follow-up (and starts an
+	// orphan chat in the shell before refusing to open its tile).
+	const depth = Math.max(followUpDepth(state, parentId), Number.isFinite(storedDepth) ? storedDepth : 1);
 	if (depth >= FOLLOW_UP_MAX_DEPTH) return null; // deeper requests focus the nearest ancestor in the shell
 	const short = selection.trim().slice(0, FOLLOW_UP_TITLE_CHARS);
 	const title = followUpTitle(selection);
@@ -476,8 +471,17 @@ export function loadShortcutOverrides(storage?: KeyStorage | null): StudySpaceSh
 	try {
 		const raw = source.getItem(STUDY_SPACE_KEYS_STORAGE);
 		if (!raw) return {};
-		const parsed = JSON.parse(raw) as StudySpaceShortcutOverrides;
-		return parsed && typeof parsed === "object" ? parsed : {};
+		const parsed: unknown = JSON.parse(raw);
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+		// A hand-edited/corrupt store must never break the global key handler:
+		// keep only known ids with string bindings (the one shape we can honour).
+		const clean: StudySpaceShortcutOverrides = {};
+		for (const [id, binding] of Object.entries(parsed as Record<string, unknown>)) {
+			if (typeof binding !== "string" || !binding.trim()) continue;
+			if (!STUDY_SPACE_SHORTCUTS.some((def) => def.id === id)) continue;
+			clean[id as ShortcutId] = normalizeShortcutBinding(binding);
+		}
+		return clean;
 	} catch {
 		return {};
 	}
@@ -507,7 +511,8 @@ export function bindingForShortcut(id: ShortcutId, overrides: StudySpaceShortcut
 	const def = STUDY_SPACE_SHORTCUTS.find((candidate) => candidate.id === id);
 	if (!def) return "";
 	if (def.legacy) return bindingForAction(id as KeyAction) || def.binding;
-	return overrides[id] ?? def.binding;
+	const override = overrides[id];
+	return typeof override === "string" && override.trim() ? override : def.binding;
 }
 
 /** Which card a normalized combo fires. */
@@ -517,6 +522,25 @@ export function studySpaceShortcutForBinding(binding: string, overrides: StudySp
 		if (normalizeShortcutBinding(bindingForShortcut(def.id, overrides)) === normalized) return def.id;
 	}
 	return undefined;
+}
+
+/**
+ * The shell consults the canonical chord map BEFORE the override-aware gallery
+ * map. That is only safe while the two agree: once a card is rebound, its old
+ * chord must be released and its new chord must belong to the gallery. This
+ * pure guard prevents the static map from shadowing either side of a rebind.
+ */
+export function canonicalShortcutActive(
+	binding: string,
+	overrides: StudySpaceShortcutOverrides = loadShortcutOverrides(),
+): boolean {
+	const canonical = WORKSPACE_SHORTCUTS.find((def) => def.binding === binding);
+	if (!canonical) return false;
+	const own = overrides[canonical.id as ShortcutId];
+	if (typeof own === "string" && normalizeShortcutBinding(own) !== binding) return false;
+	const movedHere = Object.entries(overrides).some(([id, value]) =>
+		id !== canonical.id && typeof value === "string" && normalizeShortcutBinding(value) === binding);
+	return !movedHere;
 }
 
 /** Other gallery cards using a combo — used by "Change" to warn before saving. */
@@ -830,6 +854,14 @@ export function studySpaceShortcutAction(
 		case "ws-width-prev": return widthStepAction(state, -1);
 		case "ws-width-next": return widthStepAction(state, 1);
 		case "ws-fullscreen": return fullscreenAction(state);
+		// These two cards advertise the canonical chords (mod+Alt+S /
+		// Alt+Shift+Q) but had no reducer resolution of their own, so clicking
+		// the card did nothing. Resolve the SAME action the chord dispatches.
+		case "ws-cycle-size": {
+			const id = state.focusedTileId;
+			return id && state.tiles[id] ? { type: "cycleWindowSize", id } : null;
+		}
+		case "ws-restore-layout": return state.quarterSnapshot ? { type: "restoreQuarter" } : null;
 		case "ws-toggle-files": return { type: "toggleFilesCollapsed" };
 		case "ws-reset-files-width": return { type: "setFilesWidth", width: FILES_DEFAULT_WIDTH };
 		case "ws-gallery": return null; // UI overlay, not a reducer action

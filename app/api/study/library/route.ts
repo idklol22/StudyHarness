@@ -90,6 +90,8 @@ export async function POST(request: Request) {
 				return Response.json({ topic, library: study.library() });
 			}
 			case "rename-subject": study.renameSubject(text(raw.id, "id"), raw.name); break;
+			case "set-instructor": study.setInstructor(text(raw.id, "id"), raw.instructor === null ? null : text(raw.instructor, "instructor")); break;
+			case "set-hidden-in-map": study.setHiddenInMap(text(raw.id, "id"), raw.hiddenInMap === true); break;
 			case "rename-topic": study.renameTopic(text(raw.id, "id"), raw.name); break;
 			case "delete-subject": {
 				const id = text(raw.id, "id");
@@ -108,6 +110,16 @@ export async function POST(request: Request) {
 				break;
 			}
 			case "remove-material": study.removeMaterial(text(raw.id, "id")); break;
+			case "set-tags": {
+				if (!Array.isArray(raw.ids) || raw.ids.some((x: unknown) => typeof x !== "string")) throw new StudyInputError("ids must be a list of file ids.");
+				study.setMaterialTags(raw.ids, raw.tags ?? {});
+				break;
+			}
+			case "suggest-batch": {
+				if (!Array.isArray(raw.proposals)) throw new StudyInputError("proposals must be a list.");
+				study.suggestBatch(text(raw.batchId, "batchId"), raw.proposals);
+				break;
+			}
 			case "set-meta": study.setMaterialMeta(text(raw.id, "id"), raw.meta); break;
 			case "move-material":
 				study.moveMaterial(text(raw.id, "id"), { subjectId: text(raw.subjectId, "subjectId"), ...(typeof raw.topicId === "string" ? { topicId: raw.topicId } : {}) });
@@ -120,7 +132,9 @@ export async function POST(request: Request) {
 			}
 			case "dismiss-suggestion": study.dismissSuggestion(text(raw.id, "id")); break;
 			case "accept-all-suggestions": {
-				const topics = study.acceptAllSuggestions(typeof raw.subjectId === "string" && raw.subjectId ? raw.subjectId : undefined);
+				const { topics, accepted } = study.acceptAllSuggestions(typeof raw.subjectId === "string" && raw.subjectId ? raw.subjectId : undefined);
+				// Bulk acceptance must seed context exactly like a single accept.
+				if (accepted.length) seedAcceptedTopics(accepted, { engineFor: resolveEngine });
 				return Response.json({ topics, library: study.library() });
 			}
 			case "dismiss-all-suggestions": {

@@ -131,6 +131,34 @@ pub fn apply_library_action(current: &Value, body: &Value) -> Value {
     let id = body.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
     let subject_id = body.get("subjectId").and_then(Value::as_str).map(str::to_string);
     let library: Library = Library::from_json(Some(current));
+    if action == "set-meta" {
+        let mut next = library.clone();
+        let patch = body.get("meta").cloned().unwrap_or(Value::Null);
+        let Some(material) = next.materials.iter_mut().find(|material| material.id == id) else {
+            return json!({"version": 1, "error": "That file no longer exists."});
+        };
+        let mut meta = material.meta.clone().unwrap_or_default();
+        if let Some(title) = patch.get("title").and_then(Value::as_str) {
+            meta.title = Some(title.to_string());
+        }
+        if let Some(kind) = patch.get("kind").and_then(Value::as_str) {
+            meta.kind = Some(kind.to_string());
+        }
+        if let Some(date) = patch.get("date").and_then(Value::as_str) {
+            meta.date = Some(date.to_string());
+        }
+        material.meta = Some(meta);
+        return json!({"version": 1, "library": serde_json::to_value(next).unwrap_or(Value::Null)});
+    }
+    if action == "remove-material" {
+        let mut next = library.clone();
+        let before = next.materials.len();
+        next.materials.retain(|material| material.id != id);
+        if next.materials.len() == before {
+            return json!({"version": 1, "error": "That file no longer exists."});
+        }
+        return json!({"version": 1, "library": serde_json::to_value(next).unwrap_or(Value::Null)});
+    }
     let action = match action {
         "accept-suggestion" => Action::Accept { id },
         "dismiss-suggestion" => Action::Dismiss { id },
@@ -152,6 +180,48 @@ pub fn apply_library_action(current: &Value, body: &Value) -> Value {
         }
         Err(error) => json!({"version": 1, "error": error}),
     }
+}
+
+/// T177: POST /api/study/note {action:"create", ...} — one atomic create in
+/// the in-memory fixture library, returning the same shape as the web route.
+pub fn create_note(current: &Value, body: &Value) -> Value {
+    let subject_id = body.get("subjectId").and_then(Value::as_str).unwrap_or_default().to_string();
+    let name = body.get("name").and_then(Value::as_str).unwrap_or("New note").to_string();
+    if subject_id.is_empty() {
+        return json!({"error": "A subjectId is required."});
+    }
+    let mut next = current.clone();
+    let count = next.get("materials").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+    let id = format!("mat_created_{count}");
+    let material = json!({
+        "id": id,
+        "sha256": format!("created{count:064}"),
+        "fileName": format!("{name}.md"),
+        "pageCount": 1,
+        "bytes": 0,
+        "scope": {"subjectId": subject_id},
+        "addedAt": "2026-11-30T12:00:00Z",
+        "kind": "text",
+    });
+    if let Some(materials) = next.get_mut("materials").and_then(Value::as_array_mut) {
+        materials.push(material);
+    }
+    json!({"material": {"id": id}, "library": next, "fileName": format!("{name}.md"), "folder": "notes", "duplicate": false})
+}
+
+/// T177: POST /api/study/materials/:id/text {text} — acknowledged in memory.
+pub fn save_note_text(current: &Value, material_id: &str, body: &Value) -> Value {
+    if body.get("text").and_then(Value::as_str).is_none() {
+        return json!({"error": "The note text must be text."});
+    }
+    let exists = current
+        .get("materials")
+        .and_then(Value::as_array)
+        .is_some_and(|items| items.iter().any(|m| m.get("id").and_then(Value::as_str) == Some(material_id)));
+    if !exists {
+        return json!({"error": "That file no longer exists."});
+    }
+    json!({"library": current.clone()})
 }
 
 /// The fixture suggestions, exposed for protocol tests.
@@ -184,6 +254,26 @@ mod tests {
         assert!(note_page(NOTE_ID, 3).is_none());
         let other = note_page("some_other_note", 1).unwrap();
         assert!(other["text"].as_str().unwrap().contains("some_other_note"), "any material can be read");
+    }
+
+    #[test]
+    fn t177_file_actions_mutate_the_fixture_library() {
+        let mut current = library();
+        let created = create_note(&current, &json!({"subjectId": "s_bio", "name": "Fresh note", "text": "# Fresh note\n"}));
+        assert!(created.get("error").is_none());
+        let id = created["material"]["id"].as_str().unwrap();
+        assert!(created["library"]["materials"].as_array().unwrap().iter().any(|m| m["id"].as_str() == Some(id)));
+        current = created["library"].clone();
+
+        let saved = save_note_text(&current, id, &json!({"text": "# Renamed body"}));
+        assert!(saved.get("error").is_none());
+        let renamed = apply_library_action(&current, &json!({"action": "set-meta", "id": id, "meta": {"title": "Fresh renamed"}}));
+        assert_eq!(renamed["library"]["materials"].as_array().unwrap().iter().find(|m| m["id"].as_str() == Some(id)).unwrap()["meta"]["title"], "Fresh renamed");
+        current = renamed["library"].clone();
+
+        let removed = apply_library_action(&current, &json!({"action": "remove-material", "id": id}));
+        assert!(removed.get("error").is_none());
+        assert!(!removed["library"]["materials"].as_array().unwrap().iter().any(|m| m["id"].as_str() == Some(id)));
     }
 
     #[test]

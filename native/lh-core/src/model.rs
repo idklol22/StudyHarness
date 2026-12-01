@@ -68,7 +68,10 @@ pub const SNAPSHOT_PATHS: &[&str] = &[
     "/api/workspace",
     "/api/study/library",
     "/api/study/links",
+    "/api/study/map",
     "/api/note-attachments",
+    // The chat session picker and the subject/idea graph paint from the cache.
+    "/api/chats",
     // Note pages are fetched quietly for the selected material when a file
     // opens; no fixture-specific page belongs in the startup cache.
 ];
@@ -89,6 +92,8 @@ pub fn snapshot_route(path: &str) -> Option<&'static str> {
         "/api/models" => Some("/api/models"),
         "/api/study/library" => Some("/api/study/library"),
         "/api/study/links" => Some("/api/study/links"),
+        "/api/study/map" => Some("/api/study/map"),
+        "/api/chats" => Some("/api/chats"),
         "/api/note-attachments" => Some("/api/note-attachments"),
         "/api/today" => Some("/api/today"),
         "/api/subjects" => Some("/api/study/library"),

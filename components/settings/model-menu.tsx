@@ -318,6 +318,17 @@ export function FontMenuList({
 					setMenuIdx(null); // new query → the walk restarts on Enter/↓
 				}}
 				onKeyDown={(e) => {
+					// No rows exist while enumeration is pending (the menu shows
+					// its quiet loading copy). A keyboard pick here would commit
+					// an invisible custom row or silently reset to default. Claim
+					// navigation keys so they cannot scroll/activate a parent.
+					if (families === undefined) {
+						if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter") {
+							e.preventDefault();
+							e.stopPropagation();
+						}
+						return;
+					}
 					if (e.key === "ArrowDown" || e.key === "ArrowUp") {
 						e.preventDefault();
 						e.stopPropagation();

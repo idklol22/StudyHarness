@@ -14,6 +14,7 @@
  */
 import type { VisibleContextEntry } from "./study-space/kinds.ts";
 import type { LibraryIndex as T135Index } from "./study/library-index.ts";
+import { roleLabel, type MaterialTags } from "./study/material-role.ts";
 
 /** ~1200 tokens = 4800 chars (4 chars/token, repo convention). */
 export const INDEX_HEADER_MAX_CHARS = 4800;
@@ -32,6 +33,12 @@ export interface IndexFile {
 	outline: IndexSection[];
 	/** Planner-generated / agent-generated material: indexed for the header's open files but never ranked. */
 	generated?: boolean;
+	/** T185 tags (absent = core): role, source label, year, kind and the learner's note. */
+	role?: MaterialTags["role"];
+	sourceLabel?: string;
+	year?: number;
+	kind?: MaterialTags["kind"];
+	note?: string;
 }
 export interface LibraryIndexView { subjects: Array<{ id: string; name: string; files: IndexFile[] }> }
 export interface RankedSection {
@@ -54,9 +61,9 @@ export interface SectionRead {
 }
 
 const STOPWORDS = new Set("the of a an and or to in for on with is what how why".split(" "));
-/** Word characters only, lower-cased; a word shorter than 3 cannot carry a query. */
+/** Letter/number runs in ANY script, lower-cased; a word shorter than 3 cannot carry a query. */
 const tokenize = (text: string): string[] =>
-	String(text ?? "").toLowerCase().match(/[a-z0-9]+/g)?.filter((w) => !STOPWORDS.has(w)) ?? [];
+	String(text ?? "").toLowerCase().match(/[\p{L}\p{N}]+/gu)?.filter((w) => !STOPWORDS.has(w)) ?? [];
 const meaningful = (words: readonly string[]): boolean => words.some((w) => w.length > 2);
 
 const range = (from: number, to: number) => ({ from: Math.max(1, Math.floor(from)), to: Math.max(1, Math.floor(to)) });
@@ -71,7 +78,7 @@ const range = (from: number, to: number) => ({ from: Math.max(1, Math.floor(from
  * but the header may still show an open one — the server seam supplies the set
  * from `Material.meta.source === "planner"` via `fileKindOf`.
  */
-export function viewFromT135Index(index: T135Index, generatedIds?: ReadonlySet<string>): LibraryIndexView {
+export function viewFromT135Index(index: T135Index, generatedIds?: ReadonlySet<string>, tagsById?: ReadonlyMap<string, MaterialTags>): LibraryIndexView {
 	const seen = new Set<string>();
 	return {
 		subjects: index.subjects.map((subject) => ({
@@ -88,6 +95,7 @@ export function viewFromT135Index(index: T135Index, generatedIds?: ReadonlySet<s
 				pages: file.pages,
 				summary: file.summary,
 				...(generatedIds?.has(file.id) ? { generated: true } : {}),
+				...(tagsById?.get(file.id) ? (({ role, sourceLabel, year, kind, note }) => ({ role, ...(sourceLabel ? { sourceLabel } : {}), ...(year !== undefined ? { year } : {}), ...(kind ? { kind } : {}), ...(note ? { note } : {}) }))(tagsById.get(file.id)!) : {}),
 				outline: file.outline.map((section) => ({ heading: section.heading, pages: range(section.from, section.to) })),
 			})),
 		})),
@@ -121,13 +129,31 @@ export function parseViewContextEntries(viewContext: string, index?: LibraryInde
 	if (!text.trim()) return [];
 	const titles = new Map<string, string>();
 	if (index) for (const { file } of allFiles(index)) titles.set(file.title.toLowerCase(), file.id);
-	const parts = text.split(/\s-\s(?=[^-])/).map((part) => part.trim().replace(/^-\s+/, "")).filter(Boolean);
+	const cleanTitle = (raw: string): string => raw
+		.replace(/\s+\(slides\)$/i, "").replace(/\s+p\.\s*\d+$/i, "").trim();
+	const split = text.split(/\s-\s(?=[^-])/).map((part) => part.trim().replace(/^-\s+/, "")).filter(Boolean);
+	// " - " also separates TILE lines, but a title may contain it (e.g.
+	// "Econ - Game Theory"). Re-join adjacent fragments whenever the joined
+	// title is a known index file — otherwise the entry loses its fileId.
+	const parts: string[] = [];
+	for (let i = 0; i < split.length; i++) {
+		let part = split[i]!;
+		while (i + 1 < split.length && titles.size) {
+			const next = split[i + 1]!;
+			if (next.startsWith("Chat:")) break;
+			const joined = `${part} - ${next}`;
+			if (!titles.has(cleanTitle(joined).toLowerCase())) break;
+			part = joined;
+			i++;
+		}
+		parts.push(part);
+	}
 	const out: VisibleContextEntry[] = [];
 	const seen = new Set<string>();
 	for (const part of parts) {
 		const chat = part.startsWith("Chat:");
 		let title = chat ? part.slice(5).trim() : part;
-		title = title.replace(/\s+\(slides\)$/i, "").replace(/\s+p\.\s*\d+$/i, "").trim();
+		title = cleanTitle(title);
 		if (!title) continue;
 		const fileId = titles.get(title.toLowerCase());
 		const entry: VisibleContextEntry = { kind: chat ? "chat" : "note", title, ...(fileId ? { fileId } : {}) };
@@ -208,7 +234,9 @@ export function rankSections(index: LibraryIndexView, query: string, limit = 5):
 
 function fileLine(file: IndexFile): string {
 	const summary = file.summary ? ` — ${file.summary.replace(/\s+/g, " ").trim().slice(0, 160)}` : "";
-	return `  ${file.id} ${file.title}${summary}`;
+	const role = file.role === "reference" ? ` [${roleLabel({ role: "reference", sourceLabel: file.sourceLabel, year: file.year })}]` : "";
+	const note = file.note ? ` (note: ${file.note.replace(/\s+/g, " ").trim().slice(0, 80)})` : "";
+	return `  ${file.id} ${file.title}${role}${summary}${note}`;
 }
 
 /** Trim at the last whole word before the cap and add an ellipsis. */

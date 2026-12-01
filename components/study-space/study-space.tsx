@@ -11,6 +11,8 @@ import {
 	actionForBinding,
 	ASK_ABOUT_EVENT,
 	blocksToMarkdown,
+	canonicalShortcutActive,
+	loadShortcutOverrides,
 	FOLLOW_UP_MAX_DEPTH,
 	followUpDepth,
 	followUpOpenAction,
@@ -46,6 +48,7 @@ import {
 	writeWorkflowState,
 	zoomStepFromPinch,
 	columnTileIds,
+	groupForTile,
 	rowForTile,
 	contextMoveAction,
 	resizePaneActionForEvent,
@@ -169,10 +172,17 @@ function handlePaneScaleKeyDown(
 }
 
 /** FIX SHORTCUTS — try the one canonical map before any legacy/gallery path. */
-function resolveCanonicalShortcut(event: KeyboardEvent, grid: StudySpaceState): StudySpaceAction | null {
+function resolveCanonicalShortcut(
+	event: KeyboardEvent,
+	grid: StudySpaceState,
+	overrides = loadShortcutOverrides(),
+): StudySpaceAction | null {
 	const binding = eventBinding(event);
+	// A rebound gallery card owns its new chord; its old chord is released.
+	if (!canonicalShortcutActive(binding, overrides)) return null;
 	const focusedId = grid.focusedTileId;
 	const merge = mergeNearestAction(grid);
+	const home = focusedId ? groupForTile(grid, focusedId) : undefined;
 	return resolveWorkspaceShortcut(binding, {
 		scale: grid.pane?.tileId === focusedId ? grid.pane.scale : "tabbed",
 		focused: Boolean(focusedId),
@@ -183,6 +193,9 @@ function resolveCanonicalShortcut(event: KeyboardEvent, grid: StudySpaceState): 
 		quarter: focusedId && grid.quarter?.tileId === focusedId ? grid.quarter.quadrant : null,
 		stacked: Boolean(focusedId && grid.columns.some((column) =>
 			column.groups.length > 1 && columnTileIds(column).includes(focusedId))),
+		groupId: home?.group.id,
+		tabIds: home?.group.tabIds,
+		activeTabId: home?.group.activeTabId,
 	});
 }
 
@@ -221,7 +234,7 @@ export function handleWorkflowKeyDown(
 	// Fullscreen exit is checked BEFORE the typing guard: inside a fullscreen
 	// note/chat the focus is a textarea/contenteditable, which used to swallow
 	// Escape. Other typing layers stay owned by their own handlers.
-	if (event.key === "Escape") {
+	if (event.key === "Escape" && !options?.galleryOpen) {
 		const inFullscreen = activeWorkflow(current).grid.fullscreenTileId;
 		if (inFullscreen) {
 			event.preventDefault();
@@ -736,7 +749,7 @@ export function StudySpaceView({
 	return (
 		<div className={`flex h-dvh min-w-0 flex-col overflow-x-hidden bg-background text-foreground ${styles.shell}`}>
 			{!fullscreenId && (
-			<header className={`h-11 shrink-0 ${styles.header}`}>
+			<header className={`lh-wco-gutter h-11 shrink-0 ${styles.header}`}>
 				<h1 className={styles.headerTitle} data-testid="workflow-name">Workspace · {activeName}</h1>
 				{chatError && (
 					<span className={styles.chatError} role="status" aria-live="polite" title={chatError}>
@@ -908,7 +921,9 @@ export function StudySpace() {
 		if (typeof window === "undefined") return;
 		const saved = readWorkflowState();
 		setState((current) => saved.workflows.length ? saved : current);
+		setRestored(true);
 	}, []);
+	const [restored, setRestored] = useState(false);
 	/** FIX B2 — load filed `.md` notes once for client-side search/backlinks. */
 	const [noteDocs, setNoteDocs] = useState<NoteDocument[]>([]);
 	useEffect(() => {
@@ -1142,6 +1157,18 @@ export function StudySpace() {
 		setPendingColumnId(null);
 		if (narrow && !current.filesCollapsed) dispatchGrid({ type: "toggleFilesCollapsed" });
 	}, [dispatch, narrow, pendingColumnId]);
+
+	/** Subject/topic pages link here as /workspace?chat=<subjectId>: open one chat, then drop the param. */
+	useEffect(() => {
+		if (!restored || !library) return;
+		const params = new URLSearchParams(window.location.search);
+		const subjectId = params.get("chat");
+		if (subjectId === null) return;
+		params.delete("chat"); params.delete("topic");
+		const rest = params.toString();
+		try { window.history.replaceState(null, "", window.location.pathname + (rest ? "?" + rest : "") + window.location.hash); } catch { /* best-effort */ }
+		void onOpenChat(subjectId || undefined, { newColumn: true, focus: true, atStart: true });
+	}, [restored, library, onOpenChat]);
 
 	/**
 	 * T134 — the toolbar "Add chat" action. The focused tile supplies the

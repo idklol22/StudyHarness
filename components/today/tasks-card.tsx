@@ -46,8 +46,10 @@ export function TasksCard({
 	synced: boolean;
 	total: number;
 	done: number;
-	onAdded: (task: TodayTaskView) => void;
-	onPatched: (task: TodayTaskView) => void;
+	/** The second argument is the date the WRITE was issued on, captured at
+	 *  write time so a slow response can never be folded into another date. */
+	onAdded: (task: TodayTaskView, writeDate: string) => void;
+	onPatched: (task: TodayTaskView, writeDate: string) => void;
 }) {
 	const [rows, setRows] = useState<TodayGroup[]>(groups);
 	const [draft, setDraft] = useState("");
@@ -87,9 +89,14 @@ export function TasksCard({
 	};
 
 	const add = (event: KeyboardEvent<HTMLInputElement>) => {
-		if (event.key !== "Enter" || event.shiftKey) return;
+		if (event.key !== "Enter" || event.shiftKey || event.repeat) return;
+		// A confirming Enter belongs to the IME, not to the add row.
+		if (event.nativeEvent?.isComposing) return;
 		const title = draft.trim();
 		if (!title) return;
+		// Capture the date of THIS write: a slow response must never be folded
+		// into whichever date happens to be selected when it lands.
+		const writeDate = date;
 
 		sequence.current += 1;
 		const tempId = `temp_${sequence.current}_${Date.now()}`;
@@ -111,6 +118,10 @@ export function TasksCard({
 				saved = (await response.json()) as TodayWriteResponse;
 				finish(operation);
 				retain(saved.task, null);
+				// A confirmed server row is authoritative (same rule as the tick
+				// path): a later refetch must be able to drop it if another
+				// device deleted it. Only an unsynced write stays retained.
+				if (saved.synced !== false) retained.current.delete(saved.task.id);
 				return rows; // reconciled in onCommit against the latest rows
 			},
 			onApply: (next) => setRows(next),
@@ -119,7 +130,7 @@ export function TasksCard({
 				// write that landed while this one was in flight survives.
 				setRows((previous) => saved ? replaceTaskView(previous, tempId, saved.task) : previous);
 				setDraft("");
-				if (saved) onAdded(saved.task);
+				if (saved) onAdded(saved.task, writeDate);
 			},
 			onRollback: () => {
 				finish(operation);
@@ -131,6 +142,7 @@ export function TasksCard({
 
 	const toggle = (task: TodayTaskView, categoryId: string | null) => {
 		const done = !task.done;
+		const writeDate = date;
 		const operation: Pending = { kind: "tick", id: task.id, done };
 		pending.current = [...pending.current, operation];
 		retain({ ...task, done }, categoryId);
@@ -158,7 +170,7 @@ export function TasksCard({
 			},
 			onApply: (next) => setRows(next),
 			onCommit: () => {
-				if (saved) onPatched(saved.task);
+				if (saved) onPatched(saved.task, writeDate);
 			},
 			onRollback: () => {
 				finish(operation);
@@ -261,10 +273,13 @@ export function TasksCard({
 									data-task-id={task.id}
 									tabIndex={0}
 									onKeyDown={(event) => {
-										if (event.key === " " && event.target === event.currentTarget) {
-											event.preventDefault();
-											toggle(task, group.categoryId);
-										}
+										// A held Space must toggle once. Repeat events
+										// would otherwise issue a PATCH per frame and
+										// leave the final state to whichever response
+										// lands last. A confirming IME key is not a toggle.
+										if (event.key !== " " || event.target !== event.currentTarget || event.repeat || event.nativeEvent?.isComposing) return;
+										event.preventDefault();
+										toggle(task, group.categoryId);
 									}}
 									className={`group -mx-2 flex h-[46px] items-center gap-3 rounded-md border-b border-border/60 px-2 transition-colors duration-150 ${task.id === lastRowId ? "last:border-b-0" : ""} hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring`}
 								>

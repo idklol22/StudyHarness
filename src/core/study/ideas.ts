@@ -7,6 +7,7 @@
  *    each with its page range.
  * Pure: the service persists the Library.
  */
+import { tagsOf } from "./material-role.ts";
 import { addMaterial, checkScope, createTopic, moveMaterial, subjectOf, topicOf, topicsOf, type Idea, type Library, type Material, type SuggestedTopic, type Suggestion, type Topic } from "./model.ts";
 import { addLink, linkResolves, type LinkTarget } from "./links.ts";
 // The hierarchy rules are owned by topic-tree.ts (1-based depth); ideas.ts reuses them for suggestions.
@@ -66,7 +67,7 @@ export const ideasOf = (lib: Library, target: { subjectId: string; topicId?: str
 	(target.topicId ? topicOf(lib, target.topicId)?.ideas : subjectOf(lib, target.subjectId)?.ideas) ?? [];
 
 /** Record suggestions for a file (replacing any earlier ones for it). Bounded to MAX_SUGGESTED_TOPICS topics. */
-export function addSuggestion(lib: Library, materialId: string, topics: readonly SuggestedTopic[], at = new Date().toISOString(), id = newId("sug")): { library: Library; suggestion: Suggestion | null } {
+export function addSuggestion(lib: Library, materialId: string, topics: readonly SuggestedTopic[], at = new Date().toISOString(), id = newId("sug"), batch?: { batchId: string; materialIds: string[] }): { library: Library; suggestion: Suggestion | null } {
 	const material = lib.materials.find((m) => m.id === materialId);
 	if (!material) throw new Error("That file no longer exists.");
 	const clean = topics.slice(0, MAX_SUGGESTED_TOPICS).flatMap((t): SuggestedTopic[] => {
@@ -76,11 +77,11 @@ export function addSuggestion(lib: Library, materialId: string, topics: readonly
 		const parentTopicId = parentFor(lib, t.parentTopicId, material.scope.subjectId);
 		const from = Math.max(1, Math.min(material.pageCount, Math.round(t.pages?.from ?? 1)));
 		const to = Math.max(from, Math.min(material.pageCount, Math.round(t.pages?.to ?? material.pageCount)));
-		return [{ name, ...(existing ? { topicId: existing } : {}), ...(parentTopicId ? { parentTopicId } : {}), pages: { from, to }, summary: clip(t.summary, 600), ideas: (t.ideas ?? []).slice(0, 8).map((i) => ({ name: clip(i.name, 60), summary: clip(i.summary, 240), ...(i.pages ? { pages: clip(i.pages, 40) } : {}) })).filter((i) => i.name), ...(t.linkTo ? { linkTo: t.linkTo } : {}) }];
+		return [{ name, ...(existing ? { topicId: existing } : {}), ...(parentTopicId ? { parentTopicId } : {}), pages: { from, to }, summary: clip(t.summary, 600), ideas: (t.ideas ?? []).slice(0, 8).map((i) => ({ name: clip(i.name, 60), summary: clip(i.summary, 240), ...(i.pages ? { pages: clip(i.pages, 40) } : {}) })).filter((i) => i.name), ...(t.linkTo ? { linkTo: t.linkTo } : {}), ...(t.referenceOnly ? { referenceOnly: true } : {}) }];
 	});
-	const rest = (lib.suggestions ?? []).filter((s) => s.materialId !== materialId);
+	const rest = (lib.suggestions ?? []).filter((s) => s.materialId !== materialId && (!batch || s.batchId !== batch.batchId));
 	if (!clean.length) return { library: { ...lib, suggestions: rest }, suggestion: null };
-	const suggestion: Suggestion = { id, materialId, createdAt: at, topics: clean };
+	const suggestion: Suggestion = { id, materialId, createdAt: at, topics: clean, ...(batch ? { batchId: batch.batchId, materialIds: batch.materialIds } : {}) };
 	return { library: { ...lib, suggestions: [...rest, suggestion] }, suggestion };
 }
 
@@ -135,7 +136,7 @@ export function acceptSuggestion(lib: Library, id: string, edits: Readonly<Recor
 			material = next.materials.find((m) => m.sha256 === source.sha256 && m.scope.topicId === topicId)!;
 			if (pages) next = { ...next, materials: next.materials.map((m) => (m.id === material.id ? { ...m, pages } : m)) };
 		} else {
-			const r = addMaterial(next, { sha256: source.sha256, fileName: source.fileName, pageCount: source.pageCount, bytes: source.bytes, scope, ...(source.kind ? { kind: source.kind } : {}) });
+			const r = addMaterial(next, { sha256: source.sha256, fileName: source.fileName, pageCount: source.pageCount, bytes: source.bytes, scope, ...(source.kind === "text" ? { kind: "text" as const } : {}), tags: tagsOf(source) });
 			next = r.library;
 			material = r.material;
 			if (pages) next = { ...next, materials: next.materials.map((m) => (m.id === material.id ? { ...m, pages } : m)) };
@@ -145,6 +146,15 @@ export function acceptSuggestion(lib: Library, id: string, edits: Readonly<Recor
 		next = setIdeas(next, scope, mergeIdeas(ideasOf(next, scope), ideas.map((i) => ({ name: i.name, summary: i.summary, file: { materialId: material.id, pages: i.pages } }))));
 		out.push({ topicId, material, suggested, created });
 	});
+	// T185: a batch suggestion covers several files; the rest are filed in the first accepted topic (the lead file already moved).
+	const firstTopic = out[0]?.topicId;
+	if (firstTopic) {
+		for (const mid of suggestion.materialIds ?? []) {
+			if (mid === source.id) continue;
+			const other = next.materials.find((m) => m.id === mid);
+			if (other && other.scope.subjectId === subjectId) next = moveMaterial(next, mid, checkScope(next, { subjectId, topicId: firstTopic }));
+		}
+	}
 	return { library: next, topics: out };
 }
 
@@ -225,17 +235,19 @@ export function topicTreeRows(
 }
 
 /** Sequentially accept every waiting suggestion (optionally of one subject); later accepts see the updated library. */
-export function acceptAllSuggestions(lib: Library, subjectId?: string): { library: Library; topics: string[] } {
+export function acceptAllSuggestions(lib: Library, subjectId?: string): { library: Library; topics: string[]; accepted: Accepted["topics"] } {
 	let next = lib;
 	const ids = (next.suggestions ?? []).filter((s) => !subjectId || suggestionsIn(next, subjectId).some((x) => x.id === s.id)).map((s) => s.id);
 	const topics: string[] = [];
+	const accepted: Accepted["topics"] = [];
 	for (const id of ids) {
 		if (!(next.suggestions ?? []).some((s) => s.id === id)) continue;
 		const r = acceptSuggestion(next, id);
 		next = r.library;
 		topics.push(...r.topics.map((t) => t.topicId));
+		accepted.push(...r.topics);
 	}
-	return { library: next, topics };
+	return { library: next, topics, accepted };
 }
 
 /** Sequentially dismiss every waiting suggestion (optionally of one subject). */
@@ -332,7 +344,7 @@ export function linkMaterial(lib: Library, materialId: string, to: { topicId?: s
 		next = r.library; topicId = r.topic.id;
 	}
 	if (next.materials.some((m) => m.sha256 === source.sha256 && m.scope.topicId === topicId)) throw new Error("That file is already in that topic.");
-	const r = addMaterial(next, { sha256: source.sha256, fileName: source.fileName, pageCount: source.pageCount, bytes: source.bytes, scope: { subjectId: source.scope.subjectId, topicId }, ...(source.kind ? { kind: source.kind } : {}) });
+	const r = addMaterial(next, { sha256: source.sha256, fileName: source.fileName, pageCount: source.pageCount, bytes: source.bytes, scope: { subjectId: source.scope.subjectId, topicId }, ...(source.kind === "text" ? { kind: "text" as const } : {}), tags: tagsOf(source) });
 	return { library: r.library, topicId, material: r.material };
 }
 

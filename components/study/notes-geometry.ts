@@ -48,5 +48,9 @@ export function markShapes(mark: Mark, w: number, h: number): Shape[] {
 			return shapes;
 		}
 		case "label": return [{ kind: "text", x, y, text: mark.label ?? "" }];
+		// A hand-edited or legacy notebook can carry a kind this build does not
+		// know. Skip that mark instead of returning undefined (which crashes the
+		// whole notes view when the caller maps over its shapes).
+		default: return [];
 	}
 }

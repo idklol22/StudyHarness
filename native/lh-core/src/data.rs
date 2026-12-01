@@ -58,6 +58,13 @@ pub fn snapshot_path(data_dir: &Path) -> PathBuf {
     data_dir.join("native").join("snapshot.json")
 }
 
+/// Path of the native settings file inside `data_dir`. The Workspace layout
+/// and its shortcut bindings live in a namespaced `workspace` section here;
+/// the shared backend's `settings.json` is a different, sidecar-owned file.
+pub fn native_settings_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("native").join("settings.json")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -86,6 +93,11 @@ mod tests {
     #[test]
     fn snapshot_path_is_namespaced() {
         assert_eq!(snapshot_path(Path::new("data")), Path::new("data/native/snapshot.json"));
+    }
+
+    #[test]
+    fn native_settings_path_is_namespaced() {
+        assert_eq!(native_settings_path(Path::new("data")), Path::new("data/native/settings.json"));
     }
 
     #[test]

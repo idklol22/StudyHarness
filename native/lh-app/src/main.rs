@@ -2,6 +2,7 @@
 //! it in the background through the sidecar. All UI updates go back to the
 //! Slint event loop with `slint::invoke_from_event_loop`.
 
+use futures::StreamExt;
 use lh_client::launch::{self, DataDirLock, LaunchError};
 use lh_client::SidecarClient;
 use lh_core::model::{snapshot_route, Look, Mode, SNAPSHOT_PATHS, SNAPSHOT_VERSION};
@@ -11,6 +12,13 @@ use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 mod study;
+// T178: the Workspace page owns its layout and persistence; the shell only
+// installs it, paints it from the snapshot and wires its callbacks.
+mod workspace;
+mod notes;
+mod pdf_view;
+mod chat;
+mod graph;
 
 slint::include_modules!();
 
@@ -46,18 +54,56 @@ fn main() -> Result<(), slint::PlatformError> {
         // One owner for the cold read, every refresh and POST reconciliation.
         study::install_snapshot(snapshot);
     }
-    let initial = snapshot.unwrap_or_default();
+    let cached = snapshot.clone().unwrap_or_default();
+    let initial = cached.clone();
     // The cached first frame includes Today and Settings, not just captions.
     view::apply_snapshot(&app, &initial, &data_dir);
+    // Layout and shortcut bindings come from the native settings file; both
+    // are ready before the first frame, so the Workspace never shows a loader.
+    workspace::install(&data_dir);
     apply_snapshot(&app);
+    chat::apply_snapshot(&app, &cached);
+    graph::apply_snapshot(&app, &cached);
     study::wire(&app);
+    workspace::wire(&app);
+    // The page-scoped Workspace key scope must own focus before any chord is
+    // pressed; the rail keeps focus while any other page is shown.
+    let weak_for_page = app.as_weak();
+    app.on_page_changed(move |index| {
+        if index == 2 {
+            if let Some(app) = weak_for_page.upgrade() {
+                app.invoke_focus_workspace_keys();
+            }
+        }
+    });
+    notes::wire(&app);
+    pdf_view::wire(&app);
+    graph::wire(&app);
     app.invoke_focus_rail();
 
     // Only a lightweight request handle goes to the view model. The Tokio
     // runtime and sidecar client stay on the background thread below, so the
     // shell wiring remains a few lines and parallel native lanes do not clash.
     let (requests, receiver) = tokio::sync::mpsc::unbounded_channel();
+    let (streams, stream_receiver) = tokio::sync::mpsc::unbounded_channel();
+    chat::wire(
+        &app,
+        chat::Requests {
+            sender: view::RequestHandle::new(requests.clone()),
+            streams: chat::StreamHandle::new(streams),
+        },
+    );
     view::wire(&app, view::RequestHandle::new(requests), data_dir.clone());
+
+    // The graph animates on demand: 16 ms is the 60 fps budget. Without a
+    // pending glide, drag or idle rotation the callback does no work at all.
+    let weak_for_timer = app.as_weak();
+    let graph_timer: &'static slint::Timer = Box::leak(Box::new(slint::Timer::default()));
+    graph_timer.start(slint::TimerMode::Repeated, Duration::from_millis(16), move || {
+        if let Some(app) = weak_for_timer.upgrade() {
+            graph::tick(&app);
+        }
+    });
 
     // Background refresh on a Tokio runtime thread; the UI thread never blocks.
     let weak = app.as_weak();
@@ -107,21 +153,39 @@ fn main() -> Result<(), slint::PlatformError> {
                 if let Some(app) = weak_for_ui.upgrade() {
                     view::apply_snapshot(&app, &snapshot_for_ui, &dir_for_ui);
                     apply_snapshot(&app);
+                    chat::apply_snapshot(&app, &snapshot_for_ui);
+                    graph::apply_snapshot(&app, &snapshot_for_ui);
                 }
             });
-            // Serve UI writes on the runtime thread. Waiting for the next
-            // request also keeps the supervisor (and the sidecar) alive.
+            // Serve UI writes and chat streams on the runtime thread. Waiting
+            // for the next request also keeps the supervisor alive.
             let mut receiver = receiver;
-            while let Some(request) = receiver.recv().await {
-                let result = match request.method {
-                    "GET" => client.get_json::<Value>(&request.path).await,
-                    "POST" => client.post_json::<Value, Value>(&request.path, &request.body).await,
-                    "PUT" => client.put_json::<Value, Value>(&request.path, &request.body).await,
-                    "PATCH" => client.patch_json::<Value, Value>(&request.path, &request.body).await,
-                    "DELETE" => client.delete_json::<Value>(&request.path).await,
-                    _ => Err(lh_client::Error::HttpStatus { status: 405, body: "unsupported method".into() }),
-                };
-                (request.reply)(result);
+            let mut stream_receiver = stream_receiver;
+            loop {
+                tokio::select! {
+                    request = receiver.recv() => {
+                        let Some(request) = request else { break };
+                        let result = match request.method {
+                            "GET" => client.get_json::<Value>(&request.path).await,
+                            "POST" => client.post_json::<Value, Value>(&request.path, &request.body).await,
+                            "PUT" => client.put_json::<Value, Value>(&request.path, &request.body).await,
+                            "PATCH" => client.patch_json::<Value, Value>(&request.path, &request.body).await,
+                            "DELETE" => client.delete_json::<Value>(&request.path).await,
+                            _ => Err(lh_client::Error::HttpStatus { status: 405, body: "unsupported method".into() }),
+                        };
+                        (request.reply)(result);
+                    }
+                    stream = stream_receiver.recv() => {
+                        let Some(stream) = stream else { break };
+                        let mut chunks = client.stream_method(stream.method, stream.path, stream.body);
+                        let mut on_chunk = stream.on_chunk;
+                        while let Some(chunk) = chunks.next().await {
+                            on_chunk(chunk.to_vec());
+                        }
+                        (stream.on_end)();
+                    }
+                    else => break,
+                }
             }
         });
     });
@@ -132,7 +196,11 @@ fn main() -> Result<(), slint::PlatformError> {
     // frames from resizes or animations.
     let exit_after_first_frame = std::env::var_os("LH_NATIVE_EXIT_AFTER_FIRST_FRAME").is_some();
     let rendered = Cell::new(false);
-    let notifier_result = app.window().set_rendering_notifier(move |state, _| {
+    let weak_for_graph = app.as_weak();
+    let notifier_result = app.window().set_rendering_notifier(move |state, graphics_api| {
+        if let Some(app) = weak_for_graph.upgrade() {
+            graph::notify(state.clone(), graphics_api, &app);
+        }
         if matches!(state, slint::RenderingState::AfterRendering) && !rendered.replace(true) {
             report_startup(started, exit_after_first_frame, "first-frame");
         }
@@ -189,6 +257,7 @@ fn apply_snapshot(app: &App) {
     app.set_workspace_detail(detail(snapshot, "/api/workspace").into());
     app.set_settings_detail(detail(snapshot, "/api/settings").into());
     study::apply_snapshot(app);
+    workspace::apply_snapshot(app, snapshot);
     app.set_snapshot_status(
         if snapshot.saved_at.is_empty() {
             String::new()

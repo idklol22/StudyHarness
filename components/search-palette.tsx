@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
-	ArrowDown, ArrowUp, CornerDownLeft, FileText, Lightbulb, MessageSquare, Search, Sparkles,
+	ArrowDown, ArrowUp, CornerDownLeft, FileText, GraduationCap, Lightbulb, MessageSquare, Search, Sparkles,
 } from "lucide-react";
 import { HostDialog } from "@/components/host-dialog";
 import {
@@ -44,9 +44,21 @@ export function openSearchPalette(): void {
 
 const KBD_CLASS = "rounded border border-border px-1.5 py-0.5 font-ui text-[11px] text-muted-foreground";
 
+/** Truncate a query for the request URL without splitting a surrogate
+ *  pair. A lone half of an emoji makes `encodeURIComponent` throw a
+ *  URIError inside the debounce timer, where nothing catches it. */
+export function paletteRequestQuery(query: string, max: number): string {
+	if (query.length <= max) return query;
+	let end = max;
+	const last = query.charCodeAt(end - 1);
+	if (last >= 0xD800 && last <= 0xDBFF) end -= 1;
+	return query.slice(0, end);
+}
+
 function rowIcon(row: PaletteRow) {
 	if (row.kind === "file") return <FileText aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />;
 	if (row.kind === "idea") return <Lightbulb aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />;
+	if (row.kind === "subject") return <GraduationCap aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />;
 	if (row.kind === "chat") return <MessageSquare aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />;
 	return <Sparkles aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />;
 }
@@ -85,7 +97,7 @@ export function SearchPalette() {
 	}, [cachedChats, cachedLibrary, query]);
 	const rows = useMemo(() => flattenPalette(sections), [sections]);
 	const activeRow: PaletteRow | undefined = rows[selected];
-	const hasHits = sections.files.length + sections.ideas.length + sections.chats.length > 0;
+	const hasHits = sections.files.length + sections.ideas.length + sections.chats.length + sections.subjects.length > 0;
 
 	// The one open seam (registry keyboard event or Today's search box).
 	useEffect(() => {
@@ -106,6 +118,10 @@ export function SearchPalette() {
 	// request keeps the last good rows. No skeleton, ever (owner rule).
 	useEffect(() => {
 		const id = ++requestRef.current;
+		// The row set is replaced synchronously below; an index from the
+		// previous (longer) set would be out of range and Enter would fall
+		// through to "Ask" instead of opening the highlighted row.
+		setSelected(0);
 		if (!query) {
 			setSections(EMPTY_PALETTE_SECTIONS);
 			setFailed(false);
@@ -115,7 +131,7 @@ export function SearchPalette() {
 		setSections(readSnapshot<PaletteSections>(`search:${query}`) ?? localSections);
 		setFailed(false);
 		const timer = window.setTimeout(() => {
-			fetch(`/api/search?q=${encodeURIComponent(query.slice(0, PALETTE_QUERY_MAX))}`, {
+			fetch(`/api/search?q=${encodeURIComponent(paletteRequestQuery(query, PALETTE_QUERY_MAX))}`, {
 				cache: "no-store",
 				signal: controller.signal,
 			})
@@ -184,6 +200,11 @@ export function SearchPalette() {
 	}, [close, createAndOpen, query, router]);
 
 	const onKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
+		// A confirming Enter / candidate arrow belongs to the IME, not to the
+		// palette's row walk.
+		// Some IMEs confirm with keyCode 229 while reporting isComposing=false;
+		// the app's shared composing helper checks both signals too.
+		if (event.nativeEvent?.isComposing || event.nativeEvent?.keyCode === 229) return;
 		if (event.key === "ArrowDown" || event.key === "ArrowUp") {
 			event.preventDefault(); // arrows walk rows, never the text caret
 			event.stopPropagation();
@@ -279,6 +300,12 @@ export function SearchPalette() {
 							<section>
 								<SectionLabel>Chats</SectionLabel>
 								{sections.chats.map(nextRow)}
+							</section>
+						)}
+						{sections.subjects.length > 0 && (
+							<section>
+								<SectionLabel>Subjects</SectionLabel>
+								{sections.subjects.map(nextRow)}
 							</section>
 						)}
 						{failed && !hasHits && query && (

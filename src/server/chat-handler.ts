@@ -92,6 +92,7 @@ import {
 	type TurnInput,
 } from "../core/input-events.ts";
 import { sanitizeViewContext } from "../core/study-space/context-header.ts";
+import { applyFocus, parseFocus } from "../core/study/chat-filter.ts";
 import { inferWorkspaceSubject, sanitizeViewSubjects, shouldSwitchSubject } from "../core/study-space/subject-scope.ts";
 import { rankSections } from "../core/library-index.ts";
 import {
@@ -304,7 +305,9 @@ async function handleChatInputInner(
 	// read (plainStudy, attachments, study wiring, compaction kind, keepContext).
 	if (record.workspace === true && input.type === "text") {
 		const subjects = study.library().subjects.map(({ id, name }) => ({ id, name }));
-		const ranked = rankSections(readLibraryIndex(), input.text, 8).map((hit) => ({ subjectId: hit.subjectId, score: hit.score }));
+		// T185: Workspace inference ranks under the same study focus as retrieval (spoken now, else the chat's own).
+		const focus = parseFocus(input.text) ?? record.placement?.focus;
+		const ranked = applyFocus(study.library(), rankSections(readLibraryIndex(), input.text, 8), focus).map((hit) => ({ subjectId: hit.subjectId, score: hit.score }));
 		const decision = inferWorkspaceSubject({
 			openSubjectIds: viewSubjects,
 			query: input.text,
@@ -315,8 +318,16 @@ async function handleChatInputInner(
 		if (shouldSwitchSubject(record.placement?.subjectId, decision)) {
 			const saved = stores.chatStore.savePlacement(
 				chatId,
-				decision.subjectId ? { subjectId: decision.subjectId, topicIds: [], startMode: "scratch" } : null,
+				decision.subjectId ? { subjectId: decision.subjectId, topicIds: [], startMode: "scratch", ...(record.placement?.focus ? { focus: record.placement.focus } : {}) } : null,
 			);
+			if (saved) record = saved;
+		}
+	}
+	// T185: a message like "just teach me my syllabus" sets this chat's study focus (persisted on the placement).
+	if (record.placement && input.type === "text") {
+		const spoken = parseFocus(input.text);
+		if (spoken) {
+			const saved = stores.chatStore.savePlacement(chatId, { ...record.placement, focus: spoken });
 			if (saved) record = saved;
 		}
 	}

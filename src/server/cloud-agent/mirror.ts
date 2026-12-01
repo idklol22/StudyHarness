@@ -24,7 +24,7 @@ import { writeFileAtomicSync } from "../../store/atomic-write.ts";
 import type { StudyStore } from "../../store/study.ts";
 import type { HubOp, HubRow, HubTable, MirrorHubClient } from "./types.ts";
 
-export const MIRROR_FILE = path.join(PATHS.study, "cloud-mirror.json");
+export const MIRROR_FILE = path.join(/* turbopackIgnore: true */ PATHS.study, "cloud-mirror.json");
 
 interface StoredRow {
 	/** The row (including its last updatedAt/deletedAt) as sent to the hub. */

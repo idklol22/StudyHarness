@@ -16,6 +16,7 @@ import { ZOOM_MAX } from "@/components/pan-zoom";
 import { useServerEvent } from "@/components/server-events";
 import { useAppearance } from "@/components/settings/appearance";
 import { findMapIdea, findMapTopic, graphLinkEdges, ideaAction, layoutStudyMap, subjectColor, type Library, type LinkRelation, type MapIdea, type MapLayout, type MapSubject, type MapTopic, type StudyLink, type StudyMap } from "@/src/core";
+import { readLocalSnapshot, writeLocalSnapshot, STUDY_MAP_SNAPSHOT_KEY } from "@/lib/local-snapshot.ts";
 import { IdeaCard, TopicCard } from "./idea-card";
 import { libraryFromStudyMap, useStudyLinks } from "./use-study-links";
 import {
@@ -31,7 +32,6 @@ import {
 import { fitView } from "./subject-map-fit";
 import {
 	focusAction,
-	focusAlpha,
 	focusCameraForNode,
 	mapFocusEffect,
 	FOCUS_FADE_MS,
@@ -55,6 +55,8 @@ type D3Force = typeof import("d3-force");
 type GraphInstance = ForceGraph<GraphNode, GraphLink>;
 
 interface GraphNode {
+	/** T185 provenance: dim a reference-only topic, soften a mixed one. */
+	coverage?: "reference-only" | "mixed";
 	id: string;
 	kind: "subject" | "topic" | "idea";
 	label: string;
@@ -104,7 +106,9 @@ function endpointNode(end: string | GraphNode): GraphNode | null {
 
 function buildGraphData(layout: MapLayout, map: StudyMap, studyLinks: StudyLink[] = []): { nodes: GraphNode[]; links: GraphLink[] } {
 	const hues = new Map(map.subjects.map((s) => [s.id, subjectColor(map.subjects, s.id)]));
+	const coverage = new Map(map.subjects.flatMap((s) => s.topics.flatMap((t) => (t.coverage ? [[t.id, t.coverage] as const] : []))));
 	const nodes: GraphNode[] = layout.nodes.map((n) => ({
+		...(coverage.has(n.id) ? { coverage: coverage.get(n.id) } : {}),
 		id: n.id,
 		kind: n.kind,
 		label: n.label,
@@ -201,7 +205,8 @@ export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCar
 	const routerRef = useRef(router);
 	routerRef.current = router;
 	const { resolvedMode } = useAppearance();
-	const [map, setMap] = useState<StudyMap | null>(null);
+	// Owner rule: paint the last map on this device while the API revalidates.
+	const [map, setMap] = useState<StudyMap | null>(() => readLocalSnapshot<StudyMap>(STUDY_MAP_SNAPSHOT_KEY));
 	const { links } = useStudyLinks();
 	const [failed, setFailed] = useState(false);
 	const [hoverId, setHoverId] = useState<string | null>(null);
@@ -290,17 +295,25 @@ export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCar
 		host.current?.setAttribute("aria-label", hiddenLabel(count));
 	}, []);
 
+	const loadGeneration = useRef(0);
 	const load = useCallback(async () => {
+		const generation = ++loadGeneration.current;
 		try {
 			const res = await fetch("/api/study/map", { cache: "no-store" });
 			if (!res.ok) throw new Error("bad");
 			const full = ((await res.json()) as { map: StudyMap }).map;
+			// A response from a previous scope/refresh must not publish data or the
+			// loadedKey guard: a late answer would freeze the new scope's fit and
+			// replace its graph with the old one's nodes.
+			if (generation !== loadGeneration.current) return;
 			// Record which scope this `map` belongs to before publishing it, so the fit
 			// effect can tell fresh data from a stale intermediate render on a switch.
 			loadedKey.current = `${subjectId ?? ""}\u0000${compact}`;
-			setMap(subjectId ? { subjects: full.subjects.filter((s) => s.id === subjectId), links: [] } : full);
+			const next = subjectId ? { subjects: full.subjects.filter((s) => s.id === subjectId), links: [] } : full;
+			setMap(next);
+			writeLocalSnapshot(STUDY_MAP_SNAPSHOT_KEY, full);
 			setFailed(false);
-		} catch { setFailed(true); }
+		} catch { if (generation === loadGeneration.current) setFailed(true); }
 	}, [subjectId, compact]);
 	useEffect(() => { void load(); }, [load]);
 	useServerEvent("sources-changed", () => { void load(); });
@@ -417,17 +430,30 @@ export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCar
 		if (glideRaf.current !== null) { cancelAnimationFrame(glideRaf.current); glideRaf.current = null; }
 	}, []);
 
-	/** Fade the focus paint in (entering) or out (clearing) over 300 ms. */
+	/** Any explicit camera command (fit, zoom step, refresh) takes ownership of
+	 *  the camera: a glide or wheel animation still running would overwrite it. */
+	const cancelCameraAnimations = useCallback(() => {
+		cancelWheelAnimation();
+		cancelFocusAnimations();
+	}, [cancelFocusAnimations, cancelWheelAnimation]);
+
+	/** Fade the focus paint in (entering) or out (clearing) over 300 ms. An
+	 *  interrupted fade continues from its CURRENT alpha instead of jumping to
+	 *  the start of a new ramp (a double click used to flash full dim). */
 	const fadeFocus = useCallback((entering: boolean) => {
 		if (focusRaf.current !== null) { cancelAnimationFrame(focusRaf.current); focusRaf.current = null; }
 		const paint = (alpha: number) => { focusAlphaRef.current = alpha; redraw(); };
-		if (reducedRef.current) { paint(entering ? 1 : 0); return; }
+		const to = entering ? 1 : 0;
+		if (reducedRef.current) { paint(to); return; }
+		const from = focusAlphaRef.current;
+		if (from === to) return;
+		const duration = Math.max(1, FOCUS_FADE_MS * Math.abs(to - from));
 		const start = performance.now();
 		const step = (now: number) => {
-			const alpha = focusAlpha(now - start, entering);
-			paint(alpha);
-			if (alpha === (entering ? 1 : 0)) focusRaf.current = null;
-			else focusRaf.current = requestAnimationFrame(step);
+			const p = Math.min(1, (now - start) / duration);
+			paint(from + (to - from) * easeInOutCubic(p));
+			if (p < 1) focusRaf.current = requestAnimationFrame(step);
+			else focusRaf.current = null;
 		};
 		focusRaf.current = requestAnimationFrame(step);
 	}, [redraw]);
@@ -435,6 +461,7 @@ export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCar
 	/** Glide the camera from its LIVE position to `to` (an interruption starts
 	 *  where the camera actually is). Reduced motion jumps straight to `to`. */
 	const glideCamera = useCallback((to: MapCamera) => {
+		cancelWheelAnimation();
 		if (glideRaf.current !== null) { cancelAnimationFrame(glideRaf.current); glideRaf.current = null; }
 		if (reducedRef.current) { applyCamera(to); return; }
 		const from = { ...cameraRef.current };
@@ -453,7 +480,7 @@ export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCar
 			else glideRaf.current = null;
 		};
 		glideRaf.current = requestAnimationFrame(step);
-	}, [applyCamera]);
+	}, [applyCamera, cancelWheelAnimation]);
 
 	/** Clear focus: fade the paint out and glide back to the pre-click camera. */
 	const clearFocus = useCallback(() => {
@@ -481,23 +508,23 @@ export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCar
 	const refreshFloor = useCallback(() => {
 		const g = graph.current;
 		if (!g) return;
-		cancelWheelAnimation();
+		cancelCameraAnimations();
 		pinch.current = null;
 		const floor = computeFloor();
 		floorRef.current = floor;
 		g.minZoom(floor).maxZoom(ZOOM_MAX);
 		applyCamera(cameraForResize(cameraRef.current, size.current, size.current, floor));
-	}, [applyCamera, cancelWheelAnimation, computeFloor]);
+	}, [applyCamera, cancelCameraAnimations, computeFloor]);
 
 	/** Button/key zoom about the viewport centre. */
 	const zoomStep = useCallback((dir: 1 | -1) => {
-		cancelWheelAnimation();
+		cancelCameraAnimations();
 		pinch.current = null;
 		const s = size.current;
 		const center: MapPoint = { x: s.w / 2, y: s.h / 2 };
 		applyCamera(zoomAtPoint(cameraRef.current, dir > 0 ? ZOOM_STEP : 1 / ZOOM_STEP, center, s, floorRef.current));
 		userAdjusted.current = true;
-	}, [applyCamera, cancelWheelAnimation]);
+	}, [applyCamera, cancelCameraAnimations]);
 
 	const fit = useCallback((animated = true): boolean => {
 		const g = graph.current;
@@ -508,7 +535,7 @@ export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCar
 		// the visible hubs so hidden ideas never blow up the fit.
 		const view = fitView(g.getGraphBbox((n) => visibleRef.current.nodeIds.has(n.id)), w, h, compact ? 18 : 28);
 		if (!view) return false; // bbox/size not ready — the caller keeps its one-shot guard
-		cancelWheelAnimation();
+		cancelCameraAnimations();
 		pinch.current = null;
 		floorRef.current = view.zoom;
 		g.minZoom(view.zoom).maxZoom(ZOOM_MAX);
@@ -522,7 +549,7 @@ export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCar
 		fitted.current = true;
 		lastFittedSize.current = { w, h };
 		return true;
-	}, [compact, cancelWheelAnimation]);
+	}, [compact, cancelCameraAnimations]);
 	fitRef.current = fit;
 
 	// Expanding/collapsing a topic changes the hub-only bbox, hence the fit floor.
@@ -642,7 +669,7 @@ export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCar
 						? effect.branch.has(n.id)
 						: !!(focused.id && focused.ids.has(n.id));
 					ctx.save();
-					ctx.globalAlpha = nodeOpacity;
+					ctx.globalAlpha = nodeOpacity * (n.coverage === "reference-only" ? 0.5 : n.coverage === "mixed" ? 0.85 : 1);
 					if (n.kind === "subject") {
 						ctx.globalAlpha = nodeOpacity * 0.14;
 						ctx.fillStyle = n.color;
@@ -691,7 +718,7 @@ export function SubjectMap({ subjectId, compact = false, onIdeaPick, hideIdeaCar
 						ctx.textBaseline = "top";
 						ctx.lineWidth = 3 / scale;
 						ctx.strokeStyle = theme.current.bg;
-						ctx.globalAlpha = nodeOpacity * labelOpacity;
+						ctx.globalAlpha = nodeOpacity * labelOpacity * (n.coverage === "reference-only" ? 0.6 : 1);
 						ctx.strokeText(shortLabel(n.label), x, y + (n.r + 5) / scale);
 						ctx.fillStyle = bright ? theme.current.bright : theme.current.label;
 						ctx.fillText(shortLabel(n.label), x, y + (n.r + 5) / scale);

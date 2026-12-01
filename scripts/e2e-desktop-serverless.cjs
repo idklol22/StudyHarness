@@ -436,11 +436,18 @@ async function verifyUiAddSubject() {
 		'[data-testid="subjects-overview"]', { expectedPath: "/subjects" });
 	const plus = 'button[aria-label="New subject"]:not([data-testid])';
 	await waitForVisible(plus);
-	await page.evaluate((selector) => {
+	// REAL mouse click at the centre: element.click() bypasses Electron's
+	// -webkit-app-region hit-testing, which once hid a dead "+".
+	const box = await page.evaluate((selector) => {
 		const button = document.querySelector(selector);
 		if (!button) throw new Error(`missing ${selector}`);
-		button.click();
+		const r = button.getBoundingClientRect();
+		const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+		console.log("ADDCLICK", JSON.stringify({ r, hit: hit && (hit.tagName + "." + hit.className) }));
+		return { x: r.x + r.width / 2, y: r.y + r.height / 2, hit: hit === button || button.contains(hit) };
 	}, plus);
+	assert.ok(box.hit, "the + is the topmost element at its centre");
+	await page.mouse.click(box.x, box.y);
 	await waitForVisible('input[aria-label="New subject name"]');
 	await page.waitForFunction(() => document.activeElement === document.querySelector('input[aria-label="New subject name"]'), { timeout: 10000 });
 	// page.type needs the field to own the keystrokes: a lost autoFocus used to
@@ -470,7 +477,44 @@ async function verifyUiAddSubject() {
 	const onPage = await page.evaluate((label) => document.body.innerText.includes(label), name);
 	assert.ok(onPage, `the exported subject page shows the UI-created subject (${name})`);
 	checks.push(`the new subject's page rendered from the static export (/subjects/${row.id})`);
+	await verifyNewChatHere();
 	return row;
+}
+
+const chatEntryFailures = [];
+/** Runs on the fresh subject page, independent of the soft-nav section; records its own failure without aborting later steps. */
+async function verifyNewChatHere() {
+	try {
+		// "New chat here" must open a Workspace chat (not bounce to Today) whose composer takes real keystrokes.
+		const chatBtn = '[data-testid="new-chat-here"]';
+		await waitForVisible(chatBtn);
+		const chatBox = await page.evaluate((selector) => {
+			const b = document.querySelector(selector);
+			const r = b.getBoundingClientRect();
+			const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+			console.log("CHATTYPE", JSON.stringify({ click: hit && (hit.tagName + "." + hit.className) }));
+			return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+		}, chatBtn);
+		await page.mouse.click(chatBox.x, chatBox.y);
+		await page.waitForFunction(() => location.href.startsWith("app://lh/workspace"), { timeout: 20000 });
+		assert.ok(page.url().startsWith("app://lh/workspace"), `New chat here lands on the Workspace, got ${page.url()}`);
+		const composer = '[data-testid^="tile-"] [role="textbox"], [role="textbox"]';
+		await waitForVisible(composer);
+		const compBox = await page.evaluate((selector) => {
+			const c = document.querySelector(selector);
+			const r = c.getBoundingClientRect();
+			const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+			console.log("CHATTYPE", JSON.stringify({ composer: hit && (hit.tagName + "." + hit.className) }));
+			return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+		}, composer);
+		await page.mouse.click(compBox.x, compBox.y);
+		await page.keyboard.type("hello e2e");
+		await page.waitForFunction((selector) => document.querySelector(selector)?.textContent.includes("hello e2e"), { timeout: 10000 }, composer);
+		checks.push("New chat here opened a Workspace chat and its composer accepted typing");
+	} catch (error) {
+		chatEntryFailures.push(String(error && error.message || error));
+		console.error("CHATTYPE FAILED", error);
+	}
 }
 
 async function verifySse() {
@@ -675,6 +719,7 @@ try {
 		'[data-testid="subject-left-column"]', { expectedPath: `/subjects/${subject.id}` });
 	checks.push("deep-linked subject page survives a reload");
 
+
 	// True warm process start: same throwaway profile, V8 compile cache and OS
 	// file cache warm, second launch of the packaged executable.
 	await browser.disconnect();
@@ -713,6 +758,7 @@ try {
 		'[data-testid="today-header"]', { expectedPath: "/" });
 	checks.push("warm second process launch and reload were instrumented and rendered Today with no loading state");
 
+	assert.deepEqual(chatEntryFailures, [], "New chat here -> workspace -> typing");
 	assert.deepEqual(consoleErrors, [], "console errors");
 	assert.deepEqual(pageErrors, [], "page errors");
 	assert.deepEqual(failedRequests, [], "failed requests");

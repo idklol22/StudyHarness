@@ -12,6 +12,7 @@
  * and attached to every Request; it never crosses the wire.
  */
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import { DESKTOP_HEADER, dispatch as realDispatch } from "./dispatch.ts";
 
@@ -77,7 +78,11 @@ export function parseRequest(line: string): WireRequest {
 	const method = record.method;
 	const path = record.path;
 	if (typeof method !== "string" || !method.trim()) throw new BadRequest("Request method must be a string");
-	if (typeof path !== "string" || !path.startsWith("/")) throw new BadRequest("Request path must start with /");
+	// `new URL("//host/x", ORIGIN)` would escape to another origin. Only a
+	// single leading slash and forward slashes are backend-relative paths.
+	if (typeof path !== "string" || !path.startsWith("/") || path.startsWith("//") || path.includes("\\")) {
+		throw new BadRequest("Request path must start with a single /");
+	}
 	const headers: Record<string, string> = {};
 	if (record.headers !== undefined && record.headers !== null) {
 		if (typeof record.headers !== "object" || Array.isArray(record.headers)) throw new BadRequest("Request headers must be an object");
@@ -92,7 +97,10 @@ export function parseRequest(line: string): WireRequest {
 /** Build the web Request CA's dispatcher expects. The token is added here,
  *  from the child's env, so it is never exposed on stdout or in a CLI arg. */
 export function buildRequest(request: WireRequest, env: Record<string, string | undefined>): Request {
-	const url = new URL(request.path, ORIGIN);
+	let url: URL;
+	try { url = new URL(request.path, ORIGIN); }
+	catch { throw new BadRequest("Invalid request path"); }
+	if (url.origin !== ORIGIN || url.username || url.password) throw new BadRequest("Request path must be backend-relative");
 	const headers = new Headers(request.headers);
 	const token = env.LH_DESKTOP_API_SECRET;
 	if (token) headers.set(DESKTOP_HEADER, token);
@@ -180,10 +188,15 @@ export function makeWriter(output: { write(chunk: string): unknown }): (frame: W
 	};
 }
 
-async function* stdinLines(input: AsyncIterable<string | Buffer>): AsyncGenerator<string> {
+/** Decode STDIN incrementally: a pipe read can split a multibyte UTF-8
+ *  character (é, CJK, emoji) across two chunks. Decoding each chunk with
+ *  `toString("utf8")` would replace it with U+FFFD before the line is even
+ *  complete, silently corrupting request bodies. */
+export async function* stdinLines(input: AsyncIterable<string | Buffer>): AsyncGenerator<string> {
+	const decoder = new StringDecoder("utf8");
 	let buffered = "";
 	for await (const chunk of input) {
-		buffered += chunk.toString("utf8");
+		buffered += typeof chunk === "string" ? chunk : decoder.write(chunk);
 		let newline: number;
 		while ((newline = buffered.indexOf("\n")) >= 0) {
 			const line = buffered.slice(0, newline);
@@ -191,6 +204,7 @@ async function* stdinLines(input: AsyncIterable<string | Buffer>): AsyncGenerato
 			yield line.endsWith("\r") ? line.slice(0, -1) : line;
 		}
 	}
+	buffered += decoder.end();
 	if (buffered.trim()) yield buffered;
 }
 

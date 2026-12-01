@@ -147,7 +147,7 @@ export async function upsertPlannerNote(note: PlannerNote, deps: PlannerNoteDeps
 	return { materialId: material.id };
 }
 
-const MAP_FILE = path.join(PATHS.study, "planner-notes.json");
+const MAP_FILE = path.join(/* turbopackIgnore: true */ PATHS.study, "planner-notes.json");
 
 /** The concrete map in `<data>/study/planner-notes.json`, written crash-safely like the rest of the store. */
 export const plannerNoteMap: PlannerNoteMap = {

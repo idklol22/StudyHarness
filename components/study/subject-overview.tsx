@@ -9,7 +9,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import {
 	DEADLINE_KINDS, buildTodo, coverageRows, coverageTotals, deadlineLabel, daysUntil, materialsUnder, recentItems,
-	relativeDue, timeAgo, upcoming, type Card, type Capture, type CaptureStatus, type ChatListItem, type DeadlineKind,
+	parseDue, relativeDue, timeAgo, upcoming, type Card, type Capture, type CaptureStatus, type ChatListItem, type DeadlineKind,
 	type GroupSummary, type Library, type MaterialProgress, type RecentItem, type StudyScope, type TodoItem,
 } from "@/src/core";
 import { useServerEvent } from "@/components/server-events";
@@ -29,7 +29,7 @@ export interface SubjectOverviewProps {
 type CardsData = { cards: Card[]; groups: GroupSummary[] };
 
 const fmtDue = (due: string): string => {
-	const date = new Date(due);
+	const date = parseDue(due);
 	if (!Number.isFinite(date.getTime())) return due.slice(0, 10);
 	return date.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
 };

@@ -229,6 +229,65 @@ Documented assumptions (the interactive design-question tool was unavailable):
   tiles (map, pond, swirl, clouds, dino, notes, rain) render as a tidy
   "Open in web" tile, never an error.
 
+## T179 — streaming chat and the 3D knowledge graph
+
+The fifth native lane adds two features without touching the web app (`components/workspace.tsx`
+is untouched). All new UI lives in `ui/chat.slint` and `ui/graph.slint`; `app.slint` gains
+imports/re-exports, two page instances and one `visible` binding, while `main.rs` adds the
+module declarations, one stream channel and one composed rendering notifier.
+
+### Crates
+
+| crate | responsibility |
+| --- | --- |
+| `lh-chat` | Pure chat model: `GET /api/chats` summaries, native agent message decoding, incremental SSE decoder, `StreamAssembler` (full partial messages replace by slot, stop/cancel keeps the partial), and a Rust port of the web's Workspace subject inference. |
+| `lh-graph` | Pure `layout`/`camera`/`model` modules (tree layout, fit frame, 700 ms ease-in-out glide, 0.5775-speed idle rotation with a 3 s drag pause and 600 ms ramp) plus a `gl` renderer on Slint's femtovg OpenGL context, drawn with `glow`. |
+
+### Chat wire
+
+A send follows the web exactly: `POST /api/chat` with `{chatId, input:{type:"text",text},
+viewContext?,viewSubjects?}` only acknowledges; every reply then arrives on
+`GET /api/chats/:id/stream` as SSE. `lh-client::stream_method` reads that GET stream over the
+same `{id,chunk}` frames as any other stream. Each `message_update` carries the FULL partial
+assistant message, so the assembler replaces the slot instead of concatenating deltas — the
+same contract as `components/session-core.ts`. Stop generation posts
+`{kind:"turn",id:chatId}` to `/api/activity/abort`; the partial answer is kept and marked
+stopped, and late stream events are ignored. Assistant Markdown is parsed with `lh-md` and
+rendered as styled Slint runs; user text stays plain, as in the web.
+
+Subject chips mirror the web chat tile: an "All subjects (clear)" chip plus one per library
+subject; choosing one writes `PUT /api/chats/:id/placement`. Workspace chats (`workspace:true`)
+never ask for a subject: the server infers it at turn admission from the open tiles and the
+question, and the chip shows the resulting placement. The pure inference and its precedence
+rules live in `lh-chat` and carry the open subject ids in `viewSubjects`.
+
+### Graph underlay
+
+The graph paints from `GET /api/study/map` (now in `SNAPSHOT_PATHS`), folded into the same
+subject → topic → idea tree the web's `knowledgeGraph(map, links)` builds: subject hubs,
+topic/idea children, explicit parents, anchors and interconnections. `lh-graph` ports the
+web's fit-frame maths (8% Study margin, 40-unit radius floor), per-kind focus distances and
+the 700 ms cubic easing; the renderer orbits with drag, zooms with the wheel, focuses a
+subject cluster on the first click and opens that subject on the second, and auto-rotates at
+the web's speed, paused only by a drag for exactly 3 s (then ramped over 600 ms). The
+3D/List toggle swaps the graph for the existing 2D subjects list.
+
+Slint permits only one rendering notifier per window, so the existing first-frame metric and
+the graph underlay share it: `main.rs` calls `graph::notify` from the same callback. The
+renderer is created in `RenderingSetup` from `GraphicsAPI::NativeOpenGL`'s proc-address loader
+(the femtovg context), draws in `BeforeRendering`, and saves/restores viewport, program,
+VAO, array buffer and blend state so the following femtovg pass is unchanged. A 16 ms timer
+drives redraws while something animates; idle is zero work.
+
+### Assumptions (the interactive design-question tool was unavailable)
+
+* The chat view opens as an overlay over the current page, keeping the four rail items; the
+  Workspace tile is exported (`ChatTile`) so lane NG can also mount it in its own layout.
+* `/api/study/map` is the graph source because it carries the subject/topic hierarchy and
+  per-subject hues; `/api/graph` remains the cached `/api/workspace` snapshot slot.
+* GL state is restored rather than wrapped in a second context, so no MSVC, prebuilt Skia or
+  new system dependency is introduced — GNU toolchain only, as in the rest of the workspace.
+
 ## Phase-1 assumptions (documented, not guessed at implementation time)
 
 The interactive design-question tool was unavailable in this lane, so these
@@ -247,3 +306,100 @@ choices were made and are recorded here for the owner to overrule:
 * Pages stay "empty but real": a title plus an honest caption derived from the
   cached snapshot (Settings adds the three minimal theme toggles); no feature
   content and no loading indicators.
+
+## T178 — Workspace UI on the Rust layout engine
+
+Phase 4's native Workspace replaces the placeholder page with a real
+`ui/workspace.slint` + `lh-app/src/workspace.rs`, both owned by this lane.
+`app.slint` gains one import and one page swap; `main.rs` adds `mod workspace`,
+three calls (`install`, `wire`, and a repaint inside `apply_snapshot`) and no
+shell geometry changes. `components/workspace.tsx` is untouched.
+
+* **Paint inputs** come from `<data-dir>/native/settings.json` (layout and
+  shortcut bindings) plus the lh-core snapshot (subject folders, materials and
+  cached note pages). Both are read synchronously before the first frame; a
+  quiet refresh only repaints from the snapshot, so no loading state exists.
+* **Strip geometry** is measured once by `lh_app::workspace::measure` from the
+  pure reducer: `rows_of` + `fill_strip_widths` (half-width default, 240px
+  floor, horizontal scroll), stacked `TabGroup`s with 34px title bars and
+  28px Chrome-style tab strips, and `overview::overview_boxes` for the zoomed
+  card stage. The same rectangles feed `dnd::DndGeometry`, so the painted
+  feedback and the applied drop always agree.
+* **Pointer DnD** maps `TouchArea.mouse-x/y` to a `Point`, classifies it with
+  `dnd::drop_target_at`, paints `DndTarget` markers (120px expanded gap, 2px
+  tab insertion line, top/bottom stack halves, row edges) and commits with
+  `dnd::apply_drop`. Column edges use `width_from_pointer`,
+  `width_from_left_pointer` and `width_from_free_pointer`; stacked groups use
+  `resize_group_heights`. Every mutation goes through `layout::apply` on the
+  active workflow and is persisted immediately.
+* **Shortcuts** use `shortcut_map::resolve_workspace_shortcut` for the tiling
+  chords and `shortcuts::study_space_shortcut_action` for the gallery, with
+  custom `{actionId: binding}` overrides honored on both paths. `Ctrl+/`
+  toggles a searchable gallery; rebinding captures the next key, rejects
+  conflicts and writes the overrides to the native settings file.
+* **Tiles** host the real Markdown note renderer (`lh-md`) for `note` tiles.
+  PDF, slides, chat and generated tiles are tidy tiles naming their kind:
+  NF (PDF) and NH (chat) are not merged into this branch. The seams are
+  already kind-dispatched, so those renderers can be hosted without changing
+  the strip or the reducer.
+* **Import** is a toolbar menu action with two inputs: pasted JSON or a file
+  path. Both feed `workflows::parse_workflow_state`, the exact reader for the
+  web's `lh.studyspace.v2` root (v1 grids are migrated in place); invalid
+  input leaves the current layout untouched.
+
+Documented assumptions (the interactive design-question tool was unavailable):
+
+* The app had no native settings file of its own — settings writes go through
+  the sidecar to the shared `data/settings.json`. T178 therefore creates
+  `<data-dir>/native/settings.json`, version 1, with a namespaced
+  `{"workspace":{"workflow":<v2 root>,"shortcuts":{...}}}` section. It never
+  touches the shared file and keeps the web's exact v2 bytes inside.
+* Only Markdown/notes can be a real hosted view on this branch, so other
+  kinds use the "… opens here" tile rather than an error or an empty panel.
+* Drag geometry is captured at drag start from the current viewport width; a
+  scroll during a drag does not re-measure the strip, matching the reducer's
+  pure `DndGeometry` input.
+
+## T177 — notes editor and PDF viewer
+
+New UI lives in `ui/notes.slint` (editor, slash menu, new/rename/delete dialog)
+and `ui/pdf.slint` (viewer); new Rust modules are `lh-app/src/notes.rs` and
+`lh-app/src/pdf_view.rs`. `app.slint`/`main.rs` gain only import/overlay/wiring
+lines, `study.slint` gains one click callback per rendered block, one file-tools
+instance and a live Edit button. `components/workspace.tsx` is untouched.
+
+The interactive design-question tool was unavailable in this lane, so these
+choices are recorded for the owner to overrule:
+
+* **Save route.** Autosave uses `POST /api/study/materials/:id/text` with
+  `{text}` — the route the web Markdown reader uses — debounced 600 ms. Note
+  creation uses `POST /api/study/note {action:"create", …}`, rename uses
+  `POST /api/study/library {action:"set-meta", meta:{title}}` (the web has no
+  rename-material route; `meta.title` is the web's display title), and delete
+  uses `{action:"remove-material"}`. The web's `noteSaveDecision` is mirrored
+  as a pure guard in `lh_md::editor`: no write before load, no blank overwrite
+  without an explicit clear (which carries an undo baseline).
+* **Editor surface.** One Slint `TextEdit` holds the whole document; clicking a
+  rendered block opens it with that block's raw Markdown and the caret at its
+  start. Enter splits, Backspace at offset 0 merges with the previous block.
+  Slint's `TextEdit` exposes selection state but not byte offsets, so keyboard
+  navigation is tracked in the Slint component and converted to byte offsets
+  in Rust for Ctrl+B/I/K; a mouse-only selection wraps the whole block.
+* **PDF bytes.** The managed copy is read from the shared data dir
+  (`<data-dir>/study/materials/<sha256>.pdf`), the same file the web route
+  streams. The JSON-lines transport carries UTF-8 text, so sending binary
+  through it would corrupt the PDF; the mock sidecar additionally streams a
+  real sample PDF for offline tests.
+* **PDFium.** `pdfium-render` 0.9.6 binds `pdfium_8125` at runtime via
+  `libloading` — no MSVC import library and no prebuilt Skia. The DLL is not
+  committed: `scripts/fetch-pdfium.ps1` downloads and verifies the pinned
+  bblanchon `pdfium-win-x64.tgz`; `LH_PDFIUM` or a copy beside the exe also
+  works. Without it the viewer paints a "PDF engine missing" tile, never a
+  spinner. A GNU-built Rust exe can load the C-ABI DLL because the boundary is
+  the C ABI, not a compiler-specific Rust/CRT one.
+* **Rendering.** One background thread owns pdfium and a 12-page LRU of raw
+  RGBA frames; only the current page and its neighbours are rendered. Frames
+  are converted to `slint::Image` on the UI thread. Zoom/fit maths mirror
+  `lib/reader-zoom.ts` exactly.
+* **Theme.** Every new surface reads `ThemeTokens`; Glass/Minimal and
+  light/dark are inherited from the shell with no second token copy.

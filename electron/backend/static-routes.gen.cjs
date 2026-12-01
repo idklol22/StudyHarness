@@ -130,7 +130,7 @@ var materialParams = () => [{ subjectId: STATIC_PLACEHOLDER, materialId: STATIC_
 var chatParams = () => [{ id: STATIC_PLACEHOLDER }];
 var pluginParams = () => [{ pluginId: STATIC_PLACEHOLDER, viewId: STATIC_PLACEHOLDER }];
 var STATIC_CONTENT_MARKERS = {
-  "/index.html": ['data-testid="today-header"', "Search, or ask about your material", "New chat"],
+  "/index.html": ['data-testid="today-header"', "Search, or ask about your material", 'data-testid="today-tasks-slot"'],
   "/subjects/index.html": ['data-testid="subjects-overview"'],
   "/subjects/_/index.html": ['data-testid="subject-route-shell"'],
   "/subjects/_/_/index.html": ['data-testid="topic-route-shell"'],

@@ -4,6 +4,9 @@
 // motion come from the single ThemeTokens global (Glass/Minimal, light/dark).
 
 import { ThemeTokens } from "theme.slint";
+// T177 plugs the notes editor into the reader with one callback per block and
+// one file-tools component; the editor itself lives in notes.slint.
+import { NotesActions, NoteFileTools } from "notes.slint";
 
 export struct SubjectTile {
     id: string,
@@ -64,6 +67,9 @@ export struct MdRunUi {
     code: bool,
     link: bool,
     src: image,
+    // T177: the exact raw Markdown of the block, for click-to-edit.
+    source: string,
+    block: int,
 }
 
 // The host pushes already-sorted, already-filtered models here. No page ever
@@ -572,6 +578,7 @@ component FilesPanel inherits Rectangle {
                 font-size: 11px;
                 color: ThemeTokens.muted-foreground;
             }
+            NoteFileTools { page-active: root.page-active; }
         }
         Flickable {
             content-height: Math.max(root.height - 60px, 10px + StudyState.files.length * 47px);
@@ -654,37 +661,21 @@ component EditButton inherits Rectangle {
     width: 60px; height: 26px;
     border-radius: 6px;
     border-width: 1px;
-    border-color: ThemeTokens.border;
-    background: ThemeTokens.raised;
-    opacity: 0.6;
-    Text { text: "Edit"; font-family: ThemeTokens.font-family; font-size: 11px; color: ThemeTokens.text-faint; }
-    hover-area := TouchArea { width: 100%; height: 100%; enabled: root.page-active; }
+    border-color: fs.has-focus ? ThemeTokens.ring : ThemeTokens.border;
+    background: hover-area.has-hover ? ThemeTokens.accent : ThemeTokens.raised;
+    Text { text: "Edit"; font-family: ThemeTokens.font-family; font-size: 11px; color: ThemeTokens.muted-foreground; }
+    hover-area := TouchArea {
+        width: 100%; height: 100%; enabled: root.page-active;
+        clicked => { NotesActions.begin-edit(); }
+    }
     fs := FocusScope {
         width: 100%; height: 100%;
         enabled: root.page-active;
         accessible-role: button;
-        accessible-label: "Edit (disabled): editing comes in a later lane";
+        accessible-label: "Edit this note as raw Markdown";
         key-pressed(event) => {
-            if (event.text == Key.Return || event.text == " ") { return accept; }
+            if (event.text == Key.Return || event.text == " ") { NotesActions.begin-edit(); return accept; }
             reject
-        }
-    }
-    // Slint has no native tooltip: show one on hover or keyboard focus,
-    // positioned inside the window instead of off its right edge.
-    if hover-area.has-hover || fs.has-focus : Rectangle {
-        x: root.width - 160px; y: 30px;
-        width: 160px; height: 24px;
-        border-radius: 5px;
-        background: ThemeTokens.card;
-        border-width: 1px;
-        border-color: ThemeTokens.border;
-        Text {
-            text: "Editing comes in a later lane";
-            font-family: ThemeTokens.font-family;
-            font-size: 10px;
-            color: ThemeTokens.muted-foreground;
-            horizontal-alignment: center;
-            vertical-alignment: center;
         }
     }
 }
@@ -728,6 +719,13 @@ export component MarkdownReader inherits Rectangle {
                 spacing: 8px;
                 alignment: start;
                 for run[i] in StudyState.md-runs : Rectangle {
+                    // Below the rendered text in z-order, so link hit areas
+                    // still win; clicking a block opens its raw Markdown.
+                    TouchArea {
+                        width: 100%; height: 100%;
+                        enabled: root.active;
+                        clicked => { NotesActions.edit-block(run.block); }
+                    }
                     VerticalLayout {
                         spacing: 2px;
                         if run.kind == "heading" : FlexboxLayout {

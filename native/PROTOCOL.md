@@ -125,6 +125,25 @@ Write routes for tasks use `POST /api/today/tasks`,
 all take/return JSON on the same request/response lines. A key `PUT` body is
 `{"value": "…"}` and is never echoed, stored in a status row, or logged.
 
+## T179 chat routes (sidecar protocol)
+
+The native chat uses the web routes unchanged; the stream is transported as base64 chunk
+frames exactly like `/api/echo`. `stream_method("GET", …)` lets the client read an SSE GET.
+
+| Method + path | Request body | Response / stream |
+| --- | --- | --- |
+| `GET /api/chats` | — | `{status, chats:[ChatListItem]}` (cached for the cold frame) |
+| `POST /api/chats` | `{title, kind?, placement?, graphContext?, workspace?}` | `{id, title}`; `workspace:true` creates a subject-inferring session |
+| `GET /api/chats/:id` | — | the chat record with native `messages` |
+| `PUT /api/chats/:id/placement` | `{placement: ChatPlacement \| null}` | `{id, placement}` (subject chips) |
+| `POST /api/chat` | `{chatId, input:{type:"text",text}, viewContext?, viewSubjects?}` | `{ok:true}` only — the client must attach to the stream |
+| `GET /api/chats/:id/stream` | — | SSE `data:` frames: `agent_start`, `message_start`/`message_update` (FULL partial message), `message_end`, `agent_end`, `turn-settled`, `[DONE]` |
+| `POST /api/activity/abort` | `{kind:"turn", id:chatId}` | `{ok:true}`; 409 `not_running` is a benign raced settle |
+| `GET /api/study/map` | — | `{map: StudyMap}` — subject/topic/idea tree for the 3D graph |
+
+The mock sidecar implements these routes with an in-memory session store and a canned token
+stream, so the native chat and graph run offline with no loading state.
+
 ## Assumptions made for phase 1
 
 The spec fixes the wire shape but not these details; phase 1 uses:

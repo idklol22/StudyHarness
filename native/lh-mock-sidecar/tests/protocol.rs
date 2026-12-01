@@ -130,6 +130,48 @@ async fn note_image_stream_is_a_real_png() {
 }
 
 #[tokio::test]
+async fn t177_note_writes_and_pdf_file_stream_use_the_protocol() {
+    let client = SidecarClient::spawn(config()).unwrap();
+    let created: Value = client
+        .post_json(
+            "/api/study/note",
+            &json!({"action": "create", "subjectId": "s_bio", "name": "Fresh note", "text": "# Fresh note\n"}),
+        )
+        .await
+        .unwrap();
+    let id = created["material"]["id"].as_str().unwrap().to_string();
+    assert!(created["library"]["materials"].as_array().unwrap().iter().any(|m| m["id"].as_str() == Some(&id)));
+
+    let saved: Value = client
+        .post_json(&format!("/api/study/materials/{id}/text"), &json!({"text": "# Body"}))
+        .await
+        .unwrap();
+    assert!(saved.get("error").is_none());
+
+    let renamed: Value = client
+        .post_json(
+            "/api/study/library",
+            &json!({"action": "set-meta", "id": id, "meta": {"title": "Renamed"}}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        renamed["library"]["materials"].as_array().unwrap().iter().find(|m| m["id"].as_str() == Some(&id)).unwrap()["meta"]["title"],
+        json!("Renamed")
+    );
+
+    let removed: Value = client
+        .post_json("/api/study/library", &json!({"action": "remove-material", "id": id}))
+        .await
+        .unwrap();
+    assert!(!removed["library"]["materials"].as_array().unwrap().iter().any(|m| m["id"].as_str() == Some(&id)));
+
+    let chunks: Vec<Bytes> = client.stream("/api/study/materials/any/file", json!({})).collect().await;
+    let pdf: Vec<u8> = chunks.into_iter().flat_map(|chunk| chunk.to_vec()).collect();
+    assert_eq!(&pdf[..5], b"%PDF-", "the file stream carries a real PDF");
+}
+
+#[tokio::test]
 async fn stream_decodes_bytes() {
     let client = SidecarClient::spawn(config()).unwrap();
     let stream = client.stream("/api/echo", json!({"text": "streamed bytes"}));

@@ -42,4 +42,38 @@ describe("next/headers shim in the backend dispatcher", () => {
 		]);
 		assert.equal((await shimHeaders()).get("cookie"), null);
 	});
+
+	it("keeps two concurrent handlers on their own request headers", async () => {
+		const gate = Promise.withResolvers<void>();
+		let aRead: string | null | undefined;
+		let bRead: string | null | undefined;
+		const routesA = route(async () => {
+			await gate.promise;
+			aRead = (await shimHeaders()).get("x-probe");
+			return Response.json({ ok: true });
+		});
+		const routesB = route(async () => {
+			bRead = (await shimHeaders()).get("x-probe");
+			gate.resolve();
+			return Response.json({ ok: true });
+		});
+		const [a, b] = await Promise.all([
+			dispatch(request({ "x-probe": "A" }), { env, routes: routesA }),
+			dispatch(request({ "x-probe": "B" }), { env, routes: routesB }),
+		]);
+		assert.equal(a.status, 200);
+		assert.equal(b.status, 200);
+		assert.equal(aRead, "A", "a handler that resumes after another bound its context still reads its own request");
+		assert.equal(bRead, "B");
+	});
+
+	it("a malformed cookie escape does not fail the whole request", async () => {
+		const routes = route(async () => {
+			const jar = await shimCookies();
+			assert.equal(jar.get("good")?.value, "yes");
+			assert.equal(jar.get("bad")?.value, "%ZZ", "the unparseable value is left raw");
+			return Response.json({ ok: true });
+		});
+		assert.equal((await dispatch(request({ cookie: "bad=%ZZ; good=yes" }), { env, routes })).status, 200);
+	});
 });

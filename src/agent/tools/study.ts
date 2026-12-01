@@ -17,6 +17,7 @@ import {
 	generatedFileName, generatedTileRef, resolveScope, validateCards, validateOpenFile, validatePageSnapshot, validateQuestions,
 	type GeneratedCard, type GeneratedQuestion, type TileRefFields,
 } from "../../core/study/generated.ts";
+import { applyFocus } from "../../core/study/chat-filter.ts";
 import { visibleMaterials } from "../../core/study/doctrine.ts";
 import { diagramFromFlat } from "../../core/study/diagram.ts";
 import { figureRegion, type FigureRegion } from "../../core/study/figures.ts";
@@ -301,8 +302,10 @@ export function studyTools(ports: StudyToolPorts, mode: "teach" | "plain" = "tea
 				const query = input.query.trim();
 				if (!query) return invalidInputResult("find_in_library", ["Give a few words to look for."]);
 				const ranked = ports.findInLibrary?.(query) ?? (index ? rankSections(index, query) : []);
-				const top = ranked.filter((r) => !fileId || r.fileId === fileId).slice(0, 5);
-				const lines = top.map((r) => `${r.subject} › ${r.file}, ${r.section}, pp. ${r.pages.from}–${r.pages.to}`);
+				const scoped = ranked.filter((r) => !fileId || r.fileId === fileId);
+				// T185: the chat's study focus filters and orders hits; reference hits are cited "(Past year 2024)".
+				const top = applyFocus(ports.library(), scoped, ports.placement().focus).slice(0, 5);
+				const lines = top.map((r) => `${r.subject} › ${r.file}${r.cite ? ` ${r.cite}` : ""}, ${r.section}, pp. ${r.pages.from}–${r.pages.to}`);
 				return {
 					text: lines.length ? `Matching sections:\n${lines.join("\n")}` : "No matching sections.",
 					details: { tool: "find_in_library", sections: top },

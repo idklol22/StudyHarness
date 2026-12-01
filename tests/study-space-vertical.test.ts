@@ -95,7 +95,8 @@ describe("T154 — the reducer's vertical actions", () => {
 		);
 		const after = studySpaceReducer(before, { type: "stackWindow", id: "y", ontoId: "a", edge: "bottom" });
 		assert.deepEqual(ids(after, "col-1"), ["a", "x", "y"], "the two-tab window travels intact");
-		assert.deepEqual(after.columns[0]!.groups.map((g) => g.id), ["g-1", "g-2"]);
+		// The new group's id is globally unique: g-3 already belongs to col-2.
+		assert.deepEqual(after.columns[0]!.groups.map((g) => g.id), ["g-1", "g-4"]);
 		assert.equal(after.columns[0]!.groups[1]!.activeTabId, "y");
 		assert.equal(after.focusedTileId, "y");
 		assert.deepEqual(after.columns.map((c) => c.id), ["col-1", "col-2"], "the unrelated column stays");

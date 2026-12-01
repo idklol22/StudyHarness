@@ -14,7 +14,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
 	addMaterial, createSubject, createTopic, setColor, setField, deleteSubject, deleteTopic, moveMaterial, removeMaterial, renameSubject,
-	renameTopic, setContext, setMaterialMeta, type Library, type Material, type MaterialDigest, type StudyScope, type Removal,
+	renameTopic, setContext, setMaterialMeta, setInstructor, setHiddenInMap, type Library, type Material, type MaterialDigest, type StudyScope, type Removal,
 } from "../core/study/model.ts";
 import { descendantTopicIds, validateMove, type DeleteMode } from "../core/study/topic-tree.ts";
 import { type MediaExtension } from "../core/study/media.ts";
@@ -24,18 +24,23 @@ import { noteFileName, parseNoteFile, sanitizeNoteName, serializeNoteFile, uniqu
 import { parseFrontmatter, stripFrontmatter } from "../core/study-space/frontmatter.ts";
 import { searchNotes, type NoteDocument } from "../core/study-space/note-search.ts";
 import type { NoteTemplate } from "../core/study-space/note-templates.ts";
+import { dropIdeasOnlyFrom, topicsOnlyFrom } from "../core/study/material-cleanup.ts";
 import { addDeadline, editDeadline, removeDeadline, toggleDeadline, type NewDeadline } from "../core/study/deadlines.ts";
 import { lookup, recordBatch, recordPages, type MaterialMemory } from "../core/study/material-memory.ts";
 import { isTextName, textOutline, textPages } from "../core/study/text-material.ts";
+import { bulkApplyTags, tagsOf, type MaterialTags } from "../core/study/material-role.ts";
+import { mergeBatchSuggestions } from "../core/study/batch.ts";
 import { acceptSuggestion, acceptAllSuggestions, addIdea, addSuggestion, assignMaterial, linkMaterial, dismissSuggestion, dismissAllSuggestions, editIdea, ideasOf, mergeIdeas, removeIdea, setIdeas, tidyLibrary, type IncomingIdea, type SuggestionEdit } from "../core/study/ideas.ts";
 import type { SuggestedTopic } from "../core/study/model.ts";
 import { promoteIdea } from "../core/study/promotion.ts";
 import type { TextRun } from "../core/study/text-boxes.ts";
 import type { FigureRegion } from "../core/study/figures.ts";
 import { guessField } from "../core/study/fields.ts";
+import type { LinkEndpoint } from "../core/study/links.ts";
 import {
-	addLink as addLinkRule, pruneLinks, removeLink as removeLinkRule, setRelation as setRelationRule,
-	suggestSameLinks, validateLink, type LinkRelation, type LinksFile, type StudyLink,
+	addLink as addLinkRule, dismissLinkPair, linkToForTopic, matchTopicsToLinks, pairKey, pruneLinks, reconcileAutoLinks,
+	removeLink as removeLinkRule, setRelation as setRelationRule, suggestSameLinks, validateLink,
+	type LinkRelation, type LinkSuggestion, type LinksFile, type StudyLink,
 } from "../core/study/links.ts";
 import { sha256Of, type PageImage, type StudyStore } from "../store/study.ts";
 
@@ -89,6 +94,11 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 	}
 	const guard = <T>(fn: () => T): T => {
 		try { return fn(); } catch (error) { throw error instanceof StudyInputError ? error : new StudyInputError(error instanceof Error ? error.message : String(error)); }
+	};
+	/** After a note is re-pointed at new bytes, reclaim the old blob when no other material still uses it. */
+	const reclaimOldHash = (oldHash: string, newHash: string): void => {
+		if (oldHash === newHash) return;
+		if (!store.readLibrary().materials.some((m) => m.sha256 === oldHash)) store.deleteFile(oldHash);
 	};
 	/** Notebooks and cards belong to a scope; deleting the scope deletes them (the files they pinned go with the library). */
 	const dropScopeDocs = (ids: string[]) => {
@@ -162,6 +172,13 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 		return pruned;
 	};
 	const pruneStoredLinks = () => store.writeLinks(pruneLinks(store.readLinks(), store.readLibrary()));
+	/** T183: keep automatic  links in sync with the library after every topic create/rename/accept. */
+	const reconcileLinks = () => {
+		const file = readLinks();
+		const r = reconcileAutoLinks(store.readLibrary(), file);
+		if (r.links !== file) store.writeLinks(r.links);
+		return r;
+	};
 
 	/** A markdown / plain-text file: cut into virtual pages and remembered straight away (the text is the content, no model read). */
 	async function addText(bytes: Buffer, input: { fileName: string; scope: StudyScope }): Promise<{ material: Material; created: boolean; alreadyStored: boolean }> {
@@ -206,20 +223,25 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 
 	/** Replace the text of a note, keeping its scope, meta and media details. */
 	async function editText(id: string, text: string): Promise<void> {
-		return guard(async () => {
+		// `guard` cannot normalise an async rejection: do it inside the body.
+		try {
 			if (typeof text !== "string") throw new StudyInputError("Text must be a string.");
 			const bytes = Buffer.from(text, "utf8");
 			if (bytes.length > MAX_TEXT_BYTES) throw new StudyInputError(`That text file is larger than ${MAX_TEXT_BYTES / 1024 / 1024} MB.`);
 			if (bytes.includes(0)) throw new StudyInputError("That file is not text.");
 			const hash = sha256Of(bytes);
 			const pages = textPages(text);
+			const previous = store.readLibrary().materials.find((x) => x.id === id);
+			if (!previous) throw new StudyInputError("That file no longer exists.");
+			// Notes are the only editable text. Filed media carries `phone` but has no
+			// `kind: "text"` — editing one would replace its media hash with a text hash.
+			if (previous.kind !== "text") throw new StudyInputError("Only notes can have their text edited.");
+			const oldHash = previous.sha256;
 			const stored = store.saveMaterial(hash, bytes, "txt");
 			try {
 				change((lib) => {
 					const m = lib.materials.find((x) => x.id === id);
 					if (!m) throw new StudyInputError("That file no longer exists.");
-					// Notes are the only editable text. Filed media carries `phone` but has no
-					// `kind: "text"` — editing one would replace its media hash with a text hash.
 					if (m.kind !== "text") throw new StudyInputError("Only notes can have their text edited.");
 					const library = { ...lib, materials: lib.materials.map((x) => x.id === id ? { ...x, sha256: hash, bytes: bytes.length, pageCount: pages.length } : x) };
 					mirrorNoteFile(m, lib, text);
@@ -233,7 +255,11 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 				const outline = textOutline(pages);
 				store.writeMemory(hash, recordBatch(store.readMemory(hash), { pages: pages.map((t, i) => ({ n: i + 1, text: t })), summary: outline.summary, concepts: outline.concepts, toc: outline.toc }));
 			}
-		});
+			// A rewrite leaves the old blob behind when no other material uses it.
+			reclaimOldHash(oldHash, hash);
+		} catch (error) {
+			throw error instanceof StudyInputError ? error : new StudyInputError(error instanceof Error ? error.message : String(error));
+		}
 	}
 
 	const api = {
@@ -247,7 +273,7 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 		editDeadline: (id: string, patch: { title?: unknown; due?: unknown; kind?: unknown }) => guard(() => change((lib) => ({ library: editDeadline(lib, id, patch), result: undefined }))),
 		removeDeadline: (id: string) => guard(() => change((lib) => ({ library: removeDeadline(lib, id), result: undefined }))),
 		toggleDeadline: (id: string) => guard(() => change((lib) => ({ library: toggleDeadline(lib, id), result: undefined }))),
-		createTopic: (subjectId: string, name: unknown, parentId?: string | null) => guard(() => change((lib) => { const r = createTopic(lib, subjectId, name, parentId); return { library: r.library, result: r.topic }; })),
+		createTopic: (subjectId: string, name: unknown, parentId?: string | null) => guard(() => { const topic = change((lib) => { const r = createTopic(lib, subjectId, name, parentId); return { library: r.library, result: r.topic }; }); reconcileLinks(); return topic; }),
 		/** Reparent a topic, keeping its order; every tree rule is validated in the pure core. */
 		moveTopic: (id: string, parentId: string | null) => guard(() => change((lib) => {
 			const error = validateMove(lib, id, parentId);
@@ -262,6 +288,10 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 			return { library: r.library, result: r.topic };
 		})),
 		renameSubject: (id: string, name: unknown) => guard(() => change((lib) => ({ library: renameSubject(lib, id, name), result: undefined }))),
+		/** T184: an optional instructor name, saved like other subject fields (persist + sources-changed). */
+		setInstructor: (id: string, instructor: unknown) => guard(() => change((lib) => ({ library: setInstructor(lib, id, instructor), result: undefined }))),
+		/** T184: hide/unhide a subject on the 3D map; never persisted as a truthy string. */
+		setHiddenInMap: (id: string, hidden: unknown) => guard(() => change((lib) => ({ library: setHiddenInMap(lib, id, hidden === true), result: undefined }))),
 		renameTopic: (id: string, name: unknown) => guard(() => change((lib) => ({ library: renameTopic(lib, id, name), result: undefined }))),
 		deleteSubject: (id: string) => guard(() => {
 			const lib = store.readLibrary();
@@ -285,11 +315,36 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 		}),
 		setContext: (target: { subjectId: string; topicId?: string }, context: string) => guard(() => change((lib) => ({ library: setContext(lib, target, context), result: undefined }))),
 
-		// ── Cross-subject links (T162) ───────────────────────────────────────────
-		/** All links plus likely-same SUGGESTIONS (never persisted); dangling endpoints are pruned on read. */
-		links: (): { links: StudyLink[]; suggestions: ReturnType<typeof suggestSameLinks> } => {
+		// ── Cross-subject links (T162 / T183) ─────────────────────────────────────
+		/** All links plus likely-same SUGGESTIONS (never persisted); dangling endpoints are pruned on read.
+		 *  T183: related matches from the name matcher are included as calm link chips. */
+		links: (): { links: StudyLink[]; suggestions: LinkSuggestion[] } => {
 			const file = readLinks();
-			return { links: file.links, suggestions: suggestSameLinks(store.readLibrary(), file.links) };
+			const lib = store.readLibrary();
+			const seen = new Set<string>();
+			const suggestions: LinkSuggestion[] = [];
+			for (const s of [...matchTopicsToLinks(lib, file).related, ...suggestSameLinks(lib, file.links)]) {
+				const key = pairKey(s.a, s.b);
+				if (seen.has(key)) continue;
+				seen.add(key);
+				suggestions.push(s);
+			}
+			return { links: file.links, suggestions };
+		},
+		/** T183: reconcile automatic links after a topic is created/renamed (and on demand at startup). */
+		syncAutoLinks: (): { links: StudyLink[]; created: number; removed: number } => {
+			const r = reconcileLinks();
+			return { links: r.links.links, created: r.created, removed: r.removed };
+		},
+		/** T183: a dismissed suggestion never comes back (pair keys persist in links.json). */
+		dismissLinkSuggestion: (a: unknown, b: unknown): { dismissed: string[] } => {
+			const endpoint = (raw: unknown) => {
+				if (!raw || typeof raw !== "object") throw new StudyInputError("Both endpoints are required.");
+				return raw as LinkEndpoint;
+			};
+			const next = dismissLinkPair(readLinks(), endpoint(a), endpoint(b));
+			store.writeLinks(next);
+			return { dismissed: next.dismissed ?? [] };
 		},
 		/** Add a validated link. A duplicate pair is a no-op returning the existing link (stable id). */
 		addLink: (input: { a: unknown; b: unknown; relation: unknown }): { link: StudyLink; links: StudyLink[] } => guard(() => {
@@ -314,10 +369,12 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 		}),
 
 		/** Add a PDF from its bytes to a scope. Idempotent per (file, scope); the stored copy is shared across scopes. */
-		async addMaterial(input: { bytes: Uint8Array; fileName: string; scope: StudyScope }): Promise<{ material: Material; created: boolean; alreadyStored: boolean }> {
+		async addMaterial(input: { bytes: Uint8Array; fileName: string; scope: StudyScope; tags?: Partial<MaterialTags> }): Promise<{ material: Material; created: boolean; alreadyStored: boolean }> {
 			const bytes = Buffer.from(input.bytes);
 			if (bytes.length > MAX_MATERIAL_BYTES) throw new StudyInputError(`That file is larger than ${MAX_MATERIAL_BYTES / 1024 / 1024} MB.`);
-			if (!bytes.subarray(0, 1024).includes(PDF_MAGIC)) return addText(bytes, input);
+			// A text note can legitimately mention "%PDF-" in its body; only a
+			// non-text filename with the PDF header is a PDF candidate.
+			if (isTextName(input.fileName) || !bytes.subarray(0, 1024).includes(PDF_MAGIC)) return addText(bytes, input);
 			const hash = sha256Of(bytes);
 			const wasStored = store.hasMaterial(hash);
 			const stored = store.saveMaterial(hash, bytes);
@@ -330,7 +387,7 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 			}
 			try {
 				return guard(() => change((lib) => {
-					const r = addMaterial(lib, { sha256: hash, fileName: path.basename(input.fileName.replace(/\\/g, "/")), pageCount, bytes: bytes.length, scope: input.scope });
+					const r = addMaterial(lib, { sha256: hash, fileName: path.basename(input.fileName.replace(/\\/g, "/")), pageCount, bytes: bytes.length, scope: input.scope, ...(input.tags ? { tags: input.tags } : {}) });
 					return { library: r.library, result: { material: r.material, created: r.created, alreadyStored: wasStored || r.shared } };
 				}));
 			} catch (error) {
@@ -355,10 +412,27 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 		assignMaterial: (materialId: string, to: { topicId?: string; newTopicName?: string }) => guard(() => change((lib) => { const r = assignMaterial(lib, materialId, to); return { library: r.library, result: { topicId: r.topicId, material: r.material } }; })),
 		dismissSuggestion: (id: string) => guard(() => change((lib) => ({ library: dismissSuggestion(lib, id), result: undefined }))),
 		/** Bulk actions filter by subject when given and run sequentially so later accepts see the updated library. */
-		acceptAllSuggestions: (subjectId?: string) => guard(() => change((lib) => { const r = acceptAllSuggestions(lib, subjectId); return { library: r.library, result: r.topics }; })),
+		acceptAllSuggestions: (subjectId?: string) => guard(() => change((lib) => { const r = acceptAllSuggestions(lib, subjectId); return { library: r.library, result: { topics: r.topics, accepted: r.accepted } }; })),
 		dismissAllSuggestions: (subjectId?: string) => guard(() => change((lib) => { const r = dismissAllSuggestions(lib, subjectId); return { library: r.library, result: r.count }; })),
-		removeMaterial: (id: string) => guard(() => change((lib) => withRemoval(removeMaterial(lib, id)))),
+		/** Removes the file, the ideas only it produced and the topics only it made; the stored bytes only when no other material shares the hash. */
+		removeMaterial: (id: string) => guard(() => {
+			const orphanTopics = topicsOnlyFrom(store.readLibrary(), id);
+			change((lib) => { const r = removeMaterial(dropIdeasOnlyFrom(lib, id), id); return withRemoval(r); });
+			for (const topicId of orphanTopics) {
+				if (store.readLibrary().topics.some((t) => t.id === topicId)) api.deleteTopic(topicId, "promote");
+			}
+		}),
 		moveMaterial: (id: string, scope: StudyScope) => guard(() => change((lib) => ({ library: moveMaterial(lib, id, scope), result: undefined }))),
+		/** T185: set role/source/year/kind/note on one or many files (bulk edit); only those files change. */
+		setMaterialTags: (ids: readonly string[], patch: unknown) => guard(() => change((lib) => ({ library: bulkApplyTags(lib, ids, patch as Partial<MaterialTags>), result: undefined }))),
+		/** T185: merge the per-file topic proposals of one upload batch into a single deduplicated suggestion. */
+		suggestBatch: (batchId: string, proposals: ReadonlyArray<{ materialId: string; topics: readonly SuggestedTopic[] }>) => guard(() => change((lib) => {
+			const files = proposals.flatMap((p) => { const m = lib.materials.find((x) => x.id === p.materialId); return m ? [{ materialId: m.id, role: tagsOf(m).role, topics: p.topics }] : []; });
+			if (!files.length) return { library: lib, result: null };
+			const merged = mergeBatchSuggestions(files, batchId, lib.topics.filter((t) => t.subjectId === lib.materials.find((m) => m.id === files[0]!.materialId)!.scope.subjectId));
+			const r = addSuggestion(lib, merged.materialIds[0]!, merged.topics, undefined, undefined, { batchId, materialIds: merged.materialIds });
+			return { library: r.library, result: r.suggestion };
+		})),
 		/** Save a material's editable lecture details (validated in the pure core). */
 		setMaterialMeta: (id: string, meta: unknown) => guard(() => change((lib) => ({ library: setMaterialMeta(lib, id, readMaterialMeta(meta)), result: undefined }))),
 		/** T159: record a background topic digest's outcome; a missing file is a no-op. */
@@ -450,13 +524,18 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 
 		/**
 		 * T129 — replace a note material's text. Hash the new bytes, store them once, remember the
-		 * virtual pages, and update ONLY the named material (other materials may still share the old
-		 * hash). The old stored copy is deliberately kept — another material may reference it.
+		 * virtual pages, and update ONLY the named material. The old stored copy is reclaimed when
+		 * nothing else references it (a shared hash is kept).
 		 */
 		saveNoteText(materialId: string, text: string): { material: Material; library: Library } {
 			return guard(() => {
 				const before = store.readLibrary();
-				if (!before.materials.some((m) => m.id === materialId)) throw new StudyInputError("That file no longer exists.");
+				const existing = before.materials.find((m) => m.id === materialId);
+				if (!existing) throw new StudyInputError("That file no longer exists.");
+				// The legacy note endpoint must apply the same guard as the text route:
+				// a PDF or filed media material has no editable text body.
+				if (existing.kind !== "text") throw new StudyInputError("Only notes can have their text edited.");
+				const oldHash = existing.sha256;
 				const bytes = Buffer.from(text, "utf8");
 				if (bytes.includes(0)) throw new StudyInputError("A note must be text.");
 				const hash = sha256Of(bytes);
@@ -466,12 +545,14 @@ export function createStudyService(store: StudyStore, pdf: StudyPdf, hooks: { on
 					const outline = textOutline(pages);
 					store.writeMemory(hash, recordBatch(store.readMemory(hash), { pages: pages.map((page, i) => ({ n: i + 1, text: page })), summary: outline.summary, concepts: outline.concepts, toc: outline.toc }));
 				}
-				return change((lib) => {
+				const result = change((lib) => {
 					const library = replaceMaterialText(lib, materialId, text, { hash, bytes: bytes.length, pageCount: pages.length });
 					const material = library.materials.find((m) => m.id === materialId)!;
 					mirrorNoteFile(material, lib, text);
 					return { library, result: { material, library } };
 				});
+				reclaimOldHash(oldHash, hash);
+				return result;
 			});
 		},
 

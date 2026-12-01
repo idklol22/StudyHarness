@@ -197,27 +197,52 @@ const trustedAppWindows = new Set();
  *  the real document has finished loading is safe; a missing window queues the
  *  section for the first usable one. */
 const pendingDeepLinks = [];
-function openSettingsSection(section) {
+/** Deliver ALL buffered sections to a usable window. One delivery path means a
+ *  link queued before boot, during a teardown race, or on macOS while the app
+ *  was resident with no windows is not stranded after the one-time boot flush.
+ *  On a still-loading document the whole batch is sent at did-finish-load, so
+ *  preload's own buffer still receives it. */
+function flushPendingDeepLinks({ defer = true } = {}) {
+	if (pendingDeepLinks.length === 0) return null;
 	let win;
 	try { win = focusOrReopenWindow(); }
 	catch { win = null; }
-	if (!win) { pendingDeepLinks.push(section); return null; }
+	if (!win) return null;
 	const send = () => {
-		try { win.webContents.send("lh:open-settings", section); }
-		catch { pendingDeepLinks.push(section); }
-		return win;
+		for (const section of pendingDeepLinks.splice(0)) {
+			try { win.webContents.send("lh:open-settings", section); }
+			catch { pendingDeepLinks.push(section); }
+		}
 	};
-	if (typeof win.webContents.isLoadingMainFrame === "function" && win.webContents.isLoadingMainFrame()) {
+	if (defer && typeof win.webContents.isLoadingMainFrame === "function" && win.webContents.isLoadingMainFrame()) {
 		win.webContents.once("did-finish-load", send);
-		return win;
+	} else {
+		send();
 	}
-	return send();
+	return win;
+}
+function openSettingsSection(section) {
+	pendingDeepLinks.push(section);
+	return flushPendingDeepLinks();
 }
 function handleDeepLink(url) {
 	const link = parseDeepLink(url);
 	if (link) openSettingsSection(link.section);
 	return link;
 }
+
+/** macOS delivers a cold-launch learnharness:// URL as `open-url` BEFORE
+ *  `app.whenReady()` — Electron's own docs require the listener to be attached
+ *  that early ("if you register in response to ready you'll miss URLs that
+ *  trigger the launch"). Windows/Linux links arrive in argv/second-instance,
+ *  which main() replays below. Register here, not in main(), so a first launch
+ *  from a browser link is buffered in pendingDeepLinks instead of lost. */
+installDeepLinks({
+	app,
+	register: app.isPackaged === true,
+	onDeepLink: (link) => openSettingsSection(link.section),
+	log,
+});
 
 /** Non-critical boot work waits for the FIRST PAINT barrier — the real app
  *  window's ready-to-show, never a timer or a stand-in page. Tests stub that
@@ -290,35 +315,12 @@ function freePort() {
  *  effect on the next model call — no restart. Real environment variables
  *  still win over the file inside the child (its documented rule). */
 
+let mainLogger = null;
 function log(line) {
-	const stamp = new Date().toISOString();
-	// The stdout write is guarded (EPIPE hardening, 2026-10-10): a packaged
-	// app launched with a consumer-owned pipe (a launcher that exits, a
-	// piped run) must not die on its next log line when the pipe breaks.
-	// The file below stays the durable channel.
 	try {
-		console.log(`[lh ${stamp}] ${line}`);
-	} catch {
-		/* stdout gone — userData/logs/main.log still carries it */
-	}
-	// Belt and braces: also append to userData/logs so a misbehaving child
-	// can be diagnosed after the window is gone. Best effort only, and NEVER
-	// synchronous: server stdout/stderr lines land here on the main hot path,
-	// where appendFileSync would stall the UI loop. The sync path remains only
-	// as a fallback for fixtures/runtimes without fs.promises.
-	try {
-		const dir = path.join(app.getPath("userData"), "logs");
-		const file = path.join(dir, "main.log");
-		const text = `[${stamp}] ${line}\n`;
-		const write = () => {
-			if (typeof fs.promises?.appendFile === "function") void fs.promises.appendFile(file, text).catch(() => {});
-			else fs.appendFileSync(file, text);
-		};
-		if (typeof fs.promises?.mkdir === "function") void fs.promises.mkdir(dir, { recursive: true }).then(write, () => {});
-		else { fs.mkdirSync(dir, { recursive: true }); write(); }
-	} catch {
-		/* best effort */
-	}
+		mainLogger ??= require("./main-log.cjs").createLogger({ dir: path.join(app.getPath("userData"), "logs") });
+		mainLogger(line);
+	} catch { /* logging must never throw */ }
 }
 
 /** T24: best-effort signal for the server's daily scheduler. The dir is the
@@ -379,6 +381,18 @@ function installStreamDetection() {
 
 /** Update the snapshot, push to every window (a closing one can throw), and
  *  persist it. Last event wins on rapid AC↔battery flips. */
+/** Credential-hub notifications are best-effort: a window closing between
+ *  enumeration and send must never fail the already-durable write or stop the
+ *  remaining windows from hearing about it. */
+function broadcast(channel) {
+	try {
+		for (const win of BrowserWindow.getAllWindows()) {
+			try { win.webContents.send(channel); }
+			catch { /* window destroyed mid-broadcast */ }
+		}
+	} catch { /* window enumeration raced a teardown */ }
+}
+
 function publishPowerState(state) {
 	const changed = powerState !== state;
 	powerState = state;
@@ -550,6 +564,9 @@ function loadAppWindow(win, url) {
 			perfMark("did-finish-load");
 			win.webContents.send("lh:zoom", win.webContents.getZoomFactor());
 			win.webContents.send("lh:power-state", powerState);
+			// A section whose send raced a window teardown was put back in the
+			// queue; this new document is its chance to arrive.
+			flushPendingDeepLinks({ defer: false });
 		});
 	}
 	void win.loadURL(url);
@@ -844,6 +861,8 @@ function setupAutoUpdater() {
 	// Never download unless the feed passes the allow-list, and never install
 	// silently on quit: only an explicit user click installs.
 	autoUpdater.autoInstallOnAppQuit = false;
+	// Prerelease installs must see later prereleases (mirrors lib/version.ts isPrerelease).
+	autoUpdater.allowPrerelease = String(app.getVersion?.() ?? "").includes("-");
 	autoUpdater.autoDownload = verifyUpdateFeed();
 	// Route every updater log line through the shell's own log (userData/
 	// logs/main.log) — feed failures must be diagnosable after the fact.
@@ -1012,7 +1031,7 @@ async function main() {
 				openExternal: (target) => shell.openExternal(target),
 				onChange: (value) => {
 					chatgptChild?.send(value);
-					for (const win of BrowserWindow.getAllWindows()) win.webContents.send("lh:chatgpt:changed");
+					broadcast("lh:chatgpt:changed");
 				},
 			});
 			subscriptions = createSubscriptions({
@@ -1021,7 +1040,7 @@ async function main() {
 				openExternal: (target) => shell.openExternal(target),
 				onChange: (snapshot) => {
 					subscriptionChild?.send(snapshot);
-					for (const win of BrowserWindow.getAllWindows()) win.webContents.send("lh:subscriptions:changed");
+					broadcast("lh:subscriptions:changed");
 				},
 			});
 			Promise.resolve(subscriptions.ready).catch((error) => log(`subscription hub failed: ${error?.message ?? error}`));
@@ -1070,17 +1089,12 @@ async function main() {
 		}
 	}
 
-	// learnharness:// parity with the Tauri shell: register the OS handler and
-	// replay a link that arrived as this process's launch arguments. Every
-	// parsed link reuses the buffered, trusted lh:open-settings IPC.
-	installDeepLinks({
-		app,
-		register: app.isPackaged === true,
-		onDeepLink: (link) => openSettingsSection(link.section),
-		log,
-	});
+	// learnharness:// parity with the Tauri shell: the OS handler and macOS
+	// open-url listener were installed at module scope (before app-ready), so a
+	// cold-launch link is already buffered. Windows/Linux launch links arrive
+	// in argv — replay them through the same trusted lh:open-settings IPC.
 	for (const url of urlsFromArgv(process.argv)) handleDeepLink(url);
-	for (const section of pendingDeepLinks.splice(0)) openSettingsSection(section);
+	flushPendingDeepLinks();
 
 	// The renderer dispatches "lh:interactive" once React has hydrated; preload
 	// forwards it here. Same trusted-main-frame guard as every other channel.
@@ -1213,6 +1227,9 @@ async function main() {
 	};
 	app.on("activate", () => {
 		if (BrowserWindow.getAllWindows().length === 0) reopenWindow();
+		// A link that arrived while macOS was resident with no window is
+		// buffered; deliver it as soon as a window exists again.
+		flushPendingDeepLinks();
 	});
 	// Startup + 24h checks stay main-owned and read the current preference.
 	// They are deliberately the LAST work of boot: a feed request must never

@@ -11,6 +11,7 @@
  * The learner's ink is stored beside the agent's pages and is never changed by "generate" or "edit".
  */
 import { StudyInputError, chatsInScope, checkedNotesScope, editNote, effectiveSettings, generateNotes, learnerInk, notebooksOf, readNotebook, resolveEngine, subjectNotebooks, updateGraphNow } from "@/src/server";
+import { readBoundedJson } from "@/src/server/custom-provider-body.ts";
 
 export const dynamic = "force-dynamic";
 const LIMIT = 2 * 1024 * 1024;
@@ -52,9 +53,8 @@ export function GET(request: Request) {
 export async function POST(request: Request) {
 	let raw: Record<string, any>;
 	try {
-		if (Number(request.headers.get("content-length")) > LIMIT) throw new StudyInputError("That request is too large.");
-		raw = await request.json();
-		if (!raw || typeof raw !== "object") throw new Error("bad");
+		raw = await readBoundedJson(request, LIMIT) as Record<string, any>;
+		if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("bad");
 	} catch (error) { return error instanceof StudyInputError ? fail(error) : Response.json({ error: "Send a JSON object." }, { status: 400 }); }
 	try {
 		const scope = scopeOf(raw);

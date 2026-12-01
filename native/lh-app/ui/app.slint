@@ -1,41 +1,28 @@
 import { ThemeTokens } from "theme.slint";
+export { ThemeTokens } from "theme.slint";
 import { TodayPanel } from "today.slint";
 import { SettingsPanel } from "settings.slint";
 export { TodayState, TaskRow, CalendarCell, AgendaRow, WidgetTile } from "today.slint";
 export { SettingsState, ThemeRow, ModelRow, ProviderRow, KeyRow, PromptRow } from "settings.slint";
 import { StudyPage } from "study.slint";
+import { StudyState } from "study.slint";
 // T173 plugs the study lane in without moving any shell geometry.
 export { StudyState, StudyActions, SubjectTile, TopicRowUi, FileRowUi, LinkChipUi, SpanUi, MdRunUi } from "study.slint";
+// T178 plugs the Workspace lane in with one import and one page swap.
+import { WorkspacePage } from "workspace.slint";
+export { WorkspaceState, WorkspaceActions, WorkspaceCardUi, WorkspaceTabUi, WorkspaceColumnUi, WorkspaceRowUi, WorkspaceEntryUi, WorkspaceShortcutUi, WorkspaceWorkflowUi, WorkspaceOverviewUi, WorkspaceMarkerUi, WorkspaceSplitUi, WorkspaceHandleUi, WorkspaceRunUi } from "workspace.slint";
+// T177 adds its own editor/viewer surfaces; the shell changes by these lines only.
+import { NotesEditor, NoteDialog, NotesState } from "notes.slint";
+import { PdfViewer, PdfState } from "pdf.slint";
+export { NotesState, NotesActions, SlashItem } from "notes.slint";
+export { PdfState, PdfActions, PdfPageUi, PdfMatchUi } from "pdf.slint";
+// T179: chat and the 3D graph plug in with imports, one visibility binding and
+// two page instances; the rail and all shell geometry stay untouched.
+import { ChatPage, ChatTile, ChatState, ChatActions } from "chat.slint";
+import { GraphPage, GraphToggle, GraphState, GraphActions } from "graph.slint";
+export { ChatState, ChatActions, ChatRowUi, ChatMessageUi, ChatRunUi, ChatSpanUi, SubjectChipUi } from "chat.slint";
+export { GraphState, GraphActions, HubLabelUi } from "graph.slint";
 
-// A page is always instantiated; `visible` toggles without a transition, so
-// switching is instant and no page state is lost (no loading states).
-component PageFrame inherits Rectangle {
-    in property <string> title;
-    in property <string> detail;
-    in property <bool> active;
-
-    background: ThemeTokens.background;
-    visible: active;
-
-    VerticalLayout {
-        padding: 28px;
-        spacing: 10px;
-        Text {
-            text: root.title;
-            font-family: ThemeTokens.font-family;
-            font-size: 20px;
-            font-weight: 600;
-            color: ThemeTokens.foreground;
-        }
-        Text {
-            text: root.detail;
-            font-family: ThemeTokens.font-family;
-            font-size: 12px;
-            color: ThemeTokens.muted-foreground;
-            wrap: word-wrap;
-        }
-    }
-}
 
 // Each rail row owns its own indicator and its own focus scope. The bar fades
 // in on the selected row instead of being positioned from a hard-coded brand
@@ -126,6 +113,12 @@ export component App inherits Window {
         root.focus-item(root.page);
     }
 
+    // T178 review fix: the Workspace owns a page-scoped key scope. Hand it
+    // focus when the page becomes active so chords arrive without a click.
+    public function focus-workspace-keys() {
+        workspace-page.focus-keys();
+    }
+
     public function toggle-dark() {
         ThemeTokens.dark = !ThemeTokens.dark;
     }
@@ -204,23 +197,46 @@ export component App inherits Window {
         }
 
         Rectangle {
-            background: ThemeTokens.background;
+            background: GraphState.underlay-active ? transparent : ThemeTokens.background;
             TodayPanel {
                 detail: root.today-detail;
                 active: root.page == 0;
             }
             StudyPage {
-                active: root.page == 1;
+                active: root.page == 1 && !NotesState.editing && !PdfState.open;
+                visible: root.page == 1 && (StudyState.in-subject || StudyState.in-reader || !GraphState.graph-view);
             }
-            PageFrame {
-                title: "Workspace";
+            GraphPage {
+                active: root.page == 1 && GraphState.graph-view && !StudyState.in-subject && !StudyState.in-reader;
+            }
+            // Persistent 3D/List toggle: the graph is never a one-way trap.
+            GraphToggle {
+                x: parent.width - 112px;
+                y: 16px;
+                page-active: root.page == 1 && !GraphState.graph-view && !StudyState.in-subject && !StudyState.in-reader;
+            }
+            // Overlays stay instantiated (no loading states); visibility only.
+            NotesEditor { active: root.page == 1 && NotesState.editing; }
+            PdfViewer { active: root.page == 1 && PdfState.open; }
+            NoteDialog { active: root.page == 1; }
+            workspace-page := WorkspacePage {
                 detail: root.workspace-detail;
                 active: root.page == 2;
+            }
+            // Workspace entry point; lane NG can mount the same tile inside its
+            // own layout, so this instance only covers the current shell.
+            ChatTile {
+                x: parent.width - 228px;
+                y: parent.height - 96px;
+                width: 228px;
+                page-active: root.page == 2 && !ChatState.open;
+                visible: root.page == 2 && !ChatState.open;
             }
             SettingsPanel {
                 detail: root.settings-detail;
                 active: root.page == 3;
             }
+            ChatPage { active: ChatState.open; }
             // Anchored to the bottom edge so it stays visible at 1440×900 and
             // at the 640×600 minimum (the old fixed y:840px was clipped).
             Text {

@@ -169,7 +169,10 @@ export function overviewTarget(
 					columnId: box.columnId,
 					groupId: box.groupId,
 					tileId: tab.tileId,
-					edge: point.x < left + tab.w / 2 ? "before" : "after",
+					// Use the EFFECTIVE band (full-card fallback when a row-band
+					// caller omits tab.x/tab.w): `left + tab.w / 2` was NaN then,
+					// so every partial tab reported "after".
+					edge: point.x < left + (right - left) / 2 ? "before" : "after",
 					...(box.rowId ? { rowId: box.rowId } : {}),
 				};
 			}

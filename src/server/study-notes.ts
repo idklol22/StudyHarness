@@ -255,6 +255,7 @@ export function generateNotes(scope: StudyScope, lesson: string, deps: NotesDeps
 		const chats = scopeChatDigest(scope, scope.topicId ? 16000 : 24000, options.chats ? new Set(options.chats) : undefined);
 		if (options.knowledge === false) ctx.text = "";
 		const work = beginStudyWork(`Writing notes: ${ctx.name}`, `About ${target} pages from ${coveredPages(coverage)} source page${coveredPages(coverage) === 1 ? "" : "s"} in ${files.length} file${files.length === 1 ? "" : "s"}, ${chats.chats} conversation${chats.chats === 1 ? "" : "s"}${options.knowledge === false ? "" : " and what the agent knows"}`);
+		let entry: NotebookEntry | undefined;
 		try {
 			await readForNotes(files, deps, work);
 			// Material sections, in file order.
@@ -285,7 +286,7 @@ export function generateNotes(scope: StudyScope, lesson: string, deps: NotesDeps
 			if (!passes.length && ctx.text.trim()) passes.push({ label: "what is known so far", materials: "", lesson: "", instruction: depth(budget) });
 			if (!passes.length) throw new Error("There was nothing to add to the notes yet. Upload material or have a lesson first.");
 
-			const entry = createNotebook(scope, options.title?.trim() || `${ctx.name} — notes`, target, { covers: coverage, chats: options.chats ?? chatsInScope(scope).map((c) => c.id) });
+			entry = createNotebook(scope, options.title?.trim() || `${ctx.name} — notes`, target, { covers: coverage, chats: options.chats ?? chatsInScope(scope).map((c) => c.id) });
 			const here: NotesScope = { ...scope, notebookId: entry.id };
 			let notebook = readNotebook(here);
 			let added = 0;
@@ -302,8 +303,17 @@ export function generateNotes(scope: StudyScope, lesson: string, deps: NotesDeps
 				added += plan.blocks.length;
 			}
 			if (!added) throw new Error("There was nothing to add to the notes yet. Upload material or have a lesson first.");
-			work.say(`Done: ${notebook.pages.length} page${notebook.pages.length === 1 ? "" : "s"} in “${entry.title}”.`);
-			return { notebook, notebookId: entry.id, added };
+			work.say(`Done: ${notebook.pages.length} page${notebook.pages.length === 1 ? "" : "s"} in “${entry!.title}”.`);
+			return { notebook, notebookId: entry!.id, added };
+		} catch (error) {
+			// The index entry is committed before any model work. On failure (no
+			// key, abort, nothing added) remove it so an EMPTY notebook cannot
+			// become the scope's default and hide the learner's real notes.
+			if (entry) {
+				writeIndex(scope, notebooksOf(scope).filter((e) => e.id !== entry!.id));
+				studyStore.deleteDoc("notes", entry.id);
+			}
+			throw error;
 		} finally { work.done(); }
 	})();
 }

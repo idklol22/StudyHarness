@@ -719,7 +719,12 @@ export function WidgetRail({ date, widgets, width }: { date: string; widgets: To
 		const meta = widgetMetas().find((entry) => entry.id === id);
 		if (meta && meta.defaultSize !== size) registerPictureWidgets([{ ...meta, defaultSize: size }]);
 		setLayout((current) => {
-			if (current.sizes[id] !== undefined || widgetSize(id, current.sizes) === size) return current;
+			// An explicit stored size always wins. Otherwise write the hint as a
+			// CONCRETE size: reading it back from the just-mutated registry
+			// would make `widgetSize` already equal `size` and return `current`,
+			// so React would bail out and the tile would stay square until an
+			// unrelated re-render.
+			if (current.sizes[id] !== undefined) return current;
 			return widgetLayoutReducer(current, { type: "resize", id, size });
 		});
 	}, []);

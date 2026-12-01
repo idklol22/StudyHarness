@@ -15,6 +15,8 @@
  * Each subject and topic carries a `context` document: a compact running summary kept by the context
  * keeper (see context.ts), injected into chats instead of raw material.
  */
+import { readFocus, type StudyFocus } from "./chat-filter.ts";
+import { applyMaterialTags, type MaterialKind, type MaterialRole, type MaterialTags } from "./material-role.ts";
 import type { LinkTarget, StudyLink } from "./links.ts";
 import { uniqueMaterialsByHash } from "./reading-totals.ts";
 import { MAX_TOPIC_DEPTH, descendantTopicIds, topicDepth, type DeleteMode } from "./topic-tree.ts";
@@ -38,6 +40,10 @@ export interface Subject {
 	field?: string;
 	/** The learner's colour for this subject (a hue in degrees); absent = picked automatically. */
 	color?: number;
+	/** Optional instructor name, entered by hand and shown in lists, search and chat context. */
+	instructor?: string;
+	/** T184: hidden subjects (and their topic nodes) stay out of the 3D map; absent/legacy = visible. */
+	hiddenInMap?: boolean;
 }
 
 export interface Topic {
@@ -78,8 +84,10 @@ export interface SuggestedTopic {
 	ideas: Array<{ name: string; summary: string; pages?: string }>;
 	/** "Same" concept elsewhere in the library, resolved against ANY subject. */
 	linkTo?: LinkTarget;
+	/** T185: only reference material proposed this topic (it is still created on accept, as reference-only). */
+	referenceOnly?: boolean;
 }
-export interface Suggestion { id: string; materialId: string; createdAt: string; topics: SuggestedTopic[] }
+export interface Suggestion { id: string; materialId: string; createdAt: string; topics: SuggestedTopic[]; /** T185: one merged suggestion for a whole upload batch. */ batchId?: string; materialIds?: string[] }
 
 /** T159: outcome of a file's background topic digest, so failures can be retried in the UI. */
 export interface MaterialDigest {
@@ -99,7 +107,13 @@ export interface Material {
 	scope: StudyScope;
 	addedAt: string;
 	/** "text" = a markdown/plain-text file split into virtual pages (no page images); absent = PDF. */
-	kind?: "text";
+	kind?: "text" | MaterialKind;
+	/** T185 tags; absent on older files, which read as core (see material-role.ts). */
+	role?: MaterialRole;
+	sourceLabel?: string;
+	year?: number;
+	batchId?: string;
+	note?: string;
 	/** Lecture metadata, guessed on upload and editable by the learner; absent on older files. */
 	meta?: { lecture?: number; date?: string /* YYYY-MM-DD */; kind?: "slides" | "handwritten" | "assignment" | "other"; title?: string; /** Set on notes handed over by the Planner or migrated from a rich notebook (read-only here). */ source?: "planner" | "notes"; /** Planner notes: was the task finished when the note was sent? */ finished?: boolean; /** Rich notebook this note was migrated from (source: "notes"). */ notebookId?: string };
 	/** The part of the file this scope uses (a file shared by two topics covers different pages in each). */
@@ -322,7 +336,7 @@ export function deleteTopic(lib: Library, id: string, mode: DeleteMode = "promot
 	const childIds = new Set(lib.topics.filter((t) => (t.parentId ?? null) === id).map((t) => t.id));
 	// Reparent through the same sibling-name check create/move use: the target parent's existing children
 	// keep their names, and a colliding child gets a unique suffix instead of creating a duplicate sibling.
-	const usedNames = lib.topics.filter((t) => (t.parentId ?? null) === parentId && t.id !== id).map((t) => t.name);
+	const usedNames = lib.topics.filter((t) => t.subjectId === topic.subjectId && (t.parentId ?? null) === parentId && t.id !== id).map((t) => t.name);
 	const renames = new Map<string, string>();
 	for (const child of lib.topics.filter((t) => childIds.has(t.id))) {
 		const unique = uniqueSiblingName(child.name, usedNames);
@@ -362,7 +376,7 @@ export function deleteTopic(lib: Library, id: string, mode: DeleteMode = "promot
 	return reclaim(lib, next);
 }
 
-export interface NewMaterial { sha256: string; fileName: string; pageCount: number; bytes: number; scope: StudyScope; kind?: "text" }
+export interface NewMaterial { sha256: string; fileName: string; pageCount: number; bytes: number; scope: StudyScope; kind?: "text"; tags?: Partial<MaterialTags> }
 
 /**
  * Attach a file to a scope. The same file (same hash) in the same scope is returned as is; in a different
@@ -383,7 +397,8 @@ export function addMaterial(lib: Library, input: NewMaterial, make?: () => Fresh
 	if (existing) return { library: lib, material: existing, created: false, shared: true };
 	const shared = lib.materials.some((m) => m.sha256 === input.sha256);
 	const f = fresh("mat", make);
-	const material: Material = { id: f.id, sha256: input.sha256, fileName, pageCount: input.pageCount, bytes: input.bytes, scope, addedAt: f.at, ...(input.kind ? { kind: input.kind } : {}) };
+	const base: Material = { id: f.id, sha256: input.sha256, fileName, pageCount: input.pageCount, bytes: input.bytes, scope, addedAt: f.at, ...(input.kind ? { kind: input.kind } : {}) };
+	const material = input.tags ? applyMaterialTags(base, input.tags) : base;
 	return { library: { ...lib, materials: [...lib.materials, material] }, material, created: true, shared };
 }
 
@@ -425,6 +440,8 @@ export interface ChatPlacement {
 	topicIds?: string[];
 	/** "scratch" = lesson-first from the material/topic; "check" = probe what the learner knows first. */
 	startMode: "scratch" | "check";
+	/** T185: which of the learner's material this chat may use; absent = default (core first, reference when useful). */
+	focus?: StudyFocus;
 }
 
 type PlacementTopics = Pick<ChatPlacement, "topicId" | "topicIds">;
@@ -498,6 +515,7 @@ export function checkPlacement(lib: Library, raw: unknown): ChatPlacement {
 		subjectId: r.subjectId,
 		...(ids.length ? { topicIds: ids, ...(ids.length === 1 ? { topicId: ids[0] } : {}) } : {}),
 		startMode: r.startMode === "check" ? "check" : "scratch",
+		...(r.focus ? { focus: readFocus(r.focus) } : {}),
 	};
 }
 
@@ -529,6 +547,25 @@ export function contextScopes(lib: Library, placement: Pick<ChatPlacement, "subj
 export function setField(lib: Library, subjectId: string, field: string): Library {
 	if (!subjectOf(lib, subjectId)) fail("That subject no longer exists.");
 	return { ...lib, subjects: lib.subjects.map((s) => (s.id === subjectId ? { ...s, field } : s)) };
+}
+
+/** A subject is hidden from the 3D map only when the stored flag is exactly `true` (never a truthy string). */
+export const isHiddenInMap = (subject: Pick<Subject, "hiddenInMap">): boolean => subject.hiddenInMap === true;
+
+/** Set (or clear, with null/"") the optional instructor name on a subject. */
+export function setInstructor(lib: Library, subjectId: string, instructor: unknown): Library {
+	if (!subjectOf(lib, subjectId)) fail("That subject no longer exists.");
+	const clean = typeof instructor === "string" ? instructor.replace(/\s+/g, " ").trim().slice(0, NAME_MAX) : "";
+	return { ...lib, subjects: lib.subjects.map((s) => {
+		if (s.id !== subjectId) return s;
+		return clean ? { ...s, instructor: clean } : (({ instructor: _drop, ...rest }) => rest)(s);
+	}) };
+}
+
+/** Hide/show a subject on the 3D map. The flag is always a real boolean once written. */
+export function setHiddenInMap(lib: Library, subjectId: string, hidden: boolean): Library {
+	if (!subjectOf(lib, subjectId)) fail("That subject no longer exists.");
+	return { ...lib, subjects: lib.subjects.map((s) => (s.id === subjectId ? { ...s, hiddenInMap: hidden === true } : s)) };
 }
 
 /** Set (or clear, with null) a subject's colour as a hue in degrees. */

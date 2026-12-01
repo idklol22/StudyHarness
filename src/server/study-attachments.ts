@@ -38,7 +38,7 @@ export async function adoptAttachments(placement: ChatPlacement, text: string): 
 		try {
 			// Browser uploads live in the app's own folder (always allowed); other paths follow the learner's file-access setting.
 			const real = realSourcePath(wanted);
-			const absolute = isWithin(real, path.join(PATHS.data, "uploads"), process.platform === "win32") ? real : guardSourcePath(wanted);
+			const absolute = isWithin(real, path.join(/* turbopackIgnore: true */ PATHS.data, "uploads"), process.platform === "win32") ? real : guardSourcePath(wanted);
 			const stat = fs.statSync(absolute);
 			if (!stat.isFile()) continue;
 			if (stat.size > MAX_MATERIAL_BYTES) { out.push({ fileName, error: "too large" }); continue; }

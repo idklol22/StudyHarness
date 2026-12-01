@@ -198,6 +198,14 @@ export function ThemeScene() {
 		if (!g) return;
 		const ink = hexToRgb(peak) as Rgb, bg = hexToRgb(bgHex) as Rgb;
 		const accent = hexToRgb(colors.accent) as Rgb;
+		// A chunked (extra) scene has no painter until its import resolves.
+		// Its canvas is opaque (alpha:false), so an un-drawn buffer shows as
+		// black over the whole page. Fill the theme background up front and
+		// keep it if the chunk fails to load — the promised still backdrop.
+		const paintBackdrop = (): void => {
+			g.fillStyle = `rgb(${bg[0]}, ${bg[1]}, ${bg[2]})`;
+			g.fillRect(0, 0, cv.width, cv.height);
+		};
 		const idlePainter: Painter = { frame() {}, resize() {} };
 		let painter: Painter = idlePainter;
 		if (!cfg) {
@@ -209,6 +217,10 @@ export function ThemeScene() {
 		const reduced = matchMedia("(prefers-reduced-motion: reduce)");
 		let raf = 0, lowBattery = false, onBattery = false, disposed = false;
 		let blurTimer = 0, blurOld = false;
+		// Sampled by the 1s poll below, NOT by every animation frame: a
+		// document-wide selector query at display rate is a needless cost on
+		// the largest screens. A layer closing is picked up within one second.
+		let covered = sceneCovered(document);
 		const quality = createSceneQuality();
 		const baseK = cfg?.scale ?? SCALE[scene as Exclude<ThemeScene, ExtraScene>];
 		// rAF IS the display clock: paint on every callback instead of
@@ -218,14 +230,14 @@ export function ThemeScene() {
 		const still = () => !animate || reduced.matches || lowBattery || lowPowerNow();
 		// T166: a scene that cannot be seen costs nothing. A short blur keeps
 		// animating so an alt-tab back is instant; after 30 s the loop stops.
-		const paused = () => document.hidden || blurOld || sceneCovered(document);
+		const paused = () => document.hidden || blurOld || covered;
 		const schedule = () => { raf = requestAnimationFrame(loop); };
 		const cancel = () => { if (raf) cancelAnimationFrame(raf); raf = 0; };
 		const size = () => {
 			const k = baseK * quality.scale;
 			const w = Math.max(1, Math.ceil(window.innerWidth / k)), h = Math.max(1, Math.ceil(window.innerHeight / k));
 			cv.width = w; cv.height = h;
-			if (painter !== idlePainter) { painter.resize(w, h); painter.frame(performance.now()); }
+			if (painter !== idlePainter) { painter.resize(w, h); painter.frame(performance.now()); } else paintBackdrop();
 		};
 		const loop = (now: number) => {
 			raf = 0;
@@ -244,7 +256,13 @@ export function ThemeScene() {
 		// Battery pushes can arrive after this effect has been replaced (the
 		// theme changed) or the scene unmounted. Guard the re-arm as well as
 		// the frame: a late push must never start a fresh animation loop.
-		const run = () => { if (!disposed && painter !== idlePainter && !raf && !paused() && !still()) schedule(); };
+		const run = () => {
+			// Re-check on the (rare) re-arm events, not on every frame: closing
+			// a layer then immediately focusing/resizing resumes at once, while
+			// the display-rate loop keeps using the cached flag.
+			covered = sceneCovered(document);
+			if (!disposed && painter !== idlePainter && !raf && !paused() && !still()) schedule();
+		};
 		// Re-arm on every change: a pending rAF never fires once hidden.
 		const onVisible = () => { cancel(); run(); };
 		const onBlur = () => {
@@ -258,7 +276,10 @@ export function ThemeScene() {
 		};
 		// A full-screen surface is detected on a slow poll; the loop itself
 		// checks `paused()` on its next frame and stops without rescheduling.
-		const coverTimer = window.setInterval(() => { if (!sceneCovered(document)) run(); }, 1000);
+		const coverTimer = window.setInterval(() => {
+			covered = sceneCovered(document);
+			if (!covered) run();
+		}, 1000);
 		const offPower = subscribePowerState((state) => { onBattery = state === "battery"; run(); });
 		const onResize = () => { size(); run(); };
 		const onMotion = () => { painter.frame(performance.now()); run(); };

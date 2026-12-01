@@ -19,7 +19,6 @@ import { todayLayout } from "@/src/core/today/layout";
 // the same schema bump and writes are debounced in one place.
 import { readSnapshot, writeSnapshot } from "@/src/lib/snapshot-cache";
 import { CalendarCard } from "./calendar-card";
-import { NewChatDialog } from "./new-chat-dialog";
 import { TasksCard } from "./tasks-card";
 import { WidgetRail } from "./widget-rail";
 import type { TodayResponse, TodayTaskView } from "./types";
@@ -109,7 +108,6 @@ export function TodayScreen({
 	 *  non-cancellable transport), so a late response must not overwrite the
 	 *  newest date's data. */
 	const requestRef = useRef(0);
-	const [newChatOpen, setNewChatOpen] = useState(false);
 	/** T70 — the grid, not the viewport, owns the column widths. 1160 is the
 	 *  pre-measure three-column default; the effect replaces it on first paint. */
 	const gridRef = useRef<HTMLElement>(null);
@@ -156,8 +154,11 @@ export function TodayScreen({
 
 	/** T65 write callbacks: the card has already merged its optimistic view,
 	 *  so here we fold the server task into the API data and revalidate once. */
-	const onAdded = useCallback((task: TodayTaskView) => {
-		setState((previous) => (previous.data ? {
+	// A write carries the date it was issued on. A response that lands after
+	// the learner switched dates must never be folded into the NEW date's data
+	// (and then persisted into that date's device snapshot).
+	const onAdded = useCallback((task: TodayTaskView, writeDate: string) => {
+		setState((previous) => (previous.data?.date === writeDate ? {
 			...previous,
 			data: {
 				...previous.data,
@@ -167,8 +168,8 @@ export function TodayScreen({
 		refresh();
 	}, [refresh]);
 
-	const onPatched = useCallback((task: TodayTaskView) => {
-		setState((previous) => (previous.data ? {
+	const onPatched = useCallback((task: TodayTaskView, writeDate: string) => {
+		setState((previous) => (previous.data?.date === writeDate ? {
 			...previous,
 			data: {
 				...previous.data,
@@ -235,7 +236,7 @@ export function TodayScreen({
 		<div className={`${styles.dim} flex h-dvh min-h-0 flex-col`}>
 			<header
 				data-testid="today-header"
-				className="flex h-[58px] shrink-0 items-center gap-2.5 px-3 pt-2"
+				className="lh-wco-gutter flex h-[58px] shrink-0 items-center gap-2.5 px-3 pt-2"
 			>
 				<SidebarToggle />
 				<span className="shrink-0 px-2 text-[19px] font-semibold tracking-tight">Today</span>
@@ -253,14 +254,6 @@ export function TodayScreen({
 					<kbd className="shrink-0 rounded border border-border px-1.5 py-0.5 font-ui text-[11px] text-muted-foreground">
 						Ctrl K
 					</kbd>
-				</button>
-				<button
-					type="button"
-					data-testid="today-new-chat"
-					onClick={() => setNewChatOpen(true)}
-					className="h-[40px] shrink-0 rounded-full bg-foreground px-5 text-[13px] font-semibold text-background cursor-pointer transition-opacity hover:opacity-90"
-				>
-					New chat
 				</button>
 			</header>
 
@@ -299,12 +292,6 @@ export function TodayScreen({
 				</section>
 			</main>
 
-			<NewChatDialog
-				initialConfigured={initialConfigured}
-				rendering={rendering}
-				open={newChatOpen}
-				onClose={() => setNewChatOpen(false)}
-			/>
 		</div>
 	);
 }

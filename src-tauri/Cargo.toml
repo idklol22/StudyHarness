@@ -1,6 +1,6 @@
 [package]
 name = "learnharness"
-version = "0.6.1"
+version = "1.0.0-beta.1"
 description = "LearnHarness desktop shell (Tauri v2)"
 authors = ["Amos Blomqvist <255718537+amosblomqvist@users.noreply.github.com>"]
 license = "AGPL-3.0-only"

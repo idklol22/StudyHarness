@@ -6,10 +6,12 @@
  * colour, "New chat here", "Add files", delete) but has no topics, notes or idea section of its own.
  * Topic pages keep using ScopePage unchanged.
  */
+import { ProvenanceLegend } from "./provenance";
+import { workspaceChatHref } from "@/components/study/workspace-chat-href";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { EllipsisIcon, MessageSquarePlusIcon, Trash2Icon, UploadIcon } from "lucide-react";
+import { EllipsisIcon, EyeIcon, EyeOffIcon, MessageSquarePlusIcon, Trash2Icon, UploadIcon } from "lucide-react";
 import { TopBar } from "@/components/top-bar";
 import {
 	ideaAction, materialsUnder, pickUps, progressTotals, subjectOf, timeAgo,
@@ -19,6 +21,7 @@ import { SessionStarter } from "@/components/start-session";
 import { LAST_CHOICE_KEY, placementFromChoice } from "./placement";
 import { ScopeTabs, tabFromHash } from "./scope-tabs";
 import { SubjectFiles } from "./subject-files";
+import { BatchUploadSheet } from "./batch-upload-sheet";
 import { SubjectColor } from "./subject-color";
 import { SubjectMap } from "./subject-map";
 import { SubjectIdeaOverlay } from "./subject-idea-overlay";
@@ -28,10 +31,14 @@ import { SubjectProgressCard } from "./subject-progress-card";
 import { SubjectPageLeftColumn } from "./subject-page-layout";
 import { TopicTree } from "./topic-tree";
 import { RenameField } from "./rename-field";
+import { InstructorField } from "./instructor-field";
 import { writeSnapshot } from "@/src/lib/snapshot-cache";
 import { useSnapshot } from "@/src/lib/use-snapshot";
 
 const SUBJECT_TAB_IDS: readonly string[] = ["files", "flashcards", "chats"];
+/** Captured before hydration: reading it inside the useState initializer would
+ *  make the client's first render disagree with the prerendered shell. */
+const INITIAL_HASH = typeof window === "undefined" ? "" : window.location.hash;
 
 interface SubjectSnapshot {
 	library: Library;
@@ -65,10 +72,17 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 	const [progress, setProgress] = useState<MaterialProgress[]>(snapshot?.progress ?? []);
 	const [message, setMessage] = useState("");
 	const [busy, setBusy] = useState(false);
+	const [batchFiles, setBatchFiles] = useState<File[] | null>(null);
 	const [renaming, setRenaming] = useState(false);
 	const [dragging, setDragging] = useState(false);
 	const [menuOpen, setMenuOpen] = useState(false);
-	const [activeTab, setActiveTab] = useState(() => tabFromHash(typeof window === "undefined" ? "" : window.location.hash, SUBJECT_TAB_IDS, "files"));
+	// The prerendered shell always shows the fallback tab. Read the real hash in
+	// a mount effect so hydration matches; ScopeTabs then syncs it back.
+	const [activeTab, setActiveTab] = useState("files");
+	useEffect(() => {
+		const fromHash = tabFromHash(INITIAL_HASH, SUBJECT_TAB_IDS, "files");
+		if (fromHash !== "files") setActiveTab(fromHash);
+	}, []);
 	const [filesTrigger, setFilesTrigger] = useState(false);
 	const [pickedIdea, setPickedIdea] = useState<{ idea: MapIdea; subject: MapSubject; topic?: MapTopic } | null>(null);
 	const [startingIdeaChat, setStartingIdeaChat] = useState(false);
@@ -146,6 +160,8 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 	const upload = async (list: FileList | File[]) => {
 		const pdfs = Array.from(list).filter((f) => /\.(pdf|md|markdown|txt)$/i.test(f.name) || f.type === "application/pdf");
 		if (!pdfs.length) { setMessage("Only PDF, Markdown (.md) and text (.txt) files can be added. Export slides (PowerPoint, Keynote) to PDF first."); return; }
+		if (busy) return;
+		if (pdfs.length > 1) { setBatchFiles(pdfs); return; }
 		setBusy(true); setMessage("");
 		const body = new FormData();
 		body.set("subjectId", subjectId);
@@ -168,7 +184,7 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 	};
 	const newChatHere = () => {
 		try { localStorage.setItem(LAST_CHOICE_KEY, JSON.stringify({ subjectId, topicIds: [] })); } catch { /* best-effort */ }
-		router.push("/");
+		router.push(workspaceChatHref(subjectId, undefined));
 	};
 	const addFiles = () => { setFilesTrigger(true); setActiveTab("files"); };
 	const closeIdea = () => setPickedIdea(null);
@@ -214,16 +230,23 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 						) : (
 							<h1 className="truncate font-title text-xl tracking-tight"><button type="button" onClick={() => setRenaming(true)} title="Rename" className="max-w-full truncate rounded-md px-1.5 -mx-1.5 text-left hover:bg-accent">{title}</button></h1>
 						)}
+						<InstructorField
+							key={subject.instructor ?? ""}
+							value={subject.instructor ?? ""}
+							onCommit={(instructor) => { void run({ action: "set-instructor", id: subject.id, instructor: instructor || null }); }}
+						/>
+						<ProvenanceLegend lib={library} subjectId={subjectId} />
 					</div>
 					<SubjectColor subjectId={subjectId} color={subject.color} name={subject.name} onChanged={() => { void load(); }} />
 				</div>
 				<div className="flex shrink-0 items-center gap-2">
-					<button type="button" className={btn} onClick={addFiles} data-testid="header-add-files"><UploadIcon className="size-3.5" />Add files</button>
+					<button type="button" className={btn} disabled={busy} aria-busy={busy} onClick={addFiles} data-testid="header-add-files"><UploadIcon className="size-3.5" />Add files</button>
 					<button type="button" className={btn} onClick={newChatHere} data-testid="new-chat-here"><MessageSquarePlusIcon className="size-3.5" />New chat here</button>
 					<div className="relative">
 						<button type="button" aria-label="More actions" aria-expanded={menuOpen} data-testid="scope-more" onClick={() => setMenuOpen((o) => !o)} className="inline-flex size-8 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"><EllipsisIcon className="size-4" /></button>
 						{menuOpen && (
 							<div className="absolute right-0 top-full z-30 mt-1 w-44 rounded-lg border bg-card p-1 text-xs shadow-lg">
+								<button type="button" data-testid="toggle-hidden" onClick={() => { setMenuOpen(false); void run({ action: "set-hidden-in-map", id: subject.id, hiddenInMap: subject.hiddenInMap !== true }); }} className="flex w-full items-center gap-1.5 rounded px-2 py-1.5 text-left hover:bg-accent">{subject.hiddenInMap === true ? <EyeIcon className="size-3.5" /> : <EyeOffIcon className="size-3.5" />}{subject.hiddenInMap === true ? "Unhide from map" : "Hide from map"}</button>
 								<button type="button" onClick={deleteSubject} data-testid="delete-scope" className="flex w-full items-center gap-1.5 rounded px-2 py-1.5 text-left text-destructive hover:bg-accent"><Trash2Icon className="size-3.5" />Delete subject</button>
 							</div>
 						)}
@@ -273,7 +296,10 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 								progress={progress}
 								highlightMaterialId={highlightMaterialId}
 								onAddFiles={addFiles}
+								onSetTags={(ids, tags) => { void run({ action: "set-tags", ids, tags }); }}
 								onRetryTopics={(id) => { void run({ action: "understand-material", id }, () => setMessage("Looking for topics again — watch the activity panel.")); }}
+								onRemove={(id) => { void run({ action: "remove-material", id }); }}
+								onRescan={(id) => { void run({ action: "understand-material", id }, () => setMessage("Rescanning — watch the activity panel.")); }}
 								busy={busy}
 							/>
 						</div>
@@ -299,6 +325,7 @@ export function SubjectPage({ subjectId }: { subjectId: string }) {
 							)}
 						</div>
 					)}
+					{batchFiles && <BatchUploadSheet subjectId={subjectId} files={batchFiles} onClose={() => setBatchFiles(null)} onLibrary={commitLibrary} />}
 					<input ref={picker} type="file" accept=".pdf,.md,.markdown,.txt,application/pdf,text/markdown,text/plain" multiple hidden data-testid="material-input" onChange={(e) => { const list = e.currentTarget.files; if (list?.length) void upload(list); e.currentTarget.value = ""; }} />
 				</div>
 				{dragging && <div className="pointer-events-none absolute inset-2 z-20 flex items-center justify-center rounded-lg border-2 border-dashed border-primary bg-background/85 text-sm">Drop files to add them to {title}</div>}

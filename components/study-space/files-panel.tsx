@@ -132,8 +132,8 @@ export function FilesPanel({ library, state, onOpenFile, onOpenChat, notes, user
 	const open = (entry: FileEntry, event: ReactMouseEvent<HTMLButtonElement>) => {
 		if (event.ctrlKey || event.metaKey) onOpenFile(entry, { newColumn: true, focus: false });
 		else onOpenFile(entry);
-		// A narrow overlay must get out of the way once a file is chosen.
-		if (state.narrow) state.onClose();
+		// The shell collapses the narrow overlay for every open path (files,
+		// chats, wiki links). Toggling here as well cancels its toggle out.
 	};
 
 	const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -324,7 +324,7 @@ export function FilesPanel({ library, state, onOpenFile, onOpenChat, notes, user
 											className={styles.folderChatButton}
 											aria-label={`New chat in ${group.name}`}
 											title="New chat here"
-											onClick={(event) => { event.stopPropagation(); onOpenChat(group.subjectId, { focus: true }); if (state.narrow) state.onClose(); }}
+											onClick={(event) => { event.stopPropagation(); onOpenChat(group.subjectId, { focus: true }); }}
 										>
 											<MessageSquarePlusIcon size={13} aria-hidden="true" />
 										</button>

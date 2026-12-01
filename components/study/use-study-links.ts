@@ -21,6 +21,21 @@ let inflight: Promise<StudyLink[]> | null = null;
 export function cachedStudyLinks(): StudyLink[] | null { return cache; }
 export function primeStudyLinks(links: StudyLink[] | null): void { cache = links ? [...links] : null; }
 
+/**
+ * T183: persist a dismissed suggestion pair so the calm "related" chips never come back.
+ * A failed POST is reported so the caller can keep the chip; successes are silent.
+ */
+export async function dismissStudyLinkSuggestion(a: LinkEndpoint, b: LinkEndpoint): Promise<boolean> {
+	try {
+		const response = await fetch("/api/study/links", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ action: "dismiss", a, b }),
+		});
+		return response.ok;
+	} catch { return false; }
+}
+
 function loadStudyLinks(): Promise<StudyLink[]> {
 	if (inflight) return inflight;
 	inflight = (async () => {

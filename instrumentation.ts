@@ -27,7 +27,7 @@ export async function register() {
 		// Re-run those once in the background; uploads and startup are never blocked.
 		try {
 			const { redigestPendingMaterials, resolveEngine } = await import("./src/server/index.ts");
-			redigestPendingMaterials({ engineFor: resolveEngine });
+			redigestPendingMaterials({ engineFor: resolveEngine }, { retryFailed: true });
 		}
 		catch (error) { console.error("[study] Startup topic re-digest could not start:", error); }
 	}

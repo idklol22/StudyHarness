@@ -19,7 +19,7 @@ export function parseNoteMigrationMap(raw: unknown): Record<string, string> {
 	return Object.fromEntries(Object.entries(raw).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
 }
 
-const MAP_FILE = path.join(PATHS.study, "note-migration.json");
+const MAP_FILE = path.join(/* turbopackIgnore: true */ PATHS.study, "note-migration.json");
 
 /** The concrete map in `<data>/study/note-migration.json`, written crash-safely like planner-notes.ts. */
 export const noteMigrationMap = {

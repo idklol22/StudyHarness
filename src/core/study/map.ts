@@ -6,8 +6,16 @@
  * Pure: `buildStudyMap` folds the library (topics, ideas, materials), chat titles and the idea graph's provenance;
  * layout lives in map-layout.ts.
  */
+/**
+ * 01-T184 — hide subjects from the 3D map. Pure, BEFORE layout/fit-frame:
+ * removes hidden subjects and every node of theirs (topics, subtopics, ideas)
+ * from the StudyMap, plus any map link that touches a hidden subject. The
+ * caller receives a new map; `showHidden` is a view-only override that never
+ * persists to the subject record. Old records without the field stay visible.
+ */
 import type { ChatTopicTags, Idea, Library } from "./model.ts";
-import { placementTopicIds, taggedTopicIds, topicsOf } from "./model.ts";
+import { isHiddenInMap, placementTopicIds, taggedTopicIds, topicsOf } from "./model.ts";
+import { coverageOf } from "./topic-provenance.ts";
 
 export interface MapIdea {
 	id: string;
@@ -18,7 +26,7 @@ export interface MapIdea {
 }
 /** A chat link shown for a topic: ideas that mention it, its placement topics, and its tag topics all count. */
 export interface MapChatLink { id: string; title: string; href: string }
-export interface MapTopic { id: string; name: string; href: string; ideas: MapIdea[]; chats: MapChatLink[]; /** 02-T161: the parent topic of a subtopic. */ parentId?: string }
+export interface MapTopic { id: string; name: string; href: string; ideas: MapIdea[]; chats: MapChatLink[]; /** 02-T161: the parent topic of a subtopic. */ parentId?: string; /** T185: only set for a topic that is not plain core material. */ coverage?: "reference-only" | "mixed" }
 export interface MapSubject {
 	id: string;
 	name: string;
@@ -30,6 +38,8 @@ export interface MapSubject {
 	field?: string;
 	/** The learner's colour (hue in degrees), when set. */
 	color?: number;
+	/** T184: hidden from the 3D map (list/search only). Absent = visible on old records. */
+	hiddenInMap?: boolean;
 }
 /** Two subjects that share ideas (same idea name, or overlapping idea-graph propositions). */
 export interface MapLink { a: string; b: string; weight: number; ideas: string[] }
@@ -53,7 +63,7 @@ export interface MapInput {
 }
 
 const IDEAS_SHOWN = 8;
-const key = (name: string) => name.toLowerCase().normalize("NFKD").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+const key = (name: string) => name.toLowerCase().normalize("NFKD").replace(/\p{M}+/gu, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
 export function buildStudyMap({ library, chats, graph }: MapInput): StudyMap {
 	const titles = new Map(chats.map((c) => [c.id, c.title]));
@@ -89,10 +99,11 @@ export function buildStudyMap({ library, chats, graph }: MapInput): StudyMap {
 		id: s.id,
 		name: s.name,
 		href: `/subjects/${s.id}`,
-		topics: topicsOf(library, s.id).map((t) => ({ id: t.id, name: t.name, href: `/subjects/${s.id}/${t.id}`, ideas: toMap(s.id, t.ideas), chats: topicChats(t.id, t.ideas ?? []), ...(t.parentId ? { parentId: t.parentId } : {}) })),
+		topics: topicsOf(library, s.id).map((t) => ({ id: t.id, name: t.name, href: `/subjects/${s.id}/${t.id}`, ideas: toMap(s.id, t.ideas), chats: topicChats(t.id, t.ideas ?? []), ...(t.parentId ? { parentId: t.parentId } : {}), ...(coverageOf(library, t.id) !== "core" ? { coverage: coverageOf(library, t.id) as "reference-only" | "mixed" } : {}) })),
 		ideas: toMap(s.id, s.ideas),
 		...(s.field ? { field: s.field } : {}),
 		...(s.color !== undefined ? { color: s.color } : {}),
+		...(isHiddenInMap(s) ? { hiddenInMap: true } : {}),
 	}));
 	const known = new Set(subjects.map((s) => s.id));
 
@@ -152,6 +163,19 @@ export function findMapTopic(map: StudyMap, id: string): { topic: MapTopic; subj
 		if (topic) return { topic, subject };
 	}
 	return undefined;
+}
+
+/**
+ * T184 — remove hidden subjects (and everything hanging off them) BEFORE layout or fit-frame runs.
+ * Pure: the optional `showHidden` override is view-only — it never persists a change to the subject.
+ * Links touching a hidden subject are dropped too, so neither the 2D nor 3D map draws or frames them.
+ */
+export function visibleStudyMap(map: StudyMap, showHidden = false): StudyMap {
+	if (showHidden) return map;
+	const subjects = map.subjects.filter((s) => !isHiddenInMap(s));
+	if (subjects.length === map.subjects.length) return map;
+	const kept = new Set(subjects.map((s) => s.id));
+	return { subjects, links: map.links.filter((l) => kept.has(l.a) && kept.has(l.b)) };
 }
 
 /** Every subject's colour: the learner's hue, else one spread by the golden angle in name order (stable). */

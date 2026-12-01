@@ -15,7 +15,7 @@ export type CliEvent =
 	| { type: "messageStop" }
 	| { type: "assistantError"; error: string; text: string }
 	| { type: "resultError"; text: string }
-	| { type: "toolResults"; ids: string[] };
+	| { type: "toolResults"; ids: string[]; detail?: string };
 
 type RawUsage = {
 	input_tokens?: number | null;
@@ -47,7 +47,7 @@ type RawCliLine = {
 	type?: string;
 	event?: RawStreamEvent;
 	error?: string | null;
-	message?: { content?: { type: string; text?: string; tool_use_id?: string }[] };
+	message?: { content?: { type: string; text?: string; tool_use_id?: string; content?: unknown }[] };
 	is_error?: boolean;
 	result?: string;
 	subtype?: string;
@@ -152,6 +152,18 @@ function getResultErrorText(line: RawCliLine): string {
 	return `claude CLI failed: ${line.subtype ?? "unknown error"}`;
 }
 
+/** Why the CLI answered a tool call itself: the first tool_result's text, whitespace-folded and truncated. */
+export function toolResultDetail(blocks: ReadonlyArray<{ type?: unknown; content?: unknown }>): string {
+	for (const block of blocks) {
+		if (block.type !== "tool_result") continue;
+		const c = block.content;
+		const text = typeof c === "string" ? c : Array.isArray(c) ? c.map((x) => (x && typeof x === "object" && typeof (x as { text?: unknown }).text === "string" ? (x as { text: string }).text : "")).join(" ") : "";
+		const t = text.replace(/\s+/g, " ").trim();
+		if (t) return t.slice(0, 200);
+	}
+	return "";
+}
+
 export function parseCliLine(text: string): CliEvent | null {
 	let parsed: unknown;
 	try {
@@ -175,7 +187,8 @@ export function parseCliLine(text: string): CliEvent | null {
 		case "user": {
 			const blocks = Array.isArray(line.message?.content) ? line.message.content : [];
 			const ids = blocks.flatMap((block) => block.type === "tool_result" && typeof block.tool_use_id === "string" ? [block.tool_use_id] : []);
-			return ids.length ? { type: "toolResults", ids } : null;
+			const detail = toolResultDetail(blocks);
+			return ids.length ? { type: "toolResults", ids, ...(detail ? { detail } : {}) } : null;
 		}
 
 		case "result":

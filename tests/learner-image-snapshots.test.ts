@@ -1,3 +1,4 @@
+import { canSymlink } from "./helpers/symlink.ts";
 import assert from "node:assert/strict";
 import { after, describe, it } from "node:test";
 import * as fs from "node:fs/promises";
@@ -156,7 +157,7 @@ describe("learner image source safety", () => {
 		finally { clearTimeout(timer); }
 	});
 
-	it("uses the shared sensitive-path guard for displays and annotation dispatch", async () => {
+	it("uses the shared sensitive-path guard for displays and annotation dispatch", { skip: !canSymlink }, async () => {
 		const home = await fs.mkdtemp(path.join(scratch, "home-"));
 		await fs.mkdir(path.join(home, ".claude"));
 		await fs.writeFile(path.join(home, ".claude", "private.png"), picture());

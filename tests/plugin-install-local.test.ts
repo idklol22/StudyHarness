@@ -1,3 +1,4 @@
+import { canSymlink } from "./helpers/symlink.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -82,7 +83,7 @@ it("checks portable manifest structural rules against the host contract", () => 
 		installPluginLocal({ project, pluginsDirectory: directory });
 	}
 }));
-it("refuses non-distributable contents, file and directory symlinks, including manifest and root links", () => {
+it("refuses non-distributable contents, file and directory symlinks, including manifest and root links", { skip: !canSymlink }, () => {
 	for (const mode of ["data", "nested-data", "credentials", "manifest-link", "asset-link", "asset-parent-link", "dist-link", "project-link", "directory-link"]) fixture(({ root, project, directory, installed, write }) => {
 		if (mode === "data") write("source project/dist/data/private.json", "private");
 		if (mode === "nested-data") write("source project/dist/assets/data/private.json", "private");
@@ -99,7 +100,7 @@ it("refuses non-distributable contents, file and directory symlinks, including m
 		unchanged(installed);
 	});
 });
-it("refuses linked target plugin/dist and misplaced target dist/data, even dangling links", () => {
+it("refuses linked target plugin/dist and misplaced target dist/data, even dangling links", { skip: !canSymlink }, () => {
 	for (const mode of ["plugin", "dist", "data", "dangling-data"]) fixture(({ root, project, directory, installed }) => {
 		const source = mode === "plugin" ? installed : mode === "dist" ? path.join(installed, "dist") : path.join(installed, "dist/data");
 		const external = path.join(root, "external");
@@ -136,7 +137,7 @@ it("if rollback itself fails, retains and reports the previous dist backup rathe
 	assert.equal(fs.readFileSync(path.join(installed, stage, "previous/main.js"), "utf8"), "old code");
 	assert.equal(fs.readFileSync(path.join(installed, "data/private.json"), "utf8"), "installed data");
 }));
-it("the documented npm command builds and installs without a checkout, and build failure prevents installation", () => fixture(({ root, project, directory, installed, write }) => {
+it("the documented npm command builds and installs without a checkout, and build failure prevents installation", { skip: process.platform === "win32" && "npm.cmd mangles argv paths containing spaces" }, () => fixture(({ root, project, directory, installed, write }) => {
 	fs.mkdirSync(path.join(project, "scripts")); fs.copyFileSync(helper, path.join(project, "scripts/install-plugin-local.mjs"));
 	write("source project/package.json", JSON.stringify({ private: true, scripts: { build: 'node -e "process.exit(Number(process.env.FAIL_BUILD || 0))"', "install:local": "npm run build && node scripts/install-plugin-local.mjs" } }));
 	const npm = process.env.npm_execpath;

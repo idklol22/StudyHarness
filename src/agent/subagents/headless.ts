@@ -575,13 +575,16 @@ async function renderPdfPages(
 	// that used to run in the Chrome shim tab; only the canvas host changed
 	// (Skia in-process instead of a DOM canvas). Text-side pdf tools never
 	// needed a browser; now renders don't either.
+	const { installNodeCanvasGlobals, nodeCanvasFactory } = await import("./pdf-ops.ts");
+	await installNodeCanvasGlobals();
 	const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
 	const { createCanvas } = await import("@napi-rs/canvas");
+	const CanvasFactory = await nodeCanvasFactory();
 	const data = new Uint8Array(fs.readFileSync(path.resolve(pdfPath)));
 	// Standard-font data as a directory path (live-smoke finding 2026-09-19:
 	// without it pdfjs renders non-embedded standard fonts via fallback);
 	// verbosity 0 = errors only (JBIG2 noise on scanned PDFs).
-	const loadingTask = pdfjs.getDocument({ data, standardFontDataUrl: standardFontsDir(), verbosity: 0 });
+	const loadingTask = pdfjs.getDocument({ data, standardFontDataUrl: standardFontsDir(), verbosity: 0, CanvasFactory } as Parameters<typeof pdfjs.getDocument>[0]);
 	const doc = await loadingTask.promise;
 	try {
 		const out: RenderedPdfPage[] = [];

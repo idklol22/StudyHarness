@@ -16,6 +16,7 @@ use base64::Engine;
 use lh_core::fixtures;
 use lh_core::protocol::{Request, Response};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -23,14 +24,34 @@ use std::time::Duration;
 struct State {
     settings: Mutex<Value>,
     keys: Mutex<Value>,
+    chats: Mutex<Vec<Value>>,
+    messages: Mutex<HashMap<String, Vec<Value>>>,
+    turns: Mutex<HashMap<String, String>>,
 }
 
 impl State {
     fn new() -> Self {
         let settings = parse(fixtures::SETTINGS);
+        let chats: Vec<Value> = parse(fixtures::CHATS)
+            .get("chats")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut messages = HashMap::new();
+        for (index, chat) in chats.iter().enumerate() {
+            let id = chat.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+            messages.insert(id.clone(), vec![
+                json!({"id": format!("{id}-user"), "role": "user", "content": [{"type": "text", "text": "What should I revise today?"}]}),
+                json!({"id": format!("{id}-assistant"), "role": "assistant", "content": [{"type": "text", "text": "Let's start with the topics you covered in your last session."}]}),
+            ]);
+            let _ = index;
+        }
         Self {
             settings: Mutex::new(settings.get("settings").cloned().unwrap_or_else(|| json!({}))),
             keys: Mutex::new(parse(fixtures::KEYS)),
+            chats: Mutex::new(chats),
+            messages: Mutex::new(messages),
+            turns: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -134,9 +155,10 @@ fn write_response(out: &mut impl Write, request: &Request, state: &State, study_
         ("GET", "/api/themes") => Some(parse(fixtures::THEMES)),
         ("GET", "/api/models") => Some(parse(fixtures::MODELS)),
         ("GET", "/api/subjects") => Some(json!({"status": "12 subjects", "version": 1, "subjects": []})),
-        ("GET", "/api/workspace") => Some(json!({"status": "3 columns ready", "version": 1, "columns": []})),
+        ("GET", "/api/workspace") => Some(parse(fixtures::WORKSPACE)),
         // T173: subjects list, subject page, links and note attachments.
         ("GET", "/api/study/library") => Some(study_library.clone()),
+        ("GET", "/api/study/map") => Some(parse(fixtures::STUDY_MAP)),
         ("GET", "/api/study/links") => Some(study_fixtures::links()),
         ("GET", "/api/note-attachments") => Some(study_fixtures::attachments()),
         ("POST", "/api/study/library") => {
@@ -147,6 +169,15 @@ fn write_response(out: &mut impl Write, request: &Request, state: &State, study_
                 }
             }
             Some(answer)
+        }
+        // T177: note save/create and the PDF file stream.
+        ("POST", "/api/study/note") => Some(study_fixtures::create_note(study_library, &request.body)),
+        ("POST", path) if path.starts_with("/api/study/materials/") && path.ends_with("/text") => {
+            let id = &path["/api/study/materials/".len()..path.len() - "/text".len()];
+            Some(study_fixtures::save_note_text(study_library, id, &request.body))
+        }
+        ("POST", path) if path.starts_with("/api/study/materials/") && path.ends_with("/file") => {
+            return write_bytes(out, request.id, include_bytes!("../../../tests/fixtures/sample-3page.pdf"));
         }
         ("GET", path) if path.starts_with("/api/study/pages/") => {
             let rest = path.trim_start_matches("/api/study/pages/");
@@ -159,9 +190,40 @@ fn write_response(out: &mut impl Write, request: &Request, state: &State, study_
         // so the native reader can decode an image sourced from an API URL.
         ("POST", "/api/study/note-image") => return write_bytes(out, request.id, &base64::engine::general_purpose::STANDARD
             .decode(study_fixtures::NOTE_IMAGE_BASE64).unwrap_or_default()),
+        // T179: chat list, session records, turn admission and the SSE reattach
+        // wire. The POST only acknowledges; all output arrives on the stream.
+        ("GET", "/api/chats") => {
+            let mut chats = state.chats.lock().unwrap().clone();
+            let messages = state.messages.lock().unwrap();
+            for chat in &mut chats {
+                let id = chat.get("id").and_then(Value::as_str).unwrap_or("");
+                chat["messages"] = json!(messages.get(id).cloned().unwrap_or_default());
+            }
+            drop(messages);
+            let status = format!("{} session{}", chats.len(), if chats.len() == 1 { "" } else { "s" });
+            Some(json!({"status": status, "chats": chats}))
+        }
+        ("POST", "/api/chats") => Some(create_chat(&request.body, state)),
+        ("POST", "/api/chat") => Some(start_turn(&request.body, state)),
+        ("POST", "/api/activity/abort") => Some(abort_turn(&request.body, state)),
+        ("GET", path) if path.starts_with("/api/chats/") && path.ends_with("/stream") => {
+            let id = &path["/api/chats/".len()..path.len() - "/stream".len()];
+            return write_turn_stream(out, request.id, id, state);
+        }
+        ("PUT", path) if path.starts_with("/api/chats/") && path.ends_with("/placement") => {
+            let id = &path["/api/chats/".len()..path.len() - "/placement".len()];
+            Some(save_placement(id, &request.body, state))
+        }
+        ("GET", path) if path.starts_with("/api/chats/") => Some(chat_record(path.trim_start_matches("/api/chats/"), state)),
         ("POST", "/api/echo") => return write_stream(out, request),
         _ => None,
     };
+    // Any successful write that returns a library becomes the new baseline.
+    if let Some(ref body) = body {
+        if body.get("error").is_none() && body.get("library").is_some() {
+            *study_library = body["library"].clone();
+        }
+    }
     match body {
         Some(body) => write_json(out, request.id, 200, body),
         None => write_json(out, request.id, 404, json!({"error": "not_found"})),
@@ -240,6 +302,138 @@ fn deleted_key(path: &str, state: &State) -> Value {
     } else {
         json!({"status": {"id": id, "present": false, "masked": null, "source": "none", "shadowedByEnv": false}})
     }
+}
+
+fn create_chat(body: &Value, state: &State) -> Value {
+    let title = body.get("title").and_then(Value::as_str).unwrap_or("Untitled session");
+    let id = format!("chat_{:06x}", state.chats.lock().unwrap().len() + 1);
+    let workspace = body.get("workspace").and_then(Value::as_bool).unwrap_or(false);
+    let mut chat = json!({
+        "id": id, "title": title, "kind": "teach", "createdAt": "2026-11-30T12:00:00Z",
+        "updatedAt": "2026-11-30T12:00:00Z", "messageCount": 0, "phase": "teach",
+        "pendingQuestion": false, "pendingProblem": false, "busy": false, "compacting": false
+    });
+    if workspace {
+        chat["workspace"] = json!(true);
+    }
+    if let Some(placement) = body.get("placement").filter(|placement| !placement.is_null()) {
+        chat["placement"] = placement.clone();
+    }
+    state.chats.lock().unwrap().push(chat.clone());
+    state.messages.lock().unwrap().insert(id.clone(), Vec::new());
+    json!({"id": id, "title": title})
+}
+
+fn chat_record(id: &str, state: &State) -> Value {
+    let mut record = state
+        .chats
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|chat| chat.get("id").and_then(Value::as_str) == Some(id))
+        .cloned()
+        .unwrap_or_else(|| json!({"id": id, "title": "Untitled session"}));
+    let messages = state.messages.lock().unwrap().get(id).cloned().unwrap_or_default();
+    record["messageCount"] = json!(messages.len());
+    record["messages"] = json!(messages);
+    record
+}
+
+fn start_turn(body: &Value, state: &State) -> Value {
+    let Some(chat_id) = body.get("chatId").and_then(Value::as_str) else {
+        return json!({"error": "Unknown chat"});
+    };
+    let text = body
+        .get("input")
+        .and_then(|input| input.get("text"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if text.is_empty() {
+        return json!({"error": "text input requires non-empty text"});
+    }
+    if !state.chats.lock().unwrap().iter().any(|chat| chat.get("id").and_then(Value::as_str) == Some(chat_id)) {
+        return json!({"error": "Unknown chat"});
+    }
+    let user_id = format!("{chat_id}-user-{}", state.messages.lock().unwrap().len());
+    state.messages.lock().unwrap().entry(chat_id.to_string()).or_default().push(json!({
+        "id": user_id,
+        "role": "user",
+        "content": [{"type": "text", "text": text}]
+    }));
+    let answer = format!("You asked about {text}. Here is a short, streamed answer for the native chat.");
+    state.turns.lock().unwrap().insert(chat_id.to_string(), answer);
+    json!({"ok": true})
+}
+
+fn abort_turn(body: &Value, state: &State) -> Value {
+    let id = body.get("id").and_then(Value::as_str).unwrap_or("");
+    match state.turns.lock().unwrap().remove(id) {
+        Some(_) => json!({"ok": true}),
+        None => json!({"ok": false, "reason": "not_running"}),
+    }
+}
+
+fn save_placement(id: &str, body: &Value, state: &State) -> Value {
+    let placement = body.get("placement").cloned().unwrap_or(Value::Null);
+    if let Some(chat) = state.chats.lock().unwrap().iter_mut().find(|chat| chat.get("id").and_then(Value::as_str) == Some(id)) {
+        if placement.is_null() {
+            chat.as_object_mut().unwrap().remove("placement");
+        } else {
+            chat["placement"] = placement.clone();
+        }
+    }
+    json!({"id": id, "placement": placement})
+}
+
+/// Emit the web's SSE turn wire over base64 chunk frames. Every update carries
+/// the FULL partial message, so the native assembler replaces by slot.
+fn write_turn_stream(out: &mut impl Write, id: u64, chat_id: &str, state: &State) -> io::Result<()> {
+    let answer = state.turns.lock().unwrap().remove(chat_id);
+    let Some(answer) = answer else {
+        return write_bytes(out, id, b"data: {\"type\":\"turn-settled\"}\n\ndata: [DONE]\n\n");
+    };
+    let message_id = format!("{chat_id}-streamed");
+    // One frame per token, with a small delay, so the native chat visibly
+    // assembles the answer token by token instead of a back-to-back burst.
+    write_sse_event(out, id, r#"{"type":"agent_start"}"#)?;
+    let mut partial = String::new();
+    for (index, token) in answer.split_whitespace().enumerate() {
+        if index > 0 {
+            partial.push(' ');
+        }
+        partial.push_str(token);
+        let message = json!({"id": message_id, "role": "assistant", "content": [{"type": "text", "text": partial}]});
+        let kind = if index == 0 { "message_start" } else { "message_update" };
+        write_sse_event(out, id, &json!({"type": kind, "message": message}).to_string())?;
+        // Persist only what has actually streamed. An aborted turn leaves a
+        // partial record, never the complete answer.
+        let mut messages = state.messages.lock().unwrap();
+        if let Some(rows) = messages.get_mut(chat_id) {
+            let content = json!([{"type": "text", "text": partial}]);
+            if let Some(row) = rows.iter_mut().find(|row| row.get("id").and_then(Value::as_str) == Some(message_id.as_str())) {
+                row["content"] = content;
+            } else {
+                rows.push(json!({"id": message_id, "role": "assistant", "content": content}));
+            }
+        }
+        drop(messages);
+        std::thread::sleep(Duration::from_millis(24));
+    }
+    let final_message = json!({"id": message_id, "role": "assistant", "content": [{"type": "text", "text": answer}]});
+    write_sse_event(out, id, &json!({"type": "message_end", "message": final_message}).to_string())?;
+    write_sse_event(out, id, &json!({"type": "agent_end", "messages": [json!({"id": message_id, "role": "assistant", "content": [{"type": "text", "text": answer}]})]}).to_string())?;
+    write_sse_event(out, id, r#"{"type":"turn-settled"}"#)?;
+    write_sse_event(out, id, "[DONE]")
+}
+
+/// Write one SSE frame as base64 chunk lines, flush it, then pause briefly.
+fn write_sse_event(out: &mut impl Write, id: u64, event: &str) -> io::Result<()> {
+    let frame = format!("data: {event}\n\n");
+    write_bytes(out, id, frame.as_bytes())?;
+    std::thread::sleep(Duration::from_millis(12));
+    Ok(())
 }
 
 fn write_json(out: &mut impl Write, id: u64, status: u16, body: Value) -> io::Result<()> {
