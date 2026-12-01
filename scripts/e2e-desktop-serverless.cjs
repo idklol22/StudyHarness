@@ -698,6 +698,8 @@ async function verifyDeepLink() {
 /** No interactive element may be painted under the native min/max/close buttons. */
 async function assertClearOfWindowControls(where) {
 	await sleep(400); // layout settles after a resize or a tile change
+	// A fresh document can report the overlay a moment late; a missing one still fails below.
+	await page.waitForFunction(() => navigator.windowControlsOverlay?.visible, { timeout: 5000 }).catch(() => {});
 	const found = await page.evaluate(() => {
 		const overlay = navigator.windowControlsOverlay;
 		if (!overlay?.visible) return null;
