@@ -37,7 +37,7 @@ export const ACRONYMS: Readonly<Record<string, string>> = {
 const STEMS: Readonly<Record<string, string>> = { statistical: "statistic" };
 
 /** Lowercase, strip non-alphanumerics and collapse whitespace to single spaces. */
-const clean = (value: string): string => String(value ?? "").toLowerCase().normalize("NFKD").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+const clean = (value: string): string => String(value ?? "").toLowerCase().normalize("NFKD").replace(/\p{M}+/gu, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
 /**
  * One token's comparison form. Simple plural (words ending in `s` but not
