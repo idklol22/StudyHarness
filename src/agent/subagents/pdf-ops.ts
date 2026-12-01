@@ -1,4 +1,5 @@
 import * as fs from "node:fs/promises";
+import { installNodeCanvasGlobals, nodeCanvasFactory } from "../pdf-render/render-core.mjs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { documentToMarkdown, type PdfPage } from "./pdf-markdown.ts";
@@ -40,32 +41,7 @@ export interface PdfInfo {
 	pages: PdfPageInfo[];
 }
 
-/** pdfjs polyfills Path2D/DOMMatrix itself via process.getBuiltinModule + createRequire(import.meta.url),
- *  which silently fails once bundled: "Path2D is not defined", then "document.createElement".
- *  Install the globals from @napi-rs/canvas ourselves, before pdfjs loads, and give it a canvas factory. */
-export async function installNodeCanvasGlobals(): Promise<void> {
-	const canvas = await import("@napi-rs/canvas");
-	const g = globalThis as Record<string, unknown>;
-	if (!g.Path2D) g.Path2D = canvas.Path2D;
-	if (!g.DOMMatrix) g.DOMMatrix = canvas.DOMMatrix;
-	if (!g.ImageData) g.ImageData = canvas.ImageData;
-}
-
-/** Canvas factory for pdfjs that never touches `document` (pdfjs `CanvasFactory` option). */
-export async function nodeCanvasFactory(): Promise<unknown> {
-	const { createCanvas } = await import("@napi-rs/canvas");
-	type C = { canvas: { width: number; height: number } | null; context: unknown };
-	return class NodeCanvasFactory {
-		constructor(_opts?: unknown) {}
-		create(width: number, height: number) {
-			if (width <= 0 || height <= 0) throw new Error("Invalid canvas size");
-			const canvas = createCanvas(width, height);
-			return { canvas, context: canvas.getContext("2d") };
-		}
-		reset(c: C, width: number, height: number) { if (c.canvas) { c.canvas.width = width; c.canvas.height = height; } }
-		destroy(c: C) { if (c.canvas) c.canvas.width = c.canvas.height = 0; c.canvas = null; c.context = null; }
-	};
-}
+export { installNodeCanvasGlobals, nodeCanvasFactory };
 
 /** Load the legacy pdfjs build (runs headless in plain node, no worker). */
 async function loadPdfjs() {

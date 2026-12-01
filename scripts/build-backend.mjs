@@ -95,6 +95,23 @@ await esbuild.build({
 	logLevel: "warning",
 });
 
+// PDF pages rasterize in a worker thread, loaded from the same cwd-relative
+// path as in dev; here it is bundled (pdfjs inlined, canvas from dist/node_modules).
+const RENDER_WORKER = "src/agent/pdf-render/render-worker.mjs";
+await esbuild.build({
+	entryPoints: [path.join(ROOT, RENDER_WORKER)],
+	outfile: path.join(OUT, RENDER_WORKER),
+	bundle: true,
+	platform: "node",
+	format: "esm",
+	target: "node22",
+	minify: true,
+	legalComments: "none",
+	banner: { js: 'import { createRequire as __lhCreateRequire } from "node:module"; const require = __lhCreateRequire(import.meta.url);' },
+	plugins: [nativePlugin],
+	logLevel: "warning",
+});
+
 // Read-only assets, resolved from the utility process's cwd exactly as the
 // standalone server did (config.PATHS.root / process.cwd()).
 for (const asset of [
@@ -151,6 +168,7 @@ for (const asset of [
 	"src/agent/image-processing/learner-image-worker.mjs",
 	"src/agent/image-processing/photon.mjs",
 	"pdfjs/pdf.worker.mjs",
+	RENDER_WORKER,
 ]) {
 	if (!exists(path.join(OUT, asset))) throw new Error(`[build-backend] runtime asset missing: ${asset}`);
 }

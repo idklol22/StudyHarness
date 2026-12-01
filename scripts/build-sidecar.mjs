@@ -113,7 +113,7 @@ for (const asset of [
 	"src/agent/system-prompt.md",
 	"src/agent/study-chat-prompt.md",
 ]) copy(path.join(ROOT, asset), path.join(OUT, asset));
-for (const directory of ["src/agent/prompts", "src/agent/skills", "src/agent/image-processing"]) {
+for (const directory of ["src/agent/prompts", "src/agent/skills", "src/agent/image-processing", "src/agent/pdf-render"]) {
 	copy(path.join(ROOT, directory), path.join(OUT, directory));
 }
 

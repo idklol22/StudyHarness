@@ -149,6 +149,9 @@ const nextConfig: NextConfig = {
 			// request time (src/agent/skills/diagram-design.ts), not imported.
 			"src/agent/skills/diagram-design/**/*",
 			"src/agent/image-processing/*.mjs",
+			"src/agent/pdf-render/*.mjs",
+			"node_modules/pdfjs-dist/legacy/build/pdf.mjs",
+			"node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs",
 			"src/agent/image-processing/LICENSE",
 			"node_modules/@silvia-odwyer/photon-node/**/*",
 			// Wave E stage 2: resvg rasterizes visual-maker SVGs natively; same
